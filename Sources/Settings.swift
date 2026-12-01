@@ -106,6 +106,29 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// The page showing (dev aid).
+    var pageView: SettingsPageView? { root.pageView }
+
+    /// Opens Settings at a setting (picked in the command palette): its page, scrolled so its row is in the middle, the
+    /// row lit up for a moment.
+    func reveal(_ s: SettingsSearch.Entry) {
+        present()
+        confirmLeavingTheme { [weak self] in
+            guard let self else { return }
+            self.page = s.page
+            self.editingTheme = nil
+            self.showingReleases = false
+            self.rebuild()
+            self.root.layoutSubtreeIfNeeded()
+            guard let page = self.root.pageView, let row = SettingsSearch.row(s, in: page) else { return self.root.scrollToTop() }
+            page.layoutSubtreeIfNeeded()
+            let frame = row.convert(row.bounds, to: page)
+            let visible = page.visibleRect.height
+            page.scroll(NSPoint(x: 0, y: max(0, frame.midY - visible / 2)))
+            SettingsSearch.flash(row)
+        }
+    }
+
     /// Before leaving the theme editor with unsaved changes: Save, Don't Save (back to what's saved), or Cancel.
     func confirmLeavingTheme(_ then: @escaping () -> Void) {
         guard let model = themeDraft, model.isDirty, let w = window else {
@@ -183,7 +206,7 @@ final class SettingsRootView: NSView {
     private let effect = NSVisualEffectView()
     let sidebar = SettingsSidebar()
     private let scroll = NSScrollView()
-    private var pageView: SettingsPageView?
+    private(set) var pageView: SettingsPageView?
     static let sidebarWidth: CGFloat = 210
 
     override init(frame: NSRect) {
@@ -426,6 +449,8 @@ func settingsLabel(_ text: String, size: CGFloat, weight: NSFont.Weight = .regul
 
 func sectionHeader(_ text: String) -> NSTextField {
     let l = settingsLabel(text.uppercased(), size: 11, weight: .semibold, dim: true)
+    // Its name as written, for the command palette's list of settings (see SettingsSearch).
+    l.identifier = NSUserInterfaceItemIdentifier("section:" + text)
     l.attributedStringValue = NSAttributedString(string: text.uppercased(), attributes: [
         .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: Config.shared.theme.dimText, .kern: 0.8])
     return l
@@ -527,6 +552,8 @@ class SettingRow: NSView {
     }
 
     var devTitle: String { titleLabel.stringValue }
+    /// What it says of itself under its title (searched by the command palette too).
+    var detailText: String? { detailLabel?.stringValue }
 
     override func hitTest(_ point: NSPoint) -> NSView? { isDimmed ? nil : super.hitTest(point) }
 
@@ -1432,10 +1459,12 @@ final class WindowSizePicker: NSView {
 // MARK: - Pages
 
 enum SettingsPages {
-    static func make(_ page: SettingsWindowController.Page, controller: SettingsWindowController) -> SettingsPageView {
+    /// `plain`: the page as it first opens (not a theme being edited, nor the release history), for the command
+    /// palette's list of settings.
+    static func make(_ page: SettingsWindowController.Page, controller: SettingsWindowController, plain: Bool = false) -> SettingsPageView {
         let v = SettingsPageView()
-        let editing = page == .appearance ? controller.editingTheme.flatMap { url in ThemeLibrary.custom.first { $0.file == url } } : nil
-        let releases = page == .system && controller.showingReleases
+        let editing = page == .appearance && !plain ? controller.editingTheme.flatMap { url in ThemeLibrary.custom.first { $0.file == url } } : nil
+        let releases = page == .system && controller.showingReleases && !plain
         // The sidebar already names the page; only a page within one (a theme being edited, the release history) gets a title.
         if editing != nil || releases {
             v.add(settingsLabel(editing != nil ? "Edit Theme" : "Release History", size: 26, weight: .bold), height: 32, gap: 24)

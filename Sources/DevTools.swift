@@ -2057,6 +2057,21 @@ enum SnapshotHelper {
                     }
                     if action.hasPrefix("goto-folder") { c.goToFolder(nil) }
                     if action == "palette-run" { CommandPalette.devRunSelected() }
+                    if action == "palette-print" { FileHandle.standardError.write("palette: \(CommandPalette.devShown)\n".data(using: .utf8)!) }
+                    if action == "settings-index" {
+                        let t = Date()
+                        let all = SettingsSearch.entries()
+                        FileHandle.standardError.write("settings-index: \(all.count) settings in \(Int(Date().timeIntervalSince(t) * 1000)) ms; \(Dictionary(grouping: all, by: \.page.title).mapValues(\.count))\n".data(using: .utf8)!)
+                    }
+                    if action == "settings-where" {
+                        // The page showing, and the rows in view (first and last), as Settings stands.
+                        let ctl = SettingsWindowController.shared
+                        if let page = ctl.pageView {
+                            func rows(_ v: NSView) -> [SettingRow] { ((v as? SettingRow).map { [$0] } ?? []) + v.subviews.flatMap(rows) }
+                            let seen = rows(page).filter { page.visibleRect.intersects($0.convert($0.bounds, to: page)) }.map(\.devTitle)
+                            FileHandle.standardError.write("settings: page=\(ctl.page.title) scrollY=\(Int(page.visibleRect.minY)) in view=\(seen)\n".data(using: .utf8)!)
+                        }
+                    }
                     if action == "print-cwds" {
                         let cwds = c.allTabs.map { $0.focusedPane.currentDirectory ?? "-" }
                         FileHandle.standardError.write("cwds: \(cwds) active=\(c.activeIndex)\n".data(using: .utf8)!)

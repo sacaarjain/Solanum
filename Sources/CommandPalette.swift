@@ -18,6 +18,10 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
         var keepsCase = false
         /// Search in Project Folder: the title is a line of text, with this shown picked out in it.
         var highlight: String? = nil
+        /// More it's found by, as words in it (not fuzzily, as the title is): a setting's description.
+        var keywords: String? = nil
+        /// Listed only once something's typed (the settings), so the list with nothing typed stays the commands.
+        var searchOnly = false
         let run: () -> Void
 
         var recentKey: String { path + " › " + title }
@@ -274,6 +278,13 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
                 })
             }
         }
+        // Every setting, by its title, page and section, or words in what it says of itself: Return opens Settings there.
+        for s in SettingsSearch.entries() {
+            var item = Item(title: s.title, path: s.path, shortcut: "") { SettingsWindowController.shared.reveal(s) }
+            item.keywords = s.detail
+            item.searchOnly = true
+            out.append(item)
+        }
         // ssh hosts (~/.ssh/config, known_hosts): Return connects in a new tab, ⌥Return in this one.
         let (configured, known) = SSHHosts.load()
         for h in configured + known {
@@ -348,12 +359,12 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
         } else if tracksRecents, let path = Self.goToPath(q) {
             filtered = goToItems(path)
         } else if query.isEmpty {
-            filtered = allItems
+            filtered = allItems.filter { !$0.searchOnly }
             // With no query, the last few commands run go on top, then everything else.
             let recents = tracksRecents ? recentItems() : []
             if !recents.isEmpty {
                 let keys = Set(recents.map(\.recentKey))
-                filtered = [.header("Recently used")] + recents + [.header("All commands")] + allItems.filter { !keys.contains($0.recentKey) }
+                filtered = [.header("Recently used")] + recents + [.header("All commands")] + allItems.filter { !$0.searchOnly && !keys.contains($0.recentKey) }
             }
         } else if keepsOrder {
             let needle = q.lowercased().trimmingCharacters(in: .whitespaces)
@@ -365,11 +376,15 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
             filtered = exact + fuzzy
         } else {
             var scored: [(Item, Int)] = []
+            let words = q.lowercased().split(separator: " ").map(String.init)
             for it in allItems {
                 if let s = CommandPalette.score(query, it.title) {
                     scored.append((it, s + 20))
                 } else if let s = CommandPalette.score(query, it.path + " " + it.title) {
                     scored.append((it, s))
+                } else if let k = it.keywords?.lowercased(), !words.isEmpty, words.allSatisfy({ k.contains($0) }) {
+                    // Every word typed in its description: below what matched by name.
+                    scored.append((it, 0))
                 }
             }
             filtered = scored.sorted { $0.1 > $1.1 }.map { $0.0 }
@@ -447,6 +462,10 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
 
     /// Dev aid (DevTools palette-run): Return in the open palette.
     static func devRunSelected() { current?.runSelected() }
+    /// Dev aid: the first rows the palette lists (title — path).
+    static var devShown: String {
+        (current?.filtered.prefix(8) ?? []).map { $0.isHeader ? "[\($0.title)]" : "\($0.title) — \($0.path)" }.joined(separator: " | ")
+    }
 
     /// What follows "Go to:" (or "goto:"), as typed, when the query starts with it.
     static func goToPath(_ q: String) -> String? {
