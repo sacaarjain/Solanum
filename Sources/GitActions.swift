@@ -9,6 +9,8 @@ enum GitAction {
     case stage([String]), unstage([String]), discard([String]), delete([String])
     case stageAll, stageTracked, stageUntracked, unstageAll, discardAll
     case commit(message: String, all: Bool), push(upstream: Bool), pull
+    /// Worktrees: asking for a new one's branch (nothing runs), adding it, removing one, forgetting those whose folder is gone.
+    case newWorktree, addWorktree(path: String, branch: String), removeWorktree(path: String, force: Bool), pruneWorktrees
 
     /// What the status line says while it runs.
     var busy: String {
@@ -20,6 +22,9 @@ enum GitAction {
         case .commit: return "Committing…"
         case .push(let upstream): return upstream ? "Pushing…" : "Publishing…"
         case .pull: return "Pulling…"
+        case .newWorktree, .addWorktree: return "Adding worktree…"
+        case .removeWorktree: return "Removing worktree…"
+        case .pruneWorktrees: return "Pruning…"
         }
     }
 
@@ -54,6 +59,10 @@ enum GitAction {
                 git push -u "$r" HEAD
                 """
         case .pull: return "git pull --no-edit"
+        case .newWorktree: return "true"
+        case .addWorktree(let path, let branch): return GitWorktree.addScript(path: path, branch: branch)
+        case .removeWorktree(let path, let force): return GitWorktree.removeScript(path: path, force: force)
+        case .pruneWorktrees: return GitWorktree.pruneScript
         }
     }
 

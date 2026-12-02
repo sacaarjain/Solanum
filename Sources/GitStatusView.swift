@@ -4,6 +4,8 @@ import AppKit
 // terminal, like the Git Graph. The branch and how it stands against its upstream on top, then the changed files
 // grouped as git groups them. Clicking a file unfolds its changes right there; a button opens them side by side in
 // a sub-tab. It keeps itself current while it's showing. The same page shows one commit from the Git Graph.
+// A repository with more than one worktree lists them under the branch: each one's branch, how it stands against the
+// main checkout, its changes and which tabs are working in it. Clicking one shows its changes here instead.
 
 /// `git status`, parsed: each file once per place it has changes (a file can be both staged and changed again).
 struct GitStatusReport: Equatable {
@@ -258,6 +260,18 @@ final class GitStatusView: NSView {
         get { rowsView.onOpen }
         set { rowsView.onOpen = newValue }
     }
+    /// A worktree was clicked: show its changes on this page.
+    var onShowWorktree: ((String) -> Void)? {
+        get { rowsView.onShowWorktree }
+        set { rowsView.onShowWorktree = newValue }
+    }
+    /// A new terminal tab in a worktree's folder.
+    var onOpenTab: ((String) -> Void)? {
+        get { rowsView.onOpenTab }
+        set { rowsView.onOpenTab = newValue }
+    }
+    /// The top folder of the checkout shown.
+    var root: String? { report?.root }
 
     init(runner: GitRunner) {
         self.runner = runner
@@ -307,6 +321,29 @@ final class GitStatusView: NSView {
         rowsView.editable = editable
         rowsView.report = report
         rowsView.fitSize()
+    }
+
+    /// The repository's worktrees (one, usually: then none are listed), with the tabs working in each.
+    func showWorktrees(_ list: [GitWorktree]) {
+        rowsView.owners = runner.remote == nil ? Self.tabNames(for: list) : [:]
+        rowsView.worktrees = list.count > 1 ? list : []
+    }
+
+    /// The tabs whose shells are in each worktree (the deepest one holding their folder), by its path. A tab running
+    /// an agent there is marked ✳.
+    static func tabNames(for list: [GitWorktree]) -> [String: [String]] {
+        guard list.count > 1 else { return [:] }
+        var out: [String: [String]] = [:]
+        for tab in ((NSApp.delegate as? AppDelegate)?.windows ?? []).flatMap(\.allTabs) {
+            for p in tab.panes where p.remote == nil {
+                guard let dir = p.currentDirectory,
+                      let w = list.filter({ dir == $0.path || dir.hasPrefix($0.path + "/") }).max(by: { $0.path.count < $1.path.count }) else { continue }
+                let title = String((tab.customTitle ?? tab.title).drop { !$0.isLetter && !$0.isNumber })
+                let name = (p.agent != nil && p.pty?.hasForegroundJob == true ? "✳ " : "") + title
+                if !(out[w.path] ?? []).contains(name) { out[w.path, default: []].append(name) }
+            }
+        }
+        return out
     }
 
     func applyTheme() {
@@ -361,8 +398,41 @@ final class GitStatusView: NSView {
             return confirm("Discard all \(n) change\(n == 1 ? "" : "s")?", detail: "Untracked files stay. This can't be undone.", button: "Discard All") { [weak self] in
                 self?.run(action, then: then)
             }
+        case .newWorktree:
+            return promptNewWorktree()
+        case .removeWorktree(let path, _):
+            // With changes in it, git wants --force; asked here, once, rather than failing first.
+            let w = rowsView.worktrees.first { $0.path == path }
+            let n = w?.changes ?? 0
+            let lost = n > 0 ? "Its \(n) uncommitted change\(n == 1 ? "" : "s") will be lost. " : ""
+            return confirm("Remove the worktree “\(w?.name ?? (path as NSString).lastPathComponent)”?",
+                           detail: lost + "Its folder is deleted; the branch \(w?.shownBranch ?? "") stays.", button: "Remove") { [weak self] in
+                self?.run(.removeWorktree(path: path, force: n > 0), then: then)
+            }
         default:
             run(action, then: then)
+        }
+    }
+
+    /// Asks for a branch (an existing one, or a new one from the current commit) and adds a worktree for it beside the
+    /// repository: ~/Projects/app.worktrees/<branch>.
+    private func promptNewWorktree() {
+        guard let window, let r = report else { return }
+        let main = rowsView.worktrees.first(where: \.isMain)?.path ?? r.root
+        let alert = NSAlert()
+        alert.messageText = "New worktree"
+        alert.informativeText = "Another checkout of this repository, on its own branch, so work there doesn't touch this one. "
+            + "A new branch starts at \(r.branch)'s current commit. It goes in \(FilePaths.abbreviate(main + ".worktrees", home: runner.fileSystem.home))."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.placeholderString = "Branch, e.g. fix-login"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Add")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] response in
+            let branch = field.stringValue.trimmingCharacters(in: .whitespaces)
+            guard response == .alertFirstButtonReturn, !branch.isEmpty else { return }
+            self?.run(.addWorktree(path: GitWorktree.suggestedPath(repository: main, branch: branch), branch: branch))
         }
     }
 
@@ -414,6 +484,23 @@ final class GitStatusView: NSView {
     }
 
     var devCommitBox: GitCommitBox { commitBox }
+    /// Dev aids: worktree-new:<branch>, worktree-show:<name>, worktree-remove:<name>, worktree-tab:<name>.
+    func devWorktree(_ what: String, _ arg: String) {
+        let main = rowsView.worktrees.first(where: \.isMain)?.path ?? report?.root ?? ""
+        if what == "new" { return run(.addWorktree(path: GitWorktree.suggestedPath(repository: main, branch: arg), branch: arg)) }
+        guard let w = rowsView.worktrees.first(where: { $0.name == arg }) else { return }
+        switch what {
+        case "show": onShowWorktree?(w.path)
+        case "remove": perform(.removeWorktree(path: w.path, force: false))
+        case "tab": onOpenTab?(w.path)
+        default: break
+        }
+    }
+    var devWorktrees: String {
+        rowsView.worktrees.map { w in
+            "\(w.name)[\(w.shownBranch)\(w.isMain ? ",main" : "")\(w.path == report?.root ? ",showing" : "") ↑\(w.ahead ?? 0)↓\(w.behind ?? 0) changes=\(w.changes ?? -1) tabs=\(rowsView.owners[w.path] ?? [])]"
+        }.joined(separator: " ")
+    }
     func devAction(_ name: String, _ path: String?) { rowsView.devAction(name, path) }
 
     /// Dev aids (DevTools status-click, status-open, status-all).
@@ -431,6 +518,7 @@ final class GitStatusRowsView: NSView {
         case diff(GitDiffLine)
         case loading
         case gap
+        case worktree(GitWorktree)
     }
 
     /// A file's place on the page: the same file can be both staged and changed.
@@ -451,6 +539,16 @@ final class GitStatusRowsView: NSView {
     /// Stage, unstage, discard… (off for a commit's files, which are history).
     var onAction: ((GitAction) -> Void)?
     var editable = true { didSet { needsDisplay = true } }
+    /// The repository's worktrees, listed when there's more than one.
+    var worktrees: [GitWorktree] = [] {
+        didSet { if worktrees != oldValue { rebuild() } }
+    }
+    /// Names of the tabs working in each worktree, by its path.
+    var owners: [String: [String]] = [:] {
+        didSet { if owners != oldValue { needsDisplay = true } }
+    }
+    var onShowWorktree: ((String) -> Void)?
+    var onOpenTab: ((String) -> Void)?
     private var rows: [Row] = []
     /// Where each row starts, and the end of the last.
     private var offsets: [CGFloat] = [0]
@@ -489,6 +587,11 @@ final class GitStatusRowsView: NSView {
         hovered = nil
         if let r = report {
             rows.append(.top)
+            if worktrees.count > 1, r.commit == nil {
+                rows.append(.section("Worktrees", worktrees.count))
+                rows += worktrees.map { .worktree($0) }
+                rows.append(.gap)
+            }
             if r.isClean { rows.append(.clean) }
             // Staged files show what the next commit would change; the rest, what isn't staged yet.
             for (title, list, mode) in [("Conflicts", r.conflicts, EditorMode.diff), ("Staged", r.staged, .stagedDiff),
@@ -602,6 +705,37 @@ final class GitStatusRowsView: NSView {
         return nil
     }
 
+    private func worktreeRow(at e: NSEvent) -> (Int, GitWorktree)? {
+        let at = convert(e.locationInWindow, from: nil).y
+        for (i, r) in rows.enumerated() where offsets[i] <= at && at < offsets[i + 1] {
+            if case .worktree(let w) = r { return (i, w) }
+        }
+        return nil
+    }
+
+    /// The checkout this page shows.
+    private func isShowing(_ w: GitWorktree) -> Bool { w.path == report?.root }
+
+    /// Solanum's own worktree, where updates are built (Updater.swift): listed, but not Solanum's to remove from here.
+    private func isUpdater(_ w: GitWorktree) -> Bool { runner.remote == nil && w.path == Updater.worktree }
+
+    private func worktreeTitle(_ w: GitWorktree) -> String { isUpdater(w) ? "Solanum's updates" : w.name }
+
+    /// A worktree row's buttons, right to left: open a tab there; remove it (not the main one, nor the one showing).
+    private func worktreeActions(_ w: GitWorktree) -> [(symbol: String, tip: String, run: () -> Void)] {
+        guard !w.bare else { return [] }
+        if w.prunable { return [("trash", "Prune (its folder is gone)", { [weak self] in self?.onAction?(.pruneWorktrees) })] }
+        var out: [(symbol: String, tip: String, run: () -> Void)] = [("terminal", "Open in a New Tab", { [weak self] in self?.onOpenTab?(w.path) })]
+        if !w.isMain, !isShowing(w), !isUpdater(w), editable {
+            out.append(("trash", "Remove Worktree…", { [weak self] in self?.onAction?(.removeWorktree(path: w.path, force: false)) }))
+        }
+        return out
+    }
+
+    private func worktreeButtons(_ row: NSRect, count: Int) -> [NSRect] {
+        (0..<count).map { NSRect(x: bounds.width - Self.left - 22 - CGFloat($0) * 24, y: row.midY - 11, width: 22, height: 22) }
+    }
+
     private func entry(_ i: Int?) -> (GitStatusReport.Entry, EditorMode)? {
         guard let i, rows.indices.contains(i), case .file(let e, let m) = rows[i] else { return nil }
         return (e, m)
@@ -638,6 +772,7 @@ final class GitStatusRowsView: NSView {
         case "Staged": links = [("Unstage All", .unstageAll)]
         case "Changes": links = [("Stage All", .stageTracked), ("Discard All", .discardAll)]
         case "Untracked": links = [("Stage All", .stageUntracked)]
+        case "Worktrees": links = [("New Worktree…", .newWorktree)] + (worktrees.contains(where: \.prunable) ? [("Prune", .pruneWorktrees)] : [])
         default: links = []
         }
         var x = bounds.width - Self.left
@@ -659,7 +794,7 @@ final class GitStatusRowsView: NSView {
         return nil
     }
 
-    override func mouseMoved(with e: NSEvent) { hovered = fileRow(at: e) }
+    override func mouseMoved(with e: NSEvent) { hovered = fileRow(at: e) ?? worktreeRow(at: e)?.0 }
     override func mouseExited(with e: NSEvent) { hovered = nil }
 
     override func mouseDown(with e: NSEvent) {
@@ -668,6 +803,12 @@ final class GitStatusRowsView: NSView {
         if toggleAllRect.contains(p) { return toggleAll() }
         if let (i, title) = sectionRow(at: e), let link = sectionLinks(title, rect(ofRow: i)).first(where: { $0.rect.contains(p) }) {
             return onAction?(link.action) ?? ()
+        }
+        if let (i, w) = worktreeRow(at: e) {
+            let acts = worktreeActions(w)
+            if let k = worktreeButtons(rect(ofRow: i), count: acts.count).firstIndex(where: { $0.contains(p) }) { return acts[k].run() }
+            if !isShowing(w), !w.prunable, !w.bare { onShowWorktree?(w.path) }
+            return
         }
         guard let i = fileRow(at: e), let (entry, mode) = entry(i) else { return }
         let acts = actions(entry, mode)
@@ -686,6 +827,7 @@ final class GitStatusRowsView: NSView {
     }
 
     func contextMenu(for event: NSEvent) -> NSMenu? {
+        if let (_, w) = worktreeRow(at: event) { return worktreeMenu(w) }
         guard let (entry, mode) = entry(fileRow(at: event)) else { return nil }
         let path = full(entry)
         let menu = NSMenu()
@@ -707,6 +849,29 @@ final class GitStatusRowsView: NSView {
         if runner.remote == nil, entry.code != "D", FileManager.default.fileExists(atPath: path), let with = OpenWith.item(for: [path]) {
             menu.addItem(with)
         }
+        return menu
+    }
+
+    /// Right-click on a worktree: show its changes, a tab there, where it is, and removing it.
+    private func worktreeMenu(_ w: GitWorktree) -> NSMenu {
+        let menu = NSMenu()
+        if !w.prunable, !w.bare {
+            if !isShowing(w) { menu.addItem(ActionMenuItem("Show Its Changes") { [weak self] in self?.onShowWorktree?(w.path) }) }
+            menu.addItem(ActionMenuItem("Open in a New Tab") { [weak self] in self?.onOpenTab?(w.path) })
+            if runner.remote == nil {
+                menu.addItem(ActionMenuItem("Show in Finder") {
+                    if Headless.active { return FileHandle.standardError.write("headless: reveal \(w.path)\n".data(using: .utf8)!) }
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: w.path)])
+                })
+            }
+        }
+        menu.addItem(ActionMenuItem("Copy Path") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(w.path, forType: .string)
+        })
+        let acts = worktreeActions(w).filter { $0.symbol == "trash" }
+        if !acts.isEmpty { menu.addItem(.separator()) }
+        for a in acts { menu.addItem(ActionMenuItem(a.tip) { a.run() }) }
         return menu
     }
 
@@ -747,6 +912,7 @@ final class GitStatusRowsView: NSView {
         case .clean: return 150
         case .section: return 30
         case .file: return 28
+        case .worktree: return 30
         case .gap: return 14
         case .loading: return Self.lineHeight + 6
         case .diff(let line):
@@ -788,6 +954,7 @@ final class GitStatusRowsView: NSView {
             case .clean: drawClean(rect, th)
             case .section(let title, let n): drawSection(title, n, rect, th)
             case .file(let e, let m): drawFile(e, m, rect, hovered: hovered == i, th)
+            case .worktree(let w): drawWorktree(w, rect, hovered: hovered == i, th)
             case .diff(let line): drawDiff(line, rect, th)
             case .loading:
                 ("Loading…" as NSString).draw(at: NSPoint(x: Self.left + 14, y: rect.minY + 3),
@@ -978,6 +1145,105 @@ final class GitStatusRowsView: NSView {
         (t as NSString).draw(at: NSPoint(x: Self.left, y: rect.minY + 9), withAttributes: attrs)
         let countAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium), .foregroundColor: th.dimText.withAlphaComponent(0.7)]
         ("\(count)" as NSString).draw(at: NSPoint(x: Self.left + width(t, attrs) + 8, y: rect.minY + 9), withAttributes: countAttrs)
+    }
+
+    /// A worktree: its folder's name, branch and the tabs in it on the left; against the main checkout, its changes and
+    /// its last commit on the right. The one showing is lit; one forgotten (a week without commits, nothing changed) or
+    /// gone from disk is faded.
+    private func drawWorktree(_ w: GitWorktree, _ rect: NSRect, hovered: Bool, _ th: Theme) {
+        let showing = isShowing(w)
+        let faded = w.prunable || w.isStale(now: Int(Date().timeIntervalSince1970))
+        let box = rect.insetBy(dx: 12, dy: 1)
+        if showing {
+            th.accent.withAlphaComponent(0.13).setFill()
+            NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6).fill()
+        } else if hovered {
+            th.foreground.withAlphaComponent(0.07).setFill()
+            NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6).fill()
+        }
+        let alpha: CGFloat = faded && !hovered ? 0.55 : 1
+        let fg = th.foreground.withAlphaComponent(0.92 * alpha), dim = th.dimText.withAlphaComponent(alpha)
+        let textY = rect.minY + 7
+        var x = Self.left + 4
+        if let img = symbol(w.isMain ? "house" : "arrow.triangle.branch", showing ? th.accent : dim, 11, .semibold) {
+            img.draw(in: NSRect(x: x + (16 - img.size.width) / 2, y: rect.midY - img.size.height / 2, width: img.size.width, height: img.size.height))
+        }
+        x += 26
+        // The right first, from the right end: its buttons (on hover), last commit, changes, then against main.
+        var r = bounds.width - Self.left - 6
+        let acts = hovered ? worktreeActions(w) : []
+        for (a, b) in zip(acts, worktreeButtons(rect, count: acts.count)) {
+            th.foreground.withAlphaComponent(0.06).setFill()
+            NSBezierPath(roundedRect: b, xRadius: 5, yRadius: 5).fill()
+            if let img = symbol(a.symbol, a.symbol == "trash" ? th.red.withAlphaComponent(0.85) : th.accent, 11, .semibold) {
+                img.draw(in: NSRect(x: b.midX - img.size.width / 2, y: b.midY - img.size.height / 2, width: img.size.width, height: img.size.height))
+            }
+            r = b.minX - 8
+        }
+        let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: dim]
+        func right(_ s: String, _ attrs: [NSAttributedString.Key: Any]) {
+            r -= width(s, attrs)
+            (s as NSString).draw(at: NSPoint(x: r, y: textY + 1), withAttributes: attrs)
+            r -= 12
+        }
+        if w.prunable {
+            right("folder gone", [.font: NSFont.systemFont(ofSize: 11.5, weight: .medium), .foregroundColor: th.red.withAlphaComponent(0.85)])
+        } else if let age = w.lastCommit {
+            right(age, small)
+        }
+        if let n = w.changes {
+            if n == 0 {
+                right("clean", small)
+            } else {
+                right("\(n) changed", [.font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium), .foregroundColor: GitTreeStatus.badge("M").color.withAlphaComponent(alpha)])
+            }
+        }
+        if !w.isMain, let ahead = w.ahead, let behind = w.behind {
+            let pillFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            var pills: [(String, NSColor)] = []
+            if ahead > 0 { pills.append(("↑ \(ahead)", th.accent)) }
+            if behind > 0 { pills.append(("↓ \(behind)", GitTreeStatus.badge("M").color)) }
+            let mainName = worktrees.first(where: \.isMain)?.branch ?? "main"
+            if pills.isEmpty {
+                right("even with \(mainName)", small)
+            } else {
+                for (s, c) in pills.reversed() {
+                    let pw = width(s, [.font: pillFont]) + 14
+                    r -= pw
+                    let pill = NSRect(x: r, y: rect.midY - 9, width: pw, height: 18)
+                    c.withAlphaComponent(0.16 * alpha).setFill()
+                    NSBezierPath(roundedRect: pill, xRadius: 9, yRadius: 9).fill()
+                    (s as NSString).draw(at: NSPoint(x: r + 7, y: rect.midY - 7), withAttributes: [.font: pillFont, .foregroundColor: c.withAlphaComponent(alpha)])
+                    r -= 6
+                }
+                r -= 2
+                right("vs \(mainName)", small)
+            }
+        }
+        // Then the left, in what's left: name, branch, and who's in it.
+        let limit = r - 4
+        let nameAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: showing ? th.foreground : fg,
+                                                        .paragraphStyle: truncating(.byTruncatingMiddle)]
+        let title = worktreeTitle(w)
+        let nameW = min(width(title, nameAttrs), max(30, limit - x))
+        (title as NSString).draw(in: NSRect(x: x, y: textY, width: nameW, height: 17), withAttributes: nameAttrs)
+        x += nameW + 8
+        let mono: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular), .foregroundColor: dim,
+                                                   .paragraphStyle: truncating(.byTruncatingMiddle)]
+        let branch = w.shownBranch + (w.locked ? " · locked" : "")
+        if limit - x > 30, title != w.shownBranch {
+            let bw = min(width(branch, mono), limit - x)
+            (branch as NSString).draw(in: NSRect(x: x, y: textY + 1.5, width: bw, height: 16), withAttributes: mono)
+            x += bw + 10
+        }
+        var who = owners[w.path].map { $0.joined(separator: ", ") } ?? (w.isMain || w.prunable || isUpdater(w) || showing ? "" : "no tab")
+        if showing { who = who.isEmpty ? "showing" : "showing · " + who }
+        if !who.isEmpty, limit - x > 30 {
+            var a = small
+            a[.paragraphStyle] = truncating(.byTruncatingTail)
+            if showing { a[.foregroundColor] = th.accent }
+            (who as NSString).draw(in: NSRect(x: x, y: textY + 1, width: limit - x, height: 16), withAttributes: a)
+        }
     }
 
     /// Its status letter, icon and name, the folder it's in, and how many lines changed.

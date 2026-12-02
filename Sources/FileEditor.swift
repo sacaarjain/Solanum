@@ -15,7 +15,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         case .file: return (path as NSString).lastPathComponent
         case .diff: return (path as NSString).lastPathComponent + " (Working Tree)"
         case .stagedDiff: return (path as NSString).lastPathComponent + " (Staged)"
-        case .status: return "Git Changes"
+        case .status: return worktreeName.map { "Git Changes · \($0)" } ?? "Git Changes"
         case .commit(let hash): return "Commit \(hash.prefix(8))"
         case .commitDiff(let hash): return (path as NSString).lastPathComponent + " (\(hash.prefix(8)))"
         case .graph: return "Git Graph"
@@ -36,6 +36,8 @@ final class FileEditorView: NSView, NSTextViewDelegate {
     var onRunInTerminal: ((_ command: String, _ dir: String) -> Void)?
     /// Git Status: another file, in a sub-tab of its own.
     var onOpenOther: ((String, EditorMode) -> Void)?
+    /// Git Changes: a new terminal tab in a folder (a worktree's).
+    var onOpenTab: ((String) -> Void)?
 
     private let header = EditorHeaderView()
     private let scroll = NSScrollView()
@@ -187,6 +189,9 @@ final class FileEditorView: NSView, NSTextViewDelegate {
     private var graphView: GitGraphView?
     private var statusView: GitStatusView?
     private var statusLoading = false
+    private var worktreesLoading = false
+    /// Git Changes on a worktree other than the repository's own checkout: its name, for the sub-tab.
+    private var worktreeName: String?
     private var previewView: MarkdownPreviewView?
     /// The marketplace, or an extension's page.
     private(set) var pageView: (NSView & ExtensionPage)?
@@ -1301,7 +1306,8 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         var hash: String?
         if case .commit(let h) = mode { hash = h }
         git.run(hash.map(GitStatusReport.script(commit:)) ?? GitStatusReport.script, timeout: 30) { [weak self] status, out, err in
-            guard let self else { return }
+            // Switched to another worktree meanwhile: that one's load is what counts.
+            guard let self, git.dir == self.path else { return }
             self.statusLoading = false
             guard status == 0, let report = hash == nil ? GitStatusReport(output: out) : GitStatusReport(commitOutput: out) else {
                 return self.showMessage(err.isEmpty ? "Couldn't read the repository's status." : err)
@@ -1312,6 +1318,8 @@ final class FileEditorView: NSView, NSTextViewDelegate {
                 // A commit doesn't change.
                 if hash == nil { view.onRefresh = { [weak self] in self?.load() } }
                 view.onOpen = { [weak self] path, mode in self?.onOpenOther?(path, mode) }
+                view.onShowWorktree = { [weak self] dir in self?.showWorktree(dir) }
+                view.onOpenTab = { [weak self] dir in self?.onOpenTab?(dir) }
                 view.onRunInTerminal = { [weak self] command in
                     guard let self else { return }
                     self.onRunInTerminal?(command, self.path)
@@ -1321,11 +1329,46 @@ final class FileEditorView: NSView, NSTextViewDelegate {
                 self.layoutSubtreeIfNeeded()
             }
             view.show(report)
+            if hash == nil { self.loadWorktrees(git, view) }
             self.header.subtitle = self.location
             self.message.isHidden = true
             self.scroll.isHidden = true
             if self.window?.firstResponder === self.window { self.focus() }
         }
+    }
+
+    /// The repository's worktrees, for Git Changes to list (and to name its sub-tab after the one it shows).
+    private func loadWorktrees(_ git: GitRunner, _ view: GitStatusView) {
+        guard !worktreesLoading else { return }
+        worktreesLoading = true
+        git.run(GitWorktree.script, timeout: 30) { [weak self, weak view] status, out, _ in
+            guard let self else { return }
+            self.worktreesLoading = false
+            guard let view, view === self.statusView else { return }
+            let list = status == 0 ? GitWorktree.parse(out) : []
+            view.showWorktrees(list)
+            let shown = list.count > 1 ? list.first { $0.path == view.root } : nil
+            let name = shown.flatMap { $0.isMain ? nil : $0.name }
+            if name != self.worktreeName {
+                self.worktreeName = name
+                self.onPathChanged?()
+            }
+        }
+    }
+
+    /// Git Changes: another worktree of the same repository, shown here instead.
+    private func showWorktree(_ dir: String) {
+        guard mode == .status, dir != path else { return }
+        path = dir
+        statusView?.removeFromSuperview()
+        statusView = nil
+        statusLoading = false
+        worktreesLoading = false
+        worktreeName = nil
+        header.subtitle = location
+        header.toolTip = path
+        onPathChanged?()
+        loadStatus()
     }
 
     var devStatusView: GitStatusView? { statusView }
