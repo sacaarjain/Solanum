@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         StartupTrace.mark("Diagnostics")
         ShellIntegration.install()
         StartupTrace.mark("ShellIntegration.install")
+        // Before any tab's shell starts, so each gets the socket in its environment.
+        Projects.startServer()
         InstalledAgents.shared.refresh()
         // The command palette's list of settings, ready before it's first opened (once the windows are up).
         SettingsSearch.warmSoon(after: 5)
@@ -134,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func applicationWillTerminate(_ notification: Notification) {
         Diagnostics.quitting()
+        Projects.stopServer()
         if forgettingSession { SessionStore.forget() } else { SessionStore.save(windows, sync: true) }
         SessionStore.stopSaving()
         for w in windows { w.tabs.forEach { $0.terminateAll() } }

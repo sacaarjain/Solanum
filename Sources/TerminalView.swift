@@ -268,6 +268,8 @@ final class TerminalView: NSView, TerminalDelegate {
     var restoredFrom: PaneState?
     /// Names this pane's own shell history, kept across restarts (see `PaneState.history`).
     var historyID = UUID().uuidString
+    /// Names this pane to Solanum's MCP server (Projects.swift), through SOLANUM_PANE_ID in its shell.
+    let paneID = UUID().uuidString
     /// When the program last printed anything (see `whenOutputQuiet`).
     var lastOutputAt = Date.distantPast
     /// The coding agent running here and what it's doing (see AgentStatus.swift); nil when none.
@@ -405,6 +407,8 @@ final class TerminalView: NSView, TerminalDelegate {
         let cmd = ShellIntegration.launchCommand()
         var env = cmd.env
         env["SOLANUM_HISTFILE"] = ShellIntegration.historyFile(historyID)
+        env["SOLANUM_PANE_ID"] = paneID
+        if !Projects.socketPath.isEmpty { env["SOLANUM_SOCKET"] = Projects.socketPath }
         guard let p = PTYProcess(executable: cmd.exe, args: cmd.args, env: env, cwd: initialDirectory, cols: cols, rows: rows) else {
             let msg = "\r\n  Solanum could not start \(cmd.exe)\r\n"
             Array(msg.utf8).withUnsafeBufferPointer { terminal.feed($0) }

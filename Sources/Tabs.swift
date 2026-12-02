@@ -38,6 +38,8 @@ final class TabGroup {
     var name = ""
     var color: TabGroupColor
     var collapsed = false
+    /// Set while it's a project's group (Projects.swift).
+    var project: ProjectInfo?
 
     init(color: TabGroupColor) { self.color = color }
 
@@ -215,6 +217,8 @@ final class TabSession: NSObject {
     /// Name set by the user; nil shows the focused pane's title.
     var customTitle: String?
     var group: TabGroup?
+    /// Set when the tab is a project's worker (Projects.swift).
+    var worker: WorkerInfo?
 
     convenience init(cwd: String?) {
         let pane = TerminalView(cwd: cwd)

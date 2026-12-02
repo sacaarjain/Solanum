@@ -7,18 +7,27 @@ import Foundation
 //
 // Sleeper's API is read-only: the tools read and advise, and moves are made in the Sleeper app.
 
+/// What a server offers: its name and instructions for Claude, its tools, and running one.
+protocol MCPTools {
+    var mcpServerInfo: [String: Any] { get }
+    var mcpInstructions: String { get }
+    var mcpDefinitions: [[String: Any]] { get }
+    func call(_ name: String, _ args: [String: Any]) throws -> Any
+}
+
 enum MCPServer {
     /// Runs the server named on the command line until stdin closes; the process's exit status.
     static func run(_ name: String) -> Int32 {
         switch name {
         case "sleeper": return serve(SleeperTools())
+        case ProjectTools.serverName: return serve(ProjectRelay())
         default:
-            FileHandle.standardError.write("Solanum: no MCP server named \(name). Known: sleeper\n".data(using: .utf8)!)
+            FileHandle.standardError.write("Solanum: no MCP server named \(name). Known: sleeper, \(ProjectTools.serverName)\n".data(using: .utf8)!)
             return 2
         }
     }
 
-    private static func serve(_ tools: SleeperTools) -> Int32 {
+    private static func serve(_ tools: MCPTools) -> Int32 {
         setvbuf(stdout, nil, _IOLBF, 0)
         while let line = readLine(strippingNewline: true) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -38,7 +47,7 @@ enum MCPServer {
         return 0
     }
 
-    static func handle(_ m: [String: Any], _ tools: SleeperTools) -> [String: Any]? {
+    static func handle(_ m: [String: Any], _ tools: MCPTools) -> [String: Any]? {
         let id = m["id"]
         guard let method = m["method"] as? String else { return nil }
         // Notifications (no id) get no answer.
@@ -54,15 +63,15 @@ enum MCPServer {
             return reply([
                 "protocolVersion": asked.flatMap { known.contains($0) ? $0 : nil } ?? "2025-06-18",
                 "capabilities": ["tools": ["listChanged": false]],
-                "serverInfo": ["name": "solanum-sleeper", "title": "Sleeper Fantasy Football (Solanum)", "version": "1.0.0"],
-                "instructions": SleeperTools.instructions,
+                "serverInfo": tools.mcpServerInfo,
+                "instructions": tools.mcpInstructions,
             ])
         case "ping": return reply([:])
-        case "tools/list": return reply(["tools": SleeperTools.definitions])
+        case "tools/list": return reply(["tools": tools.mcpDefinitions])
         case "tools/call":
             guard let name = params["name"] as? String else { return fail(-32602, "Missing tool name") }
             let args = params["arguments"] as? [String: Any] ?? [:]
-            guard SleeperTools.definitions.contains(where: { $0["name"] as? String == name }) else {
+            guard tools.mcpDefinitions.contains(where: { $0["name"] as? String == name }) else {
                 return fail(-32602, "Unknown tool: \(name)")
             }
             do {
@@ -97,7 +106,11 @@ enum MCPServer {
 }
 
 /// The tools themselves.
-final class SleeperTools {
+final class SleeperTools: MCPTools {
+    var mcpServerInfo: [String: Any] { ["name": "solanum-sleeper", "title": "Sleeper Fantasy Football (Solanum)", "version": "1.0.0"] }
+    var mcpInstructions: String { Self.instructions }
+    var mcpDefinitions: [[String: Any]] { Self.definitions }
+
     static let instructions = """
     Sleeper fantasy football, through Solanum. Start with get_context: it says who's connected, their leagues and \
     the current NFL week (set_user connects a Sleeper username if nobody is). Tools default to the user's selected \

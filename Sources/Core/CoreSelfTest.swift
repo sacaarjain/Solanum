@@ -823,6 +823,23 @@ enum CoreSelfTest {
             check("repositories inside: a home folder's guarded folders are left out", homeScript.contains("-path './Documents'")
                   && !GitRepoScan.script(root: "/Users/me/Documents", home: "/Users/me").contains("-path './Documents'")
                   && GitRepoScan.script(root: "/Users", home: "/Users/me").contains("-path './me/Library'"))
+            // Projects: workers asked for, checked; the brief; a call and its answer on the socket.
+            check("projects: names made usable", ProjectTools.cleanName("Fix Login!") == "fix-login" && ProjectTools.cleanName("  --  ") == nil
+                  && ProjectTools.cleanName("csv_export 2") == "csv-export-2")
+            let okWorkers = ProjectTools.validate([["name": "Fix login", "task": "Trim the name."], ["name": "docs", "task": "Write it."]], existing: [], room: 6)
+            if case .success(let w) = okWorkers { check("projects: workers checked", w.map(\.name) == ["fix-login", "docs"]) } else { check("projects: workers checked", false) }
+            func refusal(_ r: Result<[(name: String, task: String)], ProjectTools.ProjectError>) -> String { if case .failure(let e) = r { return e.message } else { return "" } }
+            check("projects: a name taken, a missing task, too many", refusal(ProjectTools.validate([["name": "docs", "task": "x"]], existing: ["docs"], room: 6)).contains("already")
+                  && refusal(ProjectTools.validate([["name": "a", "task": " "]], existing: [], room: 6)).contains("no task")
+                  && refusal(ProjectTools.validate([["name": "a", "task": "x"], ["name": "b", "task": "x"]], existing: [], room: 1)).contains("Only 1 more"))
+            check("projects: a worker's brief", ProjectTools.brief(name: "docs", task: "Write the export docs.", project: "Solanum").contains("You're \"docs\", a worker in the Solanum project \"Solanum\"")
+                  && ProjectTools.brief(name: "docs", task: "Write the export docs.", project: "Solanum").contains("Your task:\nWrite the export docs."))
+            let req = ProjectTools.Request(ProjectTools.request(tool: "start_workers", args: ["workers": [["name": "a"]]], pane: "P1", ancestors: [12, 3]).dropLast())
+            check("projects: a call on the socket", req?.tool == "start_workers" && req?.pane == "P1" && req?.ancestors == [12, 3]
+                  && (req?.args["workers"] as? [[String: Any]])?.first?["name"] as? String == "a")
+            let rep = ProjectTools.parseReply(ProjectTools.reply("No.", error: true))
+            check("projects: its answer", rep?.text == "No." && rep?.error == true)
+            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["start_workers", "project_status", "list_agents"])
             atlassian(results)
             promptChanges(results)
         }

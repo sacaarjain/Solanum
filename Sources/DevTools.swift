@@ -49,6 +49,11 @@ enum SelfTest {
             check("mcp tools listed", (list?.count ?? 0) >= 15 && list?.allSatisfy { $0["inputSchema"] != nil } == true)
             let bad = MCPServer.handle(["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "nope"]], tools)
             check("mcp unknown tool refused", (bad?["error"] as? [String: Any])?["code"] as? Int == -32602)
+            let relay = ProjectRelay()
+            let pList = (MCPServer.handle(["jsonrpc": "2.0", "id": 4, "method": "tools/list"], relay)?["result"] as? [String: Any])?["tools"] as? [[String: Any]]
+            let pIni = (MCPServer.handle(["jsonrpc": "2.0", "id": 5, "method": "initialize", "params": [:]], relay)?["result"] as? [String: Any])
+            check("projects mcp: its tools and instructions", pList?.count == 3 && (pIni?["instructions"] as? String)?.contains("Most requests should not be split") == true
+                  && (pIni?["serverInfo"] as? [String: Any])?["name"] as? String == "solanum")
         }
         do {
             // Git Status: a file both staged and changed again is in both groups, renames keep their old name.

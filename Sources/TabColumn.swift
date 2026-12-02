@@ -57,15 +57,29 @@ final class TabColumn: NSObject, TabOwner {
     }
 
     /// `openFolders`: the sidebar folders it starts with open (none: everything closed).
+    /// `select`: false leaves the tab showing as it was (a project's worker, starting beside it).
     @discardableResult
-    func insertTab(cwd: String?, at index: Int, group: TabGroup?, openFolders: [String: Set<String>] = [:]) -> TabSession {
+    func insertTab(cwd: String?, at index: Int, group: TabGroup?, openFolders: [String: Set<String>] = [:], select: Bool = true) -> TabSession {
         let tab = TabSession(cwd: cwd)
         tab.owner = self
         tab.group = group
         tab.openFolders = openFolders
         tabs.insert(tab, at: index)
-        select(index: index)
+        if select {
+            self.select(index: index)
+        } else {
+            if index <= activeIndex { activeIndex += 1 }
+            refreshTabBar()
+        }
         return tab
+    }
+
+    /// Starts a tab that isn't showing: its terminals are laid out at the size they'd have, which starts their shells.
+    func startInBackground(_ tab: TabSession) {
+        guard tab !== activeTab else { return }
+        tab.view.frame = content.bounds
+        tab.view.needsLayout = true
+        tab.view.layoutSubtreeIfNeeded()
     }
 
     func select(index: Int) {
@@ -309,6 +323,7 @@ final class TabColumn: NSObject, TabOwner {
 
     func tabDidClose(_ tab: TabSession) {
         guard let idx = tabs.firstIndex(of: tab) else { return }
+        Projects.workerClosed(tab, in: self)
         owner?.rememberClosed(tab, from: self, at: idx)
         tabs.remove(at: idx)
         if tabs.isEmpty {

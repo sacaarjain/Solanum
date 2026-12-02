@@ -285,6 +285,12 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
             item.searchOnly = true
             out.append(item)
         }
+        // Projects: Claude Code gets Solanum's MCP server, so a session in a tab can start workers (Projects.swift).
+        var projects = Item(title: "Projects: Let Claude Code Start Workers", path: "registers Solanum's MCP server with Claude Code", shortcut: "") {
+            Projects.connectClaude(in: NSApp.keyWindow)
+        }
+        projects.keywords = "orchestrate parallel agents workers lead mcp"
+        out.append(projects)
         // ssh hosts (~/.ssh/config, known_hosts): Return connects in a new tab, ⌥Return in this one.
         let (configured, known) = SSHHosts.load()
         for h in configured + known {
