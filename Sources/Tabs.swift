@@ -3402,7 +3402,18 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         let label = chipLabel(g)
         guard !label.isEmpty else { return 20 }
         let w = (label as NSString).size(withAttributes: [.font: Self.chipFont]).width
-        return min(160, ceil(w) + 18)
+        return min(160, ceil(w) + 18) + projectDotsWidth(g)
+    }
+
+    /// A project's chip ends with a dot for each of its tabs, Lead first, in its agent's color (grey when none runs).
+    private func projectDots(_ g: TabGroup) -> [NSColor] {
+        guard g.project != nil, let c = controller else { return [] }
+        return c.tabs(in: g).map { $0.agent?.status.color ?? NSColor(white: 0.6, alpha: 0.7) }
+    }
+
+    private func projectDotsWidth(_ g: TabGroup) -> CGFloat {
+        let n = projectDots(g).count
+        return n == 0 ? 0 : CGFloat(n) * 8 + 2
     }
 
     private func computeRects() {
@@ -4321,8 +4332,18 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         para.lineBreakMode = .byTruncatingTail
         para.alignment = .center
         let text: NSColor = color.luminance > 0.6 ? NSColor(white: 0.1, alpha: 1) : .white
-        (label as NSString).draw(in: NSRect(x: r.minX + 6, y: r.midY - 7.5, width: r.width - 12, height: 15),
+        let dots = projectDots(g)
+        let dotsW = projectDotsWidth(g)
+        (label as NSString).draw(in: NSRect(x: r.minX + 6, y: r.midY - 7.5, width: r.width - 12 - dotsW, height: 15),
                                  withAttributes: [.font: Self.chipFont, .foregroundColor: text, .paragraphStyle: para])
+        var x = r.maxX - dotsW - 4
+        for d in dots {
+            NSColor(white: 0, alpha: 0.35).setFill()
+            NSBezierPath(ovalIn: NSRect(x: x - 0.5, y: r.midY - 3.5, width: 7, height: 7)).fill()
+            d.setFill()
+            NSBezierPath(ovalIn: NSRect(x: x, y: r.midY - 3, width: 6, height: 6)).fill()
+            x += 8
+        }
     }
 
     /// The whole group being dragged by its chip, lifted and slightly see-through, shifted with the pointer,
@@ -4550,6 +4571,10 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         m.addItem(ActionMenuItem("Rename Tab…") { [weak self] in self?.beginEditing(tab: tab) })
         if tab.customTitle != nil { m.addItem(ActionMenuItem("Reset Tab Name") { [weak c] in c?.renameTab(tab, to: "") }) }
         m.addItem(.separator())
+        if tab.group?.project == nil, tab.worker == nil {
+            m.addItem(ActionMenuItem("New Project Here") { [weak c] in Projects.newProjectHere(c?.owner, tab: tab) })
+            m.addItem(.separator())
+        }
         m.addItem(ActionMenuItem("Add Tab to New Group") { [weak c] in c?.addToNewGroup(tab) })
         let others = c.groups.filter { $0 !== tab.group }
         if !others.isEmpty {
@@ -4587,7 +4612,27 @@ final class TabBarView: NSView, NSTextFieldDelegate {
     /// A group chip's menu, in our own dropdown under the chip: rename, its color, and what to do with its tabs.
     func showGroupMenu(_ g: TabGroup) {
         guard let c = controller, let chip = chips.first(where: { $0.group === g }) else { return }
-        var items: [DropdownItem] = [.item("Rename Group…") { [weak self] in self?.beginEditing(group: g) }, .separator]
+        var items: [DropdownItem] = []
+        if let p = g.project {
+            // The project's tabs, Lead first, each with what its agent is doing: picking one shows it.
+            items.append(.header("Project \(p.name)"))
+            for t in c.tabs(in: g) {
+                let role = t === p.lead ? "Lead" : t.worker?.name ?? (t.customTitle ?? t.title)
+                let state = t.agent?.status.label ?? (t.worker != nil ? "No agent running" : "No agent running")
+                let mins = t.worker.map { Int(Date().timeIntervalSince($0.started) / 60) }
+                let detail = state + (mins.map { $0 > 0 ? " · \($0)m" : "" } ?? "")
+                items.append(.item(role, symbol: t === p.lead ? "star" : nil, detail: detail, color: t.agent?.status.color ?? .systemGray) { [weak c] in
+                    guard let c, let i = c.tabs.firstIndex(of: t) else { return }
+                    c.select(index: i)
+                })
+            }
+            items += [
+                .separator,
+                .item("Stop Project…", detail: "closes the workers' tabs") { [weak c] in c?.closeTabs(c?.tabs(in: g).filter { $0.worker != nil } ?? []) },
+                .separator,
+            ]
+        }
+        items += [.item("Rename Group…") { [weak self] in self?.beginEditing(group: g) }, .separator]
         for color in TabGroupColor.allCases {
             items.append(.item(color.title, checked: g.color == color, color: color.color) { [weak self] in
                 g.color = color
@@ -4900,7 +4945,10 @@ final class TabBarView: NSView, NSTextFieldDelegate {
     }
 
     override func mouseUp(with e: NSEvent) {
-        if let g = dragGroup, !dragGroupMoved { controller?.setCollapsed(g, !g.collapsed) }
+        if let g = dragGroup, !dragGroupMoved {
+            // A project's chip is its control: a click lists its Lead and workers.
+            if g.project != nil { showGroupMenu(g) } else { controller?.setCollapsed(g, !g.collapsed) }
+        }
         if let g = dragGroup, dragGroupMoved {
             NSCursor.pop()
             if let ins = groupInsertBefore, groupInsertionX(ins, dragging: g) != nil { controller?.moveGroup(g, before: ins) }

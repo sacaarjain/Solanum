@@ -291,6 +291,11 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
         }
         projects.keywords = "orchestrate parallel agents workers lead mcp"
         out.append(projects)
+        var newProject = Item(title: "Projects: New Project Here", path: "Claude Code in this tab, able to start workers", shortcut: "") {
+            Projects.newProjectHere((NSApp.keyWindow?.windowController ?? NSApp.mainWindow?.windowController) as? TerminalWindowController)
+        }
+        newProject.keywords = "orchestrate parallel agents workers lead claude start"
+        out.append(newProject)
         // ssh hosts (~/.ssh/config, known_hosts): Return connects in a new tab, ⌥Return in this one.
         let (configured, known) = SSHHosts.load()
         for h in configured + known {

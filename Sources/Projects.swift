@@ -273,6 +273,37 @@ enum Projects {
         return lines.isEmpty ? "No agents are running in Solanum." : lines.joined(separator: "\n")
     }
 
+    // MARK: Starting a project
+
+    /// New Project Here: Claude Code in the focused tab (or, when that's busy, a new tab in its folder), with Solanum's
+    /// MCP server registered first if it isn't, so the session can start workers.
+    static func newProjectHere(_ controller: TerminalWindowController?, tab picked: TabSession? = nil) {
+        guard let controller, let tab = picked ?? controller.focused.activeTab, let column = tab.owner as? TabColumn else { return NSSound.beep() }
+        let pane = tab.focusedPane
+        guard pane.remote == nil else {
+            ThemedAlertView.show("Projects", "Projects run Claude Code on this Mac; this tab is on an ssh host.", in: controller.window)
+            return
+        }
+        let start = {
+            if pane.hasStarted, !pane.exited, !pane.terminal.usingAlt, !pane.hasRunningJob {
+                pane.send("\u{15}claude\r")
+                pane.window?.makeFirstResponder(pane)
+            } else {
+                column.addTab(cwd: pane.currentDirectory).focusedPane.pendingCommand = "claude"
+            }
+        }
+        ClaudeMCP.status(ProjectTools.serverName) { status in
+            if status == .registered { return start() }
+            ClaudeMCP.register(ProjectTools.serverName) { outcome in
+                switch outcome {
+                case .ok, .skipped: start()
+                case .failed(let why):
+                    ThemedAlertView.show("Couldn't start a project", "Solanum's MCP server couldn't be registered with Claude Code: \(why)", in: controller.window)
+                }
+            }
+        }
+    }
+
     // MARK: Connecting Claude Code
 
     /// Registers the MCP server with Claude Code for every project (`claude mcp add --scope user solanum …`).
