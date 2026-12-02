@@ -797,6 +797,19 @@ enum CoreSelfTest {
             let diff = GitPageLine.parse(Data("diff --git a/x b/x\n@@ -4,2 +4,3 @@ func\r\n same\n-gone\n+new\n+more\n\\ No newline at end of file\n".utf8))
             check("commit: a file's lines, numbered", diff.map(\.kind) == [.hunk, .context, .removed, .added, .added] && diff[1].old == 4 && diff[1].new == 4
                   && diff[2].old == 5 && diff[3].new == 5 && diff[4].new == 6 && diff[0].text == "@@ -4,2 +4,3 @@ func", diff.description)
+            // Worktrees: the list as git 2.36+ writes it (NULs) and as older gits do (lines), then each one's details.
+            let wtList = "worktree /r/app\0HEAD aaa111\0branch refs/heads/main\0\0worktree /r/app.worktrees/fix\0HEAD bbb222\0branch refs/heads/solanum/fix\0\0"
+                + "worktree /r/old\0HEAD ccc333\0detached\0prunable gitdir file points to non-existent location\0\0"
+            let wtDetails = "/r/app\u{1f}0\t0\u{1f}3\u{1f}2 hours ago\u{1f}1700000000\u{1e}/r/app.worktrees/fix\u{1f}1\t4\u{1f}0\u{1f}12 days ago\u{1f}1699000000\n\u{1e}"
+            let wts = GitWorktree.parse(Data((wtList + "\u{1d}" + wtDetails).utf8))
+            check("worktrees: listed, the main one first", wts.map(\.name) == ["app", "fix", "old"] && wts.map(\.isMain) == [true, false, false]
+                  && wts[1].branch == "solanum/fix" && wts[2].branch == nil && wts[2].shownBranch == "ccc333" && wts[2].prunable, String(describing: wts))
+            check("worktrees: against the main one", wts[0].ahead == nil && wts[0].changes == 3 && wts[1].behind == 1 && wts[1].ahead == 4
+                  && wts[1].changes == 0 && wts[1].lastCommit == "12 days ago" && wts[1].lastCommitTime == 1699000000 && wts[2].changes == nil, String(describing: wts))
+            check("worktrees: a forgotten one", wts[1].isStale(now: 1699000000 + 8 * 86400) && !wts[1].isStale(now: 1699000000 + 86400) && !wts[0].isStale(now: 1800000000))
+            let oldGit = GitWorktree.parse(Data("worktree /r/app\nHEAD aaa\nbranch refs/heads/main\n\nworktree /r/b\nHEAD bbb\nbranch refs/heads/b\nlocked\n\n\u{1d}".utf8))
+            check("worktrees: an older git's lines", oldGit.map(\.path) == ["/r/app", "/r/b"] && oldGit[1].locked && oldGit[1].branch == "b", String(describing: oldGit))
+            check("worktrees: where a new one goes", GitWorktree.suggestedPath(repository: "/r/app/", branch: "solanum/fix") == "/r/app.worktrees/solanum-fix")
             atlassian(results)
             promptChanges(results)
         }

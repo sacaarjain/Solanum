@@ -534,6 +534,16 @@ final class TabSession: NSObject {
             guard let self, let ed else { return }
             self.runInTerminal(command, in: dir, remote: ed.fs as? RemoteSession)
         }
+        ed.onOpenTab = { [weak self, weak ed] dir in
+            guard let self, let ed, let column = self.owner as? TabColumn else { return NSSound.beep() }
+            guard let remote = ed.fs as? RemoteSession else {
+                _ = column.addTab(cwd: dir)
+                return
+            }
+            // On an ssh host: a tab that logs in there, in that folder.
+            guard let ssh = remote.newTerminalCommand(in: dir, then: "exec \"$SHELL\" -l") else { return NSSound.beep() }
+            column.addTab(cwd: nil).focusedPane.pendingCommand = ssh
+        }
         ed.onReconnect = { [weak self, weak ed] session in
             guard let self, let ed else { return }
             self.reconnect(session, in: FilePaths.parent(ed.path))

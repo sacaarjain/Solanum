@@ -94,6 +94,8 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     /// The root as FSEvents reports it: realpath(3), e.g. /tmp → /private/tmp (URL's symlink resolving goes the
     /// other way, dropping /private).
     private var watchedRealRoot = ""
+    /// Where git keeps the root's repository, when that's outside the root (see `gitDirs(outside:)`): watched too.
+    private var watchedGitDirs: [String] = []
 
     /// Transfers in progress ("Copying a.txt to host:~/dir"); the latest is shown in the status bar.
     private var activities: [(id: Int, text: String)] = []
@@ -661,6 +663,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         }
         guard !fs.isRemote, let root = rootPath else { return }
         watchedRealRoot = realpath(root, nil).map { p in defer { free(p) }; return String(cString: p) } ?? root
+        watchedGitDirs = Self.gitDirs(outside: watchedRealRoot)
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                            retain: nil, release: nil, copyDescription: nil)
         let callback: FSEventStreamCallback = { _, info, _, paths, _, _ in
@@ -668,12 +671,45 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
             let sidebar = Unmanaged<FileSidebarView>.fromOpaque(info).takeUnretainedValue()
             sidebar.changedOnDisk(unsafeBitCast(paths, to: NSArray.self) as? [String] ?? [])
         }
-        guard let stream = FSEventStreamCreate(nil, callback, &context, [root] as CFArray,
+        guard let stream = FSEventStreamCreate(nil, callback, &context, ([root] + watchedGitDirs) as CFArray,
                                                FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.4,
                                                FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes)) else { return }
         FSEventStreamSetDispatchQueue(stream, .main)
         FSEventStreamStart(stream)
         watcher = stream
+    }
+
+    /// The folders git keeps `root`'s repository in, when they're outside it, so commits and staging there are seen:
+    /// a worktree's (its `.git` is a file naming <repository>/.git/worktrees/<name>, and its branches are in
+    /// <repository>/.git), or the repository's when `root` is a folder inside it. Empty outside a repository.
+    static func gitDirs(outside root: String) -> [String] {
+        let fm = FileManager.default
+        func real(_ p: String) -> String { realpath(p, nil).map { r in defer { free(r) }; return String(cString: r) } ?? p }
+        func outside(_ p: String) -> Bool { !(p == root || p.hasPrefix(root + "/")) }
+        var dir = root
+        while !dir.isEmpty {
+            let dotGit = (dir == "/" ? "" : dir) + "/.git"
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: dotGit, isDirectory: &isDir) {
+                if isDir.boolValue { return outside(dotGit) ? [real(dotGit)] : [] }
+                guard let text = try? String(contentsOfFile: dotGit, encoding: .utf8), text.hasPrefix("gitdir: ") else { return [] }
+                var g = text.dropFirst(8).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !g.hasPrefix("/") { g = dir + "/" + g }
+                let gitDir = real(g)
+                var dirs = [gitDir]
+                if let c = try? String(contentsOfFile: gitDir + "/commondir", encoding: .utf8) {
+                    var common = c.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !common.hasPrefix("/") { common = gitDir + "/" + common }
+                    common = real(common)
+                    // The worktree's own folder is inside the repository's: watching that covers both.
+                    dirs = gitDir.hasPrefix(common + "/") ? [common] : [gitDir, common]
+                }
+                return dirs.filter(outside)
+            }
+            if dir == "/" { break }
+            dir = (dir as NSString).deletingLastPathComponent
+        }
+        return []
     }
 
     /// Folders that changed on disk (reported by FSEvents): those listed in the tree are re-listed in place.
@@ -685,6 +721,10 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         for p in realPaths {
             var real = p
             while real.count > 1 && real.hasSuffix("/") { real.removeLast() }
+            if watchedGitDirs.contains(where: { real == $0 || real.hasPrefix($0 + "/") }) {
+                gitChanged = true
+                continue
+            }
             guard real == watchedRealRoot || real.hasPrefix(watchedRealRoot + "/") else { continue }
             let dir = root + real.dropFirst(watchedRealRoot.count)
             if dir.contains("/.git/") || dir.hasSuffix("/.git") { gitChanged = true }
