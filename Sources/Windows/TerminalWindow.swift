@@ -3783,7 +3783,13 @@ final class TerminalWindow {
 
     private func drawPromptPanel(on target: Canvas) {
         guard !panes.isEmpty else { return }
-        let pane = activePane, terminal = area(for: pane)
+        let pane = activePane
+        var terminal = area(for: pane)
+        // The terminal's find bar (Ctrl+F) sits where they would: they move down under it, 8 below, rather than behind it.
+        if let find = pane.findBar?.bar.box {
+            let top = find.maxY - 2 * scale
+            terminal = UIRect(x: terminal.x, y: top, width: terminal.width, height: max(0, terminal.maxY - top))
+        }
         // The agents pill, top right of the focused terminal; its files-changed pill under it.
         agentsPill.follow(showsAgentsPill ? pane : nil)
         let agentsShown = showsAgentsPill && !AgentsRunning.shared.entries.isEmpty
