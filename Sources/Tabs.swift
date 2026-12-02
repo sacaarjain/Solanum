@@ -2305,6 +2305,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
             sidebar.onOpenFile = { fs, path in column()?.activeTab?.openFile(fs, path) }
             sidebar.onShowFile = { fs, path in column()?.activeTab?.openFile(fs, path, focus: false) }
             sidebar.onOpenDiff = { fs, path in column()?.activeTab?.openFile(fs, path, mode: .diff) }
+            sidebar.onOpenGitChanges = { fs, path in column()?.activeTab?.openFile(fs, path, mode: .status) }
             sidebar.onOpenPreview = { fs, path in column()?.activeTab?.openFile(fs, path, mode: .preview) }
             sidebar.onSearchFolder = { [weak self] fs, path in self?.searchFolder(fs: fs, path, in: column()) }
             sidebar.sudoShell = {
