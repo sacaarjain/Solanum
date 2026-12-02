@@ -4309,6 +4309,8 @@ final class TerminalWindow {
         invalidate()
         guard commit else { return }
         let name = e.field.text.trimmingCharacters(in: .whitespaces)
+        // A file named to be hidden (.env) while hidden files are off would seem never to have been made: they're shown.
+        if name.hasPrefix("."), name != ".", name != "..", !sidebar.tree.showHidden { toggleHidden(sidebar) }
         func again() {
             fileProblem()
             switch e.kind {
