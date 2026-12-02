@@ -15,7 +15,9 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         case .file: return (path as NSString).lastPathComponent
         case .diff: return (path as NSString).lastPathComponent + " (Working Tree)"
         case .stagedDiff: return (path as NSString).lastPathComponent + " (Staged)"
-        case .status: return worktreeName.map { "Git Changes · \($0)" } ?? "Git Changes"
+        case .status:
+            let name = worktreeName ?? (reposParent != nil ? (path as NSString).lastPathComponent : nil)
+            return name.map { "Git Changes · \($0)" } ?? "Git Changes"
         case .commit(let hash): return "Commit \(hash.prefix(8))"
         case .commitDiff(let hash): return (path as NSString).lastPathComponent + " (\(hash.prefix(8)))"
         case .graph: return "Git Graph"
@@ -189,6 +191,11 @@ final class FileEditorView: NSView, NSTextViewDelegate {
     private var worktreesLoading = false
     /// Git Changes on a worktree other than the repository's own checkout: its name, for the sub-tab.
     private var worktreeName: String?
+    /// Git Changes on a folder that isn't a repository: the repositories inside it (GitRepos.swift).
+    private var reposView: GitReposView?
+    private var reposLoading = false
+    /// Git Changes on a repository picked from a folder's list: that folder, to go back to.
+    private var reposParent: String?
     private var previewView: MarkdownPreviewView?
     /// The marketplace, or an extension's page.
     private(set) var pageView: (NSView & ExtensionPage)?
@@ -438,6 +445,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         diffView?.frame = scroll.frame
         graphView?.frame = scroll.frame
         statusView?.frame = scroll.frame
+        reposView?.frame = scroll.frame
         pageView?.frame = scroll.frame
         if let bar = findBar {
             let w = min(420, bounds.width - 24)
@@ -556,7 +564,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
 
     func focus() {
         if !loaded { focusWhenLoaded = true }
-        window?.makeFirstResponder(media?.focusView ?? diffView ?? graphView ?? statusView ?? previewView ?? pageView?.focusView ?? textView)
+        window?.makeFirstResponder(media?.focusView ?? diffView ?? graphView ?? statusView ?? reposView ?? previewView ?? pageView?.focusView ?? textView)
     }
 
     private func applyTheme() {
@@ -593,6 +601,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         diffView?.applyTheme()
         graphView?.applyTheme()
         statusView?.applyTheme()
+        reposView?.applyTheme()
         pageView?.applyTheme()
         if mode == .preview, previewView != nil { loadPreview() }
         header.needsDisplay = true
@@ -1289,6 +1298,8 @@ final class FileEditorView: NSView, NSTextViewDelegate {
 
     /// The repository's state as a page (GitStatusView.swift).
     private func loadStatus() {
+        // A folder already found not to be a repository: its list is what's refreshed.
+        if reposView != nil { return loadRepoList() }
         guard !statusLoading else { return }
         statusLoading = true
         header.editable = false
@@ -1302,6 +1313,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
             guard let self, git.dir == self.path else { return }
             self.statusLoading = false
             guard status == 0, let report = hash == nil ? GitStatusReport(output: out) : GitStatusReport(commitOutput: out) else {
+                if hash == nil, err.contains("not a git repository") { return self.loadRepoList() }
                 return self.showMessage(err.isEmpty ? "Couldn't read the repository's status." : err)
             }
             let view = self.statusView ?? GitStatusView(runner: git)
@@ -1311,6 +1323,9 @@ final class FileEditorView: NSView, NSTextViewDelegate {
                 if hash == nil { view.onRefresh = { [weak self] in self?.load() } }
                 view.onOpen = { [weak self] path, mode in self?.onOpenOther?(path, mode) }
                 view.onShowWorktree = { [weak self] dir in self?.showWorktree(dir) }
+                if let parent = self.reposParent {
+                    view.back = ("All repositories in \(FilePaths.abbreviate(parent, home: self.fs.home))", { [weak self] in self?.showRepoList(parent) })
+                }
                 view.onOpenTab = { [weak self] dir in self?.onOpenTab?(dir) }
                 view.onRunInTerminal = { [weak self] command in
                     guard let self else { return }
@@ -1348,9 +1363,55 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         }
     }
 
-    /// Git Changes: another worktree of the same repository, shown here instead.
-    private func showWorktree(_ dir: String) {
-        guard mode == .status, dir != path else { return }
+    /// The repositories inside this folder, as a list to pick from.
+    private func loadRepoList() {
+        guard !reposLoading else { return }
+        guard GitRepoScan.shouldScan(path) else {
+            return showMessage("This folder isn't a repository. Solanum doesn't look for repositories inside \(path).")
+        }
+        reposLoading = true
+        let dir = path
+        let view = reposView ?? GitReposView(root: path, shownRoot: location, local: !fs.isRemote)
+        if reposView == nil {
+            reposView = view
+            view.onRefresh = { [weak self] in self?.loadRepoList() }
+            view.onShowRepo = { [weak self] repo in self?.showRepo(repo) }
+            view.onOpenTab = { [weak self] repo in self?.onOpenTab?(repo) }
+            addSubview(view)
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+            message.isHidden = true
+            scroll.isHidden = true
+            if window?.firstResponder === window { focus() }
+        }
+        header.editable = false
+        header.textTools = false
+        let script = GitRepoScan.script(root: path, home: fs.isRemote ? nil : NSHomeDirectory())
+        GitRunner(dir: path, remote: fs as? RemoteSession).run(script, timeout: 30) { [weak self, weak view] _, out, _ in
+            guard let self, dir == self.path else { return }
+            self.reposLoading = false
+            view?.show(GitRepoScan.parse(out, root: dir))
+        }
+    }
+
+    /// Git Changes: a repository picked from the folder's list, shown here, with a way back.
+    private func showRepo(_ dir: String) {
+        guard mode == .status, reposView != nil else { return }
+        reposParent = path
+        reposView?.removeFromSuperview()
+        reposView = nil
+        reposLoading = false
+        retargetStatus(dir)
+    }
+
+    /// Back from a repository to the list of those in `folder`.
+    private func showRepoList(_ folder: String) {
+        reposParent = nil
+        retargetStatus(folder)
+    }
+
+    /// Git Changes: shows `dir` here instead (another worktree, or a repository from a folder's list, or back).
+    private func retargetStatus(_ dir: String) {
         path = dir
         statusView?.removeFromSuperview()
         statusView = nil
@@ -1361,6 +1422,20 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         header.toolTip = path
         onPathChanged?()
         loadStatus()
+    }
+
+    var devReposView: GitReposView? { reposView }
+    func devShowRepo(_ name: String) {
+        if let r = reposView?.devRepos.first(where: { $0.name == name }) { showRepo(r.path) }
+    }
+    func devBack() {
+        if let parent = reposParent { showRepoList(parent) }
+    }
+
+    /// Git Changes: another worktree of the same repository, shown here instead.
+    private func showWorktree(_ dir: String) {
+        guard mode == .status, dir != path else { return }
+        retargetStatus(dir)
     }
 
     var devStatusView: GitStatusView? { statusView }

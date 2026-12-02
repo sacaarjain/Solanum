@@ -288,11 +288,12 @@ final class GitController {
         return true
     }
 
-    /// Opens the repository's status page; false outside a repository.
+    /// Opens the repository's status page; outside a repository, the page for the folder, which lists the
+    /// repositories inside it.
     @discardableResult
     func showStatus() -> Bool {
-        guard let runner, let info = bar?.git else { return false }
-        openStatus(runner.fileSystem, info.root)
+        guard let runner else { return false }
+        openStatus(runner.fileSystem, bar?.git?.root ?? runner.dir)
         return true
     }
 

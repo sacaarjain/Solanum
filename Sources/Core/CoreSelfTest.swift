@@ -810,6 +810,19 @@ enum CoreSelfTest {
             let oldGit = GitWorktree.parse(Data("worktree /r/app\nHEAD aaa\nbranch refs/heads/main\n\nworktree /r/b\nHEAD bbb\nbranch refs/heads/b\nlocked\n\n\u{1d}".utf8))
             check("worktrees: an older git's lines", oldGit.map(\.path) == ["/r/app", "/r/b"] && oldGit[1].locked && oldGit[1].branch == "b", String(describing: oldGit))
             check("worktrees: where a new one goes", GitWorktree.suggestedPath(repository: "/r/app/", branch: "solanum/fix") == "/r/app.worktrees/solanum-fix")
+            // Repositories inside a folder: a dirty one ahead of its upstream, a detached one, a worktree; the folder itself isn't listed.
+            let repoOut = "./b/api\u{1f}\u{1f}develop\u{1f}3\u{1f}1\t2\u{1f}2 days ago\u{1f}1700000000\u{1e}./a\u{1f}\u{1f}@abc1234\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}"
+                + "./a-feature\u{1f}L\u{1f}feature\u{1f}0\u{1f}0\t0\u{1f}now\u{1f}1700000001\u{1e}"
+            let inRepos = GitRepoScan.parse(Data(repoOut.utf8), root: "/p/")
+            check("repositories inside: parsed", inRepos.map(\.path) == ["/p/a", "/p/a-feature", "/p/b/api"] && inRepos[0].detached && inRepos[0].branch == "abc1234"
+                  && inRepos[0].ahead == nil && inRepos[1].linked && inRepos[2].changes == 3 && inRepos[2].behind == 1 && inRepos[2].ahead == 2
+                  && inRepos[2].relativePath(from: "/p") == "b/api" && GitRepoScan.inside("/p/b", inRepos) == 1, String(describing: inRepos))
+            check("repositories inside: not the whole disk", !GitRepoScan.shouldScan("/") && !GitRepoScan.shouldScan("/Volumes/") && GitRepoScan.shouldScan("/private/tmp/x") && !GitRepoScan.shouldScan("C:/")
+                  && GitRepoScan.shouldScan("/Users/me/Projects") && GitRepoScan.shouldScan("C:/Users/me"))
+            let homeScript = GitRepoScan.script(root: "/Users/me", home: "/Users/me")
+            check("repositories inside: a home folder's guarded folders are left out", homeScript.contains("-path './Documents'")
+                  && !GitRepoScan.script(root: "/Users/me/Documents", home: "/Users/me").contains("-path './Documents'")
+                  && GitRepoScan.script(root: "/Users", home: "/Users/me").contains("-path './me/Library'"))
             atlassian(results)
             promptChanges(results)
         }

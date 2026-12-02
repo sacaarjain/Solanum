@@ -272,6 +272,13 @@ final class GitStatusView: NSView {
     }
     /// The top folder of the checkout shown.
     var root: String? { report?.root }
+    /// Reached from a folder's list of repositories: a link back to it, on top.
+    var back: (title: String, action: () -> Void)? {
+        didSet {
+            rowsView.backTitle = back?.title
+            rowsView.onBack = back?.action
+        }
+    }
 
     init(runner: GitRunner) {
         self.runner = runner
@@ -519,6 +526,7 @@ final class GitStatusRowsView: NSView {
         case loading
         case gap
         case worktree(GitWorktree)
+        case back(String)
     }
 
     /// A file's place on the page: the same file can be both staged and changed.
@@ -549,6 +557,8 @@ final class GitStatusRowsView: NSView {
     }
     var onShowWorktree: ((String) -> Void)?
     var onOpenTab: ((String) -> Void)?
+    var backTitle: String? { didSet { if backTitle != oldValue { rebuild() } } }
+    var onBack: (() -> Void)?
     private var rows: [Row] = []
     /// Where each row starts, and the end of the last.
     private var offsets: [CGFloat] = [0]
@@ -586,6 +596,7 @@ final class GitStatusRowsView: NSView {
         rows = []
         hovered = nil
         if let r = report {
+            if let backTitle { rows.append(.back(backTitle)) }
             rows.append(.top)
             if worktrees.count > 1, r.commit == nil {
                 rows.append(.section("Worktrees", worktrees.count))
@@ -804,6 +815,7 @@ final class GitStatusRowsView: NSView {
         if let (i, title) = sectionRow(at: e), let link = sectionLinks(title, rect(ofRow: i)).first(where: { $0.rect.contains(p) }) {
             return onAction?(link.action) ?? ()
         }
+        if rows.first.map({ if case .back = $0 { return true } else { return false } }) == true, p.y < offsets[1] { return onBack?() ?? () }
         if let (i, w) = worktreeRow(at: e) {
             let acts = worktreeActions(w)
             if let k = worktreeButtons(rect(ofRow: i), count: acts.count).firstIndex(where: { $0.contains(p) }) { return acts[k].run() }
@@ -913,6 +925,7 @@ final class GitStatusRowsView: NSView {
         case .section: return 30
         case .file: return 28
         case .worktree: return 30
+        case .back: return 34
         case .gap: return 14
         case .loading: return Self.lineHeight + 6
         case .diff(let line):
@@ -955,6 +968,12 @@ final class GitStatusRowsView: NSView {
             case .section(let title, let n): drawSection(title, n, rect, th)
             case .file(let e, let m): drawFile(e, m, rect, hovered: hovered == i, th)
             case .worktree(let w): drawWorktree(w, rect, hovered: hovered == i, th)
+            case .back(let title):
+                let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: th.accent]
+                if let img = symbol("chevron.left", th.accent, 10, .semibold) {
+                    img.draw(in: NSRect(x: Self.left, y: rect.minY + 16 - img.size.height / 2, width: img.size.width, height: img.size.height))
+                }
+                (title as NSString).draw(at: NSPoint(x: Self.left + 14, y: rect.minY + 9), withAttributes: attrs)
             case .diff(let line): drawDiff(line, rect, th)
             case .loading:
                 ("Loading…" as NSString).draw(at: NSPoint(x: Self.left + 14, y: rect.minY + 3),
