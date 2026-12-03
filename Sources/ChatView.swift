@@ -240,7 +240,7 @@ final class ChatController {
 
     /// Images going with the next message (files, shown as thumbnails in the bar): Claude Code attaches an image
     /// it's given by path.
-    var images: [String] = [] { didSet { view.bar.needsDisplay = true; view.needsLayout = true } }
+    var images: [String] = [] { didSet { view.attachments.needsDisplay = true; view.needsLayout = true; view.needsDisplay = true } }
 
     /// What's on the clipboard that can go in a message: an image (saved as a PNG), or files copied in Finder.
     var clipboardHasAttachment: Bool {
@@ -499,6 +499,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     let input = ChatInputView()
     let bar = ChatInputBar()
     let header = ChatHeader()
+    let attachments = ChatAttachments()
     static let headerHeight: CGFloat = 46
     private var version = -2
 
@@ -532,6 +533,9 @@ final class ChatView: NSView, NSTextViewDelegate {
         addSubview(bar)
         header.chat = self
         addSubview(header)
+        attachments.chat = self
+        attachments.isHidden = true
+        addSubview(attachments)
         applyTheme()
     }
 
@@ -554,12 +558,16 @@ final class ChatView: NSView, NSTextViewDelegate {
     override func layout() {
         super.layout()
         let pad: CGFloat = 14
-        let w = min(bounds.width - pad * 2, ChatCanvas.maxWidth)
+        let w = bounds.width - pad * 2
         let x = ((bounds.width - w) / 2).rounded()
         let ih = inputHeight
         let barH: CGFloat = 40
-        let box = NSRect(x: x, y: bounds.height - ih - barH - pad, width: w, height: ih + barH)
-        inputScroll.frame = NSRect(x: box.minX + 8, y: box.minY, width: box.width - 16, height: ih)
+        // Pictures going with the message, in a strip at the top of the box (pushing the conversation up).
+        let stripH: CGFloat = (controller?.images.isEmpty ?? true) ? 0 : ChatAttachments.height
+        let box = NSRect(x: x, y: bounds.height - ih - barH - stripH - pad, width: w, height: ih + barH + stripH)
+        attachments.isHidden = stripH == 0
+        attachments.frame = NSRect(x: box.minX + 8, y: box.minY + 6, width: box.width - 16, height: max(0, stripH - 6))
+        inputScroll.frame = NSRect(x: box.minX + 8, y: box.minY + stripH, width: box.width - 16, height: ih)
         bar.frame = NSRect(x: box.minX + 6, y: box.maxY - barH, width: box.width - 12, height: barH - 4)
         input.frame.size.width = inputScroll.contentSize.width
         input.textContainer?.containerSize = NSSize(width: inputScroll.contentSize.width, height: .greatestFiniteMagnitude)
@@ -574,7 +582,8 @@ final class ChatView: NSView, NSTextViewDelegate {
     override func draw(_ dirtyRect: NSRect) {
         let th = Config.shared.theme
         // The box to type in.
-        let box = NSRect(x: inputScroll.frame.minX - 8, y: inputScroll.frame.minY, width: inputScroll.frame.width + 16, height: bar.frame.maxY + 4 - inputScroll.frame.minY)
+        let top = attachments.isHidden ? inputScroll.frame.minY : attachments.frame.minY - 6
+        let box = NSRect(x: inputScroll.frame.minX - 8, y: top, width: inputScroll.frame.width + 16, height: bar.frame.maxY + 4 - top)
         let path = NSBezierPath(roundedRect: box, xRadius: 14, yRadius: 14)
         (th.isDark ? NSColor.black.withAlphaComponent(0.28) : th.foreground.withAlphaComponent(0.04)).setFill()
         path.fill()
@@ -714,7 +723,6 @@ final class ChatInputView: NSTextView {
 /// The conversation, drawn.
 final class ChatCanvas: PageCanvas {
     weak var chat: ChatView?
-    static let maxWidth: CGFloat = 1100
     /// Claude's color (its mark here, as on the rail and the tabs).
     static let claude = NSColor(srgbRed: 0.91, green: 0.53, blue: 0.35, alpha: 1)
     /// Claude's text, tool lines and cards start this far in, past its mark.
@@ -786,10 +794,10 @@ final class ChatCanvas: PageCanvas {
     private var cardStyleDark: Bool { th.isDark }
 
     /// A card's width: in from Claude's mark, and not the whole pane.
-    private func cardWidth(_ w: CGFloat) -> CGFloat { min(w - Self.indent, max(420, w * 0.86)) }
+    private func cardWidth(_ w: CGFloat) -> CGFloat { w - Self.indent }
 
     override func render() -> CGFloat {
-        let w = min(bounds.width - 32, Self.maxWidth)
+        let w = bounds.width - 32
         let x0 = ((bounds.width - w) / 2).rounded()
         // A short conversation sits at the bottom, by the box to type in.
         let lift = measuring ? 0 : max(0, (enclosingScrollView?.contentSize.height ?? bounds.height) - measured)
@@ -946,7 +954,7 @@ final class ChatCanvas: PageCanvas {
 
     private func assistant(_ t: String, x: CGFloat, y: CGFloat, width w: CGFloat) -> CGFloat {
         mark(x: x, y: y + 1)
-        let h = MarkdownLite.draw(t, in: self, x: x + Self.indent, y: y, width: min(w - Self.indent, max(360, w * 0.88)), measuring: measuring)
+        let h = MarkdownLite.draw(t, in: self, x: x + Self.indent, y: y, width: w - Self.indent, measuring: measuring)
         messageRects.append((NSRect(x: x, y: y, width: w, height: h), t))
         return y + h
     }
@@ -1612,6 +1620,48 @@ final class ChatHeader: PageCanvas {
     }
 }
 
+/// The pictures going with the next message, at the top of the box: thumbnails, each with × on hover.
+final class ChatAttachments: PageCanvas {
+    weak var chat: ChatView?
+    static let height: CGFloat = 78
+
+    override func tip(for id: String) -> String? { id.hasPrefix("image.") ? "Remove" : nil }
+
+    override func render() -> CGFloat {
+        guard let c = chat?.controller else { return bounds.height }
+        var x: CGFloat = 4
+        let side = bounds.height - 6
+        for (i, path) in c.images.enumerated() {
+            let r = NSRect(x: x, y: 3, width: side, height: side)
+            if let img = ChatInputBar.thumbnail(path) {
+                if visible(r) {
+                    // Filling the square, cropped to it.
+                    NSGraphicsContext.saveGraphicsState()
+                    NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).addClip()
+                    let s = img.size, k = max(r.width / max(1, s.width), r.height / max(1, s.height))
+                    img.draw(in: NSRect(x: r.midX - s.width * k / 2, y: r.midY - s.height * k / 2, width: s.width * k, height: s.height * k),
+                             from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+            } else {
+                // Gone, or not a picture: marked, and left out when sending.
+                fill(r, th.foreground.withAlphaComponent(0.06), radius: 8)
+                symbol("exclamationmark.triangle", r, th.ansi[3], size: 16)
+            }
+            stroke(r, th.foreground.withAlphaComponent(0.2), radius: 8)
+            let id = "image.\(i)"
+            let close = NSRect(x: r.maxX - 22, y: r.minY + 4, width: 18, height: 18)
+            if hover == id || hover == nil {
+                fill(close, NSColor.black.withAlphaComponent(hover == id ? 0.75 : 0.5), radius: 9)
+                symbol("xmark", close, .white, size: 8, weight: .bold)
+            }
+            hit(r, id) { c.images.remove(at: i) }
+            x += side + 8
+        }
+        return bounds.height
+    }
+}
+
 /// Under the box to type in: + (a picture or files), the model, the permission mode, and send (stop while Claude works).
 final class ChatInputBar: PageCanvas {
     weak var chat: ChatView?
@@ -1648,29 +1698,6 @@ final class ChatInputBar: PageCanvas {
         symbol("plus", plus, th.foreground.withAlphaComponent(0.8), size: 10.5, weight: .semibold)
         hit(plus, "attach") { [weak self] in self?.attachMenu(at: plus) }
         x += 38
-        // Pictures going with the message: thumbnails, each with × on hover.
-        for (i, path) in c.images.enumerated() {
-            let r = NSRect(x: x, y: (bounds.height - 26) / 2, width: 26, height: 26)
-            if let img = Self.thumbnail(path) {
-                if visible(r) {
-                    NSGraphicsContext.saveGraphicsState()
-                    NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5).addClip()
-                    img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-                    NSGraphicsContext.restoreGraphicsState()
-                }
-            } else {
-                // Gone, or not a picture: marked, and left out when sending.
-                symbol("exclamationmark.triangle", r, th.ansi[3], size: 11)
-            }
-            stroke(r, th.foreground.withAlphaComponent(0.25), radius: 5)
-            let id = "image.\(i)"
-            if hover == id {
-                fill(r, NSColor.black.withAlphaComponent(0.45), radius: 5)
-                symbol("xmark", r, .white, size: 9, weight: .bold)
-            }
-            hit(r, id) { c.images.remove(at: i) }
-            x += 32
-        }
         let mw = chip(c.modelLabel, id: "model", x: x)
         let modelRect = NSRect(x: x, y: 0, width: mw, height: bounds.height)
         hit(modelRect, "model") { [weak self] in self?.modelMenu(at: modelRect) }

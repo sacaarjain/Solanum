@@ -2265,6 +2265,18 @@ enum SnapshotHelper {
                         FileHandle.standardError.write("chat: plans=\(ctl.planState) workers=\(ctl.workerState) arming=\(ctl.arming ?? "-") input=\(ctl.view.input.string) model=\(ctl.modelLabel) mode=\(ctl.mode)\n".data(using: .utf8)!)
                     }
                     if action == "chat-send", let v = c.activeTab?.focusedPane.chat?.view { v.submit() }
+                    if action.hasPrefix("chat-cmd:"), let v = c.activeTab?.focusedPane.chat?.view, let w = c.window {
+                        // ⌘<key> in the chat's box, as the window and the menu would take it.
+                        w.makeFirstResponder(v.input)
+                        let k = String(action.dropFirst(9))
+                        let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                                 characters: k, charactersIgnoringModifiers: k, isARepeat: false, keyCode: k == "v" ? 9 : k == "z" ? 6 : 0)!
+                        let sel = k == "v" ? #selector(NSText.paste(_:)) : Selector(("undo:"))
+                        FileHandle.standardError.write("target \(k): \(String(describing: NSApp.target(forAction: sel).map { type(of: $0) }))\n".data(using: .utf8)!)
+                        let byWindow = w.performKeyEquivalent(with: e)
+                        let byMenu = byWindow ? false : (NSApp.mainMenu?.performKeyEquivalent(with: e) ?? false)
+                        FileHandle.standardError.write("chat-cmd \(k): window=\(byWindow) menu=\(byMenu) responder=\(String(describing: w.firstResponder.map { type(of: $0) })) input=\(v.input.string) images=\(v.controller?.images ?? [])\n".data(using: .utf8)!)
+                    }
                     if action == "chat-open-tools", let v = c.activeTab?.focusedPane.chat?.view { v.canvas.devOpenAll() }
                     if action.hasPrefix("sidebar-mode:") { c.rootView.sidebar.mode = action.hasSuffix("agents") ? .agents : .files }
                     if action.hasPrefix("worker-pretend:") {

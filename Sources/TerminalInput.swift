@@ -3,7 +3,16 @@ import AppKit
 extension TerminalView {
     // MARK: - Keyboard
 
+    /// While the chat shows, the box to type in, given the focus: keys and the Edit menu's commands that reach the
+    /// pane (it has the focus behind the chat) go there rather than to the terminal underneath.
+    var chatBox: ChatInputView? {
+        guard chatShown, let box = chat?.view.input else { return nil }
+        if window?.firstResponder !== box { window?.makeFirstResponder(box) }
+        return box
+    }
+
     override func keyDown(with event: NSEvent) {
+        if let box = chatBox { return box.keyDown(with: event) }
         lastKeyAt = Date()
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.keyCode == 53 && mods.isEmpty {
@@ -211,6 +220,7 @@ extension TerminalView {
     // MARK: - Clipboard
 
     @objc func copy(_ sender: Any?) {
+        if let box = chatBox { box.copy(sender); return }
         var text: String?
         if let s = selection { text = textForSelection(s) }
         else if let t = selectedTurn { text = "❯ \(terminal.agentPromptText(t))\n\n\(agentResponseText(t))" }
@@ -221,6 +231,7 @@ extension TerminalView {
     }
 
     @objc func paste(_ sender: Any?) {
+        if let box = chatBox { box.paste(sender); return }
         let pb = NSPasteboard.general
         // Files copied in Finder: their paths, as dropping them would (Claude Code attaches images given by path).
         // Without this the clipboard's plain text is just the file name.
@@ -280,6 +291,7 @@ extension TerminalView {
     }
 
     @objc override func selectAll(_ sender: Any?) {
+        if let box = chatBox { box.selectAll(sender); return }
         // ⌘A in Claude Code's input box selects just what's typed there, as in a text field, and never the whole
         // conversation, even with nothing typed yet. At a shell's prompt it selects the whole terminal, as usual.
         if inAgentInput {
@@ -864,6 +876,7 @@ extension TerminalView {
 
     /// ⌘X copies the selection and, when it's part of the command being typed, deletes it.
     @objc func cut(_ sender: Any?) {
+        if let box = chatBox { box.cut(sender); return }
         guard let s = selection else { return NSSound.beep() }
         let text = textForSelection(s)
         guard deleteSelectedInput() else { return NSSound.beep() }

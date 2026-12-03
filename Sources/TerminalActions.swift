@@ -2,6 +2,9 @@ import AppKit
 
 extension TerminalView: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        // The chat's box takes these (see chatBox).
+        if chatShown, let a = item.action, [#selector(copy(_:)), #selector(cut(_:)), #selector(paste(_:)), #selector(undo(_:)), #selector(redo(_:)),
+                                             #selector(selectAll(_:))].contains(a) { return true }
         switch item.action {
         case #selector(copy(_:)):
             return selection != nil || selectedBlock != nil
@@ -41,6 +44,7 @@ extension TerminalView: NSMenuItemValidation {
     /// ⌘Z: bash/zsh's line editor and Claude Code both undo on Ctrl-_, so send that. It also brings back
     /// text removed with ⌘⌫ (sent as Ctrl-U). At a shell prompt the line is remembered first, for ⌘⇧Z.
     @objc func undo(_ sender: Any?) {
+        if let box = chatBox { box.undoManager?.undo(); return }
         guard canUndoInput else { return NSSound.beep() }
         let before = promptInput
         typingUndoRedo = true
@@ -56,6 +60,7 @@ extension TerminalView: NSMenuItemValidation {
     /// ⌘⇧Z: the shell's line editor has no redo, so put back the line as it was before the last ⌘Z:
     /// clear it (⌃E ⌃U), type it again, and step the cursor back to where it was.
     @objc func redo(_ sender: Any?) {
+        if let box = chatBox { box.undoManager?.redo(); return }
         guard promptInput != nil, let state = redoStack.popLast() else { return NSSound.beep() }
         typingUndoRedo = true
         send("\u{05}\u{15}" + state.text + String(repeating: "\u{02}", count: max(0, state.text.count - state.cursor)))
