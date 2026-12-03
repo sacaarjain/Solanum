@@ -840,6 +840,34 @@ enum CoreSelfTest {
             let rep = ProjectTools.parseReply(ProjectTools.reply("No.", error: true))
             check("projects: its answer", rep?.text == "No." && rep?.error == true)
             check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["start_workers", "project_status", "list_agents"])
+            // Workers' worktrees.
+            let wtBrief = ProjectTools.brief(name: "docs", task: "x", project: "S", worktree: .init(branch: "solanum/docs", folder: "/r/.claude/worktrees/docs", base: "abc1234"))
+            check("projects: a worktree worker's brief", wtBrief.contains("on the branch solanum/docs, made from the Lead's commit abc1234") && wtBrief.contains("Commit your work on your branch")
+                  && !ProjectTools.brief(name: "docs", task: "x", project: "S").contains("Commit your work"))
+            check("worktrees: the Lead's checkout", ProjectWorktrees.parseCheckout("/r\u{1F}app/\u{1F}abc1234\u{1F}3") == .init(top: "/r", prefix: "app/", head: "abc1234", changes: 3)
+                  && ProjectWorktrees.parseCheckout("/r\u{1F}\u{1F}\u{1F}0")?.head == "" && ProjectWorktrees.parseCheckout("") == nil)
+            check("worktrees: where one goes", ProjectWorktrees.folder(repository: "/r/", name: "docs") == "/r/.claude/worktrees/docs" && ProjectWorktrees.branch("docs") == "solanum/docs"
+                  && ProjectWorktrees.parseAdded("solanum/docs-2\u{1F}/r/.claude/worktrees/docs-2")! == ("solanum/docs-2", "/r/.claude/worktrees/docs-2") && ProjectWorktrees.parseAdded("") == nil)
+            check("worktrees: files carried", ProjectWorktrees.isCarriedFile(".env") && ProjectWorktrees.isCarriedFile("web/.env.local") && ProjectWorktrees.isCarriedFile("CLAUDE.local.md")
+                  && ProjectWorktrees.isCarriedFile(".claude/settings.local.json") && !ProjectWorktrees.isCarriedFile(".claude/settings.json") && !ProjectWorktrees.isCarriedFile("env.txt"))
+            check("worktrees: .worktreeinclude", ProjectWorktrees.parseIncluded("secrets/\0config/dev.json\0.claude/worktrees/a/x\0") == .init(folders: ["secrets"], files: ["config/dev.json"]))
+            check("worktrees: Claude Code's folder for a path", ProjectWorktrees.claudeProjectFolder(for: "/Users/a/Pro_j/x.worktrees/b/", home: "/Users/a") == "/Users/a/.claude/projects/-Users-a-Pro-j-x-worktrees-b")
+            check("worktrees: a worker's progress", ProjectWorktrees.parseProgress("2\u{1F}1\u{1F}5\n").map { ProjectWorktrees.describeProgress(commits: $0.commits, uncommitted: $0.uncommitted, committedFiles: $0.committedFiles) }
+                  == "2 commits (5 files), 1 file with uncommitted changes" && ProjectWorktrees.describeProgress(commits: 0, uncommitted: 0, committedFiles: 0) == "no commits yet")
+            do {
+                let fm = FileManager.default
+                let root = fm.temporaryDirectory.appendingPathComponent("solanum-carry-\(ProcessInfo.processInfo.processIdentifier)").path
+                defer { try? fm.removeItem(atPath: root) }
+                for d in ["node_modules/x", "packages/web/node_modules/y", "packages/web/src", ".claude/worktrees/old/node_modules", ".git/objects", ".cache/node_modules", "a/b/c/d/node_modules"] {
+                    try? fm.createDirectory(atPath: root + "/" + d, withIntermediateDirectories: true)
+                }
+                for f in [".env", "packages/web/.env.local", ".claude/settings.local.json", "CLAUDE.local.md", "README.md", ".claude/worktrees/old/.env"] {
+                    fm.createFile(atPath: root + "/" + f, contents: Data("x".utf8))
+                }
+                let carry = ProjectWorktrees.carryOver(in: root)
+                check("worktrees: what's brought over", carry.folders == ["node_modules", "packages/web/node_modules"]
+                      && Set(carry.files) == [".env", "packages/web/.env.local", ".claude/settings.local.json", "CLAUDE.local.md"], "\(carry)")
+            }
             atlassian(results)
             promptChanges(results)
         }

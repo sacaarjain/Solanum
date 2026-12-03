@@ -56,6 +56,44 @@ enum SelfTest {
                   && (pIni?["serverInfo"] as? [String: Any])?["name"] as? String == "solanum")
         }
         do {
+            // A worker's worktree, made in a real repository: its branch and folder (a second one of the same name gets -2),
+            // git told to ignore them, what git doesn't carry brought over, and the Lead's Claude Code memory shared.
+            let fm = FileManager.default
+            let base = fm.temporaryDirectory.appendingPathComponent("solanum-wt-\(getpid())").resolvingSymlinksInPath().path
+            defer { try? fm.removeItem(atPath: base) }
+            let repo = base + "/repo", home = base + "/home"
+            try? fm.createDirectory(atPath: repo + "/app/node_modules/pkg", withIntermediateDirectories: true)
+            try? fm.createDirectory(atPath: ProjectWorktrees.claudeProjectFolder(for: repo + "/app", home: home) + "/memory", withIntermediateDirectories: true)
+            fm.createFile(atPath: repo + "/app/node_modules/pkg/index.js", contents: Data("x".utf8))
+            fm.createFile(atPath: repo + "/.env", contents: Data("KEY=1".utf8))
+            fm.createFile(atPath: repo + "/app/main.js", contents: Data("y".utf8))
+            fm.createFile(atPath: repo + "/.gitignore", contents: Data("node_modules\n.env\n".utf8))
+            let made = Projects.sh("git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm init", in: repo)
+            let checkout = ProjectWorktrees.parseCheckout(Projects.sh(ProjectWorktrees.checkoutScript, in: repo + "/app").out)
+            check("worktrees: the Lead's checkout, live", made.ok && checkout?.top.hasSuffix("/solanum-wt-\(getpid())/repo") == true && checkout?.prefix == "app/" && checkout?.head.count ?? 0 >= 7 && checkout?.changes == 0, "\(made.err) \(String(describing: checkout))")
+            let first = ProjectWorktrees.parseAdded(Projects.sh(ProjectWorktrees.addScript(top: repo, name: "docs"), in: repo).out)
+            let again = Projects.sh(ProjectWorktrees.addScript(top: repo, name: "docs"), in: repo)
+            let second = ProjectWorktrees.parseAdded(again.out)
+            check("worktrees: made, a second one beside it", first?.branch == "solanum/docs" && first?.folder == repo + "/.claude/worktrees/docs"
+                  && second?.branch == "solanum/docs-2" && fm.fileExists(atPath: repo + "/.claude/worktrees/docs-2/app/main.js"), "\(String(describing: first)) \(String(describing: second)) \(again.err)")
+            check("worktrees: git ignores them", Projects.sh("git status --porcelain", in: repo).out.isEmpty
+                  && (try? String(contentsOfFile: repo + "/.git/info/exclude", encoding: .utf8))?.components(separatedBy: "/.claude/worktrees/").count == 2)
+            if let f = first {
+                let brought = Projects.bringOver(ProjectWorktrees.carryOver(in: repo), from: repo, to: f.folder)
+                check("worktrees: packages cloned, .env copied", Set(brought) == ["app/node_modules", ".env"] && fm.fileExists(atPath: f.folder + "/app/node_modules/pkg/index.js")
+                      && (try? String(contentsOfFile: f.folder + "/.env", encoding: .utf8)) == "KEY=1", "\(brought)")
+                check("worktrees: nothing brought twice", Projects.bringOver(ProjectWorktrees.carryOver(in: repo), from: repo, to: f.folder).isEmpty)
+                let shared = ProjectWorktrees.shareMemory(lead: repo + "/app", worker: f.folder + "/app", home: home)
+                let link = try? fm.destinationOfSymbolicLink(atPath: ProjectWorktrees.claudeProjectFolder(for: f.folder + "/app", home: home) + "/memory")
+                check("worktrees: memory shared", shared && link == ProjectWorktrees.claudeProjectFolder(for: repo + "/app", home: home) + "/memory"
+                      && !ProjectWorktrees.shareMemory(lead: repo + "/app", worker: f.folder + "/app", home: home))
+                fm.createFile(atPath: f.folder + "/app/new.js", contents: Data("z".utf8))
+                _ = Projects.sh("git add -A && git -c user.name=t -c user.email=t@t commit -qm work && echo more >> app/main.js", in: f.folder)
+                let progress = ProjectWorktrees.parseProgress(Projects.sh(ProjectWorktrees.progressScript(base: checkout?.head ?? "HEAD"), in: f.folder).out)
+                check("worktrees: a worker's progress, live", progress?.commits == 1 && progress?.uncommitted == 1 && progress?.committedFiles == 1, "\(String(describing: progress))")
+            }
+        }
+        do {
             // Git Status: a file both staged and changed again is in both groups, renames keep their old name.
             let out = "/repo\n# branch.oid abcdef1234\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\0"
                 + "1 MM N... 100644 100644 100644 a b both.txt\0"

@@ -27,9 +27,14 @@ enum ProjectTools {
     Before calling start_workers, show the user the plan (each worker's name and task, and what you'll keep) and wait \
     for their OK, unless they've already asked for the work to run in parallel.
 
-    Each task must stand on its own: what to change and where, how to check it, and what not to touch. Workers share \
-    this folder and its checkout, so give each different files, and say which. Then carry on with your own part. Use \
-    project_status to see how they're doing when the user asks or when your part is done; don't poll in a loop.
+    Each task must stand on its own: what to change and where, how to check it, and what not to touch. In a git \
+    repository each worker gets its own worktree: a checkout of its own on a branch named solanum/<name>, made from \
+    your current commit, so workers can't step on each other's files or yours. Uncommitted changes in your checkout \
+    aren't in theirs: commit first if a task needs them. Workers commit their work on their branch; when one is done, \
+    look at what it did and merge its branch (git merge solanum/<name>). Outside a repository, or with worktrees: \
+    false, workers share your folder, so then give each different files, and say which. Then carry on with your own \
+    part. Use project_status to see how they're doing when the user asks or when your part is done; don't poll in a \
+    loop.
     """
 
     static func tool(_ name: String, _ title: String, _ description: String, _ props: [String: Any] = [:], required: [String] = [],
@@ -47,10 +52,11 @@ enum ProjectTools {
                           "items": ["type": "object", "required": ["name", "task"], "properties": [
                             "name": ["type": "string", "description": "Short, lowercase, words joined by dashes: fix-login, csv-export."],
                             "task": ["type": "string", "description": "The whole task, standing on its own: what to change and where, how to check it, which files are its own and what not to touch."],
-                          ]]]],
+                          ]]],
+              "worktrees": ["type": "boolean", "description": "Give each worker its own git worktree and branch (the default, in a git repository). false: they work in your folder, on your uncommitted changes, so their files must not overlap."]],
              required: ["workers"], readOnly: false),
         tool("project_status", "Project status",
-             "This project's workers: each one's state (working, waiting for an answer, done, ended), how long it's been going and its tab.",
+             "This project's workers: each one's state (working, waiting for an answer, done, ended), how long it's been going, and its branch, folder and commits.",
              readOnly: true),
         tool("list_agents", "Agents in Solanum",
              "Every coding agent running in Solanum, in any tab or window, with its state and folder.",
@@ -90,18 +96,31 @@ enum ProjectTools {
         return .success(out)
     }
 
-    /// What a worker's session starts with: who it is, its task, and how to finish.
-    static func brief(name: String, task: String, project: String) -> String {
-        """
+    /// Where a worker works, when it has a worktree of its own.
+    struct Worktree {
+        let branch: String
+        let folder: String
+        /// The Lead's commit it was made from.
+        let base: String
+    }
+
+    /// What a worker's session starts with: who it is, its task, where it works, and how to finish.
+    static func brief(name: String, task: String, project: String, worktree: Worktree? = nil) -> String {
+        let place = worktree.map {
+            "You work in a git worktree of your own (this folder), on the branch \($0.branch), made from the Lead's commit \($0.base); nobody else works here."
+        } ?? "Other workers may be working in this folder at the same time, so change only what your task covers."
+        let finish = worktree == nil
+            ? "Don't commit unless the task says to."
+            : "Commit your work on your branch (the Lead merges it); leave nothing uncommitted that should go in."
+        return """
         You're "\(name)", a worker in the Solanum project "\(project)". Another Claude Code session, the Lead, started \
-        you for this one task; the user talks to the Lead. Other workers may be working in this folder at the same time, \
-        so change only what your task covers.
+        you for this one task; the user talks to the Lead. \(place)
 
         Your task:
         \(task)
 
-        When you're done, check your work as the task says, then end with a short summary: what you changed (files), \
-        how you checked it, and anything left undone or uncertain. Don't commit unless the task says to.
+        When you're done, check your work as the task says. \(finish) Then end with a short summary: what you changed \
+        (files), how you checked it, and anything left undone or uncertain.
         """
     }
 

@@ -25,15 +25,17 @@ final class ProjectInfo {
     }
 }
 
-/// A worker tab: its name, its task, and when it started.
+/// A worker tab: its name, its task, when it started, and its worktree, if it has one of its own.
 final class WorkerInfo {
     let name: String
     let task: String
+    let worktree: ProjectTools.Worktree?
     let started = Date()
 
-    init(name: String, task: String) {
+    init(name: String, task: String, worktree: ProjectTools.Worktree? = nil) {
         self.name = name
         self.task = task
+        self.worktree = worktree
     }
 }
 
@@ -114,7 +116,7 @@ enum Projects {
         }
         let reply: Data
         if let line = data.split(separator: 10).first, let req = ProjectTools.Request(Data(line)) {
-            reply = DispatchQueue.main.sync { handle(req) }
+            reply = handle(req)
         } else {
             reply = ProjectTools.reply("Solanum couldn't read that call.", error: true)
         }
@@ -130,17 +132,20 @@ enum Projects {
 
     // MARK: Calls
 
+    /// A call, on the socket's thread: what's about the app's tabs is done on the main thread, and git's work here.
     static func handle(_ req: ProjectTools.Request) -> Data {
-        guard let pane = caller(req) else {
-            return ProjectTools.reply("Solanum couldn't tell which of its tabs this Claude Code session is in. These tools work in Claude Code started in a Solanum tab (not in tmux or over ssh).", error: true)
-        }
         switch req.tool {
-        case "start_workers": return startWorkers(from: pane, req.args["workers"] as? [[String: Any]] ?? [])
-        case "project_status": return ProjectTools.reply(status(of: pane))
-        case "list_agents": return ProjectTools.reply(listAgents())
+        case "start_workers": return startWorkers(req)
+        case "project_status": return projectStatus(req)
+        case "list_agents": return onMain { caller(req) == nil ? notInSolanum : ProjectTools.reply(listAgents()) }
         default: return ProjectTools.reply("Solanum has no tool named \(req.tool).", error: true)
         }
     }
+
+    static let notInSolanumText = "Solanum couldn't tell which of its tabs this Claude Code session is in. These tools work in Claude Code started in a Solanum tab (not in tmux or over ssh)."
+    static var notInSolanum: Data { ProjectTools.reply(notInSolanumText, error: true) }
+
+    static func onMain<T>(_ f: () -> T) -> T { Thread.isMainThread ? f() : DispatchQueue.main.sync(execute: f) }
 
     static var allPanes: [TerminalView] {
         ((NSApp.delegate as? AppDelegate)?.windows ?? []).flatMap(\.allTabs).flatMap(\.panes)
@@ -156,43 +161,175 @@ enum Projects {
         return nil
     }
 
+    /// Runs a shell script in `dir` and waits for it (off the main thread).
+    static func sh(_ script: String, in dir: String, timeout: TimeInterval = 60) -> (ok: Bool, out: String, err: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", script]
+        p.currentDirectoryURL = URL(fileURLWithPath: dir)
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        p.environment = env
+        let out = Pipe(), err = Pipe()
+        p.standardOutput = out
+        p.standardError = err
+        p.standardInput = FileHandle.nullDevice
+        do { try p.run() } catch { return (false, "", "\(error)") }
+        var errData = Data()
+        let reading = DispatchGroup()
+        reading.enter()
+        DispatchQueue.global().async {
+            errData = err.fileHandleForReading.readDataToEndOfFile()
+            reading.leave()
+        }
+        let timer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
+        let outData = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        timer.cancel()
+        reading.wait()
+        return (p.terminationStatus == 0, String(decoding: outData, as: UTF8.self), String(decoding: errData, as: UTF8.self))
+    }
+
     // MARK: Starting workers
 
-    static func startWorkers(from pane: TerminalView, _ asked: [[String: Any]]) -> Data {
-        guard let lead = pane.tab, let column = lead.owner as? TabColumn else {
-            return ProjectTools.reply("This tab can't start workers.", error: true)
+    /// A worker made ready: its worktree, the folder it starts in, and what was brought over from the Lead's checkout.
+    struct Prepared {
+        let worktree: ProjectTools.Worktree
+        let cwd: String
+        let brought: [String]
+        let memory: Bool
+    }
+
+    static func startWorkers(_ req: ProjectTools.Request) -> Data {
+        // Who's asking, and for what (the app's tabs, on the main thread).
+        let asked = req.args["workers"] as? [[String: Any]] ?? []
+        let checked: Result<(pane: String, folder: String, workers: [(name: String, task: String)]), ProjectTools.ProjectError> = onMain {
+            guard let pane = caller(req) else { return .failure(.init(notInSolanumText)) }
+            guard let lead = pane.tab, let column = lead.owner as? TabColumn else { return .failure(.init("This tab can't start workers.")) }
+            if lead.worker != nil {
+                return .failure(.init("You're a worker: only the project's Lead starts workers. Finish your task and summarize it instead."))
+            }
+            let existing = lead.group.map { g in column.tabs(in: g).compactMap { $0.worker?.name } } ?? []
+            let running = lead.group.map { g in column.tabs(in: g).filter { $0.worker != nil }.count } ?? 0
+            return ProjectTools.validate(asked, existing: existing, room: ProjectTools.maxWorkers - running).map {
+                (pane.paneID, pane.currentDirectory ?? NSHomeDirectory(), $0)
+            }
         }
-        if lead.worker != nil {
-            return ProjectTools.reply("You're a worker: only the project's Lead starts workers. Finish your task and summarize it instead.", error: true)
-        }
-        let folder = pane.currentDirectory ?? NSHomeDirectory()
-        let existing = lead.group.map { g in column.tabs(in: g).compactMap { $0.worker?.name } } ?? []
-        let running = lead.group.map { g in column.tabs(in: g).filter { $0.worker != nil }.count } ?? 0
-        let workers: [(name: String, task: String)]
-        switch ProjectTools.validate(asked, existing: existing, room: ProjectTools.maxWorkers - running) {
+        let ask: (pane: String, folder: String, workers: [(name: String, task: String)])
+        switch checked {
         case .failure(let e): return ProjectTools.reply(e.message, error: true)
-        case .success(let w): workers = w
+        case .success(let a): ask = a
         }
-        let wasProject = lead.group?.project != nil
-        let project = promote(lead, in: column, folder: folder)
-        guard let g = lead.group else { return ProjectTools.reply("Couldn't make the project.", error: true) }
-        for w in workers {
-            let end = (column.tabs.lastIndex { $0.group === g } ?? column.tabs.count - 1) + 1
-            let tab = column.insertTab(cwd: folder, at: end, group: g, select: false)
-            tab.customTitle = w.name
-            tab.worker = WorkerInfo(name: w.name, task: w.task)
-            // Headless test runs can start something other than Claude Code (no sessions, no tokens).
-            let agent = Headless.active ? ProcessInfo.processInfo.environment["SOLANUM_DEV_WORKER_COMMAND"] ?? "claude" : "claude"
-            tab.focusedPane.pendingCommand = agent + " " + shellQuote(ProjectTools.brief(name: w.name, task: w.task, project: project.name))
-            column.startInBackground(tab)
+
+        // Their worktrees (git, here).
+        var notes: [String] = []
+        var prepared: [String: Prepared] = [:]
+        var failed: [String] = []
+        var checkout: ProjectWorktrees.Checkout?
+        if req.args["worktrees"] as? Bool ?? true {
+            let r = sh(ProjectWorktrees.checkoutScript, in: ask.folder)
+            checkout = r.ok ? ProjectWorktrees.parseCheckout(r.out) : nil
+            if checkout == nil {
+                notes.append("This folder isn't in a git repository, so the workers share it: each must keep to its own files.")
+            } else if checkout?.head.isEmpty == true {
+                notes.append("This repository has no commits yet, so the workers share your folder: each must keep to its own files.")
+                checkout = nil
+            }
         }
-        column.refreshTabBar()
-        AgentsRunning.shared.setNeedsRefresh()
-        let names = workers.map(\.name).joined(separator: ", ")
-        var text = "Started \(workers.count) worker\(workers.count == 1 ? "" : "s"): \(names), each in a tab beside yours, in \(FilePaths.abbreviate(folder, home: NSHomeDirectory())). "
-        text += wasProject ? "They joined the project \"\(project.name)\"." : "This tab is now the Lead of the project \"\(project.name)\"."
-        text += " Carry on with your own part; check on them with project_status."
-        return ProjectTools.reply(text)
+        if let c = checkout {
+            var carry = ProjectWorktrees.carryOver(in: c.top)
+            let included = ProjectWorktrees.parseIncluded(sh(ProjectWorktrees.includeScript, in: c.top).out)
+            carry.folders += included.folders.filter { !carry.folders.contains($0) }
+            carry.files += included.files.filter { !carry.files.contains($0) }
+            for w in ask.workers {
+                let r = sh(ProjectWorktrees.addScript(top: c.top, name: w.name), in: c.top)
+                guard r.ok, let added = ProjectWorktrees.parseAdded(r.out) else {
+                    let why = r.err.split(separator: "\n").first.map(String.init) ?? "git failed"
+                    failed.append("\(w.name) didn't start: its worktree couldn't be made (\(why)).")
+                    continue
+                }
+                let brought = bringOver(carry, from: c.top, to: added.folder)
+                let inside = c.prefix.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                var cwd = inside.isEmpty ? added.folder : added.folder + "/" + inside
+                if !FileManager.default.fileExists(atPath: cwd) { cwd = added.folder }
+                let memory = ProjectWorktrees.shareMemory(lead: ask.folder, worker: cwd, home: NSHomeDirectory())
+                prepared[w.name] = Prepared(worktree: .init(branch: added.branch, folder: added.folder, base: c.head), cwd: cwd, brought: brought, memory: memory)
+            }
+            if c.changes > 0, !prepared.isEmpty {
+                notes.append("Your checkout has \(c.changes) file\(c.changes == 1 ? "" : "s") with uncommitted changes; they aren't in the workers' worktrees.")
+            }
+        }
+
+        // Their tabs (main thread again).
+        return onMain {
+            guard let pane = allPanes.first(where: { $0.paneID == ask.pane }), let lead = pane.tab, let column = lead.owner as? TabColumn else {
+                return ProjectTools.reply("Your tab closed before the workers could start.", error: true)
+            }
+            let starting = ask.workers.filter { checkout == nil || prepared[$0.name] != nil }
+            guard !starting.isEmpty else { return ProjectTools.reply((failed + notes).joined(separator: "\n"), error: true) }
+            let wasProject = lead.group?.project != nil
+            let project = promote(lead, in: column, folder: ask.folder)
+            guard let g = lead.group else { return ProjectTools.reply("Couldn't make the project.", error: true) }
+            var lines: [String] = []
+            for w in starting {
+                let ready = prepared[w.name]
+                let end = (column.tabs.lastIndex { $0.group === g } ?? column.tabs.count - 1) + 1
+                let tab = column.insertTab(cwd: ready?.cwd ?? ask.folder, at: end, group: g, select: false)
+                tab.customTitle = w.name
+                tab.worker = WorkerInfo(name: w.name, task: w.task, worktree: ready?.worktree)
+                // Headless test runs can start something other than Claude Code (no sessions, no tokens).
+                var agent = Headless.active ? ProcessInfo.processInfo.environment["SOLANUM_DEV_WORKER_COMMAND"] ?? "claude" : "claude"
+                // In a worktree of its own a worker's edits touch nobody else's files, so they needn't be approved one by one.
+                if agent == "claude", ready != nil { agent += " --permission-mode acceptEdits" }
+                let brief = ProjectTools.brief(name: w.name, task: w.task, project: project.name, worktree: ready?.worktree)
+                tab.focusedPane.pendingCommand = agent + " " + shellQuote(brief)
+                column.startInBackground(tab)
+                if let r = ready {
+                    var line = "- \(w.name): branch \(r.worktree.branch), in \(FilePaths.abbreviate(r.cwd, home: NSHomeDirectory()))"
+                    var extras: [String] = []
+                    if !r.brought.isEmpty { extras.append("brought over " + r.brought.joined(separator: ", ")) }
+                    if r.memory { extras.append("your Claude Code memory shared") }
+                    if !extras.isEmpty { line += " (" + extras.joined(separator: "; ") + ")" }
+                    lines.append(line)
+                }
+            }
+            column.refreshTabBar()
+            AgentsRunning.shared.setNeedsRefresh()
+            let names = starting.map(\.name).joined(separator: ", ")
+            var text: String
+            if let c = checkout {
+                text = "Started \(starting.count) worker\(starting.count == 1 ? "" : "s") in worktrees of their own, made from your commit \(c.head):\n" + lines.joined(separator: "\n")
+            } else {
+                text = "Started \(starting.count) worker\(starting.count == 1 ? "" : "s"): \(names), each in a tab beside yours, in \(FilePaths.abbreviate(ask.folder, home: NSHomeDirectory()))."
+            }
+            for n in failed + notes { text += "\n" + n }
+            text += "\n" + (wasProject ? "They joined the project \"\(project.name)\"." : "This tab is now the Lead of the project \"\(project.name)\".")
+            text += " Carry on with your own part; check on them with project_status."
+            if checkout != nil { text += " When one is done, look at its branch and merge it." }
+            return ProjectTools.reply(text)
+        }
+    }
+
+    /// Brings what git doesn't carry from the Lead's checkout into a new worktree: folders cloned (on APFS, no space
+    /// taken until either side changes a file), files copied; none that the worktree already has. What came.
+    static func bringOver(_ carry: ProjectWorktrees.CarryOver, from top: String, to worktree: String) -> [String] {
+        let fm = FileManager.default
+        var brought: [String] = []
+        for rel in carry.folders + carry.files {
+            let src = top + "/" + rel, dst = worktree + "/" + rel
+            guard fm.fileExists(atPath: src), (try? fm.attributesOfItem(atPath: dst)) == nil else { continue }
+            try? fm.createDirectory(atPath: (dst as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            if clonefile(src, dst, UInt32(CLONE_NOFOLLOW)) == 0 {
+                brought.append(rel)
+            } else if carry.files.contains(rel), (try? fm.copyItem(atPath: src, toPath: dst)) != nil {
+                brought.append(rel)
+            } else {
+                Diagnostics.log("projects: couldn't clone \(src) (errno \(errno))")
+            }
+        }
+        return brought
     }
 
     /// Makes `lead` a project's Lead (once): in its own group if it has one, else in a new purple group named for its folder.
@@ -241,20 +378,40 @@ enum Projects {
         }
     }
 
-    static func status(of pane: TerminalView) -> String {
-        guard let tab = pane.tab, let column = tab.owner as? TabColumn else { return "No project." }
-        guard let g = tab.group, let p = g.project else {
-            return "This tab isn't in a project yet: it becomes one when you start workers (start_workers)."
+    /// project_status: who's in the caller's project and how each is doing, with each worktree's commits (read here).
+    static func projectStatus(_ req: ProjectTools.Request) -> Data {
+        typealias Row = (name: String, state: String, started: Date, worktree: ProjectTools.Worktree?)
+        let gathered: Result<(header: String, rows: [Row]), ProjectTools.ProjectError> = onMain {
+            guard let pane = caller(req) else { return .failure(.init(notInSolanumText)) }
+            guard let tab = pane.tab, let column = tab.owner as? TabColumn, let g = tab.group, let p = g.project else {
+                return .success(("This tab isn't in a project yet: it becomes one when you start workers (start_workers).", []))
+            }
+            let header = "Project \"\(p.name)\"" + (tab === p.lead ? " (you're its Lead)" : tab.worker.map { " (you're its worker \"\($0.name)\")" } ?? "") + ":"
+            let rows: [Row] = column.tabs(in: g).compactMap { w in
+                w.worker.map { ($0.name, state(w.focusedPane), $0.started, $0.worktree) }
+            }
+            return .success((header, rows))
         }
-        let workers = column.tabs(in: g).filter { $0.worker != nil }
-        var lines = ["Project \"\(p.name)\"" + (tab === p.lead ? " (you're its Lead)" : tab.worker.map { " (you're its worker \"\($0.name)\")" } ?? "") + ":"]
-        if workers.isEmpty { lines.append("No workers running.") }
-        for w in workers {
-            guard let info = w.worker else { continue }
-            let mins = Int(Date().timeIntervalSince(info.started) / 60)
-            lines.append("- \(info.name): \(state(w.focusedPane)), started \(mins == 0 ? "under a minute" : "\(mins) min") ago")
+        switch gathered {
+        case .failure(let e): return ProjectTools.reply(e.message, error: true)
+        case .success(let s):
+            var lines = [s.header]
+            if s.rows.isEmpty, s.header.hasPrefix("Project") { lines.append("No workers running.") }
+            for r in s.rows {
+                let mins = Int(Date().timeIntervalSince(r.started) / 60)
+                var line = "- \(r.name): \(r.state), started \(mins == 0 ? "under a minute" : "\(mins) min") ago"
+                if let wt = r.worktree {
+                    line += "; branch \(wt.branch) in \(FilePaths.abbreviate(wt.folder, home: NSHomeDirectory()))"
+                    if !FileManager.default.fileExists(atPath: wt.folder) {
+                        line += ", whose folder is gone"
+                    } else if let p = ProjectWorktrees.parseProgress(sh(ProjectWorktrees.progressScript(base: wt.base), in: wt.folder, timeout: 10).out) {
+                        line += ": " + ProjectWorktrees.describeProgress(commits: p.commits, uncommitted: p.uncommitted, committedFiles: p.committedFiles)
+                    }
+                }
+                lines.append(line)
+            }
+            return ProjectTools.reply(lines.joined(separator: "\n"))
         }
-        return lines.joined(separator: "\n")
     }
 
     static func listAgents() -> String {
