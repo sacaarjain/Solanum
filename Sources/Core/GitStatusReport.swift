@@ -108,8 +108,9 @@ struct GitPageLine: Equatable {
     static func parse(_ output: Data) -> [GitPageLine] {
         var out: [GitPageLine] = []
         var old = 0, new = 0, columns = 1, inHunk = false
-        // Any line ending: git on Windows can print "\r\n", which Swift counts as one character.
-        for line in String(decoding: output, as: UTF8.self).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+        // "\n" or "\r\n": git on Windows can print "\r\n", which Swift counts as one character. Not every newline
+        // character, as a form feed or lone "\r" in a file's line is part of that line.
+        for line in String(decoding: output, as: UTF8.self).split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
             let raw = String(line)
             if raw.hasPrefix("Binary files ") || raw.hasPrefix("GIT binary patch") {
                 return [GitPageLine(kind: .note, text: "Binary file: no text changes to show.")]

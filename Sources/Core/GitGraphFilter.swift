@@ -43,10 +43,15 @@ struct GraphFilter: Equatable {
         if let user { args.append("--author=" + shellQuote("^" + NSRegularExpression.escapedPattern(for: user) + " <")) }
         if let days { args.append("--since=" + shellQuote("\(days) days ago")) }
         let query = text.trimmingCharacters(in: .whitespaces)
+        // -F, -E and -i apply to --author too: a fixed-string search would take its "^" and " <" literally, and git's
+        // basic regexes read the escaped "\(" as a group. So with a user, both are extended regexes, the text escaped.
+        let fixed = !regex && user == nil
         if !query.isEmpty {
-            args.append("--grep=" + shellQuote(query))
-            args.append(regex ? "-E" : "-F")
+            args.append("--grep=" + shellQuote(regex || fixed ? query : NSRegularExpression.escapedPattern(for: query)))
+            args.append(fixed ? "-F" : "-E")
             if !matchCase { args.append("-i") }
+        } else if user != nil {
+            args.append("-E")
         }
         if let path { args += ["--", shellQuote(path)] }
         var script = "printf '%s\\n' \"$(git rev-parse HEAD 2>/dev/null)\"\ngit log " + args.joined(separator: " ")
