@@ -45,12 +45,30 @@ final class WorkerInfo {
     var session: String?
     /// Sharing the Lead's folder: the files it may change, relative to the project's folder (empty: no claims).
     var claims: [String] = []
+    /// What the rail shows of it, read every few seconds (see `refreshLive`): lines changed since it started, its
+    /// commits and uncommitted files, and its latest tool call.
+    var live = Live()
+    /// Its branch against the Lead's checkout, as its last report found.
+    var lastMerge: ProjectReports.MergeCheck?
+
+    struct Live: Equatable {
+        var added = 0
+        var removed = 0
+        var commits = 0
+        var uncommitted = 0
+        var activity: String?
+    }
 
     init(name: String, task: String, worktree: ProjectTools.Worktree? = nil) {
         self.name = name
         self.task = task
         self.worktree = worktree
     }
+}
+
+extension Notification.Name {
+    /// A project started or ended, or its workers' facts changed: the rails redraw.
+    static let solanumProjectsChanged = Notification.Name("SolanumProjectsChanged")
 }
 
 enum Projects {
@@ -343,6 +361,12 @@ enum Projects {
             }
             column.refreshTabBar()
             AgentsRunning.shared.setNeedsRefresh()
+            startLive()
+            NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)
+            // The window's sidebar shows the project, when it's open (the rail: the agents, docked).
+            if !wasProject, let wc = column.owner, wc.rootView.sidebarVisible {
+                wc.rootView.sidebar.mode = .agents
+            }
             let names = starting.map(\.name).joined(separator: ", ")
             var text: String
             if let c = checkout {
@@ -376,6 +400,73 @@ enum Projects {
             }
         }
         return brought
+    }
+
+    // MARK: What the rail shows
+
+    private static var liveTimer: Timer?
+    private static var liveRunning = false
+
+    /// Keeps workers' live facts fresh while any project runs: every 5 seconds, off the main thread.
+    static func startLive() {
+        guard liveTimer == nil else { return }
+        liveTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { t in
+            let workers = allWorkers()
+            if workers.isEmpty {
+                t.invalidate()
+                liveTimer = nil
+                return
+            }
+            refreshLive(workers)
+        }
+        DispatchQueue.main.async { refreshLive(allWorkers()) }
+    }
+
+    /// Every worker tab in Solanum, with its pane.
+    static func allWorkers() -> [(info: WorkerInfo, pane: TerminalView)] {
+        ((NSApp.delegate as? AppDelegate)?.windows ?? []).flatMap(\.allTabs).compactMap { t in t.worker.map { ($0, t.focusedPane) } }
+    }
+
+    /// Dev aid (DevTools worker-pretend): live facts set by hand stay.
+    static var devFrozenLive = false
+
+    static func refreshLive(_ workers: [(info: WorkerInfo, pane: TerminalView)]) {
+        guard !liveRunning, !devFrozenLive, !workers.isEmpty else { return }
+        liveRunning = true
+        let jobs = workers.map { w -> (WorkerInfo, String?, String?) in
+            if let id = session(of: w.pane) { w.info.session = id }
+            return (w.info, w.info.session, w.info.worktree == nil ? w.pane.currentDirectory : nil)
+        }
+        DispatchQueue.global(qos: .utility).async {
+            var found: [(WorkerInfo, WorkerInfo.Live)] = []
+            for (info, session, shared) in jobs {
+                var live = WorkerInfo.Live()
+                if let wt = info.worktree, FileManager.default.fileExists(atPath: wt.folder) {
+                    var f = ProjectReports.Facts(name: info.name)
+                    ProjectReports.parseFacts(sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 10).out, into: &f)
+                    let n = ProjectReports.lineCounts(f.shortstat)
+                    (live.added, live.removed, live.commits, live.uncommitted) = (n.added, n.removed, f.commits, f.uncommitted)
+                } else if let dir = shared, !info.claims.isEmpty {
+                    // Sharing the folder: what's changed in its own files.
+                    let paths = info.claims.map { shellQuote(":(glob)" + $0) }.joined(separator: " ")
+                    let n = ProjectReports.lineCounts(sh("git diff --shortstat HEAD -- \(paths) 2>/dev/null", in: dir, timeout: 10).out)
+                    (live.added, live.removed) = (n.added, n.removed)
+                }
+                if let id = session, let path = ClaudeSessions.transcript(id), let data = ClaudeTranscript.tail(of: path, bytes: 1 << 20) {
+                    live.activity = ClaudeTranscript.activity(data).lastTool
+                }
+                found.append((info, live))
+            }
+            DispatchQueue.main.async {
+                liveRunning = false
+                var changed = false
+                for (info, live) in found where info.live != live {
+                    info.live = live
+                    changed = true
+                }
+                if changed { NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil) }
+            }
+        }
     }
 
     // MARK: Reports
@@ -417,6 +508,7 @@ enum Projects {
             }
             let text = ProjectReports.text(f)
             DispatchQueue.main.async {
+                if f.branch != nil { w.lastMerge = f.merge }
                 p.pending.append(text)
                 then?(text)
                 deliverSoon()
@@ -705,6 +797,7 @@ enum Projects {
 
     /// A worker's tab closed: when it was the project's last, the project ends (its group too, if made for it).
     static func workerClosed(_ tab: TabSession, in column: TabColumn) {
+        defer { DispatchQueue.main.async { NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil) } }
         guard tab.worker != nil, let g = tab.group, let p = g.project else { return }
         guard !column.tabs(in: g).contains(where: { $0 !== tab && $0.worker != nil }) else { return }
         g.project = nil

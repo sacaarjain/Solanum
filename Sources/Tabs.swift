@@ -1716,7 +1716,11 @@ final class WindowRootView: NSView {
     private(set) var columns: [TabColumn] = []
     let sidebar = FileSidebarView()
     let sidebarHandle = SidebarResizeHandle()
-    let rightSidebar = FileSidebarView()
+    let rightSidebar: FileSidebarView = {
+        let s = FileSidebarView()
+        s.showsModeSwitch = false
+        return s
+    }()
     let rightSidebarHandle = SidebarResizeHandle()
     let divider = ColumnDivider()
     let statusBar = StatusBarView()
@@ -2521,6 +2525,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
         rootView.sidebarVisible.toggle()
         UserDefaults.standard.set(rootView.sidebarVisible, forKey: "solanum.sidebar.visible")
         updateFileChrome()
+        // The pill gives way to the rail while it shows.
+        AgentsRunning.shared.setNeedsRefresh()
     }
 
     var hasRunningJobs: Bool { allTabs.contains { $0.hasRunningJobs } }

@@ -934,6 +934,8 @@ enum CoreSelfTest {
             check("claims: what the hook is given", hookIn?.file == "/r/src/a.ts" && hookIn?.cwd == "/r" && ProjectClaims.hookInput(Data(#"{"tool_input":{"command":"ls"}}"#.utf8)) == nil)
             check("claims: in a sharing worker's brief", ProjectTools.brief(name: "a", task: "x", project: "p", files: ["src/api"]).contains("Yours: src/api. Solanum refuses your edits to other files"))
             check("projects: the brief says what it broke elsewhere", ProjectTools.brief(name: "a", task: "x", project: "p").contains("don't edit it: name it and say what it needs"))
+            check("reports: line counts", ProjectReports.lineCounts(" 3 files changed, 40 insertions(+), 2 deletions(-)") == (3, 40, 2)
+                  && ProjectReports.lineCounts(" 1 file changed, 1 deletion(-)") == (1, 0, 1) && ProjectReports.lineCounts("") == (0, 0, 0))
             check("reports: token counts", ProjectReports.tokens(950) == "950" && ProjectReports.tokens(12_400) == "12k" && ProjectReports.tokens(1_250_000) == "1.2M")
             atlassian(results)
             promptChanges(results)

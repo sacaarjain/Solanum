@@ -122,6 +122,21 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     private var pinButton: SidebarHeaderButton { buttons[0] }
     let outline = FileOutlineView()
     private let scroll = NSScrollView()
+
+    /// Files (the tree) or Agents (the rail: projects and agents, see AgentRail): switched on the title row.
+    enum Mode: String { case files, agents }
+    var mode: Mode = .files {
+        didSet {
+            guard mode != oldValue else { return }
+            if showsModeSwitch, !Headless.active { UserDefaults.standard.set(mode.rawValue, forKey: "solanum.sidebar.mode") }
+            applyMode()
+        }
+    }
+    /// The left sidebar has the switch; the right one is files only.
+    var showsModeSwitch = true { didSet { if !showsModeSwitch { mode = .files }; applyMode() } }
+    private let modeSwitch = SidebarModeSwitch()
+    let rail = AgentRailView()
+    private let railScroll = NSScrollView()
     private let placeholder = NSTextField(wrappingLabelWithString: "")
     static let headerHeight: CGFloat = 76
 
@@ -193,6 +208,20 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         scroll.borderType = .noBorder
         addSubview(scroll)
 
+        modeSwitch.onPick = { [weak self] m in self?.mode = m }
+        addSubview(modeSwitch)
+        railScroll.documentView = rail
+        railScroll.drawsBackground = false
+        railScroll.hasVerticalScroller = true
+        railScroll.autohidesScrollers = true
+        railScroll.borderType = .noBorder
+        railScroll.isHidden = true
+        addSubview(railScroll)
+        rail.onOpenGitChanges = { [weak self] path in self?.onOpenGitChanges?(LocalFileSystem.shared, path) }
+        rail.onNewProject = { [weak self] in Projects.newProjectHere(self?.window?.windowController as? TerminalWindowController) }
+        mode = Mode(rawValue: UserDefaults.standard.string(forKey: "solanum.sidebar.mode") ?? "") ?? .files
+        applyMode()
+
         placeholder.alignment = .center
         placeholder.font = .systemFont(ofSize: 11.5)
         placeholder.isHidden = true
@@ -204,10 +233,27 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     override var isFlipped: Bool { true }
 
+    /// Shows the tree and its buttons, or the rail in their place.
+    private func applyMode() {
+        let agents = mode == .agents
+        modeSwitch.isHidden = !showsModeSwitch
+        modeSwitch.mode = mode
+        buttons.forEach { $0.isHidden = agents }
+        subtitleLabel.isHidden = agents
+        scroll.isHidden = agents
+        if agents { placeholder.isHidden = true }
+        railScroll.isHidden = !agents
+        needsLayout = true
+        // The pill gives way to the rail (it's the same list, docked).
+        AgentsRunning.shared.setNeedsRefresh()
+    }
+
     override func layout() {
         super.layout()
         // Title, then the buttons, then the folder shown.
-        titleLabel.frame = NSRect(x: 12, y: 8, width: max(20, bounds.width - 24), height: 18)
+        let switchW = showsModeSwitch ? SidebarModeSwitch.width : 0
+        modeSwitch.frame = NSRect(x: bounds.width - 8 - switchW, y: 6, width: switchW, height: 22)
+        titleLabel.frame = NSRect(x: 12, y: 8, width: max(20, bounds.width - 24 - (switchW > 0 ? switchW + 6 : 0)), height: 18)
         titleEditor.frame = titleLabel.frame
         window?.invalidateCursorRects(for: self)
         var x: CGFloat = 7
@@ -219,6 +265,9 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         scroll.frame = NSRect(x: 0, y: Self.headerHeight, width: bounds.width, height: bounds.height - Self.headerHeight)
         fitColumn()
         placeholder.frame = NSRect(x: 14, y: Self.headerHeight + 20, width: bounds.width - 28, height: 80)
+        railScroll.frame = NSRect(x: 0, y: 32, width: bounds.width, height: max(0, bounds.height - 32))
+        rail.frame.size.width = railScroll.contentSize.width
+        if mode == .agents { rail.resize() }
     }
 
     func applyTheme() {
@@ -511,7 +560,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     private func showPlaceholder(_ text: String?) {
         placeholder.stringValue = text ?? ""
-        placeholder.isHidden = text == nil
+        placeholder.isHidden = text == nil || mode == .agents
     }
 
     // MARK: Loading
@@ -2005,3 +2054,45 @@ final class PassThroughLabel: NSTextField {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+
+/// The sidebar's switch between its files and its agents: two words on the title row, the one shown on a tint.
+final class SidebarModeSwitch: NSView {
+    static let width: CGFloat = 104
+    var mode: FileSidebarView.Mode = .files { didSet { needsDisplay = true } }
+    var onPick: ((FileSidebarView.Mode) -> Void)?
+    private static let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+
+    override var isFlipped: Bool { true }
+
+    private func rects() -> [(FileSidebarView.Mode, String, NSRect)] {
+        let half = bounds.width / 2
+        return [(.files, "Files", NSRect(x: 0, y: 0, width: half, height: bounds.height)),
+                (.agents, "Agents", NSRect(x: half, y: 0, width: half, height: bounds.height))]
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let th = Config.shared.theme
+        th.foreground.withAlphaComponent(0.06).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+        for (m, title, r) in rects() {
+            let on = m == mode
+            if on {
+                th.foreground.withAlphaComponent(th.isDark ? 0.16 : 0.12).setFill()
+                let pill = r.insetBy(dx: 2, dy: 2)
+                NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
+            }
+            let p = NSMutableParagraphStyle()
+            p.alignment = .center
+            let attrs: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: on ? th.foreground : th.dimText, .paragraphStyle: p]
+            let h = Self.font.ascender - Self.font.descender
+            (title as NSString).draw(in: NSRect(x: r.minX, y: r.midY - h / 2 - 1, width: r.width, height: h + 2), withAttributes: attrs)
+        }
+    }
+
+    override func mouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        if let hit = rects().first(where: { $0.2.contains(p) }) { onPick?(hit.0) }
+    }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+}

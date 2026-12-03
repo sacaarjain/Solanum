@@ -89,6 +89,17 @@ enum ProjectReports {
 
     // MARK: Telling the Lead
 
+    /// From git's short stat ("3 files changed, 40 insertions(+), 2 deletions(-)"): files, lines added and removed.
+    static func lineCounts(_ shortstat: String) -> (files: Int, added: Int, removed: Int) {
+        var out = (files: 0, added: 0, removed: 0)
+        for part in shortstat.split(separator: ",") {
+            let words = part.split(separator: " ")
+            guard let n = words.first.flatMap({ Int($0) }), words.count > 1 else { continue }
+            if words[1].hasPrefix("file") { out.files = n } else if words[1].hasPrefix("insertion") { out.added = n } else if words[1].hasPrefix("deletion") { out.removed = n }
+        }
+        return out
+    }
+
     static func tokens(_ n: Int) -> String {
         n >= 1_000_000 ? String(format: "%.1fM", Double(n) / 1_000_000) : n >= 1000 ? "\(Int((Double(n) / 1000).rounded()))k" : "\(n)"
     }

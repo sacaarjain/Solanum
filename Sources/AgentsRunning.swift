@@ -54,6 +54,10 @@ final class AgentsRunning {
     /// Unseen notes, for the pill's badge.
     var unseen: Int { entries.filter { $0.note != nil }.count }
     private var signature: [String] = []
+    private var rawSignature: [String] = []
+
+    /// What `pane`'s agent left running (background tasks), from the last scan.
+    func tasks(of pane: TerminalView) -> [AgentTask] { tasks[ObjectIdentifier(pane)] ?? [] }
     private var pending = false
 
     /// Each agent's background tasks (by pane), from the last scan, and the processes seen running while it had stopped
@@ -164,6 +168,13 @@ final class AgentsRunning {
                 }
             }
         }
+        // Any agent's change (a worker's too, which folding can hide) redraws the rails.
+        let raw = list.map { "\($0.pane.map { ObjectIdentifier($0).hashValue } ?? 0) \($0.info.status) \($0.tasks.count)" }
+        if raw != rawSignature {
+            rawSignature = raw
+            DispatchQueue.main.async { NotificationCenter.default.post(name: .solanumAgentsChanged, object: nil) }
+        }
+        list = Self.foldProjects(list)
         // In the order you've put them in (dragged in the list), any not placed yet after; else the ones that need you
         // first, then those working, then the rest; in tab order within each.
         let ids = Set(list.compactMap { $0.pane.map(ObjectIdentifier.init) })
@@ -187,12 +198,44 @@ final class AgentsRunning {
         let changed = sig != signature
         entries = list
         signature = sig
+        if changed { NotificationCenter.default.post(name: .solanumAgentsChanged, object: nil) }
         // Each window's pill, over its focused terminal (hidden while its tab shows only a file).
         for wc in windows {
-            let host = !list.isEmpty && Config.shared.showAgentsPill && wc.activeTab?.showsTerminal == true ? wc.activeTab?.focusedPane : nil
+            // (Not in a window whose sidebar shows the rail: that's the same list, docked.)
+            let docked = wc.rootView.sidebarVisible && wc.rootView.sidebar.mode == .agents
+            let host = !list.isEmpty && !docked && Config.shared.showAgentsPill && wc.activeTab?.showsTerminal == true ? wc.activeTab?.focusedPane : nil
             if host == nil, wc.agentsPillIfMade == nil { continue }
             wc.agentsPill.set(host: host, changed: changed)
         }
+    }
+
+    /// A project is one entry, its Lead's: the most pressing state among its Lead and workers (needing you, then
+    /// working), news from any of them, and "name · Lead + 3 workers" for its place. Workers whose Lead isn't running
+    /// Claude Code stay entries of their own.
+    static func foldProjects(_ list: [Entry]) -> [Entry] {
+        var byLead: [String: Int] = [:]
+        for (i, e) in list.enumerated() {
+            if let pane = e.pane, let p = pane.tab?.group?.project, pane.paneID == p.leadPane { byLead[p.leadPane] = i }
+        }
+        guard !byLead.isEmpty else { return list }
+        var out = list
+        var drop = Set<Int>()
+        var members: [Int: [Entry]] = [:]
+        for (i, e) in list.enumerated() {
+            guard let tab = e.pane?.tab, tab.worker != nil, let p = tab.group?.project, let lead = byLead[p.leadPane] else { continue }
+            members[lead, default: []].append(e)
+            drop.insert(i)
+        }
+        for (lead, workers) in members {
+            let e = list[lead]
+            let all = [e] + workers
+            let status = all.map(\.info.status).min { order($0) < order($1) } ?? e.info.status
+            let name = e.pane?.tab?.group?.project?.name ?? e.title
+            out[lead] = Entry(pane: e.pane, info: AgentInfo(kind: e.info.kind, status: status), note: all.compactMap(\.note).first,
+                              place: "\(name) · Lead + \(workers.count) worker\(workers.count == 1 ? "" : "s")", title: e.title,
+                              group: e.group, window: e.window, tasks: all.flatMap(\.tasks))
+        }
+        return out.enumerated().filter { !drop.contains($0.offset) }.map(\.element)
     }
 
     private static func order(_ s: AgentStatus) -> Int {
