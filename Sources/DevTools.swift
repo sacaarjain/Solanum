@@ -2245,7 +2245,7 @@ enum SnapshotHelper {
                     if action.hasPrefix("chat-press:"), let v = c.activeTab?.focusedPane.chat?.view {
                         // As if that button (by its hit id) in the chat were clicked.
                         let id = String(action.dropFirst(11))
-                        if let h = (v.canvas.hits + v.bar.hits).last(where: { $0.id == id }) { h.action() } else {
+                        if let h = (v.canvas.hits + v.bar.hits + v.attachments.hits + v.preview.hits).last(where: { $0.id == id }) { h.action() } else {
                             FileHandle.standardError.write("chat: no button \(id) among \(v.canvas.hits.map(\.id))\n".data(using: .utf8)!)
                         }
                     }

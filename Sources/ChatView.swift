@@ -240,7 +240,7 @@ final class ChatController {
 
     /// Images going with the next message (files, shown as thumbnails in the bar): Claude Code attaches an image
     /// it's given by path.
-    var images: [String] = [] { didSet { view.attachments.needsDisplay = true; view.needsLayout = true; view.needsDisplay = true } }
+    var images: [String] = [] { didSet { if let i = view.preview.index, i >= images.count { view.preview.toggle(i) }; view.preview.needsLayout = true; view.attachments.needsDisplay = true; view.needsLayout = true; view.needsDisplay = true } }
 
     /// What's on the clipboard that can go in a message: an image (saved as a PNG), or files copied in Finder.
     var clipboardHasAttachment: Bool {
@@ -500,6 +500,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     let bar = ChatInputBar()
     let header = ChatHeader()
     let attachments = ChatAttachments()
+    let preview = ChatImagePreview()
     static let headerHeight: CGFloat = 46
     private var version = -2
 
@@ -536,6 +537,9 @@ final class ChatView: NSView, NSTextViewDelegate {
         attachments.chat = self
         attachments.isHidden = true
         addSubview(attachments)
+        preview.chat = self
+        preview.isHidden = true
+        addSubview(preview)
         applyTheme()
     }
 
@@ -568,6 +572,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         attachments.isHidden = stripH == 0
         attachments.frame = NSRect(x: box.minX + 8, y: box.minY + 6, width: box.width - 16, height: max(0, stripH - 6))
         inputScroll.frame = NSRect(x: box.minX + 8, y: box.minY + stripH, width: box.width - 16, height: ih)
+        preview.place(above: attachments.frame, in: bounds)
         bar.frame = NSRect(x: box.minX + 6, y: box.maxY - barH, width: box.width - 12, height: barH - 4)
         input.frame.size.width = inputScroll.contentSize.width
         input.textContainer?.containerSize = NSSize(width: inputScroll.contentSize.width, height: .greatestFiniteMagnitude)
@@ -778,6 +783,7 @@ final class ChatCanvas: PageCanvas {
 
     override func mouseDown(with e: NSEvent) {
         super.mouseDown(with: e)
+        if let i = chat?.preview.index { chat?.preview.toggle(i) }
         // A click anywhere else goes back to typing.
         if hover == nil { chat?.controller?.focusInput() }
     }
@@ -1620,12 +1626,72 @@ final class ChatHeader: PageCanvas {
     }
 }
 
+/// A picture going with the message, shown larger over the box when its thumbnail is clicked (as the terminal's
+/// image chips do): a click on it opens it; Open and Remove under it.
+final class ChatImagePreview: PageCanvas {
+    weak var chat: ChatView?
+    private(set) var index: Int?
+    private var image: NSImage? { index.flatMap { i in chat?.controller?.images.indices.contains(i) == true ? ChatInputBar.thumbnail(chat!.controller!.images[i]) : nil } }
+    private var path: String? { index.flatMap { i in chat?.controller?.images.indices.contains(i) == true ? chat?.controller?.images[i] : nil } }
+
+    func toggle(_ i: Int) {
+        index = index == i ? nil : i
+        isHidden = index == nil
+        chat?.attachments.needsDisplay = true
+        chat?.needsLayout = true
+        needsDisplay = true
+    }
+
+    /// Over the strip, by the thumbnail.
+    func place(above strip: NSRect, in bounds: NSRect) {
+        guard let i = index, let img = image, img.size.width > 0, img.size.height > 0 else { isHidden = true; return }
+        let s = img.size
+        let scale = min(420 / s.width, 300 / s.height, 2)
+        let iw = (s.width * scale).rounded(), ih = (s.height * scale).rounded()
+        let w = max(iw, 240) + 16, h = ih + 16 + 40
+        let thumbX = strip.minX + 4 + CGFloat(i) * (ChatAttachments.height - 6 + 8)
+        frame = NSRect(x: max(8, min(thumbX, bounds.width - w - 8)), y: max(8, strip.minY - 6 - h - 8), width: w, height: h)
+        isHidden = false
+    }
+
+    override func tip(for id: String) -> String? { id == "open" ? "Open it" : nil }
+
+    override func render() -> CGFloat {
+        guard let img = image, let path else { return bounds.height }
+        let card = bounds.insetBy(dx: 0.5, dy: 0.5)
+        fill(card, th.background.mix(th.foreground, th.isDark ? 0.07 : 0.03).withAlphaComponent(1), radius: 10)
+        stroke(card, th.border, radius: 10)
+        let s = img.size
+        let iw = min(bounds.width - 16, (s.width * (bounds.height - 56) / max(1, s.height)).rounded())
+        let r = NSRect(x: (bounds.width - iw) / 2, y: 8, width: iw, height: bounds.height - 56)
+        if visible(r) {
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).addClip()
+            img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        let open: () -> Void = { _ = NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+        hit(r, "open", open)
+        let px = img.representations.first.map { "\($0.pixelsWide) × \($0.pixelsHigh)" } ?? ""
+        let y = bounds.height - 38
+        text(px, .systemFont(ofSize: 11, weight: .medium), th.dimText, x: 10, y: y + 8, width: bounds.width - 170)
+        var bx = bounds.width - 8
+        bx -= button("Remove", id: "remove", x: bx, y: y, height: 28, style: .danger, rightAligned: true) { [weak self] in
+            guard let self, let i = self.index, let c = self.chat?.controller else { return }
+            self.toggle(i)
+            c.images.remove(at: i)
+        } + 6
+        button("Open", id: "openb", x: bx, y: y, height: 28, style: .secondary, rightAligned: true, action: open)
+        return bounds.height
+    }
+}
+
 /// The pictures going with the next message, at the top of the box: thumbnails, each with × on hover.
 final class ChatAttachments: PageCanvas {
     weak var chat: ChatView?
     static let height: CGFloat = 78
 
-    override func tip(for id: String) -> String? { id.hasPrefix("image.") ? "Remove" : nil }
+    override func tip(for id: String) -> String? { id.hasPrefix("image.") ? "Preview" : nil }
 
     override func render() -> CGFloat {
         guard let c = chat?.controller else { return bounds.height }
@@ -1650,12 +1716,8 @@ final class ChatAttachments: PageCanvas {
             }
             stroke(r, th.foreground.withAlphaComponent(0.2), radius: 8)
             let id = "image.\(i)"
-            let close = NSRect(x: r.maxX - 22, y: r.minY + 4, width: 18, height: 18)
-            if hover == id || hover == nil {
-                fill(close, NSColor.black.withAlphaComponent(hover == id ? 0.75 : 0.5), radius: 9)
-                symbol("xmark", close, .white, size: 8, weight: .bold)
-            }
-            hit(r, id) { c.images.remove(at: i) }
+            if chat?.preview.index == i { stroke(r, th.accent, radius: 8, width: 2) }
+            hit(r, id) { [weak self] in self?.chat?.preview.toggle(i) }
             x += side + 8
         }
         return bounds.height
