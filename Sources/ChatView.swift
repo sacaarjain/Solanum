@@ -436,6 +436,60 @@ final class ChatController {
         redraw()
     }
 
+    // MARK: "/" and "@"
+
+    private var commandsCache: (dir: String, at: Date, list: [ChatComplete.Suggestion])?
+    private var filesCache: (dir: String, at: Date, list: [String])?
+    private var loadingFiles = false
+
+    /// Claude Code's commands, the user's and the project's (~/.claude, <folder>/.claude), and skills, by name.
+    var commandList: [ChatComplete.Suggestion] {
+        let dir = pane?.currentDirectory ?? NSHomeDirectory()
+        if let c = commandsCache, c.dir == dir, Date().timeIntervalSince(c.at) < 30 { return c.list }
+        let home = NSHomeDirectory()
+        let custom = ChatComplete.custom(commands: [(dir + "/.claude/commands", "project"), (home + "/.claude/commands", "user")],
+                                         skills: [(dir + "/.claude/skills", "project"), (home + "/.claude/skills", "user")])
+        let names = Set(custom.map(\.insert))
+        let builtin = ChatComplete.builtins.filter { !names.contains("/" + $0.0) }.map { ChatComplete.Suggestion(insert: "/" + $0.0, label: "/" + $0.0, detail: $0.1) }
+        let list = (custom + builtin).sorted { $0.insert < $1.insert }
+        commandsCache = (dir, Date(), list)
+        return list
+    }
+
+    /// The folder's files and folders (git's list, else a walk of it), read in the background and kept a while.
+    func fileList() -> [String] {
+        guard let pane, pane.remote == nil, let dir = pane.currentDirectory else { return [] }
+        let stale = filesCache.map { $0.dir != dir || Date().timeIntervalSince($0.at) > 30 } ?? true
+        if stale, !loadingFiles {
+            loadingFiles = true
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var files = Projects.sh("git ls-files -co --exclude-standard 2>/dev/null | head -n 50000", in: dir, timeout: 5).out
+                    .split(separator: "\n").map(String.init)
+                if files.isEmpty, let e = FileManager.default.enumerator(atPath: dir) {
+                    while let rel = e.nextObject() as? String, files.count < 5000 {
+                        let name = (rel as NSString).lastPathComponent
+                        if name.hasPrefix(".") || name == "node_modules" || name == "build" { e.skipDescendants(); continue }
+                        if (e.fileAttributes?[.type] as? FileAttributeType) == .typeRegular { files.append(rel) }
+                        if e.level > 6 { e.skipDescendants() }
+                    }
+                }
+                var folders = Set<String>()
+                for f in files {
+                    var d = (f as NSString).deletingLastPathComponent
+                    while !d.isEmpty, folders.insert(d + "/").inserted { d = (d as NSString).deletingLastPathComponent }
+                }
+                let all = files + folders.sorted()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.filesCache = (dir, Date(), all)
+                    self.loadingFiles = false
+                    self.view.updateSuggestions()
+                }
+            }
+        }
+        return filesCache?.dir == dir ? filesCache?.list ?? [] : []
+    }
+
     // MARK: The header
 
     /// The branch checked out where Claude Code runs (read every few seconds while the chat shows).
@@ -522,6 +576,9 @@ final class ChatView: NSView, NSTextViewDelegate {
     let header = ChatHeader()
     let attachments = ChatAttachments()
     let preview = ChatImagePreview()
+    let suggestions = ChatSuggestions()
+    /// Esc closed the list for the word starting here; it stays closed until another word.
+    private var dismissedAt: Int?
     static let headerHeight: CGFloat = 46
     private var version = -2
 
@@ -561,6 +618,9 @@ final class ChatView: NSView, NSTextViewDelegate {
         preview.chat = self
         preview.isHidden = true
         addSubview(preview)
+        suggestions.chat = self
+        suggestions.isHidden = true
+        addSubview(suggestions)
         applyTheme()
     }
 
@@ -594,6 +654,8 @@ final class ChatView: NSView, NSTextViewDelegate {
         attachments.frame = NSRect(x: box.minX + 8, y: box.minY + 6, width: box.width - 16, height: max(0, stripH - 6))
         inputScroll.frame = NSRect(x: box.minX + 8, y: box.minY + stripH, width: box.width - 16, height: ih)
         preview.place(above: attachments.frame, in: bounds)
+        let sh = CGFloat(suggestions.items.count) * ChatSuggestions.rowH + 10
+        suggestions.frame = NSRect(x: box.minX, y: box.minY - sh - 6, width: min(box.width, 620), height: sh)
         bar.frame = NSRect(x: box.minX + 6, y: box.maxY - barH, width: box.width - 12, height: barH - 4)
         input.frame.size.width = inputScroll.contentSize.width
         input.textContainer?.containerSize = NSSize(width: inputScroll.contentSize.width, height: .greatestFiniteMagnitude)
@@ -630,7 +692,58 @@ final class ChatView: NSView, NSTextViewDelegate {
         return "Message Claude…"
     }
 
+    func textViewDidChangeSelection(_ notification: Notification) { updateSuggestions() }
+
+    /// The "/" or "@" list for the word at the cursor, or none.
+    func updateSuggestions() {
+        let sel = input.selectedRange()
+        var items: [ChatComplete.Suggestion] = []
+        var range: (Int, Int)?
+        if sel.length == 0, let c = controller, let t = ChatComplete.token(input.string, cursor: sel.location), dismissedAt != t.start {
+            range = (t.start, t.end)
+            if t.kind == "/" {
+                items = ChatComplete.commands(t.query, all: c.commandList)
+            } else {
+                items = ChatComplete.files(t.query, in: c.fileList()).map { ChatComplete.Suggestion(insert: "@" + $0, label: $0, detail: "") }
+            }
+        } else if ChatComplete.token(input.string, cursor: sel.location)?.start != dismissedAt {
+            dismissedAt = nil
+        }
+        if items.map(\.insert) != suggestions.items.map(\.insert) { suggestions.selected = 0 }
+        suggestions.items = items
+        suggestions.range = range
+        suggestions.isHidden = items.isEmpty
+        suggestions.needsDisplay = true
+        needsLayout = true
+    }
+
+    /// The list's pick in place of the word being typed.
+    func acceptSuggestion(_ i: Int) {
+        guard suggestions.items.indices.contains(i), let r = suggestions.range else { return }
+        input.insertText(suggestions.items[i].insert + " ", replacementRange: NSRange(location: r.0, length: r.1 - r.0))
+        suggestions.items = []
+        suggestions.isHidden = true
+        controller?.focusInput()
+    }
+
+    /// Keys for the list while it's open: ↑ ↓ move, ⏎ or ⇥ takes the pick, Esc closes it.
+    func suggestionKey(_ e: NSEvent) -> Bool {
+        guard !suggestions.isHidden, !suggestions.items.isEmpty else { return false }
+        switch e.keyCode {
+        case 125: suggestions.selected = (suggestions.selected + 1) % suggestions.items.count
+        case 126: suggestions.selected = (suggestions.selected + suggestions.items.count - 1) % suggestions.items.count
+        case 36, 76, 48: acceptSuggestion(suggestions.selected)
+        case 53:
+            dismissedAt = suggestions.range?.0
+            suggestions.isHidden = true
+        default: return false
+        }
+        suggestions.needsDisplay = true
+        return true
+    }
+
     func textDidChange(_ notification: Notification) {
+        updateSuggestions()
         needsLayout = true
         needsDisplay = true
         bar.needsDisplay = true
@@ -716,6 +829,7 @@ final class ChatInputView: NSTextView {
 
     override func keyDown(with e: NSEvent) {
         let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods.intersection([.shift, .command, .option, .control]).isEmpty, chat?.suggestionKey(e) == true { return }
         if e.keyCode == 36 || e.keyCode == 76, !mods.contains(.shift), !mods.contains(.option), !hasMarkedText() {
             chat?.submit()
             return
@@ -1649,6 +1763,35 @@ final class ChatHeader: PageCanvas {
             }
         }
         fill(NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1), th.foreground.withAlphaComponent(0.08))
+        return bounds.height
+    }
+}
+
+/// The "/" commands or "@" files matching the word being typed, over the box: ↑ ↓ and ⏎ or a click to take one.
+final class ChatSuggestions: PageCanvas {
+    weak var chat: ChatView?
+    var items: [ChatComplete.Suggestion] = []
+    var selected = 0
+    var range: (Int, Int)?
+    static let rowH: CGFloat = 28
+
+    override func render() -> CGFloat {
+        let card = bounds.insetBy(dx: 0.5, dy: 0.5)
+        fill(card, th.background.mix(th.foreground, th.isDark ? 0.07 : 0.03).withAlphaComponent(1), radius: 10)
+        stroke(card, th.border, radius: 10)
+        let mono = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .medium)
+        let small = NSFont.systemFont(ofSize: 12)
+        for (i, s) in items.enumerated() {
+            let r = NSRect(x: 5, y: 5 + CGFloat(i) * Self.rowH, width: bounds.width - 10, height: Self.rowH)
+            let id = "pick.\(i)"
+            if i == selected { fill(r, th.accent.withAlphaComponent(th.isDark ? 0.25 : 0.16), radius: 6) }
+            else if hover == id { fill(r, th.foreground.withAlphaComponent(0.06), radius: 6) }
+            let lw = text(s.label, mono, th.foreground, x: r.minX + 10, y: r.minY + 6, width: s.detail.isEmpty ? r.width - 20 : min(r.width * 0.5, r.width - 20))
+            if !s.detail.isEmpty {
+                text(s.detail, small, th.dimText, x: r.minX + 10 + lw + 14, y: r.minY + 6.5, width: max(0, r.width - lw - 34))
+            }
+            hit(r, id) { [weak self] in self?.chat?.acceptSuggestion(i) }
+        }
         return bounds.height
     }
 }

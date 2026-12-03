@@ -1034,6 +1034,14 @@ enum CoreSelfTest {
             let handed = ProjectTools.brief(name: "a", task: "Do x.", project: "p", handoff: "Key file: Sources/X.swift (the parser).")
             check("projects: the handoff goes in the brief", handed.contains("What the Lead already knows") && handed.contains("Sources/X.swift")
                   && ChatCards.brief(handed)?.task == "Do x." && !ProjectTools.brief(name: "a", task: "Do x.", project: "p").contains("What the Lead already knows"))
+            check("chat: the word for \"/\" and \"@\"", ChatComplete.token("/com", cursor: 4).map { "\($0.kind)\($0.query)" } == "/com"
+                  && ChatComplete.token("look at @Sou", cursor: 12).map { "\($0.kind)\($0.query)|\($0.start)" } == "@Sou|8"
+                  && ChatComplete.token("hi /com", cursor: 7) == nil && ChatComplete.token("a@b", cursor: 3) == nil && ChatComplete.token("@", cursor: 1)?.query == "")
+            check("chat: files matched fuzzily", ChatComplete.files("chv", in: ["Sources/Core/ChatLog.swift", "Sources/ChatView.swift", "README.md"]).first == "Sources/ChatView.swift"
+                  && ChatComplete.files("zzz", in: ["a.swift"]).isEmpty)
+            let cmds = ChatComplete.builtins.map { ChatComplete.Suggestion(insert: "/" + $0.0, label: "/" + $0.0, detail: $0.1) }
+            check("chat: commands matched", ChatComplete.commands("com", all: cmds).first?.insert == "/compact" && ChatComplete.describe(text: "---\nname: x\ndescription: Does a thing\n---\nbody") == "Does a thing"
+                  && ChatComplete.describe(text: "# Review the PR\nmore") == "Review the PR")
             check("chat: a brief's task", ChatCards.brief(fullBrief).map { $0.name + "|" + $0.task } == "bump-deps|Bump every dependency.\nKeep majors." && ChatCards.brief("hello") == nil)
             let perm = ChatCards.permission(["Bash command", "npm install --save-exact", "Install it", "", "Do you want to proceed?"])
             check("chat: a permission prompt", perm == .init(action: "run a command", code: ["npm install --save-exact"], context: "Install it · Do you want to proceed?")
