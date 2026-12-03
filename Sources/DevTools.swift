@@ -2273,6 +2273,11 @@ enum SnapshotHelper {
                                                  characters: k, charactersIgnoringModifiers: k, isARepeat: false, keyCode: k == "v" ? 9 : k == "z" ? 6 : 0)!
                         let sel = k == "v" ? #selector(NSText.paste(_:)) : Selector(("undo:"))
                         FileHandle.standardError.write("target \(k): \(String(describing: NSApp.target(forAction: sel).map { type(of: $0) }))\n".data(using: .utf8)!)
+                        if k == "v" {
+                            let item = NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+                            FileHandle.standardError.write("paste enabled: \(v.input.validateMenuItem(item))\n".data(using: .utf8)!)
+                            v.input.paste(nil)
+                        }
                         let byWindow = w.performKeyEquivalent(with: e)
                         let byMenu = byWindow ? false : (NSApp.mainMenu?.performKeyEquivalent(with: e) ?? false)
                         FileHandle.standardError.write("chat-cmd \(k): window=\(byWindow) menu=\(byMenu) responder=\(String(describing: w.firstResponder.map { type(of: $0) })) input=\(v.input.string) images=\(v.controller?.images ?? [])\n".data(using: .utf8)!)

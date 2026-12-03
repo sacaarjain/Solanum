@@ -719,6 +719,12 @@ final class ChatInputView: NSTextView {
         super.paste(sender)
     }
 
+    /// A plain-text view turns Paste off when the clipboard holds only a picture; here it attaches it.
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(paste(_:)), chat?.controller?.clipboardHasAttachment == true { return true }
+        return super.validateMenuItem(item)
+    }
+
     override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
         if type == .png || type == .tiff, chat?.controller?.attachFromClipboard() == true { return true }
         return super.readSelection(from: pboard, type: type)
