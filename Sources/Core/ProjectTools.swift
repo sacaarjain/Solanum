@@ -24,6 +24,15 @@ enum ProjectTools {
     or needs back-and-forth with the user. Most requests should not be split. Keep any piece that depends on the \
     others, and do it after they finish.
 
+    Workers start cold: what you've learned in this conversation they must learn again, and in a large or unfamiliar \
+    codebase that can take most of a worker's budget before it writes anything. So prefer one or two workers to many, \
+    and split only when each piece is big next to that catching up. Don't split work whose value comes from running \
+    things and checking as you go when the workers would share what runs it (one dev server, a database, test data), or \
+    pieces that would all change the same shared code (split by that shared code instead, or keep it). When you do \
+    split, write a handoff (propose_plan's and start_workers' handoff): what every worker needs so it needn't explore, \
+    such as the design in brief, the key files (paths, and what's in each), decisions made, conventions, how to build \
+    and run the checks, and what they can't run. Each worker gets it in its brief.
+
     Before starting workers, show the user the plan with propose_plan (each worker's name and task, and what you'll \
     keep), not as text: it's shown to them as a card they can start with a click. Then stop and wait. If they start it \
     there, Solanum starts the workers and tells you; if they answer in words ("go", "keep the deps here"), act on that \
@@ -57,6 +66,12 @@ enum ProjectTools {
                 "annotations": ["readOnlyHint": readOnly, "openWorldHint": false, "title": title]]
     }
 
+    static let handoffProperty: [String: Any] = ["type": "string", "description":
+        "What you've learned that every worker needs, so it can start working instead of exploring: the design in brief, the key files (paths, and what's in each), decisions made, conventions, how to build and run the checks, and what they can't run. Markdown; each worker gets it in its brief. Without it, the project's last handoff is used."]
+
+    /// The longest handoff put in a brief (it's typed into the worker's shell as part of its command).
+    static let maxHandoff = 12_000
+
     static let definitions: [[String: Any]] = [
         tool("propose_plan", "Propose a plan",
              "Shows the user how you'd split their request, as a card with Start, Keep it all here and Edit buttons. Call it instead of writing the plan out, then stop and wait for their answer.",
@@ -69,6 +84,7 @@ enum ProjectTools {
                             "files": ["type": "array", "items": ["type": "string"], "description": "With worktrees: false, the files it may change."],
                           ]]],
               "keep": ["type": "string", "description": "What you'll do yourself, and why (or empty)."],
+              "handoff": handoffProperty,
               "worktrees": ["type": "boolean", "description": "As for start_workers (default true)."]],
              required: ["summary", "workers"], readOnly: true),
         tool("start_workers", "Start workers",
@@ -79,6 +95,7 @@ enum ProjectTools {
                             "task": ["type": "string", "description": "The whole task, standing on its own: what to change and where, how to check it, which files are its own and what not to touch."],
                             "files": ["type": "array", "items": ["type": "string"], "description": "For workers sharing your folder: the files it may change (paths, folders or globs like src/api/**, relative to your folder). Its edits elsewhere are refused."],
                           ]]],
+              "handoff": handoffProperty,
               "worktrees": ["type": "boolean", "description": "Give each worker its own git worktree and branch (the default, in a git repository). false: they work in your folder, on your uncommitted changes, so their files must not overlap."]],
              required: ["workers"], readOnly: false),
         tool("project_status", "Project status",
@@ -154,7 +171,7 @@ enum ProjectTools {
     }
 
     /// What a worker's session starts with: who it is, its task, where it works, and how to finish.
-    static func brief(name: String, task: String, project: String, worktree: Worktree? = nil, files: [String] = []) -> String {
+    static func brief(name: String, task: String, project: String, worktree: Worktree? = nil, files: [String] = [], handoff: String = "") -> String {
         let place: String
         if let w = worktree {
             place = "You work in a git worktree of your own (this folder), on the branch \(w.branch), made from the Lead's commit \(w.base); nobody else works here."
@@ -172,12 +189,20 @@ enum ProjectTools {
 
         Your task:
         \(task)
-
+        \(handoffSection(handoff))
         When you're done, check your work as the task says. \(finish) Then end with a short summary: what you changed \
         (files), how you checked it, and anything left undone or uncertain. If your change breaks, or makes out of \
         date, something outside what your task lets you touch (a test or check elsewhere, a caller, docs), don't edit \
         it: name it and say what it needs, in your summary.
         """
+    }
+
+    /// The Lead's handoff in a brief: to start from, not to check again.
+    static func handoffSection(_ handoff: String) -> String {
+        let h = handoff.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty else { return "" }
+        let cut = h.count > maxHandoff ? String(h.prefix(maxHandoff)) + "\n[…cut short]" : h
+        return "\nWhat the Lead already knows (start from this; don't re-read or re-check what it covers, and read only the files your task needs):\n" + cut + "\n"
     }
 
     /// The files a worker asked for claims (start_workers' "files"), tidied.

@@ -33,6 +33,8 @@ struct ChatPlan: Equatable {
     let summary: String
     let workers: [Worker]
     let keep: String
+    /// What the Lead hands every worker (see ProjectTools.handoffProperty).
+    let handoff: String
     let worktrees: Bool
     /// You've answered since (in words, or with its buttons): no buttons any more.
     var answered = false
@@ -46,12 +48,13 @@ struct ChatPlan: Equatable {
                           why: (w["why"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
         }
         keep = (input["keep"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        handoff = (input["handoff"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         worktrees = input["worktrees"] as? Bool ?? true
     }
 
     /// start_workers' arguments for it.
     var startArguments: [String: Any] {
-        ["worktrees": worktrees, "workers": workers.map { w -> [String: Any] in
+        ["worktrees": worktrees, "handoff": handoff, "workers": workers.map { w -> [String: Any] in
             var d: [String: Any] = ["name": w.name, "task": w.task]
             if !w.files.isEmpty { d["files"] = w.files }
             return d

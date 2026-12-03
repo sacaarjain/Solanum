@@ -1170,7 +1170,7 @@ final class ChatCanvas: PageCanvas {
             if draw {
                 let tw = text("Plan", Self.boldFont, th.foreground, x: x + 20, y: y, width: inner)
                 let n = plan.workers.count
-                text("\(n) worker\(n == 1 ? "" : "s")" + (plan.keep.isEmpty ? "" : ", 1 kept here"), Self.smallFont, th.dimText, x: x + 28 + tw, y: y + 1.5, width: inner - tw)
+                text("\(n) worker\(n == 1 ? "" : "s")" + (plan.keep.isEmpty ? "" : ", 1 kept here") + (plan.handoff.isEmpty ? "" : " · with a handoff of \(plan.handoff.split(separator: "\n").count) lines"), Self.smallFont, th.dimText, x: x + 28 + tw, y: y + 1.5, width: inner - tw)
             }
             y += 32
             func row(_ name: String, badge draw: () -> CGFloat, reason: String) {

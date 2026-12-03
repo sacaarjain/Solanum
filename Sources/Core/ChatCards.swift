@@ -133,7 +133,8 @@ enum ChatCards {
               let start = prompt.range(of: "\nYour task:\n") else { return nil }
         let name = String(prompt[prompt.index(prompt.startIndex, offsetBy: 8)..<end.lowerBound])
         let rest = prompt[start.upperBound...]
-        let task = rest.range(of: "\n\nWhen you're done").map { rest[..<$0.lowerBound] } ?? rest
+        let stop = [rest.range(of: "\n\nWhat the Lead already knows")?.lowerBound, rest.range(of: "\n\nWhen you're done")?.lowerBound].compactMap { $0 }.min()
+        let task = stop.map { rest[..<$0] } ?? rest
         return (name, task.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 

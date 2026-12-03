@@ -25,6 +25,8 @@ final class ProjectInfo {
     /// When the Lead last finished a turn.
     var leadStoppedAt: Date?
     var leadSession: String?
+    /// What the Lead last handed its workers (start_workers' handoff).
+    var handoff = ""
 
     init(lead: TabSession, leadPane: String, name: String, folder: String, ownsGroup: Bool) {
         self.lead = lead
@@ -333,6 +335,8 @@ enum Projects {
             guard !starting.isEmpty else { return ProjectTools.reply((failed + notes).joined(separator: "\n"), error: true) }
             let wasProject = lead.group?.project != nil
             let project = promote(lead, pane: pane.paneID, in: column, folder: ask.folder)
+            // The Lead's handoff, kept for workers it adds later without one.
+            if let h = (req.args["handoff"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty { project.handoff = h }
             guard let g = lead.group else { return ProjectTools.reply("Couldn't make the project.", error: true) }
             var lines: [String] = []
             for w in starting {
@@ -348,7 +352,7 @@ enum Projects {
                 if agent == "claude", ready != nil { agent += " --permission-mode acceptEdits" }
                 // Sharing the folder, its edits are checked against the workers' claims first (ProjectClaims).
                 if agent == "claude", ready == nil, let hook = claimHookSettings() { agent += " --settings " + shellQuote(hook) }
-                let brief = ProjectTools.brief(name: w.name, task: w.task, project: project.name, worktree: ready?.worktree, files: claimed[w.name] ?? [])
+                let brief = ProjectTools.brief(name: w.name, task: w.task, project: project.name, worktree: ready?.worktree, files: claimed[w.name] ?? [], handoff: project.handoff)
                 tab.focusedPane.pendingCommand = agent + " " + shellQuote(brief)
                 column.startInBackground(tab)
                 if let r = ready {
@@ -378,6 +382,7 @@ enum Projects {
             for n in failed + notes { text += "\n" + n }
             text += "\n" + (wasProject ? "They joined the project \"\(project.name)\"." : "This tab is now the Lead of the project \"\(project.name)\".")
             text += " Carry on with your own part; check on them with project_status."
+            if project.handoff.isEmpty { text += " (No handoff given: each worker starts from its task alone, and explores what it needs.)" }
             if checkout != nil { text += " When one is done, look at its branch and merge it." }
             return ProjectTools.reply(text)
         }
