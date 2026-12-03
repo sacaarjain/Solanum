@@ -900,6 +900,9 @@ enum CoreSelfTest {
             check("reports: token counts", ProjectReports.tokens(950) == "950" && ProjectReports.tokens(12_400) == "12k" && ProjectReports.tokens(1_250_000) == "1.2M")
             atlassian(results)
             promptChanges(results)
+            markdownDocs(results)
+            gitPages(results)
+            snippetsAndPaste(results)
         }
     }
 
