@@ -180,6 +180,9 @@ final class FileEditorView: NSView, NSTextViewDelegate {
     private var logPainted = IndexSet()
     private var observers: [NSObjectProtocol] = []
     private var media: MediaPreviewView?
+    /// A CSV, TSV or .xlsx file shown as a grid (SpreadsheetView.swift); a CSV can be shown as text instead.
+    private var sheet: SpreadsheetView?
+    private var sheetAsText = false
     private var diffView: DiffView?
     private var graphView: GitGraphView?
     private var statusView: GitStatusView?
@@ -430,6 +433,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
                              height: scroll.frame.height - (scroll.hasHorizontalScroller ? 12 : 0))
         }
         media?.frame = scroll.frame
+        sheet?.frame = scroll.frame
         diffView?.frame = scroll.frame
         graphView?.frame = scroll.frame
         statusView?.frame = scroll.frame
@@ -551,7 +555,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
 
     func focus() {
         if !loaded { focusWhenLoaded = true }
-        window?.makeFirstResponder(media?.focusView ?? diffView ?? graphView ?? statusView ?? previewView ?? pageView?.focusView ?? textView)
+        window?.makeFirstResponder(media?.focusView ?? sheet?.focusView ?? diffView ?? graphView ?? statusView ?? previewView ?? pageView?.focusView ?? textView)
     }
 
     private func applyTheme() {
@@ -585,6 +589,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         ruler.font = NSFont.monospacedDigitSystemFont(ofSize: max(9, font.pointSize - 2), weight: .regular)
         ruler.needsDisplay = true
         media?.applyTheme()
+        sheet?.applyTheme()
         diffView?.applyTheme()
         graphView?.applyTheme()
         statusView?.applyTheme()
@@ -616,6 +621,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         if let remote = fs as? RemoteSession, remote.awaitingLogin {
             return showMessage("Waiting for a connection to \(remote.hostLabel ?? "the ssh host").\nIt opens here once a tab is logged in there again, or press Reconnect.")
         }
+        if !sheetAsText, Spreadsheet.isSheet(path: path) { return loadSheet() }
         if let kind = MediaKind(path: path) { return loadMedia(kind) }
         showMessage("Loading…")
         loadText(keepPlace: false)
@@ -625,6 +631,8 @@ final class FileEditorView: NSView, NSTextViewDelegate {
     /// (a big log, over ssh too) and past that its last `fileTailSize`. `keepPlace` (a reload) keeps the caret and
     /// scroll position.
     private func loadText(keepPlace: Bool) {
+        // Shown as a grid: read again as one.
+        if sheet != nil { return loadSheet() }
         if keepPlace, ProcessInfo.processInfo.environment["SOLANUM_RELOAD_DEBUG"] != nil {
             FileHandle.standardError.write("reload: whole text read again (\((path as NSString).lastPathComponent))\n".data(using: .utf8)!)
         }
@@ -1322,6 +1330,61 @@ final class FileEditorView: NSView, NSTextViewDelegate {
 
     var devStatusView: GitStatusView? { statusView }
     var devGraphView: GitGraphView? { graphView }
+
+    /// The file as a spreadsheet: read off the main thread, shown as a grid (refreshed when it changes on disk).
+    private func loadSheet() {
+        header.editable = false
+        header.textTools = false
+        let workbook = Spreadsheet.isWorkbook(path: path)
+        header.onToggleSheet = workbook ? nil : { [weak self] in self?.toggleSheet() }
+        header.sheetShown = true
+        if sheet == nil { showMessage("Loading…") }
+        let path = self.path
+        fs.read(path) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let e):
+                self.showMessage(e.localizedDescription)
+            case .success(let data):
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let read = workbook ? SpreadsheetFiles.workbook(data) : SpreadsheetFiles.text(data, path: path)
+                    DispatchQueue.main.async { [weak self] in self?.showSheet(read.sheets, note: read.note) }
+                }
+            }
+        }
+    }
+
+    private func showSheet(_ sheets: [Spreadsheet.Sheet], note: String?) {
+        guard !sheetAsText else { return }
+        guard !sheets.isEmpty else { return showMessage(note ?? "No sheets could be read from this file.") }
+        let keep = sheet?.current ?? 0
+        sheet?.removeFromSuperview()
+        let view = SpreadsheetView(sheets: sheets)
+        view.note = note
+        if keep > 0 { view.show(keep) }
+        sheet = view
+        message.isHidden = true
+        scroll.isHidden = true
+        addSubview(view)
+        needsLayout = true
+        loaded = true
+        if window?.firstResponder === textView || window?.firstResponder === window { focus() }
+    }
+
+    /// A CSV between its grid and its text.
+    private func toggleSheet() {
+        sheetAsText.toggle()
+        sheet?.removeFromSuperview()
+        sheet = nil
+        header.sheetShown = !sheetAsText
+        if sheetAsText {
+            header.textTools = true
+            showMessage("Loading…")
+            loadText(keepPlace: false)
+        } else {
+            load()
+        }
+    }
 
     private func showMedia(_ kind: MediaKind, _ url: URL) {
         let view = MediaPreviewView(kind: kind, url: url)
@@ -2378,6 +2441,9 @@ final class EditorHeaderView: NSView {
     var canFormat = false { didSet { needsDisplay = true } }
     /// A Markdown file: the preview button shows.
     var canPreview = false { didSet { needsDisplay = true } }
+    /// A spreadsheet file: switches between its grid and its text (nil for a workbook, which has no text).
+    var onToggleSheet: (() -> Void)? { didSet { needsDisplay = true } }
+    var sheetShown = false { didSet { needsDisplay = true } }
     /// A log: its coloring's palette button shows, with this format's name.
     var logFormatName: String? { didSet { needsDisplay = true } }
     var onLogFormat: (() -> Void)?
@@ -2457,6 +2523,7 @@ final class EditorHeaderView: NSView {
         var b: [(symbol: String, tip: String, active: Bool, action: (() -> Void)?)] = [("xmark", "Close (⌘W)", false, onClose)]
         // A tab of just this file has no sub-tab strip, whose button this is otherwise.
         if let onShowTerminal { b.append(("terminal", "Show Terminal", false, onShowTerminal)) }
+        if let onToggleSheet { b.append(("tablecells", sheetShown ? "Show as Text" : "Show as Spreadsheet", sheetShown, onToggleSheet)) }
         guard textTools else { return b }
         if editable {
             b.append(dirty || deleted ? (Self.saveIcon, deleted ? "Save (⌘S), Putting the Deleted File Back" : "Save (⌘S)", true, onSave)
