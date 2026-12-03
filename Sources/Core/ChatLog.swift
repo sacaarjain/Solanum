@@ -84,6 +84,8 @@ final class ChatLog {
     private var sawPrompt = false
     /// The session is a worker's: its first prompt is its brief.
     var isWorker = false
+    /// The model Claude's latest message came from ("claude-opus-5-5").
+    private(set) var model: String?
 
     init(isWorker: Bool = false) { self.isWorker = isWorker }
 
@@ -131,6 +133,10 @@ final class ChatLog {
         case "assistant":
             guard let message = r["message"] as? [String: Any], let parts = message["content"] as? [[String: Any]] else { return false }
             var changed = false
+            if let m = message["model"] as? String, m.hasPrefix("claude"), m != model {
+                model = m
+                changed = true
+            }
             for (n, p) in parts.enumerated() {
                 switch p["type"] as? String {
                 case "text":
@@ -267,6 +273,44 @@ final class ChatLog {
         }
         let s = parts.joined(separator: ", ")
         return s.prefix(1).uppercased() + s.dropFirst()
+    }
+
+    // MARK: The input bar
+
+    /// A model's id as people say it: "claude-opus-5-5" → "Opus 5.5", "claude-sonnet-4-5-20250929" → "Sonnet 4.5".
+    static func modelName(_ id: String) -> String {
+        var parts = id.split(separator: "-").map(String.init)
+        if parts.first == "claude" { parts.removeFirst() }
+        // An older id puts the version first ("claude-3-5-sonnet").
+        if let i = parts.firstIndex(where: { Int($0) == nil }), i > 0 {
+            let family = parts.remove(at: i)
+            parts.insert(family, at: 0)
+        }
+        guard let family = parts.first else { return id }
+        let version = parts.dropFirst().prefix { $0.count <= 2 && Int($0) != nil }.joined(separator: ".")
+        let name = family.prefix(1).uppercased() + family.dropFirst()
+        return version.isEmpty ? name : name + " " + version
+    }
+
+    /// Claude Code's permission mode, from its status line at the bottom of the screen: "default", "acceptEdits",
+    /// "plan" or "bypassPermissions".
+    static func permissionMode(_ rows: [String]) -> String {
+        for row in rows.reversed() {
+            let l = row.lowercased()
+            if l.contains("accept edits on") { return "acceptEdits" }
+            if l.contains("plan mode on") { return "plan" }
+            if l.contains("bypass permissions on") { return "bypassPermissions" }
+        }
+        return "default"
+    }
+
+    static func modeName(_ mode: String) -> String {
+        switch mode {
+        case "acceptEdits": return "Accept edits"
+        case "plan": return "Plan mode"
+        case "bypassPermissions": return "Bypass permissions"
+        default: return "Ask before edits"
+        }
     }
 
     // MARK: A question on the terminal

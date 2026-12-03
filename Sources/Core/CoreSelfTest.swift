@@ -984,6 +984,13 @@ enum CoreSelfTest {
             planLog.feed(Data((#"{"type":"user","uuid":"go","message":{"content":"go"}}"# + "\n").utf8))
             if case .plan(let plan)? = planLog.items.first?.kind { check("chat: an answered plan", plan.answered) }
             check("reports: the workers a report is about", ProjectReports.workerNames(inReport: "[Solanum] 2 worker reports:\n\nfix-login finished its turn (6 min).\nx\n\ndocs finished its turn (1 min).") == ["fix-login", "docs"])
+            check("chat: model names", ChatLog.modelName("claude-opus-5-5") == "Opus 5.5" && ChatLog.modelName("claude-sonnet-4-5-20250929") == "Sonnet 4.5"
+                  && ChatLog.modelName("claude-3-5-haiku-20241022") == "Haiku 3.5" && ChatLog.modelName("claude-fable-5-2") == "Fable 5.2", ChatLog.modelName("claude-3-5-haiku-20241022"))
+            check("chat: the permission mode on screen", ChatLog.permissionMode(["> ", "  ⏵⏵ accept edits on (shift+tab to cycle)"]) == "acceptEdits"
+                  && ChatLog.permissionMode(["  ⏸ plan mode on (shift+tab to cycle)"]) == "plan" && ChatLog.permissionMode(["> hi", "  ? for shortcuts"]) == "default")
+            let modelLog = ChatLog()
+            modelLog.feed(Data((#"{"type":"assistant","uuid":"m","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"hi"}]}}"# + "\n").utf8))
+            check("chat: the session's model", modelLog.model == "claude-opus-5-5")
             check("chat: tool groups in a line", ChatLog.groupSummary([ChatTool(id: "1", name: "Read", summary: ""), ChatTool(id: "2", name: "Read", summary: ""),
                                                                        ChatTool(id: "3", name: "Edit", summary: ""), ChatTool(id: "4", name: "Bash", summary: ""),
                                                                        ChatTool(id: "5", name: "mcp__solanum__start_workers", summary: "")])

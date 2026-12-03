@@ -53,6 +53,7 @@ final class ChatController {
         if want != shown { show(want) }
         if shown {
             view.refreshQuestion(pane)
+            if pane.agent?.status != .waiting { readMode(pane) }
         }
     }
 
@@ -125,6 +126,11 @@ final class ChatController {
                 guard log === self.log else { return }
                 self.path = p
                 self.offset = next
+                if let m = log.model, m != self.model {
+                    self.model = m
+                    self.pickedModel = nil
+                    self.view.bar.needsDisplay = true
+                }
                 self.view.setItems(items, version: version)
             }
         }
@@ -137,11 +143,17 @@ final class ChatController {
         return toggle.isHidden ? 0 : toggle.frame.maxY
     }
 
-    /// What's typed in the chat, sent to Claude Code: pasted, then Return.
+    /// What's typed in the chat, sent to Claude Code: pasted, then Return. A slash command is typed instead, as Claude
+    /// Code reads commands only from what's typed.
     func send(_ text: String) -> Bool {
         guard let pane, pane.terminal.bracketedPaste else { return false }
         pane.updateAgent()
         if pane.agent?.status == .waiting { return false }
+        if text.hasPrefix("/"), !text.contains("\n") {
+            pane.send(text)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak pane] in pane?.send("\r") }
+            return true
+        }
         pane.sendPaste(text)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak pane] in pane?.send("\r") }
         return true
@@ -160,6 +172,74 @@ final class ChatController {
     }
 
     var paneIsWorker: String? { pane?.tab?.worker?.name }
+
+    // MARK: The input bar
+
+    /// The session's model, from its transcript ("claude-opus-5-5"), and one just picked, until Claude answers with it.
+    var model: String?
+    var pickedModel: String?
+    /// Claude Code's permission mode, as its status line shows it.
+    var mode = "default"
+    private var modeTarget: String?
+
+    var modelLabel: String {
+        if let p = pickedModel { return p }
+        return model.map(ChatLog.modelName) ?? "Model"
+    }
+
+    /// /model <alias>, typed into Claude Code.
+    func setModel(_ alias: String, label: String) {
+        guard send("/model " + alias) else { return NSSound.beep() }
+        pickedModel = label
+        view.bar.needsDisplay = true
+    }
+
+    /// Presses ⇧⇥ (which cycles Claude Code's modes) until its status line shows `target`, a few times at most.
+    func setMode(_ target: String) {
+        guard let pane, mode != target else { return }
+        modeTarget = target
+        func step(_ left: Int) {
+            guard let pane = self.pane, self.modeTarget == target else { return }
+            self.readMode(pane)
+            if self.mode == target || left == 0 {
+                self.modeTarget = nil
+                return
+            }
+            pane.send("\u{1b}[Z")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { step(left - 1) }
+        }
+        step(4)
+        _ = pane
+    }
+
+    func readMode(_ pane: TerminalView) {
+        // Its status line is under its input box, by the cursor (at the screen's foot only once output has filled it).
+        let t = pane.terminal
+        let rows = (max(0, t.cursorY - 3)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
+        let m = ChatLog.permissionMode(rows)
+        if m != mode {
+            mode = m
+            view.bar.needsDisplay = true
+        }
+    }
+
+    /// +: files picked go in the message as @mentions (relative to Claude Code's folder when inside it).
+    func attach() {
+        guard let pane, !Headless.active, let w = pane.window else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        if let d = pane.currentDirectory { panel.directoryURL = URL(fileURLWithPath: d) }
+        panel.beginSheetModal(for: w) { [weak self] resp in
+            guard resp == .OK, let self else { return }
+            let base = pane.currentDirectory.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+            let mentions = panel.urls.map { url -> String in
+                let p = url.path
+                return "@" + (base.flatMap { p.hasPrefix($0) ? String(p.dropFirst($0.count)) : nil } ?? p)
+            }
+            self.view.insertMention(mentions.joined(separator: " "))
+        }
+    }
 
     // MARK: Cards
 
@@ -306,6 +386,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     let canvas = ChatCanvas()
     private let inputScroll = NSScrollView()
     let input = ChatInputView()
+    let bar = ChatInputBar()
     private var version = -2
 
     override var isFlipped: Bool { true }
@@ -334,6 +415,8 @@ final class ChatView: NSView, NSTextViewDelegate {
         inputScroll.autohidesScrollers = true
         inputScroll.borderType = .noBorder
         addSubview(inputScroll)
+        bar.chat = self
+        addSubview(bar)
         applyTheme()
     }
 
@@ -359,8 +442,10 @@ final class ChatView: NSView, NSTextViewDelegate {
         let w = min(bounds.width - pad * 2, ChatCanvas.maxWidth)
         let x = ((bounds.width - w) / 2).rounded()
         let ih = inputHeight
-        let box = NSRect(x: x, y: bounds.height - ih - pad, width: w, height: ih)
-        inputScroll.frame = box.insetBy(dx: 8, dy: 0)
+        let barH: CGFloat = 32
+        let box = NSRect(x: x, y: bounds.height - ih - barH - pad, width: w, height: ih + barH)
+        inputScroll.frame = NSRect(x: box.minX + 8, y: box.minY, width: box.width - 16, height: ih)
+        bar.frame = NSRect(x: box.minX + 6, y: box.maxY - barH, width: box.width - 12, height: barH - 4)
         input.frame.size.width = inputScroll.contentSize.width
         input.textContainer?.containerSize = NSSize(width: inputScroll.contentSize.width, height: .greatestFiniteMagnitude)
         input.textContainer?.widthTracksTextView = true
@@ -373,7 +458,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     override func draw(_ dirtyRect: NSRect) {
         let th = Config.shared.theme
         // The box to type in.
-        let box = inputScroll.frame.insetBy(dx: -8, dy: 0)
+        let box = NSRect(x: inputScroll.frame.minX - 8, y: inputScroll.frame.minY, width: inputScroll.frame.width + 16, height: bar.frame.maxY + 4 - inputScroll.frame.minY)
         let path = NSBezierPath(roundedRect: box, xRadius: 12, yRadius: 12)
         th.background.withAlphaComponent(0.35).setFill()
         path.fill()
@@ -392,6 +477,15 @@ final class ChatView: NSView, NSTextViewDelegate {
     func textDidChange(_ notification: Notification) {
         needsLayout = true
         needsDisplay = true
+        bar.needsDisplay = true
+    }
+
+    /// @mentions put in where the cursor is, with a space around them.
+    func insertMention(_ s: String) {
+        let r = input.selectedRange()
+        let before = r.location > 0 ? (input.string as NSString).substring(with: NSRange(location: r.location - 1, length: 1)) : " "
+        input.insertText((before == " " || before == "\n" ? "" : " ") + s + " ", replacementRange: r)
+        controller?.focusInput()
     }
 
     func textDidBeginEditing(_ notification: Notification) { needsDisplay = true }
@@ -410,7 +504,8 @@ final class ChatView: NSView, NSTextViewDelegate {
         let status = pane.agent?.status
         var question: ChatCanvas.Question?
         if status == .waiting {
-            let rows = (max(0, pane.terminal.rows - 30)..<pane.terminal.rows).map { pane.terminal.screen[$0].text() }
+            // The whole screen: on a fresh one Claude Code draws near the top, not the foot.
+            let rows = (0..<pane.terminal.rows).map { pane.terminal.screen[$0].text() }
             if let q = ChatLog.question(rows) {
                 question = .init(text: q.text, options: q.options.map { ($0.key, $0.label) })
             } else {
@@ -419,7 +514,9 @@ final class ChatView: NSView, NSTextViewDelegate {
         }
         var busy: String?
         if status == .working {
-            let rows = (max(0, pane.terminal.rows - 12)..<pane.terminal.rows).map { pane.terminal.screen[$0].text().trimmingCharacters(in: .whitespaces) }
+            // Its busy line is just above its input box, where the cursor is.
+            let t = pane.terminal
+            let rows = (max(0, t.cursorY - 10)..<min(t.rows, t.cursorY + 2)).map { t.screen[$0].text().trimmingCharacters(in: .whitespaces) }
             busy = rows.last { $0.contains("esc to interrupt") || ($0.contains("…") && $0.contains("(")) } ?? "Working…"
         }
         if question != canvas.question || busy != canvas.busy {
@@ -967,5 +1064,89 @@ enum MarkdownLite {
             return (digits + ".", spaces / 3, String(t.dropFirst(digits.count + 2)))
         }
         return nil
+    }
+}
+
+/// Under the box to type in: + (files as @mentions), the model, the permission mode, and send.
+final class ChatInputBar: PageCanvas {
+    weak var chat: ChatView?
+    private static let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+
+    override func tip(for id: String) -> String? {
+        switch id {
+        case "attach": return "Add files to the message (as @mentions)"
+        case "model": return "The model: picking one types /model in Claude Code"
+        case "mode": return "Claude Code's permission mode (⇧⇥ in the terminal)"
+        case "send": return "Send (⏎)"
+        default: return nil
+        }
+    }
+
+    private func chip(_ label: String, id: String, x: CGFloat, symbol sym: String?) -> CGFloat {
+        let w = PageCanvas.textWidth(label, Self.font) + (sym == nil ? 16 : 30)
+        let r = NSRect(x: x, y: (bounds.height - 22) / 2, width: w, height: 22)
+        fill(r, th.foreground.withAlphaComponent(hover == id ? 0.13 : 0.06), radius: 11)
+        var tx = r.minX + 8
+        if let sym {
+            symbol(sym, NSRect(x: tx - 1, y: r.minY, width: 14, height: 22), th.dimText, size: 10)
+            tx += 14
+        }
+        text(label, Self.font, th.foreground.withAlphaComponent(0.85), x: tx, y: r.minY + 3, width: w)
+        return w
+    }
+
+    override func render() -> CGFloat {
+        guard let c = chat?.controller else { return bounds.height }
+        var x: CGFloat = 4
+        // +
+        let plus = NSRect(x: x, y: (bounds.height - 22) / 2, width: 22, height: 22)
+        fill(plus, th.foreground.withAlphaComponent(hover == "attach" ? 0.13 : 0.06), radius: 11)
+        symbol("plus", plus, th.dimText, size: 10, weight: .semibold)
+        hit(plus, "attach") { c.attach() }
+        x += 28
+        let mw = chip(c.modelLabel, id: "model", x: x, symbol: "cpu")
+        let modelRect = NSRect(x: x, y: 0, width: mw, height: bounds.height)
+        hit(modelRect, "model") { [weak self] in self?.modelMenu(at: modelRect) }
+        x += mw + 6
+        let modeW = chip(ChatLog.modeName(c.mode), id: "mode", x: x, symbol: c.mode == "plan" ? "list.bullet.clipboard" : c.mode == "default" ? "hand.raised" : "checkmark.shield")
+        let modeRect = NSRect(x: x, y: 0, width: modeW, height: bounds.height)
+        hit(modeRect, "mode") { [weak self] in self?.modeMenu(at: modeRect) }
+        x += modeW + 10
+        // Send, at the right, and the hint before it.
+        let empty = chat?.input.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+        let send = NSRect(x: bounds.width - 26, y: (bounds.height - 24) / 2, width: 24, height: 24)
+        fill(send, empty ? th.foreground.withAlphaComponent(0.1) : th.accent.withAlphaComponent(hover == "send" ? 0.85 : 1), radius: 12)
+        symbol("arrow.up", send, empty ? th.dimText : .white, size: 11, weight: .bold)
+        hit(send, "send") { [weak self] in self?.chat?.submit() }
+        let hint = "@ files · / commands"
+        let hw = PageCanvas.textWidth(hint, Self.font)
+        if send.minX - 10 - hw > x { text(hint, Self.font, th.dimText, x: send.minX - 10 - hw, y: (bounds.height - 15) / 2, width: hw + 2) }
+        return bounds.height
+    }
+
+    private func modelMenu(at r: NSRect) {
+        guard let c = chat?.controller else { return }
+        let menu = NSMenu()
+        let current = c.modelLabel.lowercased()
+        for (label, alias) in [("Opus", "opus"), ("Sonnet", "sonnet"), ("Haiku", "haiku")] {
+            menu.addItem(ActionMenuItem(label, checked: current.hasPrefix(alias)) { c.setModel(alias, label: label) })
+        }
+        menu.addItem(.separator())
+        menu.addItem(ActionMenuItem("Other… (/model)") { [weak self] in
+            guard let v = self?.chat else { return }
+            v.input.string = "/model "
+            v.textDidChange(Notification(name: NSText.didChangeNotification))
+            c.focusInput()
+        })
+        ThemedDropdown.show(menu, under: self, rect: r, minWidth: 160)
+    }
+
+    private func modeMenu(at r: NSRect) {
+        guard let c = chat?.controller else { return }
+        let menu = NSMenu()
+        for m in ["default", "acceptEdits", "plan"] {
+            menu.addItem(ActionMenuItem(ChatLog.modeName(m), checked: c.mode == m) { c.setMode(m) })
+        }
+        ThemedDropdown.show(menu, under: self, rect: r, minWidth: 180)
     }
 }
