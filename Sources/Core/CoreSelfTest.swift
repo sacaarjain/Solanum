@@ -977,7 +977,7 @@ enum CoreSelfTest {
                 }
             }
             check("chat: a transcript as a conversation", kinds == ["user:Fix the login.", "claude:Looking.", "tools:Read r/a.swift+0-0,Edit r/a.swift+3-2!", "claude:Done.",
-                                                                  "user:/clear", "notice:Interrupted", "solanum:[Solanum]"], "\(kinds)")
+                                                                  "solanum:[Solanum]"], "\(kinds)")
             if case .tools(let calls)? = chatLog.items.dropFirst(2).first?.kind { check("chat: a tool's result", calls.first?.result == "1 import x") }
             let worker = ChatLog(isWorker: true)
             worker.feed(Data((#"{"type":"user","uuid":"b","message":{"content":"You're \"docs\"…"}}"# + "\n" + #"{"type":"user","uuid":"c","message":{"content":"More."}}"# + "\n").utf8))

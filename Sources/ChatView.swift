@@ -186,6 +186,7 @@ final class ChatController {
             let t = pane.terminal
             let rows = (0..<t.rows).map { t.screen[$0].text() }
             guard let text = ChatLog.promptBox(rows, cursorRow: t.cursorY) else { return }
+            self.view.canvas.pending = []
             self.view.input.string = text
             self.view.textDidChange(Notification(name: NSText.didChangeNotification))
             self.focusInput()
@@ -763,6 +764,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     func setItems(_ items: [ChatItem], version v: Int) {
         guard v != version else { return }
         version = v
+        if v < 0 { canvas.pending = [] }
         let atBottom = canvas.isNearBottom
         canvas.items = items
         canvas.resize(stickToBottom: atBottom || v < 0)
@@ -817,9 +819,54 @@ final class ChatView: NSView, NSTextViewDelegate {
         }
         controller?.images = []
         input.string = ""
+        historyIndex = nil
         needsLayout = true
         needsDisplay = true
+        // Greyed until Claude Code takes it (queued while it works), sliding up from the box.
+        canvas.addPending(text)
         canvas.resize(stickToBottom: true)
+    }
+
+    // MARK: History
+
+    /// Where ↑ has got to among what was sent (nil: the text being written), and that text, kept.
+    private var historyIndex: Int?
+    private var draft = ""
+
+    /// ↑ on the first line, ↓ on the last: the messages sent before, as a shell's history.
+    func historyKey(up: Bool) -> Bool {
+        let text = input.string as NSString
+        let sel = input.selectedRange()
+        if up, text.substring(to: sel.location).contains("\n") { return false }
+        if !up, text.substring(from: min(text.length, sel.location + sel.length)).contains("\n") { return false }
+        var history: [String] = []
+        for item in canvas.items { if case .user(let t) = item.kind, history.last != t { history.append(t) } }
+        for p in canvas.pending where history.last != p.text { history.append(p.text) }
+        guard !history.isEmpty else { return false }
+        var i: Int
+        if up {
+            if historyIndex == nil { draft = input.string }
+            i = (historyIndex ?? history.count) - 1
+            guard i >= 0 else { return true }
+        } else {
+            guard let at = historyIndex else { return false }
+            i = at + 1
+        }
+        let s: String
+        if i >= history.count {
+            s = draft
+            historyIndex = nil
+        } else {
+            s = history[i]
+            historyIndex = i
+        }
+        input.string = s
+        input.setSelectedRange(NSRange(location: (s as NSString).length, length: 0))
+        input.scrollRangeToVisible(input.selectedRange())
+        needsLayout = true
+        needsDisplay = true
+        bar.needsDisplay = true
+        return true
     }
 }
 
@@ -830,6 +877,8 @@ final class ChatInputView: NSTextView {
     override func keyDown(with e: NSEvent) {
         let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if mods.intersection([.shift, .command, .option, .control]).isEmpty, chat?.suggestionKey(e) == true { return }
+        if e.keyCode == 126 || e.keyCode == 125, mods.intersection([.shift, .command, .option, .control]).isEmpty,
+           chat?.historyKey(up: e.keyCode == 126) == true { return }
         if e.keyCode == 36 || e.keyCode == 76, !mods.contains(.shift), !mods.contains(.option), !hasMarkedText() {
             chat?.submit()
             return
@@ -873,7 +922,14 @@ final class ChatCanvas: PageCanvas {
     static let claude = NSColor(srgbRed: 0.91, green: 0.53, blue: 0.35, alpha: 1)
     /// Claude's text, tool lines and cards start this far in, past its mark.
     static let indent: CGFloat = 26
-    var items: [ChatItem] = []
+    var items: [ChatItem] = [] { didSet { noteArrivals() } }
+    /// Sent from here but not yet in the transcript: shown greyed (queued while Claude works), as the terminal does.
+    var pending: [(text: String, at: Date)] = [] { didSet { needsDisplay = true } }
+    /// When each message came in, for its entrance (not those already there when the chat opened).
+    private var appeared: [String: Date] = [:]
+    private var seen = Set<String>()
+    private var animation: Timer?
+    private static let entrance: TimeInterval = 0.32
     struct Question: Equatable {
         let text: [String]
         let options: [(String, String)]
@@ -913,6 +969,62 @@ final class ChatCanvas: PageCanvas {
     var awaitingPlan: Bool {
         guard let last = items.last, case .plan(let p) = last.kind else { return false }
         return !p.answered && chat?.controller?.planState[p.id] == nil
+    }
+
+    func addPending(_ text: String) {
+        pending.append((text, Date()))
+        animate()
+    }
+
+    /// New messages: a user's takes the place of the oldest greyed one; each fades and slides in.
+    private func noteArrivals() {
+        if items.isEmpty {
+            seen = []
+            appeared = [:]
+            return
+        }
+        let first = seen.isEmpty, now = Date()
+        var users = 0
+        for it in items where !seen.contains(it.id) {
+            seen.insert(it.id)
+            guard !first else { continue }
+            appeared[it.id] = now
+            if case .user = it.kind { users += 1 }
+        }
+        if users > 0 { pending.removeFirst(min(users, pending.count)) }
+        if !appeared.isEmpty { animate() }
+    }
+
+    private func animate() {
+        guard animation == nil else { return }
+        animation = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] t in
+            guard let self else { return t.invalidate() }
+            let now = Date()
+            self.appeared = self.appeared.filter { now.timeIntervalSince($0.value) < Self.entrance }
+            let moving = !self.appeared.isEmpty || self.pending.contains { now.timeIntervalSince($0.at) < Self.entrance }
+            self.needsDisplay = true
+            if !moving {
+                t.invalidate()
+                self.animation = nil
+            }
+        }
+    }
+
+    /// How far into its entrance something is, eased (1: in place).
+    private func entrance(_ at: Date?) -> CGFloat {
+        guard let at else { return 1 }
+        let p = CGFloat(min(1, Date().timeIntervalSince(at) / Self.entrance))
+        return 1 - pow(1 - p, 3)
+    }
+
+    /// Draws something on its way in: faded, and `distance` lower than where it settles.
+    private func entering<T>(_ p: CGFloat, distance: CGFloat = 14, _ draw: () -> T) -> T {
+        guard !measuring, p < 1, let ctx = NSGraphicsContext.current?.cgContext else { return draw() }
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: (1 - p) * distance)
+        ctx.setAlpha(max(0.05, p))
+        defer { ctx.restoreGState() }
+        return draw()
     }
 
     func resize(stickToBottom: Bool) {
@@ -971,7 +1083,9 @@ final class ChatCanvas: PageCanvas {
         }
         var previous: ChatItem.Kind?
         for item in items[from...] {
-            y = draw(item, after: previous, x: x0, y: y, width: w) + 14
+            let p = entrance(appeared[item.id])
+            let isUser: Bool = { if case .user = item.kind { return true } else { return false } }()
+            y = entering(p, distance: isUser ? 30 : 12) { draw(item, after: previous, x: x0, y: y, width: w) } + 14
             previous = item.kind
         }
         if let q = question { y = drawQuestion(q, x: x0 + Self.indent, y: y, width: cardWidth(w)) + 14 }
@@ -980,9 +1094,35 @@ final class ChatCanvas: PageCanvas {
             text(b, Self.bodyFont, Self.claude, x: x0 + Self.indent, y: y, width: w - Self.indent)
             y += 26
         }
+        // What's been sent but not taken yet: greyed, sliding up from the box when it's just been sent.
+        for m in pending {
+            y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w) } + 12
+        }
         let h = y + 8
         if measuring { measured = h }
         return h
+    }
+
+    private func pendingBubble(_ t: String, x: CGFloat, y: CGFloat, width w: CGFloat) -> CGFloat {
+        let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground.withAlphaComponent(0.5))
+        let longest = t.split(separator: "\n").map { PageCanvas.textWidth(String($0), Self.bodyFont) }.max() ?? 0
+        let tw = min(w * 0.72 - 28, longest + 2)
+        let h = attributedHeight(a, width: tw)
+        let r = NSRect(x: x + w - tw - 28, y: y, width: tw + 28, height: h + 20)
+        if visible(r.insetBy(dx: -1, dy: -1)) {
+            let p = NSBezierPath(roundedRect: r, xRadius: 14, yRadius: 14)
+            th.foreground.withAlphaComponent(0.05).setFill()
+            p.fill()
+            let dash: [CGFloat] = [4, 3]
+            p.setLineDash(dash, count: 2, phase: 0)
+            th.foreground.withAlphaComponent(0.25).setStroke()
+            p.lineWidth = 1
+            p.stroke()
+        }
+        drawAttributed(a, x: r.minX + 14, y: r.minY + 10, width: tw)
+        let label = busy != nil ? "Queued · sends when Claude finishes" : "Sending…"
+        text(label, Self.smallFont, th.dimText, x: r.minX, y: r.maxY + 3, width: r.width, align: .right)
+        return r.maxY + 20
     }
 
     /// Claude's mark, by its message.

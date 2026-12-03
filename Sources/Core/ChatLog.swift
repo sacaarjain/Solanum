@@ -191,6 +191,11 @@ final class ChatLog {
         var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return false }
         if t.hasPrefix("[Request interrupted") {
+            // Stopped before Claude answered: Claude Code puts the message back in its box, so it wasn't sent.
+            if case .user? = items.last?.kind {
+                items.removeLast()
+                return true
+            }
             items.append(ChatItem(id: id, kind: .notice("Interrupted")))
             return true
         }
