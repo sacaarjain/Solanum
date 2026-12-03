@@ -17,6 +17,8 @@ final class ProjectInfo {
     /// The Lead's pane (its tab may be split).
     let leadPane: String
     let name: String
+    /// The Lead's folder when the project began: workers' claims are relative to it.
+    let folder: String
     /// The group was made for the project (the Lead wasn't in one), so it goes when the project does.
     let ownsGroup: Bool
     var pending: [String] = []
@@ -24,10 +26,11 @@ final class ProjectInfo {
     var leadStoppedAt: Date?
     var leadSession: String?
 
-    init(lead: TabSession, leadPane: String, name: String, ownsGroup: Bool) {
+    init(lead: TabSession, leadPane: String, name: String, folder: String, ownsGroup: Bool) {
         self.lead = lead
         self.leadPane = leadPane
         self.name = name
+        self.folder = folder
         self.ownsGroup = ownsGroup
     }
 }
@@ -40,6 +43,8 @@ final class WorkerInfo {
     let started = Date()
     /// Its Claude Code session, once seen (kept after Claude Code ends, for its transcript).
     var session: String?
+    /// Sharing the Lead's folder: the files it may change, relative to the project's folder (empty: no claims).
+    var claims: [String] = []
 
     init(name: String, task: String, worktree: ProjectTools.Worktree? = nil) {
         self.name = name
@@ -150,6 +155,8 @@ enum Projects {
         case "merge_worker": return mergeWorker(req)
         case "discard_worker": return discardWorker(req)
         case "tell_worker": return tellWorker(req)
+        case "check_claim": return checkClaim(req)
+        case "claim_files": return claimFiles(req)
         case "list_agents": return onMain { caller(req) == nil ? notInSolanum : ProjectTools.reply(listAgents()) }
         default: return ProjectTools.reply("Solanum has no tool named \(req.tool).", error: true)
         }
@@ -218,7 +225,8 @@ enum Projects {
     static func startWorkers(_ req: ProjectTools.Request) -> Data {
         // Who's asking, and for what (the app's tabs, on the main thread).
         let asked = req.args["workers"] as? [[String: Any]] ?? []
-        let checked: Result<(pane: String, folder: String, workers: [(name: String, task: String)]), ProjectTools.ProjectError> = onMain {
+        typealias Ask = (pane: String, folder: String, workers: [(name: String, task: String)], root: String, claims: [String: [String]])
+        let checked: Result<Ask, ProjectTools.ProjectError> = onMain {
             guard let pane = caller(req) else { return .failure(.init(notInSolanumText)) }
             guard let lead = pane.tab, let column = lead.owner as? TabColumn else { return .failure(.init("This tab can't start workers.")) }
             if lead.worker != nil {
@@ -226,11 +234,14 @@ enum Projects {
             }
             let existing = lead.group.map { g in column.tabs(in: g).compactMap { $0.worker?.name } } ?? []
             let running = lead.group.map { g in column.tabs(in: g).filter { $0.worker != nil }.count } ?? 0
+            let folder = pane.currentDirectory ?? NSHomeDirectory()
+            var claims: [String: [String]] = [:]
+            if let g = lead.group { for t in column.tabs(in: g) { if let w = t.worker, !w.claims.isEmpty { claims[w.name] = w.claims } } }
             return ProjectTools.validate(asked, existing: existing, room: ProjectTools.maxWorkers - running).map {
-                (pane.paneID, pane.currentDirectory ?? NSHomeDirectory(), $0)
+                (pane.paneID, folder, $0, lead.group?.project?.folder ?? folder, claims)
             }
         }
-        let ask: (pane: String, folder: String, workers: [(name: String, task: String)])
+        let ask: Ask
         switch checked {
         case .failure(let e): return ProjectTools.reply(e.message, error: true)
         case .success(let a): ask = a
@@ -275,6 +286,25 @@ enum Projects {
             }
         }
 
+        // Sharing the folder: the files each worker asked for, relative to the project's folder, clashing with no one's.
+        var claimed: [String: [String]] = [:]
+        if checkout == nil {
+            let prefix = ask.folder == ask.root ? "" : ask.folder.hasPrefix(ask.root + "/") ? String(ask.folder.dropFirst(ask.root.count + 1)) + "/" : nil
+            for w in asked {
+                guard let name = (w["name"] as? String).flatMap(ProjectTools.cleanName) else { continue }
+                let files = ProjectTools.files(w)
+                guard !files.isEmpty else { continue }
+                guard let prefix else {
+                    return ProjectTools.reply("Workers' files are relative to the project's folder, \(ask.root), and you're outside it now: start them from there.", error: true)
+                }
+                claimed[name] = files.map { prefix + $0 }
+            }
+            let clashes = ProjectClaims.clashes(ask.workers.compactMap { w in claimed[w.name].map { (w.name, $0) } }, existing: ask.claims)
+            if !clashes.isEmpty {
+                return ProjectTools.reply("Workers sharing a folder need files of their own, and these overlap: " + clashes.joined(separator: "; ") + ". Nothing was started.", error: true)
+            }
+        }
+
         // Their tabs (main thread again).
         return onMain {
             guard let pane = allPanes.first(where: { $0.paneID == ask.pane }), let lead = pane.tab, let column = lead.owner as? TabColumn else {
@@ -292,11 +322,14 @@ enum Projects {
                 let tab = column.insertTab(cwd: ready?.cwd ?? ask.folder, at: end, group: g, select: false)
                 tab.customTitle = w.name
                 tab.worker = WorkerInfo(name: w.name, task: w.task, worktree: ready?.worktree)
+                tab.worker?.claims = claimed[w.name] ?? []
                 // Headless test runs can start something other than Claude Code (no sessions, no tokens).
                 var agent = Headless.active ? ProcessInfo.processInfo.environment["SOLANUM_DEV_WORKER_COMMAND"] ?? "claude" : "claude"
                 // In a worktree of its own a worker's edits touch nobody else's files, so they needn't be approved one by one.
                 if agent == "claude", ready != nil { agent += " --permission-mode acceptEdits" }
-                let brief = ProjectTools.brief(name: w.name, task: w.task, project: project.name, worktree: ready?.worktree)
+                // Sharing the folder, its edits are checked against the workers' claims first (ProjectClaims).
+                if agent == "claude", ready == nil, let hook = claimHookSettings() { agent += " --settings " + shellQuote(hook) }
+                let brief = ProjectTools.brief(name: w.name, task: w.task, project: project.name, worktree: ready?.worktree, files: claimed[w.name] ?? [])
                 tab.focusedPane.pendingCommand = agent + " " + shellQuote(brief)
                 column.startInBackground(tab)
                 if let r = ready {
@@ -427,6 +460,94 @@ enum Projects {
         p.leadStoppedAt = nil
         lead.sendPaste(text)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak lead] in lead?.send("\r") }
+    }
+
+    // MARK: Claims
+
+    /// The settings file sharing workers' Claude Code starts with: the hook that checks each edit against the claims.
+    static func claimHookSettings() -> String? {
+        guard let exe = Bundle.main.executablePath else { return nil }
+        let path = (tempFolder.hasSuffix("/") ? tempFolder : tempFolder + "/") + "solanum-claims-hook.json"
+        do { try ProjectClaims.hookSettings(executable: exe).write(toFile: path, atomically: true, encoding: .utf8) } catch { return nil }
+        return path
+    }
+
+    /// `path` (absolute, or relative to `cwd`) relative to `root`, symlinks resolved; nil when it's outside.
+    static func relative(_ path: String, cwd: String?, root: String) -> String? {
+        var abs = path.hasPrefix("/") ? path : ((cwd ?? root) as NSString).appendingPathComponent(path)
+        abs = (abs as NSString).standardizingPath
+        // The file may not exist yet (a Write): its folder's resolved instead.
+        let dir = ((abs as NSString).deletingLastPathComponent as NSString).resolvingSymlinksInPath
+        abs = (dir as NSString).appendingPathComponent((abs as NSString).lastPathComponent)
+        let r = (root as NSString).resolvingSymlinksInPath
+        if abs == r { return "" }
+        return abs.hasPrefix(r + "/") ? String(abs.dropFirst(r.count + 1)) : nil
+    }
+
+    /// From the hook in a sharing worker's Claude Code, before an edit: allowed, or why not (as an error). Anyone else
+    /// (not a worker, or one with a worktree) is allowed.
+    static func checkClaim(_ req: ProjectTools.Request) -> Data {
+        onMain {
+            guard let pane = caller(req), let tab = pane.tab, let w = tab.worker, w.worktree == nil,
+                  let column = tab.owner as? TabColumn, let g = tab.group, let p = g.project,
+                  let file = req.args["file"] as? String else { return ProjectTools.reply("allow") }
+            var claims: [String: [String]] = [:]
+            for t in column.tabs(in: g) { if let o = t.worker, !o.claims.isEmpty { claims[o.name] = o.claims } }
+            let rel = relative(file, cwd: req.args["cwd"] as? String, root: p.folder)
+            switch ProjectClaims.decide(path: rel, worker: w.name, claims: claims) {
+            case .allow: return ProjectTools.reply("allow")
+            case .deny(let why): return ProjectTools.reply(why, error: true)
+            }
+        }
+    }
+
+    /// claim_files, from a sharing worker: more files of its own, if no other worker has them.
+    static func claimFiles(_ req: ProjectTools.Request) -> Data {
+        onMain {
+            guard let pane = caller(req) else { return notInSolanum }
+            guard let tab = pane.tab, let w = tab.worker, let column = tab.owner as? TabColumn, let g = tab.group, let p = g.project else {
+                return ProjectTools.reply("Only a worker can claim files.", error: true)
+            }
+            if let wt = w.worktree {
+                return ProjectTools.reply("You work in a worktree of your own (\(wt.folder)), so every file there is yours already.")
+            }
+            // Relative to where the worker is, as it sees them; kept relative to the project's folder.
+            let here = pane.currentDirectory ?? p.folder
+            let wanted = (req.args["files"] as? [String] ?? []).compactMap { f -> String? in
+                let n = ProjectClaims.normalize(f)
+                guard !n.isEmpty else { return nil }
+                if ProjectClaims.isGlob(n) {
+                    let base = relative(here, cwd: nil, root: p.folder) ?? ""
+                    return base.isEmpty ? n : base + "/" + n
+                }
+                return relative(f, cwd: here, root: p.folder)
+            }
+            guard !wanted.isEmpty else { return ProjectTools.reply("Name files inside the project's folder, \(p.folder).", error: true) }
+            var others: [String: [String]] = [:]
+            for t in column.tabs(in: g) { if let o = t.worker, o !== w, !o.claims.isEmpty { others[o.name] = o.claims } }
+            let clashes = ProjectClaims.clashes([(w.name, wanted)], existing: others)
+            if !clashes.isEmpty { return ProjectTools.reply("Not claimed: " + clashes.joined(separator: "; ") + ". Leave those and say in your summary what they need.", error: true) }
+            w.claims += wanted.filter { !w.claims.contains($0) }
+            return ProjectTools.reply("Yours now: " + w.claims.joined(separator: ", ") + ".")
+        }
+    }
+
+    /// `Solanum --claim-check`: the hook, run by Claude Code before an edit in a sharing worker, with the tool call on
+    /// stdin. Asks the app; exit 2 with the reason on stderr refuses the edit (Claude Code tells Claude why). Anything
+    /// going wrong lets the edit through: the hook must never stop work on its own account.
+    static func runClaimHook() -> Int32 {
+        let input = FileHandle.standardInput.readDataToEndOfFile()
+        guard let call = ProjectClaims.hookInput(input) else { return 0 }
+        let env = ProcessInfo.processInfo.environment
+        let ancestors = ProjectRelay.ancestors()
+        let paths = (env["SOLANUM_SOCKET"].map { [$0] } ?? []) + ancestors.map(socketPath(for:))
+        guard let path = paths.first(where: { FileManager.default.fileExists(atPath: $0) }) else { return 0 }
+        var args: [String: Any] = ["file": call.file]
+        if let cwd = call.cwd { args["cwd"] = cwd }
+        let request = ProjectTools.request(tool: "check_claim", args: args, pane: env["SOLANUM_PANE_ID"], ancestors: ancestors)
+        guard let data = ProjectRelay.send(request, to: path), let reply = ProjectTools.parseReply(data), reply.error else { return 0 }
+        FileHandle.standardError.write(Data((reply.text + "\n").utf8))
+        return 2
     }
 
     // MARK: The Lead's tools for its workers
@@ -568,14 +689,14 @@ enum Projects {
         if let p = lead.group?.project { return p }
         let name = (folder as NSString).lastPathComponent.isEmpty ? "Project" : (folder as NSString).lastPathComponent
         if let g = lead.group {
-            let p = ProjectInfo(lead: lead, leadPane: pane, name: g.name.isEmpty ? name : g.name, ownsGroup: false)
+            let p = ProjectInfo(lead: lead, leadPane: pane, name: g.name.isEmpty ? name : g.name, folder: folder, ownsGroup: false)
             g.project = p
             return p
         }
         let used = Set(column.groups.map(\.color))
         let g = used.contains(.purple) ? column.makeGroup() : TabGroup(color: .purple)
         g.name = name
-        let p = ProjectInfo(lead: lead, leadPane: pane, name: name, ownsGroup: true)
+        let p = ProjectInfo(lead: lead, leadPane: pane, name: name, folder: folder, ownsGroup: true)
         g.project = p
         lead.group = g
         column.refreshTabBar()
@@ -626,7 +747,7 @@ enum Projects {
             let rows: [Row] = column.tabs(in: g).compactMap { w in
                 guard let info = w.worker else { return nil }
                 if let id = session(of: w.focusedPane) { info.session = id }
-                return (info.name, state(w.focusedPane), info.started, info.worktree, info.session)
+                return (info.claims.isEmpty ? info.name : "\(info.name) (files: \(info.claims.joined(separator: ", ")))", state(w.focusedPane), info.started, info.worktree, info.session)
             }
             return .success((header, rows, p.leadSession))
         }

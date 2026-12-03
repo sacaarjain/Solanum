@@ -52,7 +52,7 @@ enum SelfTest {
             let relay = ProjectRelay()
             let pList = (MCPServer.handle(["jsonrpc": "2.0", "id": 4, "method": "tools/list"], relay)?["result"] as? [String: Any])?["tools"] as? [[String: Any]]
             let pIni = (MCPServer.handle(["jsonrpc": "2.0", "id": 5, "method": "initialize", "params": [:]], relay)?["result"] as? [String: Any])
-            check("projects mcp: its tools and instructions", pList?.count == 7 && (pIni?["instructions"] as? String)?.contains("Most requests should not be split") == true
+            check("projects mcp: its tools and instructions", pList?.count == 8 && (pIni?["instructions"] as? String)?.contains("Most requests should not be split") == true
                   && (pIni?["serverInfo"] as? [String: Any])?["name"] as? String == "solanum")
         }
         do {

@@ -32,7 +32,10 @@ enum ProjectTools {
     your current commit, so workers can't step on each other's files or yours. Uncommitted changes in your checkout \
     aren't in theirs: commit first if a task needs them. Workers commit their work on their branch; when one is done, \
     look at what it did (worker_diff) and merge it (merge_worker). Outside a repository, or with worktrees: false, \
-    workers share your folder, so then give each different files, and say which. Then carry on with your own part.
+    workers share your folder: then give each its files (files: paths, folders or globs, relative to your folder), \
+    different for each. Solanum holds them to it: a worker's edits to another's files, or outside its own, are refused \
+    (it can claim more that no one has). Stay off their files yourself while they work. Then carry on with your own \
+    part.
 
     When a worker finishes, Solanum tells you in a message starting "[Solanum]", once you're idle: what its branch \
     holds, whether it merges cleanly, and its summary. Don't poll for that; use project_status only when the user asks \
@@ -56,6 +59,7 @@ enum ProjectTools {
                           "items": ["type": "object", "required": ["name", "task"], "properties": [
                             "name": ["type": "string", "description": "Short, lowercase, words joined by dashes: fix-login, csv-export."],
                             "task": ["type": "string", "description": "The whole task, standing on its own: what to change and where, how to check it, which files are its own and what not to touch."],
+                            "files": ["type": "array", "items": ["type": "string"], "description": "For workers sharing your folder: the files it may change (paths, folders or globs like src/api/**, relative to your folder). Its edits elsewhere are refused."],
                           ]]],
               "worktrees": ["type": "boolean", "description": "Give each worker its own git worktree and branch (the default, in a git repository). false: they work in your folder, on your uncommitted changes, so their files must not overlap."]],
              required: ["workers"], readOnly: false),
@@ -81,6 +85,10 @@ enum ProjectTools {
              ["name": ["type": "string", "description": "The worker's name."],
               "message": ["type": "string", "description": "What to tell it."]],
              required: ["name", "message"], readOnly: false),
+        tool("claim_files", "Claim files",
+             "For a worker sharing the Lead's folder: claims more files as yours to change, if no other worker has them.",
+             ["files": ["type": "array", "items": ["type": "string"], "description": "Paths, folders or globs, relative to the project's folder."]],
+             required: ["files"], readOnly: false),
         tool("list_agents", "Agents in Solanum",
              "Every coding agent running in Solanum, in any tab or window, with its state and folder.",
              readOnly: true),
@@ -128,10 +136,15 @@ enum ProjectTools {
     }
 
     /// What a worker's session starts with: who it is, its task, where it works, and how to finish.
-    static func brief(name: String, task: String, project: String, worktree: Worktree? = nil) -> String {
-        let place = worktree.map {
-            "You work in a git worktree of your own (this folder), on the branch \($0.branch), made from the Lead's commit \($0.base); nobody else works here."
-        } ?? "Other workers may be working in this folder at the same time, so change only what your task covers."
+    static func brief(name: String, task: String, project: String, worktree: Worktree? = nil, files: [String] = []) -> String {
+        let place: String
+        if let w = worktree {
+            place = "You work in a git worktree of your own (this folder), on the branch \(w.branch), made from the Lead's commit \(w.base); nobody else works here."
+        } else if !files.isEmpty {
+            place = "Other workers are working in this folder at the same time, each on its own files. Yours: \(files.joined(separator: ", ")). Solanum refuses your edits to other files (claim_files claims more that no one has), and don't change files through the shell either (sed, mv, rm, formatters) outside yours."
+        } else {
+            place = "Other workers may be working in this folder at the same time, so change only what your task covers."
+        }
         let finish = worktree == nil
             ? "Don't commit unless the task says to."
             : "Commit your work on your branch (the Lead merges it); leave nothing uncommitted that should go in."
@@ -147,6 +160,11 @@ enum ProjectTools {
         date, something outside what your task lets you touch (a test or check elsewhere, a caller, docs), don't edit \
         it: name it and say what it needs, in your summary.
         """
+    }
+
+    /// The files a worker asked for claims (start_workers' "files"), tidied.
+    static func files(_ w: [String: Any]) -> [String] {
+        (w["files"] as? [String] ?? []).map(ProjectClaims.normalize).filter { !$0.isEmpty }
     }
 
     struct ProjectError: Error, LocalizedError {

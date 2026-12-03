@@ -5,6 +5,11 @@ if let i = CommandLine.arguments.firstIndex(of: "--mcp") {
     exit(MCPServer.run(i + 1 < CommandLine.arguments.count ? CommandLine.arguments[i + 1] : ""))
 }
 
+// `Solanum --claim-check`: Projects' hook, run by Claude Code before a sharing worker's edit (ProjectClaims).
+if CommandLine.arguments.contains("--claim-check") {
+    exit(Projects.runClaimHook())
+}
+
 if CommandLine.arguments.contains("--selftest") {
     exit(SelfTest.run() ? 0 : 1)
 }

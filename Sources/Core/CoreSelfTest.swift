@@ -839,7 +839,7 @@ enum CoreSelfTest {
                   && (req?.args["workers"] as? [[String: Any]])?.first?["name"] as? String == "a")
             let rep = ProjectTools.parseReply(ProjectTools.reply("No.", error: true))
             check("projects: its answer", rep?.text == "No." && rep?.error == true)
-            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "tell_worker", "list_agents"])
+            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "tell_worker", "claim_files", "list_agents"])
             // Workers' worktrees.
             let wtBrief = ProjectTools.brief(name: "docs", task: "x", project: "S", worktree: .init(branch: "solanum/docs", folder: "/r/.claude/worktrees/docs", base: "abc1234"))
             check("projects: a worktree worker's brief", wtBrief.contains("on the branch solanum/docs, made from the Lead's commit abc1234") && wtBrief.contains("Commit your work on your branch")
@@ -908,6 +908,31 @@ enum CoreSelfTest {
                   && ClaudeTranscript.toolSummary("Grep", ["pattern": "foo"]) == "Grep foo" && ClaudeTranscript.toolSummary("Think", [:]) == "Think")
             let line = ProjectReports.progressLine(act, usage: (28_000, 1_200_000, 90_000), now: act.lastToolAt!.addingTimeInterval(20))
             check("projects: a worker's progress line", line == "now: Edit Core/a.swift (20 s ago); to-do 1/3: Writing tests; tokens 28k written, 1.2M read", line)
+            // Claims, for workers sharing a folder.
+            let m = ProjectClaims.matches
+            check("claims: files and folders", m("src/a.swift", "src/a.swift") && m("src/api/x.ts", "src/api/") && m("src/api/x.ts", "./src/api")
+                  && !m("src/apix/y.ts", "src/api") && !m("src/b.swift", "src/a.swift"))
+            check("claims: globs", m("src/a.swift", "src/*.swift") && !m("src/core/a.swift", "src/*.swift") && m("src/core/deep/a.ts", "src/**/*.ts")
+                  && m("a.ts", "**/*.ts") && m("src/api/v1/x", "src/api/**") && m("docs/a.md", "docs/?.md") && !m("docs/ab.md", "docs/?.md") && m("test/x/y", "test/*"))
+            check("claims: overlaps", ProjectClaims.overlap("src/api", "src/api/x.ts") && !ProjectClaims.overlap("src/api", "src/ui")
+                  && ProjectClaims.overlap("src/**/*.ts", "src/api/x.ts") && !ProjectClaims.overlap("src/*.swift", "src/core/a.swift")
+                  && ProjectClaims.overlap("src/*", "src/**/*.ts") && !ProjectClaims.overlap("docs/*.md", "src/*.swift"))
+            let claimed = ["alpha": ["src/api"], "beta": ["src/ui/**", "README.md"]]
+            func denied(_ d: ProjectClaims.Decision) -> String { if case .deny(let w) = d { return w } else { return "" } }
+            check("claims: what a worker may change", ProjectClaims.decide(path: "src/api/x.ts", worker: "alpha", claims: claimed) == .allow
+                  && denied(ProjectClaims.decide(path: "README.md", worker: "alpha", claims: claimed)).hasPrefix("README.md belongs to the worker \"beta\"")
+                  && denied(ProjectClaims.decide(path: "src/db.ts", worker: "alpha", claims: claimed)).contains("isn't one of your files (src/api)")
+                  && ProjectClaims.decide(path: "src/db.ts", worker: "gamma", claims: claimed) == .allow
+                  && ProjectClaims.decide(path: nil, worker: "alpha", claims: claimed) == .allow)
+            check("claims: clashes", ProjectClaims.clashes([("a", ["src"]), ("b", ["src/x.ts"])], existing: [:]) == ["b's src/x.ts overlaps a's src"]
+                  && ProjectClaims.clashes([("c", ["docs"])], existing: claimed).isEmpty && ProjectClaims.clashes([("c", ["src/ui/x"])], existing: claimed).count == 1)
+            let hookJSON = ProjectClaims.hookSettings(executable: "/Apps/So lanum's/Solanum")
+            let hookCommand = ((((try? JSONSerialization.jsonObject(with: Data(hookJSON.utf8))) as? [String: Any])?["hooks"] as? [String: Any])?["PreToolUse"] as? [[String: Any]])?.first
+            check("claims: the hook's settings", hookCommand?["matcher"] as? String == "Edit|Write|MultiEdit|NotebookEdit"
+                  && ((hookCommand?["hooks"] as? [[String: Any]])?.first?["command"] as? String) == "'/Apps/So lanum'\\''s/Solanum' --claim-check", hookJSON)
+            let hookIn = ProjectClaims.hookInput(Data(#"{"cwd":"/r","tool_name":"Edit","tool_input":{"file_path":"/r/src/a.ts","old_string":"x"}}"#.utf8))
+            check("claims: what the hook is given", hookIn?.file == "/r/src/a.ts" && hookIn?.cwd == "/r" && ProjectClaims.hookInput(Data(#"{"tool_input":{"command":"ls"}}"#.utf8)) == nil)
+            check("claims: in a sharing worker's brief", ProjectTools.brief(name: "a", task: "x", project: "p", files: ["src/api"]).contains("Yours: src/api. Solanum refuses your edits to other files"))
             check("projects: the brief says what it broke elsewhere", ProjectTools.brief(name: "a", task: "x", project: "p").contains("don't edit it: name it and say what it needs"))
             check("reports: token counts", ProjectReports.tokens(950) == "950" && ProjectReports.tokens(12_400) == "12k" && ProjectReports.tokens(1_250_000) == "1.2M")
             atlassian(results)
