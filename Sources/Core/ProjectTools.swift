@@ -31,10 +31,14 @@ enum ProjectTools {
     repository each worker gets its own worktree: a checkout of its own on a branch named solanum/<name>, made from \
     your current commit, so workers can't step on each other's files or yours. Uncommitted changes in your checkout \
     aren't in theirs: commit first if a task needs them. Workers commit their work on their branch; when one is done, \
-    look at what it did and merge its branch (git merge solanum/<name>). Outside a repository, or with worktrees: \
-    false, workers share your folder, so then give each different files, and say which. Then carry on with your own \
-    part. Use project_status to see how they're doing when the user asks or when your part is done; don't poll in a \
-    loop.
+    look at what it did (worker_diff) and merge it (merge_worker). Outside a repository, or with worktrees: false, \
+    workers share your folder, so then give each different files, and say which. Then carry on with your own part.
+
+    When a worker finishes, Solanum tells you in a message starting "[Solanum]", once you're idle: what its branch \
+    holds, whether it merges cleanly, and its summary. Don't poll for that; use project_status only when the user asks \
+    how things are going. Check a worker's work before merging it; answer or redirect one with tell_worker; \
+    discard_worker throws its work away, so only when the user agrees or it's been merged by hand. Keep the user told \
+    what's done and what's left.
     """
 
     static func tool(_ name: String, _ title: String, _ description: String, _ props: [String: Any] = [:], required: [String] = [],
@@ -58,6 +62,25 @@ enum ProjectTools {
         tool("project_status", "Project status",
              "This project's workers: each one's state (working, waiting for an answer, done, ended), how long it's been going, and its branch, folder and commits.",
              readOnly: true),
+        tool("worker_diff", "A worker's changes",
+             "A worker's changes since it started, committed and not, as a patch (or just the files and line counts).",
+             ["name": ["type": "string", "description": "The worker's name."],
+              "stat_only": ["type": "boolean", "description": "Only the files changed and how much."]],
+             required: ["name"], readOnly: true),
+        tool("merge_worker", "Merge a worker's branch",
+             "Merges a worker's branch into your checkout, then (unless keep) closes its tab and removes its worktree and branch. Refused while it's working, with uncommitted changes, or when it would conflict (merge it yourself then: git merge solanum/<name>).",
+             ["name": ["type": "string", "description": "The worker's name."],
+              "keep": ["type": "boolean", "description": "Keep the worker, its tab and worktree after merging (to give it more to do)."]],
+             required: ["name"], readOnly: false),
+        tool("discard_worker", "Discard a worker",
+             "Closes a worker's tab and throws away its worktree and branch, unmerged commits and uncommitted changes too. Only when the user agrees, or its work is already merged.",
+             ["name": ["type": "string", "description": "The worker's name."]],
+             required: ["name"], readOnly: false),
+        tool("tell_worker", "Tell a worker",
+             "Sends a message to a worker's Claude Code, as if typed in its tab: an answer to its question, a correction, or more to do.",
+             ["name": ["type": "string", "description": "The worker's name."],
+              "message": ["type": "string", "description": "What to tell it."]],
+             required: ["name", "message"], readOnly: false),
         tool("list_agents", "Agents in Solanum",
              "Every coding agent running in Solanum, in any tab or window, with its state and folder.",
              readOnly: true),

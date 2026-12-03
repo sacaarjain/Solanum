@@ -839,7 +839,7 @@ enum CoreSelfTest {
                   && (req?.args["workers"] as? [[String: Any]])?.first?["name"] as? String == "a")
             let rep = ProjectTools.parseReply(ProjectTools.reply("No.", error: true))
             check("projects: its answer", rep?.text == "No." && rep?.error == true)
-            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["start_workers", "project_status", "list_agents"])
+            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "tell_worker", "list_agents"])
             // Workers' worktrees.
             let wtBrief = ProjectTools.brief(name: "docs", task: "x", project: "S", worktree: .init(branch: "solanum/docs", folder: "/r/.claude/worktrees/docs", base: "abc1234"))
             check("projects: a worktree worker's brief", wtBrief.contains("on the branch solanum/docs, made from the Lead's commit abc1234") && wtBrief.contains("Commit your work on your branch")
@@ -868,6 +868,36 @@ enum CoreSelfTest {
                 check("worktrees: what's brought over", carry.folders == ["node_modules", "packages/web/node_modules"]
                       && Set(carry.files) == [".env", "packages/web/.env.local", ".claude/settings.local.json", "CLAUDE.local.md"], "\(carry)")
             }
+            // Workers' reports.
+            var facts = ProjectReports.Facts(name: "docs", worked: 400, branch: "solanum/docs")
+            ProjectReports.parseFacts("2\n\u{1E}1\n\u{1E} 3 files changed, 40 insertions(+), 2 deletions(-)\n\u{1E} a.md | 30 +++\n b.md | 12 ++-\n\u{1E}notes.txt\n", into: &facts)
+            check("reports: a worktree's facts", facts.commits == 2 && facts.uncommitted == 1 && facts.shortstat.hasPrefix("3 files changed")
+                  && facts.files == ["a.md | 30 +++", "b.md | 12 ++-", "notes.txt (new, not added)"], "\(facts)")
+            let clean = ProjectReports.parseMergeCheck("main\n\u{1E}clean\n"), clash = ProjectReports.parseMergeCheck("main\n\u{1E}conflicts\nb.md\na.md\nb.md\n")
+            check("reports: merging", clean.into == "main" && clean.merge == .clean && clash.merge == .conflicts(["a.md", "b.md"])
+                  && ProjectReports.parseMergeCheck("x\u{1E}unknown").merge == .unknown)
+            facts.merge = .conflicts(["a.md"]); facts.into = "main"; facts.outputTokens = 12400; facts.context = 81000; facts.summary = "Wrote the docs.\nRan the build."
+            let rtext = ProjectReports.text(facts)
+            check("reports: what the Lead's told", rtext.hasPrefix("docs finished its turn (6 min).\nBranch solanum/docs: 2 commits; 3 files changed")
+                  && rtext.contains("1 file still uncommitted") && rtext.contains("would conflict into your main in: a.md.")
+                  && rtext.contains("Tokens: 12k written, 81k of context.") && rtext.hasSuffix("Its last message:\n> Wrote the docs.\n> Ran the build."), rtext)
+            check("reports: batched", ProjectReports.message(["a", "b"]).hasPrefix("[Solanum] 2 worker reports:\n\na\n\nb\n\n(") && ProjectReports.message(["a"]).hasPrefix("[Solanum] A worker finished:"))
+            let t0 = Date(timeIntervalSince1970: 1000)
+            check("reports: pasted only into an idle Lead nobody's typing to",
+                  ProjectReports.canDeliver(leadDone: true, bracketed: true, quietFor: 3, lastKey: t0, stoppedAt: t0.addingTimeInterval(5))
+                  && !ProjectReports.canDeliver(leadDone: true, bracketed: true, quietFor: 3, lastKey: t0.addingTimeInterval(6), stoppedAt: t0.addingTimeInterval(5))
+                  && !ProjectReports.canDeliver(leadDone: false, bracketed: true, quietFor: 3, lastKey: t0, stoppedAt: t0.addingTimeInterval(5))
+                  && !ProjectReports.canDeliver(leadDone: true, bracketed: true, quietFor: 0.5, lastKey: t0, stoppedAt: t0.addingTimeInterval(5))
+                  && !ProjectReports.canDeliver(leadDone: true, bracketed: true, quietFor: 3, lastKey: t0, stoppedAt: nil))
+            let usageLog = """
+            {"type":"assistant","message":{"id":"m1","usage":{"input_tokens":10,"cache_read_input_tokens":1000,"output_tokens":50}}}
+            {"type":"assistant","message":{"id":"m1","usage":{"input_tokens":10,"cache_read_input_tokens":1000,"output_tokens":50}}}
+            {"type":"assistant","isSidechain":true,"message":{"id":"s","usage":{"output_tokens":999}}}
+            {"type":"assistant","message":{"id":"m2","usage":{"input_tokens":5,"cache_creation_input_tokens":200,"cache_read_input_tokens":1100,"output_tokens":70}}}
+            """
+            let used = ClaudeTranscript.usage(Data(usageLog.utf8))
+            check("reports: tokens from the transcript", used?.output == 120 && used?.context == 1375 && ClaudeTranscript.usage(Data()) == nil, "\(String(describing: used))")
+            check("reports: token counts", ProjectReports.tokens(950) == "950" && ProjectReports.tokens(12_400) == "12k" && ProjectReports.tokens(1_250_000) == "1.2M")
             atlassian(results)
             promptChanges(results)
         }

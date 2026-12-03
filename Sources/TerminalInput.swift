@@ -4,6 +4,7 @@ extension TerminalView {
     // MARK: - Keyboard
 
     override func keyDown(with event: NSEvent) {
+        lastKeyAt = Date()
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.keyCode == 53 && mods.isEmpty {
             if selectedBlock != nil || selectedTurnLine != nil || selection != nil {

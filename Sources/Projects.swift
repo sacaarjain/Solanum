@@ -11,15 +11,21 @@ import AppKit
 // (SOLANUM_SOCKET, SOLANUM_PANE_ID, set in every tab's shell) or, if Claude Code didn't pass that on, by walking up
 // its parent processes to the app, which also tells the app which tab is calling.
 
-/// A project: its Lead, and the group its tabs are in.
+/// A project: its Lead, the group its tabs are in, and workers' reports waiting to be pasted into the Lead.
 final class ProjectInfo {
     weak var lead: TabSession?
+    /// The Lead's pane (its tab may be split).
+    let leadPane: String
     let name: String
     /// The group was made for the project (the Lead wasn't in one), so it goes when the project does.
     let ownsGroup: Bool
+    var pending: [String] = []
+    /// When the Lead last finished a turn.
+    var leadStoppedAt: Date?
 
-    init(lead: TabSession, name: String, ownsGroup: Bool) {
+    init(lead: TabSession, leadPane: String, name: String, ownsGroup: Bool) {
         self.lead = lead
+        self.leadPane = leadPane
         self.name = name
         self.ownsGroup = ownsGroup
     }
@@ -137,6 +143,10 @@ enum Projects {
         switch req.tool {
         case "start_workers": return startWorkers(req)
         case "project_status": return projectStatus(req)
+        case "worker_diff": return workerDiff(req)
+        case "merge_worker": return mergeWorker(req)
+        case "discard_worker": return discardWorker(req)
+        case "tell_worker": return tellWorker(req)
         case "list_agents": return onMain { caller(req) == nil ? notInSolanum : ProjectTools.reply(listAgents()) }
         default: return ProjectTools.reply("Solanum has no tool named \(req.tool).", error: true)
         }
@@ -270,7 +280,7 @@ enum Projects {
             let starting = ask.workers.filter { checkout == nil || prepared[$0.name] != nil }
             guard !starting.isEmpty else { return ProjectTools.reply((failed + notes).joined(separator: "\n"), error: true) }
             let wasProject = lead.group?.project != nil
-            let project = promote(lead, in: column, folder: ask.folder)
+            let project = promote(lead, pane: pane.paneID, in: column, folder: ask.folder)
             guard let g = lead.group else { return ProjectTools.reply("Couldn't make the project.", error: true) }
             var lines: [String] = []
             for w in starting {
@@ -332,20 +342,236 @@ enum Projects {
         return brought
     }
 
+    // MARK: Reports
+
+    /// An agent stopped (from TerminalView, a few seconds after it last worked): a Lead that finished its turn may take
+    /// the reports waiting for it; a worker that did gets one made.
+    static func agentStopped(_ pane: TerminalView, status: AgentStatus, worked: TimeInterval) {
+        guard let tab = pane.tab, let p = tab.group?.project else { return }
+        if pane.paneID == p.leadPane {
+            if status == .done { p.leadStoppedAt = Date() }
+            deliverSoon()
+        } else if let w = tab.worker, status == .done {
+            report(w, pane: pane, project: p, worked: worked)
+        }
+    }
+
+    /// Makes a worker's report (git and its transcript read off the main thread) and queues it for the Lead.
+    static func report(_ w: WorkerInfo, pane: TerminalView, project p: ProjectInfo, worked: TimeInterval, then: ((String) -> Void)? = nil) {
+        let leadFolder = allPanes.first { $0.paneID == p.leadPane }?.currentDirectory
+        let session = pane.pty?.foregroundPID.flatMap(ClaudeSessions.id(group:))
+        let sharedFolder = pane.currentDirectory
+        DispatchQueue.global(qos: .utility).async {
+            var f = ProjectReports.Facts(name: w.name, worked: worked)
+            if let wt = w.worktree {
+                f.branch = wt.branch
+                ProjectReports.parseFacts(sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 15).out, into: &f)
+                if let lf = leadFolder {
+                    let m = ProjectReports.parseMergeCheck(sh(ProjectReports.mergeCheckScript(branch: wt.branch), in: lf, timeout: 20).out)
+                    (f.into, f.merge) = (m.into.isEmpty ? nil : m.into, m.merge)
+                }
+            } else if let dir = sharedFolder {
+                f.shared = true
+                f.shortstat = sh("git diff --shortstat HEAD 2>/dev/null", in: dir, timeout: 10).out.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let id = session, let path = ClaudeSessions.transcript(id), let data = ClaudeTranscript.tail(of: path, bytes: 16 << 20) {
+                if let u = ClaudeTranscript.usage(data) { (f.outputTokens, f.context) = (u.output, u.context) }
+                f.summary = ClaudeTranscript.lastExchange(data).reply
+            }
+            let text = ProjectReports.text(f)
+            DispatchQueue.main.async {
+                p.pending.append(text)
+                then?(text)
+                deliverSoon()
+            }
+        }
+    }
+
+    private static var deliveryTimer: Timer?
+
+    /// Tries to paste the reports in a few seconds (others finishing about now go with them), and every few seconds
+    /// after while any are waiting.
+    static func deliverSoon() {
+        guard deliveryTimer == nil else { return }
+        deliveryTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { t in
+            let projects = projectsWaiting()
+            projects.forEach(deliver)
+            if projectsWaiting().isEmpty {
+                t.invalidate()
+                deliveryTimer = nil
+            }
+        }
+    }
+
+    static func projectsWaiting() -> [ProjectInfo] {
+        var seen = Set<ObjectIdentifier>()
+        return ((NSApp.delegate as? AppDelegate)?.windows ?? []).flatMap(\.allTabs).compactMap { $0.group?.project }
+            .filter { !$0.pending.isEmpty && seen.insert(ObjectIdentifier($0)).inserted }
+    }
+
+    /// Pastes a project's waiting reports into its Lead and sends them, if it's ready for them.
+    static func deliver(_ p: ProjectInfo) {
+        guard !p.pending.isEmpty, let lead = allPanes.first(where: { $0.paneID == p.leadPane }), !lead.exited else { return }
+        lead.updateAgent()
+        let ok = lead.pty?.hasForegroundJob == true && ProjectReports.canDeliver(
+            leadDone: lead.agent?.status == .done, bracketed: lead.terminal.bracketedPaste,
+            quietFor: Date().timeIntervalSince(lead.lastOutputAt), lastKey: lead.lastKeyAt, stoppedAt: p.leadStoppedAt)
+        guard ok else { return }
+        let text = ProjectReports.message(p.pending)
+        p.pending = []
+        // It's working on them now: the next batch waits for this turn to end.
+        p.leadStoppedAt = nil
+        lead.sendPaste(text)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak lead] in lead?.send("\r") }
+    }
+
+    // MARK: The Lead's tools for its workers
+
+    /// The caller's project and its worker named in the call (on the main thread).
+    struct Found {
+        let project: ProjectInfo
+        let column: TabColumn
+        let tab: TabSession
+        let worker: WorkerInfo
+        let leadFolder: String?
+    }
+
+    static func findWorker(_ req: ProjectTools.Request) -> Result<Found, ProjectTools.ProjectError> {
+        onMain {
+            guard let pane = caller(req) else { return .failure(.init(notInSolanumText)) }
+            guard let tab = pane.tab, let column = tab.owner as? TabColumn, let g = tab.group, let p = g.project, pane.paneID == p.leadPane else {
+                return .failure(.init("Only a project's Lead can do that, and this tab isn't one."))
+            }
+            let name = (req.args["name"] as? String).flatMap(ProjectTools.cleanName) ?? ""
+            let workers = column.tabs(in: g).filter { $0.worker != nil }
+            guard let w = workers.first(where: { $0.worker?.name == name }), let info = w.worker else {
+                let names = workers.compactMap { $0.worker?.name }
+                return .failure(.init("There's no worker named \"\(name)\" in this project" + (names.isEmpty ? "." : "; its workers: " + names.joined(separator: ", ") + ".")))
+            }
+            return .success(Found(project: p, column: column, tab: w, worker: info, leadFolder: pane.currentDirectory))
+        }
+    }
+
+    static func workerDiff(_ req: ProjectTools.Request) -> Data {
+        let found: Found
+        switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
+        let statOnly = req.args["stat_only"] as? Bool ?? false
+        guard let wt = found.worker.worktree else {
+            guard let dir = found.leadFolder else { return ProjectTools.reply("Couldn't tell where it works.", error: true) }
+            let r = sh(statOnly ? "git diff --stat HEAD" : "git diff HEAD | head -c 120000", in: dir, timeout: 20)
+            return ProjectTools.reply("\(found.worker.name) works in your folder, so this is everything uncommitted there, yours too:\n" + (r.out.isEmpty ? "(nothing)" : r.out))
+        }
+        let r = sh(ProjectReports.diffScript(base: wt.base, statOnly: statOnly), in: wt.folder, timeout: 20)
+        let body = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = "\(found.worker.name), branch \(wt.branch), since \(wt.base):\n" + (body.isEmpty ? "(no changes)" : body)
+        if r.out.utf8.count >= 120000 { text += "\n[cut at 120 KB: ask for stat_only, or read the files in \(wt.folder)]" }
+        return ProjectTools.reply(text)
+    }
+
+    static func mergeWorker(_ req: ProjectTools.Request) -> Data {
+        let found: Found
+        switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
+        let name = found.worker.name
+        guard let wt = found.worker.worktree else {
+            return ProjectTools.reply("\(name) works in your folder, so its changes are already in your checkout: there's no branch to merge.", error: true)
+        }
+        guard let lead = found.leadFolder else { return ProjectTools.reply("Couldn't tell where your checkout is.", error: true) }
+        let working: Bool = onMain {
+            let p = found.tab.focusedPane
+            p.updateAgent()
+            return p.pty?.hasForegroundJob == true && p.agent?.status == .working
+        }
+        if working { return ProjectTools.reply("\(name) is still working. Wait for its report.", error: true) }
+        var f = ProjectReports.Facts(name: name)
+        ProjectReports.parseFacts(sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 15).out, into: &f)
+        if f.uncommitted > 0 {
+            return ProjectTools.reply("\(name) has \(f.uncommitted) file\(f.uncommitted == 1 ? "" : "s") with uncommitted changes in \(wt.folder). Ask it to commit them (tell_worker), or commit them there yourself, then merge.", error: true)
+        }
+        if f.commits == 0 { return ProjectTools.reply("\(name)'s branch \(wt.branch) has no commits to merge.", error: true) }
+        let check = ProjectReports.parseMergeCheck(sh(ProjectReports.mergeCheckScript(branch: wt.branch), in: lead, timeout: 20).out)
+        if case .conflicts(let files) = check.merge {
+            return ProjectTools.reply("\(wt.branch) would conflict with your checkout in: \(files.joined(separator: ", ")). Merge it yourself (git merge \(wt.branch)) and resolve them; then discard_worker \(name) to clean up.", error: true)
+        }
+        let merged = sh(ProjectReports.mergeScript(branch: wt.branch), in: lead, timeout: 60)
+        guard merged.ok else {
+            let why = merged.err.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ProjectTools.reply("Couldn't merge \(wt.branch) (nothing was changed): \(why.isEmpty ? "git failed" : why)", error: true)
+        }
+        var text = "Merged \(wt.branch) (\(f.commits) commit\(f.commits == 1 ? "" : "s"); \(f.shortstat)) into your checkout\(check.into.isEmpty ? "" : ", on \(check.into)"), now at \(merged.out.trimmingCharacters(in: .whitespacesAndNewlines))."
+        if req.args["keep"] as? Bool ?? false {
+            text += " \(name) keeps its tab and worktree; its branch now matches what you merged, so give it more with tell_worker."
+        } else {
+            text += " " + cleanUp(found, branch: wt.branch, lead: lead, merged: true)
+        }
+        return ProjectTools.reply(text)
+    }
+
+    static func discardWorker(_ req: ProjectTools.Request) -> Data {
+        let found: Found
+        switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
+        guard let wt = found.worker.worktree, let lead = found.leadFolder else {
+            closeWorker(found)
+            return ProjectTools.reply("Closed \(found.worker.name)'s tab. It worked in your folder, so whatever it changed there stays.")
+        }
+        return ProjectTools.reply(cleanUp(found, branch: wt.branch, lead: lead, merged: false))
+    }
+
+    /// Closes a worker's tab and removes its worktree and branch; what was done, for the Lead.
+    static func cleanUp(_ found: Found, branch: String, lead: String, merged: Bool) -> String {
+        closeWorker(found)
+        let r = sh(ProjectReports.discardScript(branch: branch), in: lead, timeout: 60)
+        let last = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard r.ok else {
+            return "Closed \(found.worker.name)'s tab, but its worktree couldn't be removed: \(r.err.trimmingCharacters(in: .whitespacesAndNewlines))"
+        }
+        if merged { return "Closed \(found.worker.name)'s tab and removed its worktree and branch." }
+        return "Closed \(found.worker.name)'s tab and removed its worktree and branch \(branch)" + (last.isEmpty ? "." : " (it was at \(last); git branch \(branch) \(last) brings it back).")
+    }
+
+    static func closeWorker(_ found: Found) {
+        onMain {
+            found.tab.terminateAll()
+            found.column.tabDidClose(found.tab)
+            AgentsRunning.shared.setNeedsRefresh()
+        }
+    }
+
+    static func tellWorker(_ req: ProjectTools.Request) -> Data {
+        let found: Found
+        switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
+        let message = (req.args["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return ProjectTools.reply("Say what to tell it.", error: true) }
+        return onMain {
+            let p = found.tab.focusedPane
+            p.updateAgent()
+            let name = found.worker.name
+            guard !p.exited, p.pty?.hasForegroundJob == true, let a = p.agent else {
+                return ProjectTools.reply("Claude Code isn't running in \(name)'s tab any more.", error: true)
+            }
+            if a.status == .waiting {
+                return ProjectTools.reply("\(name) is waiting on a prompt in its tab (a permission or a choice), which the user answers there; a message now would be taken as the answer.", error: true)
+            }
+            guard p.terminal.bracketedPaste else { return ProjectTools.reply("\(name)'s Claude Code isn't ready for a message yet.", error: true) }
+            p.sendPaste("[From the Lead] " + message)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak p] in p?.send("\r") }
+            return ProjectTools.reply(a.status == .working ? "Sent; \(name) is working and will read it when it can." : "Sent to \(name).")
+        }
+    }
+
     /// Makes `lead` a project's Lead (once): in its own group if it has one, else in a new purple group named for its folder.
     @discardableResult
-    static func promote(_ lead: TabSession, in column: TabColumn, folder: String) -> ProjectInfo {
+    static func promote(_ lead: TabSession, pane: String, in column: TabColumn, folder: String) -> ProjectInfo {
         if let p = lead.group?.project { return p }
         let name = (folder as NSString).lastPathComponent.isEmpty ? "Project" : (folder as NSString).lastPathComponent
         if let g = lead.group {
-            let p = ProjectInfo(lead: lead, name: g.name.isEmpty ? name : g.name, ownsGroup: false)
+            let p = ProjectInfo(lead: lead, leadPane: pane, name: g.name.isEmpty ? name : g.name, ownsGroup: false)
             g.project = p
             return p
         }
         let used = Set(column.groups.map(\.color))
         let g = used.contains(.purple) ? column.makeGroup() : TabGroup(color: .purple)
         g.name = name
-        let p = ProjectInfo(lead: lead, name: name, ownsGroup: true)
+        let p = ProjectInfo(lead: lead, leadPane: pane, name: name, ownsGroup: true)
         g.project = p
         lead.group = g
         column.refreshTabBar()
@@ -386,7 +612,12 @@ enum Projects {
             guard let tab = pane.tab, let column = tab.owner as? TabColumn, let g = tab.group, let p = g.project else {
                 return .success(("This tab isn't in a project yet: it becomes one when you start workers (start_workers).", []))
             }
-            let header = "Project \"\(p.name)\"" + (tab === p.lead ? " (you're its Lead)" : tab.worker.map { " (you're its worker \"\($0.name)\")" } ?? "") + ":"
+            var header = "Project \"\(p.name)\"" + (tab === p.lead ? " (you're its Lead)" : tab.worker.map { " (you're its worker \"\($0.name)\")" } ?? "") + ":"
+            // Reports not pasted in yet come with it, and so aren't pasted later.
+            if tab === p.lead, !p.pending.isEmpty {
+                header = ProjectReports.message(p.pending) + "\n\n" + header
+                p.pending = []
+            }
             let rows: [Row] = column.tabs(in: g).compactMap { w in
                 w.worker.map { ($0.name, state(w.focusedPane), $0.started, $0.worktree) }
             }

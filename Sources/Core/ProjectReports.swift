@@ -1,0 +1,200 @@
+import Foundation
+
+// Reports: when a worker finishes a turn, Solanum tells the project's Lead in facts it gathers itself rather than the
+// worker's word alone: what its branch holds (commits, files, lines), whether that merges cleanly into the Lead's
+// checkout, how many tokens it used, and its own closing summary. Reports that come in close together go as one
+// message, pasted into the Lead's Claude Code only when it's idle and the user hasn't typed anything since it finished
+// (they'd be writing to it). And the scripts behind the Lead's tools to look at, merge and throw away a worker's work.
+// Foundation only: Windows reads it too.
+
+enum ProjectReports {
+    /// Whether a worker's branch merges into the Lead's checkout as it stands.
+    enum MergeCheck: Equatable {
+        case clean
+        case conflicts([String])
+        /// git too old for merge-tree --write-tree (before 2.38), or no branch.
+        case unknown
+    }
+
+    struct Facts {
+        var name: String
+        /// How long its turn took.
+        var worked: TimeInterval = 0
+        var branch: String?
+        var commits = 0
+        var uncommitted = 0
+        /// "4 files changed, 120 insertions(+), 30 deletions(-)" against where it started, uncommitted changes included.
+        var shortstat = ""
+        /// Its changed files, a line each: "src/a.swift | 12 ++--".
+        var files: [String] = []
+        var merge: MergeCheck = .unknown
+        /// The Lead's branch, that the merge check is against.
+        var into: String?
+        var outputTokens: Int?
+        var context: Int?
+        var summary: String?
+        /// Shares the Lead's folder (no worktree of its own).
+        var shared = false
+    }
+
+    // MARK: Gathering
+
+    /// Run in the worker's worktree: commits since `base`, files with uncommitted changes, the short and the per-file
+    /// stat against `base` (uncommitted changes included; untracked files counted apart), separated by \u{1E}.
+    static func factsScript(base: String) -> String {
+        let b = quote(base)
+        return """
+        git rev-list --count \(b)..HEAD 2>/dev/null; printf '\\036'
+        git status --porcelain | wc -l | tr -d ' '; printf '\\036'
+        git diff --shortstat \(b) 2>/dev/null; printf '\\036'
+        git diff --stat=100,70 \(b) 2>/dev/null | sed '$d' | head -n 15; printf '\\036'
+        git ls-files --others --exclude-standard | head -n 15
+        """
+    }
+
+    static func parseFacts(_ out: String, into f: inout Facts) {
+        let p = out.components(separatedBy: "\u{1E}").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard p.count >= 4 else { return }
+        f.commits = Int(p[0]) ?? 0
+        f.uncommitted = Int(p[1]) ?? 0
+        f.shortstat = p[2]
+        f.files = p[3].split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if p.count > 4 {
+            let untracked = p[4].split(separator: "\n").map { String($0) + " (new, not added)" }
+            f.files += untracked
+        }
+    }
+
+    /// Run in the Lead's folder: its branch, then whether `branch` merges into it (git merge-tree, which touches nothing):
+    /// "clean", or "conflicts" and the files, or "unknown".
+    static func mergeCheckScript(branch: String) -> String {
+        let b = quote(branch)
+        return """
+        git symbolic-ref -q --short HEAD || git rev-parse --short HEAD; printf '\\036'
+        out=$(git merge-tree --write-tree --name-only --no-messages HEAD \(b) 2>/dev/null); s=$?
+        if [ $s -eq 0 ]; then echo clean; elif [ $s -eq 1 ]; then echo conflicts; printf '%s\\n' "$out" | sed 1d; else echo unknown; fi
+        """
+    }
+
+    static func parseMergeCheck(_ out: String) -> (into: String, merge: MergeCheck) {
+        let p = out.components(separatedBy: "\u{1E}")
+        let into = p.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lines = (p.count > 1 ? p[1] : "").split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        switch lines.first {
+        case "clean": return (into, .clean)
+        case "conflicts": return (into, .conflicts(Array(Set(lines.dropFirst())).sorted()))
+        default: return (into, .unknown)
+        }
+    }
+
+    // MARK: Telling the Lead
+
+    static func tokens(_ n: Int) -> String {
+        n >= 1_000_000 ? String(format: "%.1fM", Double(n) / 1_000_000) : n >= 1000 ? "\(Int((Double(n) / 1000).rounded()))k" : "\(n)"
+    }
+
+    static func duration(_ t: TimeInterval) -> String {
+        let m = Int(t / 60)
+        return m < 1 ? "under a minute" : m < 60 ? "\(m) min" : "\(m / 60) h \(m % 60) min"
+    }
+
+    /// One worker's report.
+    static func text(_ f: Facts) -> String {
+        var lines = ["\(f.name) finished its turn (\(duration(f.worked)))."]
+        if let b = f.branch {
+            var l = "Branch \(b): " + (f.commits == 0 ? "no commits" : "\(f.commits) commit\(f.commits == 1 ? "" : "s")")
+            if !f.shortstat.isEmpty { l += "; " + f.shortstat }
+            l += f.uncommitted == 0 ? "; nothing uncommitted." : "; \(f.uncommitted) file\(f.uncommitted == 1 ? "" : "s") still uncommitted (not in the branch yet)."
+            lines.append(l)
+            lines += f.files.prefix(15).map { "  " + $0 }
+            let into = f.into.map { " into your \($0)" } ?? ""
+            switch f.merge {
+            case .clean where f.commits > 0: lines.append("Its commits merge cleanly\(into).")
+            case .clean: break
+            case .conflicts(let files): lines.append("Its commits would conflict\(into) in: " + files.joined(separator: ", ") + ".")
+            case .unknown: break
+            }
+        } else if f.shared {
+            lines.append("It works in your folder" + (f.shortstat.isEmpty ? "." : ", where git shows: " + f.shortstat + "."))
+        }
+        if let o = f.outputTokens {
+            lines.append("Tokens: \(tokens(o)) written" + (f.context.map { ", \(tokens($0)) of context" } ?? "") + ".")
+        }
+        if let s = f.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            let cut = s.count > 2500 ? String(s.prefix(2500)) + " […]" : s
+            lines.append("Its last message:\n" + cut.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n"))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Reports waiting for the Lead, as the one message pasted into its session.
+    static func message(_ reports: [String]) -> String {
+        let head = reports.count == 1 ? "[Solanum] A worker finished:" : "[Solanum] \(reports.count) worker reports:"
+        let tail = "(Look with worker_diff; merge_worker or discard_worker when you're sure; tell_worker to answer one or send it more. Tell the user what's done.)"
+        return ([head] + reports + [tail]).joined(separator: "\n\n")
+    }
+
+    /// Whether a report can be pasted into the Lead now: Claude Code there finished its turn (not working, not asking
+    /// something, where a paste would be taken as the answer), has been quiet a moment, and the user hasn't typed into
+    /// it since (they'd be writing a prompt, which the report would join).
+    static func canDeliver(leadDone: Bool, bracketed: Bool, quietFor: TimeInterval, lastKey: Date, stoppedAt: Date?) -> Bool {
+        guard leadDone, bracketed, quietFor >= 1.5, let stoppedAt else { return false }
+        return lastKey < stoppedAt
+    }
+
+    // MARK: Merging and throwing away
+
+    /// Run in the Lead's folder: merges `branch` into its checkout (a merge commit unless it fast-forwards), printing the
+    /// commit it's on after; a merge that stops is undone.
+    static func mergeScript(branch: String) -> String {
+        let b = quote(branch)
+        return """
+        git merge --no-edit \(b) >&2 || { git rev-parse -q --verify MERGE_HEAD >/dev/null && git merge --abort; exit 1; }
+        git rev-parse --short HEAD
+        """
+    }
+
+    /// Run in the Lead's folder: removes the worktree on `branch` (uncommitted changes and all) and the branch, printing
+    /// the commit the branch was on (it can be brought back with git branch <name> <commit>).
+    static func discardScript(branch: String) -> String {
+        let b = quote(branch)
+        return """
+        wt=$(git worktree list --porcelain | awk -v want="branch refs/heads/"\(b) '/^worktree /{p=substr($0,10)} $0==want{print p}')
+        [ -n "$wt" ] && { git worktree remove --force "$wt" >&2 || exit 1; }
+        last=$(git rev-parse -q --verify --short refs/heads/\(b)) || exit 0
+        git branch -D \(b) >/dev/null && printf '%s' "$last"
+        """
+    }
+
+    /// Run in the worker's worktree: its changes since `base`, committed and not, as a patch, with untracked files named.
+    static func diffScript(base: String, statOnly: Bool) -> String {
+        let b = quote(base)
+        return statOnly
+            ? "git diff --stat=120,80 \(b); git ls-files --others --exclude-standard | sed 's/$/ (new, not added)/'"
+            : "git diff \(b) | head -c 120000; u=$(git ls-files --others --exclude-standard); [ -n \"$u\" ] && printf '\\nUntracked (not added yet):\\n%s\\n' \"$u\""
+    }
+
+    private static func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+}
+
+extension ClaudeTranscript {
+    /// Tokens a session used, from its transcript: written in all (each message counted once, though Claude Code logs
+    /// a message's parts on lines of their own), and the context its last message had.
+    static func usage(_ data: Data) -> (output: Int, context: Int)? {
+        var output: [String: Int] = [:]
+        var context: Int?
+        var n = 0
+        for raw in data.split(separator: UInt8(ascii: "\n")) {
+            guard raw.contains(UInt8(ascii: "u")),
+                  let record = try? JSONSerialization.jsonObject(with: Data(raw)) as? [String: Any],
+                  record["type"] as? String == "assistant", record["isSidechain"] as? Bool != true,
+                  let message = record["message"] as? [String: Any], let u = message["usage"] as? [String: Any] else { continue }
+            func int(_ k: String) -> Int { (u[k] as? NSNumber)?.intValue ?? 0 }
+            n += 1
+            output[message["id"] as? String ?? "#\(n)"] = int("output_tokens")
+            context = int("input_tokens") + int("cache_creation_input_tokens") + int("cache_read_input_tokens") + int("output_tokens")
+        }
+        guard let context else { return nil }
+        return (output.values.reduce(0, +), context)
+    }
+}

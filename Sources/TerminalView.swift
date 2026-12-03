@@ -272,6 +272,8 @@ final class TerminalView: NSView, TerminalDelegate {
     let paneID = UUID().uuidString
     /// When the program last printed anything (see `whenOutputQuiet`).
     var lastOutputAt = Date.distantPast
+    /// When a key was last typed here (Projects won't paste a report into a prompt being written).
+    var lastKeyAt = Date.distantPast
     /// The coding agent running here and what it's doing (see AgentStatus.swift); nil when none.
     private(set) var agent: AgentInfo? {
         // The agents pill counts it (see AgentsRunning).
@@ -839,6 +841,7 @@ final class TerminalView: NSView, TerminalDelegate {
             self.agentStopCheck = nil
             self.agentWorkingSince = nil
             guard let a = self.agent, a.status == .done || a.status == .waiting else { return }
+            Projects.agentStopped(self, status: a.status, worked: stoppedAt.timeIntervalSince(since))
             let threshold = Config.shared.notifyAfterSeconds
             let d = stoppedAt.timeIntervalSince(since)
             guard threshold > 0, d >= threshold, !self.isWatched, let tab = self.tab else { return }
