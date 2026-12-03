@@ -296,6 +296,13 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
         }
         newProject.keywords = "orchestrate parallel agents workers lead claude start"
         out.append(newProject)
+        var chatView = Item(title: "Claude Code: Switch Between Chat and Terminal", path: "Two views of the Claude Code session in the focused pane", shortcut: "") {
+            let wc = (NSApp.keyWindow?.windowController ?? NSApp.mainWindow?.windowController) as? TerminalWindowController
+            guard let pane = wc?.activeTab?.focusedPane, let chat = pane.chat, !chat.toggle.isHidden else { return NSSound.beep() }
+            chat.toggle.onPick?(!chat.shown)
+        }
+        chatView.keywords = "chat terminal view conversation claude toggle"
+        out.append(chatView)
         // ssh hosts (~/.ssh/config, known_hosts): Return connects in a new tab, ⌥Return in this one.
         let (configured, known) = SSHHosts.load()
         for h in configured + known {

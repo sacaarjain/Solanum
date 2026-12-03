@@ -274,6 +274,9 @@ final class TerminalView: NSView, TerminalDelegate {
     var lastOutputAt = Date.distantPast
     /// When a key was last typed here (Projects won't paste a report into a prompt being written).
     var lastKeyAt = Date.distantPast
+    /// Claude Code here shown as a chat (ChatView), made when Claude Code first runs here.
+    var chat: ChatController?
+    var chatShown: Bool { chat?.shown == true }
     /// The coding agent running here and what it's doing (see AgentStatus.swift); nil when none.
     private(set) var agent: AgentInfo? {
         // The agents pill counts it (see AgentsRunning).
@@ -792,7 +795,15 @@ final class TerminalView: NSView, TerminalDelegate {
         }
         refreshCodeBoxes()
         updatePromptChanges()
+        updateChat()
         AgentsRunning.shared.setNeedsRefresh()
+    }
+
+    /// Claude Code on this Mac: its Chat | Terminal switch, and its chat when that's the view.
+    func updateChat() {
+        let claude = !exited && remote == nil && pty?.foregroundAgent == .claude && pty?.hasForegroundJob == true || devPretendingClaude
+        if claude, chat == nil { chat = ChatController(pane: self); needsLayout = true }
+        chat?.update(claudeRunning: claude)
     }
 
     /// Claude Code on this Mac: what its latest prompt has changed, followed (see PromptChangesPanel).
@@ -952,13 +963,16 @@ final class TerminalView: NSView, TerminalDelegate {
         if let sb = searchBar {
             sb.frame = NSRect(x: bounds.width - sb.frame.width - 12, y: 8, width: sb.frame.width, height: sb.frame.height)
         }
-        // The agents pill (all of Solanum) on top, then this pane's files-changed pill (and its panel) under it.
+        // The chat (and its switch), then the agents pill (all of Solanum), then this pane's files-changed pill (and its
+        // panel) under it.
         var top = searchBar.map { $0.frame.maxY } ?? 0
+        if let chat { top = max(top, chat.layout(in: bounds)) }
         if let ap = agentsPill, ap.pane === self {
             ap.layout(in: bounds, top: top, of: self)
             if let bottom = ap.bottom(in: self) { top = bottom - 4 }
         }
         promptChanges?.layout(in: bounds, top: top)
+        if let chat, chat.shown { chat.view.canvas.contentTop = top + (promptChanges?.active == true ? AgentsPill.height + 18 : 14) }
         if let bar = lostBar {
             let w = min(bar.preferredWidth, bounds.width - 16)
             bar.frame = NSRect(x: max(8, bounds.width - w - 12), y: bounds.height - ConnectionLostBar.height - 10, width: w, height: ConnectionLostBar.height)
@@ -1472,6 +1486,11 @@ final class TerminalView: NSView, TerminalDelegate {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         fullRedrawPending = false
+        // The chat covers it: only the window's background shows through.
+        if chatShown {
+            ctx.clear(dirtyRect)
+            return
+        }
         computeRowMap()
         var list: UnsafePointer<NSRect>?
         var count = 0

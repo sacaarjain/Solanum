@@ -933,6 +933,51 @@ enum CoreSelfTest {
             let hookIn = ProjectClaims.hookInput(Data(#"{"cwd":"/r","tool_name":"Edit","tool_input":{"file_path":"/r/src/a.ts","old_string":"x"}}"#.utf8))
             check("claims: what the hook is given", hookIn?.file == "/r/src/a.ts" && hookIn?.cwd == "/r" && ProjectClaims.hookInput(Data(#"{"tool_input":{"command":"ls"}}"#.utf8)) == nil)
             check("claims: in a sharing worker's brief", ProjectTools.brief(name: "a", task: "x", project: "p", files: ["src/api"]).contains("Yours: src/api. Solanum refuses your edits to other files"))
+            // The chat view's reading of a transcript.
+            let chatLines = [
+                #"{"type":"user","uuid":"u0","isMeta":true,"message":{"role":"user","content":"Caveat: ignore"}}"#,
+                #"{"type":"user","uuid":"u1","message":{"role":"user","content":"Fix the login."}}"#,
+                #"{"type":"assistant","uuid":"a1","message":{"content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"Looking."}]}}"#,
+                #"{"type":"assistant","uuid":"a2","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/r/a.swift"}}]}}"#,
+                #"{"type":"user","uuid":"u2","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"1 import x"}]}}"#,
+                #"{"type":"assistant","uuid":"a3","message":{"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":"/r/a.swift","old_string":"a\nb","new_string":"a\nb\nc"}}]}}"#,
+                #"{"type":"assistant","uuid":"a4","isSidechain":true,"message":{"content":[{"type":"text","text":"sub"}]}}"#,
+                #"{"type":"user","uuid":"u3","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"failed","is_error":true}]}}"#,
+                #"{"type":"assistant","uuid":"a5","message":{"content":[{"type":"text","text":"Done."}]}}"#,
+                #"{"type":"user","uuid":"u4","message":{"content":"<command-name>/clear</command-name>\n<command-args></command-args>"}}"#,
+                #"{"type":"user","uuid":"u5","message":{"content":"<local-command-stdout>x</local-command-stdout>"}}"#,
+                #"{"type":"user","uuid":"u6","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+                #"{"type":"user","uuid":"u7","message":{"content":"[Solanum] A worker finished:\n\nx"}}"#,
+            ].joined(separator: "\n") + "\n"
+            let chatLog = ChatLog()
+            let bytes = Data(chatLines.utf8)
+            chatLog.feed(bytes.prefix(300))
+            chatLog.feed(bytes.dropFirst(300))
+            let kinds = chatLog.items.map { item -> String in
+                switch item.kind {
+                case .user(let t): return "user:" + t
+                case .assistant(let t): return "claude:" + t
+                case .tools(let c): return "tools:" + c.map { "\($0.summary)+\($0.added)-\($0.removed)\($0.failed ? "!" : "")" }.joined(separator: ",")
+                case .brief(let t): return "brief:" + t
+                case .solanum(let t): return "solanum:" + t.prefix(9)
+                case .notice(let t): return "notice:" + t
+                }
+            }
+            check("chat: a transcript as a conversation", kinds == ["user:Fix the login.", "claude:Looking.", "tools:Read r/a.swift+0-0,Edit r/a.swift+3-2!", "claude:Done.",
+                                                                  "user:/clear", "notice:Interrupted", "solanum:[Solanum]"], "\(kinds)")
+            if case .tools(let calls)? = chatLog.items.dropFirst(2).first?.kind { check("chat: a tool's result", calls.first?.result == "1 import x") }
+            let worker = ChatLog(isWorker: true)
+            worker.feed(Data((#"{"type":"user","uuid":"b","message":{"content":"You're \"docs\"…"}}"# + "\n" + #"{"type":"user","uuid":"c","message":{"content":"More."}}"# + "\n").utf8))
+            check("chat: a worker's brief", worker.items.map(\.kind) == [.brief("You're \"docs\"…"), .user("More.")])
+            check("chat: tool groups in a line", ChatLog.groupSummary([ChatTool(id: "1", name: "Read", summary: ""), ChatTool(id: "2", name: "Read", summary: ""),
+                                                                       ChatTool(id: "3", name: "Edit", summary: ""), ChatTool(id: "4", name: "Bash", summary: ""),
+                                                                       ChatTool(id: "5", name: "mcp__solanum__start_workers", summary: "")])
+                  == "Read 2 files, edited a file, ran a command, used solanum start_workers")
+            let screen = ["", " Bash command", "   npm install --save-exact", "   Install it", "", " Do you want to proceed?", " ❯ 1. Yes",
+                          "   2. Yes, and don't ask again for npm install commands in /r", "   3. No, and tell Claude what to do differently (esc)", ""]
+            let q = ChatLog.question(screen)
+            check("chat: a question on the terminal", q?.text == ["Bash command", "npm install --save-exact", "Install it", "", "Do you want to proceed?"] && q?.options.map(\.key) == ["1", "2", "3"]
+                  && q?.options.first?.selected == true && q?.options.last?.label.hasPrefix("No, and tell Claude") == true && ChatLog.question(["❯ hello", "1. only"]) == nil, "\(String(describing: q))")
             check("projects: the brief says what it broke elsewhere", ProjectTools.brief(name: "a", task: "x", project: "p").contains("don't edit it: name it and say what it needs"))
             check("reports: line counts", ProjectReports.lineCounts(" 3 files changed, 40 insertions(+), 2 deletions(-)") == (3, 40, 2)
                   && ProjectReports.lineCounts(" 1 file changed, 1 deletion(-)") == (1, 0, 1) && ProjectReports.lineCounts("") == (0, 0, 0))

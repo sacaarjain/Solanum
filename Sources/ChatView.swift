@@ -1,0 +1,772 @@
+import AppKit
+
+// Chat: Claude Code in a pane, shown as a conversation instead of its terminal. Chat and Terminal are two views of one
+// session: the chat is drawn from the session's transcript as it's written (ChatLog), and what you type in it goes to
+// that same Claude Code in the terminal (pasted, then Return), so switching (the Chat | Terminal switch over the pane)
+// loses nothing. A question Claude Code asks on its screen (a permission, a choice) is a card with its options as
+// buttons, which press that option's number in the terminal. Settings › Claude Code › "Open Claude Code as a chat"
+// makes it the view each new session starts in.
+
+/// One pane's chat: its view, and the transcript it follows.
+final class ChatController {
+    private weak var pane: TerminalView?
+    let view = ChatView()
+    let toggle = ChatModeSwitch()
+    private(set) var shown = false
+    /// Chosen with the switch for the session running now (else the setting decides).
+    private var chosen: Bool?
+    private var session: String?
+    private var path: String?
+    private var offset: UInt64 = 0
+    private var log = ChatLog()
+    private var timer: Timer?
+    private var reading = false
+    private var checkedSessionAt = Date.distantPast
+    private let queue = DispatchQueue(label: "solanum.chat")
+    /// Dev aid (DevTools chat-transcript): a transcript to show, with no Claude Code running.
+    var devPath: String?
+
+    init(pane: TerminalView) {
+        self.pane = pane
+        view.isHidden = true
+        view.controller = self
+        toggle.isHidden = true
+        toggle.onPick = { [weak self] chat in
+            self?.chosen = chat
+            self?.show(chat)
+        }
+        pane.addSubview(view)
+        pane.addSubview(toggle)
+    }
+
+    /// Every second (with the agent's state): the switch while Claude Code runs here, and the chat when it's wanted.
+    func update(claudeRunning: Bool) {
+        guard let pane else { return }
+        toggle.isHidden = !claudeRunning
+        if !claudeRunning {
+            if shown { show(false) }
+            chosen = nil
+            session = nil
+            return
+        }
+        let want = chosen ?? Config.shared.claudeChat
+        if want != shown { show(want) }
+        if shown {
+            view.refreshQuestion(pane)
+        }
+    }
+
+    func show(_ on: Bool) {
+        guard let pane else { return }
+        shown = on
+        toggle.chat = on
+        view.isHidden = !on
+        pane.needsLayout = true
+        pane.needsDisplay = true
+        timer?.invalidate()
+        timer = nil
+        if on {
+            follow()
+            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.follow() }
+            DispatchQueue.main.async { [weak self] in self?.focusInput() }
+        } else if pane.window?.firstResponder === view.input {
+            pane.window?.makeFirstResponder(pane)
+        }
+    }
+
+    func focusInput() {
+        guard shown, let w = view.window else { return }
+        w.makeFirstResponder(view.input)
+    }
+
+    /// Reads what's been added to the session's transcript (off the main thread), starting over when the session is
+    /// another one (a /clear, say).
+    private func follow() {
+        guard let pane, !reading else { return }
+        if let dev = devPath, session != "dev" {
+            session = "dev"
+            path = dev
+            offset = 0
+            log = ChatLog(isWorker: pane.tab?.worker != nil)
+        }
+        if devPath == nil, Date().timeIntervalSince(checkedSessionAt) > 2 || session == nil {
+            checkedSessionAt = Date()
+            let id = Projects.session(of: pane)
+            if let id, id != session {
+                session = id
+                path = nil
+                offset = 0
+                log = ChatLog(isWorker: pane.tab?.worker != nil)
+                view.setItems([], version: -1)
+            }
+        }
+        guard let id = session else { return }
+        reading = true
+        let start = offset, known = path, log = self.log
+        queue.async { [weak self] in
+            let p = known ?? ClaudeSessions.transcript(id)
+            var next = start
+            if let p, let h = FileHandle(forReadingAtPath: p) {
+                defer { try? h.close() }
+                let size = (try? h.seekToEnd()) ?? 0
+                if size < start { next = 0 }
+                if size > next {
+                    try? h.seek(toOffset: next)
+                    let data = h.readDataToEndOfFile()
+                    log.feed(data)
+                    next += UInt64(data.count)
+                }
+            }
+            let items = log.items, version = log.version
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.reading = false
+                guard log === self.log else { return }
+                self.path = p
+                self.offset = next
+                self.view.setItems(items, version: version)
+            }
+        }
+    }
+
+    func layout(in bounds: NSRect) -> CGFloat {
+        let w = ChatModeSwitch.width
+        toggle.frame = NSRect(x: bounds.width - w - TerminalView.scrollbarStrip, y: 10, width: w, height: 24)
+        view.frame = bounds
+        return toggle.isHidden ? 0 : toggle.frame.maxY
+    }
+
+    /// What's typed in the chat, sent to Claude Code: pasted, then Return.
+    func send(_ text: String) -> Bool {
+        guard let pane, pane.terminal.bracketedPaste else { return false }
+        pane.updateAgent()
+        if pane.agent?.status == .waiting { return false }
+        pane.sendPaste(text)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak pane] in pane?.send("\r") }
+        return true
+    }
+
+    /// An option of the question on screen, pressed in the terminal.
+    func answer(_ key: String) { pane?.send(key) }
+
+    /// Esc: stops what Claude is doing.
+    func interrupt() { pane?.send("\u{1b}") }
+
+    func showTerminal() {
+        chosen = false
+        show(false)
+        pane.map { $0.window?.makeFirstResponder($0) }
+    }
+
+    var paneIsWorker: String? { pane?.tab?.worker?.name }
+}
+
+/// The Chat | Terminal switch over a pane running Claude Code.
+final class ChatModeSwitch: NSView {
+    static let width: CGFloat = 132
+    var chat = false { didSet { needsDisplay = true } }
+    var onPick: ((Bool) -> Void)?
+    private static let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let th = Config.shared.theme
+        let bg = NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2)
+        th.background.withAlphaComponent(0.85).setFill()
+        bg.fill()
+        th.foreground.withAlphaComponent(0.08).setFill()
+        bg.fill()
+        let half = bounds.width / 2
+        for (i, title) in ["Chat", "Terminal"].enumerated() {
+            let r = NSRect(x: CGFloat(i) * half, y: 0, width: half, height: bounds.height)
+            let on = (i == 0) == chat
+            if on {
+                th.foreground.withAlphaComponent(th.isDark ? 0.18 : 0.13).setFill()
+                let pill = r.insetBy(dx: 2, dy: 2)
+                NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
+            }
+            let p = NSMutableParagraphStyle()
+            p.alignment = .center
+            let h = Self.font.ascender - Self.font.descender
+            (title as NSString).draw(in: NSRect(x: r.minX, y: r.midY - h / 2 - 1, width: r.width, height: h + 2),
+                                     withAttributes: [.font: Self.font, .foregroundColor: on ? th.foreground : th.dimText, .paragraphStyle: p])
+        }
+    }
+
+    override func mouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        onPick?(p.x < bounds.width / 2)
+    }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+}
+
+/// The chat: the conversation, scrolled, and the box to type in under it.
+final class ChatView: NSView, NSTextViewDelegate {
+    weak var controller: ChatController?
+    private let scroll = NSScrollView()
+    let canvas = ChatCanvas()
+    private let inputScroll = NSScrollView()
+    let input = ChatInputView()
+    private var version = -2
+
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        scroll.documentView = canvas
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        addSubview(scroll)
+        canvas.chat = self
+        input.isRichText = false
+        input.allowsUndo = true
+        input.drawsBackground = false
+        input.font = .systemFont(ofSize: 13)
+        input.textContainerInset = NSSize(width: 6, height: 8)
+        input.isAutomaticQuoteSubstitutionEnabled = false
+        input.isAutomaticDashSubstitutionEnabled = false
+        input.delegate = self
+        input.chat = self
+        inputScroll.documentView = input
+        inputScroll.drawsBackground = false
+        inputScroll.hasVerticalScroller = true
+        inputScroll.autohidesScrollers = true
+        inputScroll.borderType = .noBorder
+        addSubview(inputScroll)
+        applyTheme()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func applyTheme() {
+        let th = Config.shared.theme
+        input.textColor = th.foreground
+        input.insertionPointColor = th.foreground
+        needsDisplay = true
+        canvas.needsDisplay = true
+    }
+
+    private var inputHeight: CGFloat {
+        guard let lm = input.layoutManager, let tc = input.textContainer else { return 40 }
+        lm.ensureLayout(for: tc)
+        return min(180, max(40, lm.usedRect(for: tc).height + 16))
+    }
+
+    override func layout() {
+        super.layout()
+        let pad: CGFloat = 14
+        let w = min(bounds.width - pad * 2, ChatCanvas.maxWidth)
+        let x = ((bounds.width - w) / 2).rounded()
+        let ih = inputHeight
+        let box = NSRect(x: x, y: bounds.height - ih - pad, width: w, height: ih)
+        inputScroll.frame = box.insetBy(dx: 8, dy: 0)
+        input.frame.size.width = inputScroll.contentSize.width
+        input.textContainer?.containerSize = NSSize(width: inputScroll.contentSize.width, height: .greatestFiniteMagnitude)
+        input.textContainer?.widthTracksTextView = true
+        let atBottom = canvas.isNearBottom
+        scroll.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, box.minY - 8))
+        canvas.frame.size.width = scroll.contentSize.width
+        canvas.resize(stickToBottom: atBottom)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let th = Config.shared.theme
+        // The box to type in.
+        let box = inputScroll.frame.insetBy(dx: -8, dy: 0)
+        let path = NSBezierPath(roundedRect: box, xRadius: 12, yRadius: 12)
+        th.background.withAlphaComponent(0.35).setFill()
+        path.fill()
+        th.foreground.withAlphaComponent(0.07).setFill()
+        path.fill()
+        th.foreground.withAlphaComponent(window?.firstResponder === input ? 0.28 : 0.14).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+        if input.string.isEmpty {
+            let hint = controller?.paneIsWorker.map { "Message \($0) directly (usually you'd ask the Lead)…" } ?? "Message Claude…  (⏎ sends, ⇧⏎ new line, esc stops it)"
+            (hint as NSString).draw(at: NSPoint(x: inputScroll.frame.minX + 11, y: inputScroll.frame.minY + 10),
+                                    withAttributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: th.dimText])
+        }
+    }
+
+    func textDidChange(_ notification: Notification) {
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    func textDidBeginEditing(_ notification: Notification) { needsDisplay = true }
+    func textDidEndEditing(_ notification: Notification) { needsDisplay = true }
+
+    func setItems(_ items: [ChatItem], version v: Int) {
+        guard v != version else { return }
+        version = v
+        let atBottom = canvas.isNearBottom
+        canvas.items = items
+        canvas.resize(stickToBottom: atBottom || v < 0)
+    }
+
+    /// The question on the terminal, if Claude Code's asking one, and what it's doing.
+    func refreshQuestion(_ pane: TerminalView) {
+        let status = pane.agent?.status
+        var question: ChatCanvas.Question?
+        if status == .waiting {
+            let rows = (max(0, pane.terminal.rows - 30)..<pane.terminal.rows).map { pane.terminal.screen[$0].text() }
+            if let q = ChatLog.question(rows) {
+                question = .init(text: q.text, options: q.options.map { ($0.key, $0.label) })
+            } else {
+                question = .init(text: [], options: [])
+            }
+        }
+        var busy: String?
+        if status == .working {
+            let rows = (max(0, pane.terminal.rows - 12)..<pane.terminal.rows).map { pane.terminal.screen[$0].text().trimmingCharacters(in: .whitespaces) }
+            busy = rows.last { $0.contains("esc to interrupt") || ($0.contains("…") && $0.contains("(")) } ?? "Working…"
+        }
+        if question != canvas.question || busy != canvas.busy {
+            // A new question comes into view.
+            let atBottom = canvas.isNearBottom || (question != nil && canvas.question == nil)
+            canvas.question = question
+            canvas.busy = busy
+            canvas.resize(stickToBottom: atBottom)
+        }
+    }
+
+    /// Return in the box: the message goes to Claude Code.
+    func submit() {
+        let text = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        guard controller?.send(text) == true else {
+            NSSound.beep()
+            return
+        }
+        input.string = ""
+        needsLayout = true
+        needsDisplay = true
+        canvas.resize(stickToBottom: true)
+    }
+}
+
+/// The box to type in: Return sends, ⇧Return is a new line, Esc stops Claude.
+final class ChatInputView: NSTextView {
+    weak var chat: ChatView?
+
+    override func keyDown(with e: NSEvent) {
+        let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if e.keyCode == 36 || e.keyCode == 76, !mods.contains(.shift), !mods.contains(.option), !hasMarkedText() {
+            chat?.submit()
+            return
+        }
+        if e.keyCode == 53, mods.isEmpty {
+            chat?.controller?.interrupt()
+            return
+        }
+        super.keyDown(with: e)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        chat?.needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+}
+
+/// The conversation, drawn.
+final class ChatCanvas: PageCanvas {
+    weak var chat: ChatView?
+    static let maxWidth: CGFloat = 760
+    var items: [ChatItem] = []
+    struct Question: Equatable {
+        let text: [String]
+        let options: [(String, String)]
+        static func == (a: Question, b: Question) -> Bool { a.text == b.text && a.options.map(\.0) == b.options.map(\.0) && a.options.map(\.1) == b.options.map(\.1) }
+    }
+    var question: Question?
+    var busy: String?
+    /// Where the conversation starts: under what's over the pane's top right (the switch, the pills).
+    var contentTop: CGFloat = 52 { didSet { if contentTop != oldValue { resize(stickToBottom: isNearBottom) } } }
+    /// Tool groups opened (by item id), and tool calls showing their result (by call id).
+    private var openGroups = Set<String>()
+    private var openCalls = Set<String>()
+    /// How many of the latest messages are drawn.
+    private var shownCount = 150
+    /// Where each message was drawn, and its text (for copying it).
+    private var messageRects: [(NSRect, String)] = []
+
+    private static let bodyFont = NSFont.systemFont(ofSize: 13)
+    private static let smallFont = NSFont.systemFont(ofSize: 11.5)
+    private static let boldFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    private static let monoFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+
+    var isNearBottom: Bool {
+        guard let sv = enclosingScrollView else { return true }
+        return sv.contentView.bounds.maxY >= frame.height - 40
+    }
+
+    func resize(stickToBottom: Bool) {
+        let h = max(measure(), enclosingScrollView?.contentSize.height ?? 0)
+        if abs(frame.height - h) > 0.5 { setFrameSize(NSSize(width: frame.width, height: h)) }
+        needsDisplay = true
+        if stickToBottom { scroll(NSPoint(x: 0, y: max(0, h - (enclosingScrollView?.contentSize.height ?? 0)))) }
+    }
+
+    override func mouseDown(with e: NSEvent) {
+        super.mouseDown(with: e)
+        // A click anywhere else goes back to typing.
+        if hover == nil { chat?.controller?.focusInput() }
+    }
+
+    override func tip(for id: String) -> String? {
+        if id.hasPrefix("group.") { return "Show each tool call" }
+        if id.hasPrefix("call.") { return "Show what it returned" }
+        return nil
+    }
+
+    override func render() -> CGFloat {
+        let w = min(bounds.width - 28, Self.maxWidth)
+        let x0 = ((bounds.width - w) / 2).rounded()
+        // Clear of the switch and the pills over the top right.
+        var y: CGFloat = contentTop
+        messageRects = []
+        if items.isEmpty {
+            y += paragraph("Claude Code is running in this pane. Type below to talk to it; the switch at the top right shows its terminal.",
+                           Self.smallFont, th.dimText, x: x0, y: y, width: w) + 16
+        }
+        // A long session's latest messages; earlier ones on asking (each is measured on every redraw).
+        let from = max(0, items.count - shownCount)
+        if from > 0 {
+            let label = "Show earlier messages (\(from) more)"
+            let lw = PageCanvas.textWidth(label, Self.smallFont)
+            let r = NSRect(x: x0 + (w - lw) / 2 - 8, y: y, width: lw + 16, height: 22)
+            fill(r, th.foreground.withAlphaComponent(hover == "earlier" ? 0.12 : 0.06), radius: 11)
+            text(label, Self.smallFont, th.dimText, x: r.minX + 8, y: r.minY + 4, width: lw + 2)
+            hit(r, "earlier") { [weak self] in
+                guard let self else { return }
+                self.shownCount += 150
+                self.resize(stickToBottom: false)
+            }
+            y += 34
+        }
+        for item in items[from...] {
+            y = draw(item, x: x0, y: y, width: w) + 12
+        }
+        if let q = question { y = drawQuestion(q, x: x0, y: y, width: w) + 12 }
+        if let b = busy {
+            symbol("sparkle", NSRect(x: x0, y: y, width: 14, height: 18), AgentStatus.working.color, size: 11)
+            text(b, Self.smallFont, th.dimText, x: x0 + 20, y: y + 1, width: w - 20)
+            y += 24
+        }
+        return y + 12
+    }
+
+    private func draw(_ item: ChatItem, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
+        var y = y0
+        switch item.kind {
+        case .user(let t):
+            // Yours: on a tint, at the right.
+            let maxW = w * 0.82
+            let tw = min(maxW - 24, PageCanvas.textWidth(t.split(separator: "\n").map(String.init).max { $0.count < $1.count } ?? t, Self.bodyFont) + 2)
+            let h = attributedHeight(MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground), width: tw)
+            let r = NSRect(x: x + w - tw - 24, y: y, width: tw + 24, height: h + 16)
+            fill(r, th.accent.withAlphaComponent(th.isDark ? 0.22 : 0.14), radius: 12)
+            drawAttributed(MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground), x: r.minX + 12, y: r.minY + 8, width: tw)
+            messageRects.append((r, t))
+            return r.maxY
+        case .assistant(let t):
+            symbol("sparkle", NSRect(x: x, y: y + 1, width: 14, height: 16), Config.shared.theme.accent, size: 11, weight: .semibold)
+            let h = MarkdownLite.draw(t, in: self, x: x + 22, y: y, width: w - 22, measuring: measuring)
+            messageRects.append((NSRect(x: x, y: y0, width: w, height: h), t))
+            return y + h
+        case .tools(let calls):
+            let id = "group." + item.id
+            let open = openGroups.contains(item.id)
+            let failed = calls.contains { $0.failed }
+            let summary = ChatLog.groupSummary(calls) + (failed ? " · one failed" : "")
+            let r = NSRect(x: x + 18, y: y, width: min(w - 18, PageCanvas.textWidth(summary, Self.smallFont) + 36), height: 22)
+            if hover == id { fill(r, th.foreground.withAlphaComponent(0.07), radius: 6) }
+            symbol(open ? "chevron.down" : "chevron.right", NSRect(x: r.minX + 4, y: r.minY, width: 12, height: 22), th.dimText, size: 9, weight: .semibold)
+            let plain = ChatLog.groupSummary(calls)
+            text(plain, Self.smallFont, th.dimText, x: r.minX + 20, y: r.minY + 3, width: r.width - 22)
+            if failed { text(" · one failed", Self.smallFont, th.ansi[1], x: r.minX + 20 + PageCanvas.textWidth(plain, Self.smallFont), y: r.minY + 3, width: 90) }
+            hit(r, id) { [weak self] in self?.toggleGroup(item.id) }
+            y += 24
+            guard open else { return y }
+            for c in calls {
+                let cid = "call." + c.id
+                let cr = NSRect(x: x + 34, y: y, width: w - 34, height: 20)
+                if hover == cid { fill(cr, th.foreground.withAlphaComponent(0.06), radius: 5) }
+                let mark = c.result == nil ? "circle.dotted" : c.failed ? "xmark.circle.fill" : "checkmark.circle.fill"
+                symbol(mark, NSRect(x: cr.minX + 2, y: cr.minY, width: 14, height: 20), c.failed ? th.ansi[1] : c.result == nil ? th.dimText : th.ansi[2], size: 10)
+                var right: CGFloat = 0
+                if c.added + c.removed > 0 {
+                    let a = "+\(c.added)", d = " −\(c.removed)"
+                    right = PageCanvas.textWidth(a + d, Self.monoFont) + 6
+                    text(a, Self.monoFont, th.ansi[2], x: cr.maxX - right, y: cr.minY + 3, width: right)
+                    text(d, Self.monoFont, th.ansi[1], x: cr.maxX - right + PageCanvas.textWidth(a, Self.monoFont), y: cr.minY + 3, width: right)
+                }
+                text(c.summary, Self.monoFont, th.foreground.withAlphaComponent(0.85), x: cr.minX + 22, y: cr.minY + 3, width: cr.width - 26 - right)
+                hit(cr, cid) { [weak self] in self?.toggleCall(c.id) }
+                y += 21
+                if openCalls.contains(c.id), let res = c.result {
+                    let lines = res.split(separator: "\n", omittingEmptySubsequences: false).prefix(14).map(String.init)
+                    let box = NSRect(x: x + 56, y: y, width: w - 56, height: CGFloat(lines.count) * 15 + 10)
+                    fill(box, th.foreground.withAlphaComponent(0.05), radius: 6)
+                    var ly = box.minY + 5
+                    for l in lines {
+                        text(l.isEmpty ? " " : l, Self.monoFont, th.dimText, x: box.minX + 8, y: ly, width: box.width - 16)
+                        ly += 15
+                    }
+                    y = box.maxY + 4
+                }
+            }
+            return y
+        case .brief(let t):
+            return card(title: "Brief from the Lead", subtitle: "sent when it started", body: t, x: x, y: y, width: w, tint: th.accent)
+        case .solanum(let t):
+            let fromLead = t.hasPrefix("[From the Lead]")
+            let body = t.replacingOccurrences(of: fromLead ? "[From the Lead]" : "[Solanum]", with: "", options: .anchored).trimmingCharacters(in: .whitespacesAndNewlines)
+            return card(title: fromLead ? "From the Lead" : "Solanum", subtitle: fromLead ? nil : "worker reports", body: body, x: x, y: y, width: w,
+                        tint: fromLead ? th.accent : AgentStatus.done.color)
+        case .notice(let t):
+            text(t, Self.smallFont, th.dimText, x: x, y: y, width: w, align: .center)
+            return y + 18
+        }
+    }
+
+    /// Dev aid: every tool group open, and every call's result.
+    func devOpenAll() {
+        for item in items { if case .tools(let calls) = item.kind { openGroups.insert(item.id); calls.forEach { openCalls.insert($0.id) } } }
+        resize(stickToBottom: false)
+    }
+
+    private func toggleGroup(_ id: String) {
+        if openGroups.contains(id) { openGroups.remove(id) } else { openGroups.insert(id) }
+        resize(stickToBottom: false)
+    }
+
+    private func toggleCall(_ id: String) {
+        if openCalls.contains(id) { openCalls.remove(id) } else { openCalls.insert(id) }
+        resize(stickToBottom: false)
+    }
+
+    /// Right-click: copy the message under the pointer, or the whole conversation.
+    override func rightMouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        let menu = NSMenu()
+        if let m = messageRects.last(where: { $0.0.contains(p) }) {
+            menu.addItem(ActionMenuItem("Copy Message") { Self.copy(m.1) })
+        }
+        menu.addItem(ActionMenuItem("Copy Conversation") { [weak self] in self.map { Self.copy($0.transcriptText) } })
+        if let c = chat?.controller {
+            menu.addItem(.separator())
+            menu.addItem(ActionMenuItem("Show Terminal") { c.showTerminal() })
+        }
+        NSMenu.popUpContextMenu(menu, with: e, for: self)
+    }
+
+    private static func copy(_ s: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(s, forType: .string)
+    }
+
+    /// The conversation as text: each message, the tool calls in a line.
+    var transcriptText: String {
+        items.map { item -> String in
+            switch item.kind {
+            case .user(let t): return "❯ " + t
+            case .assistant(let t): return t
+            case .tools(let calls): return "(" + ChatLog.groupSummary(calls) + ")"
+            case .brief(let t): return "Brief: " + t
+            case .solanum(let t): return t
+            case .notice(let t): return "— " + t + " —"
+            }
+        }.joined(separator: "\n\n")
+    }
+
+    private func card(title: String, subtitle: String?, body: String, x: CGFloat, y: CGFloat, width w: CGFloat, tint: NSColor) -> CGFloat {
+        let inner = w - 28
+        let bodyH = MarkdownLite.draw(body, in: self, x: x + 14, y: y + 34, width: inner, measuring: true)
+        let r = NSRect(x: x, y: y, width: w, height: 34 + bodyH + 12)
+        fill(r, tint.withAlphaComponent(th.isDark ? 0.10 : 0.07), radius: 10)
+        stroke(r, tint.withAlphaComponent(0.35), radius: 10)
+        text(title, Self.boldFont, th.foreground, x: x + 14, y: y + 10, width: inner)
+        if let s = subtitle {
+            text(s, Self.smallFont, th.dimText, x: x + 20 + PageCanvas.textWidth(title, Self.boldFont), y: y + 12, width: inner)
+        }
+        _ = MarkdownLite.draw(body, in: self, x: x + 14, y: y + 34, width: inner, measuring: measuring)
+        return r.maxY
+    }
+
+    private func drawQuestion(_ q: Question, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
+        let tint = AgentStatus.waiting.color
+        var y = y0 + 12
+        let inner = w - 28
+        // Measured first, for the card behind it.
+        var h: CGFloat = 12 + 20
+        for l in q.text { h += l.isEmpty ? 8 : attributedHeight(NSAttributedString(string: l, attributes: [.font: Self.monoFont]), width: inner) + 2 }
+        h += CGFloat(q.options.count) * 32 + 10 + 22
+        let r = NSRect(x: x, y: y0, width: w, height: h)
+        fill(r, tint.withAlphaComponent(th.isDark ? 0.12 : 0.08), radius: 10)
+        stroke(r, tint.withAlphaComponent(0.5), radius: 10)
+        text(q.options.isEmpty ? "Claude Code is waiting for you in the terminal" : "Claude Code is asking", Self.boldFont, th.foreground, x: x + 14, y: y, width: inner)
+        y += 22
+        for l in q.text {
+            if l.isEmpty { y += 8; continue }
+            y += paragraph(l, Self.monoFont, th.foreground.withAlphaComponent(0.85), x: x + 14, y: y, width: inner) + 2
+        }
+        y += 6
+        for (key, label) in q.options {
+            let id = "answer." + key
+            let br = NSRect(x: x + 14, y: y, width: inner, height: 28)
+            fill(br, th.foreground.withAlphaComponent(hover == id ? 0.14 : 0.07), radius: 7)
+            text("\(key)", Self.monoFont, th.dimText, x: br.minX + 10, y: br.minY + 7, width: 16)
+            text(label, Self.bodyFont, th.foreground, x: br.minX + 28, y: br.minY + 6, width: br.width - 36)
+            hit(br, id) { [weak self] in self?.chat?.controller?.answer(key) }
+            y += 32
+        }
+        let link = q.options.isEmpty ? "Show Terminal" : "Answer in the terminal instead"
+        let lw = PageCanvas.textWidth(link, Self.smallFont)
+        let lr = NSRect(x: x + 14, y: y + 2, width: lw, height: 18)
+        text(link, Self.smallFont, hover == "terminal" ? th.foreground : th.accent, x: lr.minX, y: lr.minY, width: lw + 2)
+        hit(lr, "terminal") { [weak self] in self?.chat?.controller?.showTerminal() }
+        return r.maxY
+    }
+
+    // MARK: Text
+
+    func attributedHeight(_ a: NSAttributedString, width: CGFloat) -> CGFloat {
+        ceil(a.boundingRect(with: NSSize(width: max(1, width), height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height)
+    }
+
+    @discardableResult
+    func drawAttributed(_ a: NSAttributedString, x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
+        let h = attributedHeight(a, width: width)
+        let r = NSRect(x: x, y: y, width: width, height: h)
+        if visible(r) { a.draw(with: r, options: [.usesLineFragmentOrigin, .usesFontLeading]) }
+        return h
+    }
+}
+
+/// Markdown as Claude writes it, drawn simply: paragraphs, headings, lists, quotes, rules and fenced code, with bold,
+/// italics, inline code and links within lines.
+enum MarkdownLite {
+    static func inline(_ s: String, font: NSFont, color: NSColor) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let parsed = (try? NSAttributedString(markdown: s, options: .init(allowsExtendedAttributes: false, interpretedSyntax: .inlineOnlyPreservingWhitespace,
+                                                                         failurePolicy: .returnPartiallyParsedIfPossible)))
+            ?? NSAttributedString(string: s)
+        let th = Config.shared.theme
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 3
+        parsed.enumerateAttributes(in: NSRange(location: 0, length: parsed.length)) { attrs, range, _ in
+            var f = font
+            var c = color
+            var extra: [NSAttributedString.Key: Any] = [:]
+            if let raw = attrs[.inlinePresentationIntent] as? NSNumber {
+                let intent = InlinePresentationIntent(rawValue: raw.uintValue)
+                if intent.contains(.code) {
+                    f = .monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular)
+                    extra[.backgroundColor] = th.foreground.withAlphaComponent(0.09)
+                }
+                if intent.contains(.stronglyEmphasized) { f = NSFontManager.shared.convert(f, toHaveTrait: .boldFontMask) }
+                if intent.contains(.emphasized) { f = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask) }
+                if intent.contains(.strikethrough) { extra[.strikethroughStyle] = 1 }
+            }
+            if let link = attrs[.link] {
+                c = th.accent
+                extra[.link] = link
+            }
+            var a: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: c, .paragraphStyle: para]
+            a.merge(extra) { $1 }
+            out.append(NSAttributedString(string: parsed.attributedSubstring(from: range).string, attributes: a))
+        }
+        return out
+    }
+
+    /// Draws `s` (or, measuring, only works out its height) at x, y in `canvas`; the height.
+    static func draw(_ s: String, in canvas: ChatCanvas, x: CGFloat, y y0: CGFloat, width w: CGFloat, measuring: Bool) -> CGFloat {
+        let th = Config.shared.theme
+        let body = NSFont.systemFont(ofSize: 13)
+        let mono = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        var y = y0
+        var lines = s.components(separatedBy: "\n")[...]
+        var paragraph: [String] = []
+        func flush() {
+            guard !paragraph.isEmpty else { return }
+            let a = inline(paragraph.joined(separator: "\n"), font: body, color: th.foreground)
+            y += (measuring ? canvas.attributedHeight(a, width: w) : canvas.drawAttributed(a, x: x, y: y, width: w)) + 8
+            paragraph = []
+        }
+        while let line = lines.popFirst() {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("```") {
+                flush()
+                var code: [String] = []
+                while let l = lines.popFirst(), !l.trimmingCharacters(in: .whitespaces).hasPrefix("```") { code.append(l) }
+                let h = CGFloat(code.count) * 16 + 14
+                let r = NSRect(x: x, y: y, width: w, height: h)
+                if !measuring {
+                    canvas.fill(r, th.foreground.withAlphaComponent(0.06), radius: 8)
+                    var ly = y + 7
+                    for l in code {
+                        canvas.text(l.replacingOccurrences(of: "\t", with: "    "), mono, th.foreground.withAlphaComponent(0.9), x: x + 10, y: ly, width: w - 20)
+                        ly += 16
+                    }
+                }
+                y += h + 8
+            } else if t.isEmpty {
+                flush()
+            } else if let level = t.firstIndex(where: { $0 != "#" }).map({ t.distance(from: t.startIndex, to: $0) }), level > 0, level <= 6, t.dropFirst(level).hasPrefix(" ") {
+                flush()
+                let size: CGFloat = level == 1 ? 17 : level == 2 ? 15 : 13.5
+                let a = inline(String(t.dropFirst(level + 1)), font: .systemFont(ofSize: size, weight: .semibold), color: th.foreground)
+                y += 2
+                y += (measuring ? canvas.attributedHeight(a, width: w) : canvas.drawAttributed(a, x: x, y: y, width: w)) + 6
+            } else if t == "---" || t == "***" {
+                flush()
+                if !measuring { canvas.fill(NSRect(x: x, y: y + 6, width: w, height: 1), th.foreground.withAlphaComponent(0.15)) }
+                y += 14
+            } else if let m = listMarker(line) {
+                flush()
+                let indent = CGFloat(m.depth) * 16
+                let a = inline(m.text, font: body, color: th.foreground)
+                if !measuring { canvas.text(m.marker, body, th.dimText, x: x + indent, y: y, width: 22) }
+                let tx = x + indent + (m.marker.count > 1 ? 22 : 14)
+                y += (measuring ? canvas.attributedHeight(a, width: w - (tx - x)) : canvas.drawAttributed(a, x: tx, y: y, width: w - (tx - x))) + 4
+            } else if t.hasPrefix(">") {
+                flush()
+                let a = inline(String(t.dropFirst()).trimmingCharacters(in: .whitespaces), font: body, color: th.dimText)
+                let h = canvas.attributedHeight(a, width: w - 14)
+                if !measuring {
+                    canvas.fill(NSRect(x: x, y: y, width: 3, height: h), th.foreground.withAlphaComponent(0.2), radius: 1.5)
+                    canvas.drawAttributed(a, x: x + 12, y: y, width: w - 14)
+                }
+                y += h + 4
+            } else if t.hasPrefix("|") {
+                // A table: its rows as they're written, in a monospaced font.
+                flush()
+                if !t.replacingOccurrences(of: "|", with: "").allSatisfy({ $0 == "-" || $0 == ":" || $0 == " " }) {
+                    if !measuring { canvas.text(t, mono, th.foreground.withAlphaComponent(0.9), x: x, y: y, width: w) }
+                    y += 17
+                }
+            } else {
+                paragraph.append(line)
+            }
+        }
+        flush()
+        return max(18, y - y0 - 4)
+    }
+
+    /// A list item's marker ("•", "1."), how deep it is, and its text.
+    static func listMarker(_ line: String) -> (marker: String, depth: Int, text: String)? {
+        let spaces = line.prefix { $0 == " " }.count
+        let t = line.dropFirst(spaces)
+        if t.hasPrefix("- ") || t.hasPrefix("* ") || t.hasPrefix("+ ") { return ("•", spaces / 2, String(t.dropFirst(2))) }
+        let digits = t.prefix { $0.isNumber }
+        if !digits.isEmpty, digits.count < 4, t.dropFirst(digits.count).hasPrefix(". ") {
+            return (digits + ".", spaces / 3, String(t.dropFirst(digits.count + 2)))
+        }
+        return nil
+    }
+}

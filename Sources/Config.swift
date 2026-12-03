@@ -72,6 +72,9 @@ final class Config {
     var showFilesChangedPill = true
     /// In each window's focused terminal, the pill saying how many agents run in Solanum, listing their tabs.
     var showAgentsPill = true
+    /// Claude Code in a pane opens as a chat (drawn from its session) rather than its terminal; the switch over the pane
+    /// goes between them either way.
+    var claudeChat = false
     /// By an agent's command, what continues it where that's not the default; empty for not at all.
     var continueCommands: [String: String] = [:]
 
@@ -167,6 +170,7 @@ final class Config {
         case "hide-agent-edit-diffs": hideAgentEditDiffs = bool()
         case "files-changed-pill": showFilesChangedPill = bool()
         case "agents-pill": showAgentsPill = bool()
+        case "claude-chat": claudeChat = bool()
         case "new-tab-folder": newTabFolder = value.lowercased() == "home" ? "home" : "current"
         case "check-for-updates": checkForUpdates = bool()
         case "transfer-folder": transferFolder = value
@@ -252,6 +256,10 @@ final class Config {
 
         # In each window, a pill saying how many coding agents are running in Solanum, listing their tabs to go to.
         agents-pill = \(showAgentsPill)
+
+        # Claude Code in a pane opens as a chat instead of its terminal (the Chat | Terminal switch over the pane goes
+        # between them either way).
+        claude-chat = \(claudeChat)
         \(continueCommands.sorted { $0.key < $1.key }.map { "continue-command-\($0.key) = \($0.value)" }.joined(separator: "\n"))
 
         # Where ⌘T opens a new tab: current (the focused terminal's folder) | home

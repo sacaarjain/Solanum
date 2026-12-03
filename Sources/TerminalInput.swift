@@ -1103,6 +1103,8 @@ extension TerminalView {
     // MARK: - Focus
 
     override func becomeFirstResponder() -> Bool {
+        // Showing its chat: typing goes to the chat's box.
+        if chatShown { DispatchQueue.main.async { [weak self] in self?.chat?.focusInput() } }
         if terminal.focusEvents { send("\u{1b}[I") }
         blinkOn = true
         needsDisplay = true

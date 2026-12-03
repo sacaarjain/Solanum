@@ -1,0 +1,265 @@
+import Foundation
+
+// The chat view of a Claude Code session (ChatView.swift draws it): its transcript (~/.claude/projects/<folder>/
+// <session>.jsonl) read as a conversation. Your prompts; Claude's messages; its tool calls between them gathered into one
+// line ("Read 3 files, edited 2, ran a command"), each call with what it was on and how it went; a worker's brief and
+// Solanum's reports to a Lead set apart. Fed the file's lines as they're written, so it follows the session live.
+// Foundation only: Windows reads it too.
+
+struct ChatTool: Equatable {
+    let id: String
+    let name: String
+    /// What it was on, in a few words ("Edit Core/a.swift", "Bash: Run the tests").
+    let summary: String
+    /// Lines added and removed, for an edit.
+    var added = 0
+    var removed = 0
+    /// Its result (cut short), once it's back.
+    var result: String?
+    var failed = false
+}
+
+struct ChatItem: Equatable {
+    enum Kind: Equatable {
+        case user(String)
+        case assistant(String)
+        case tools([ChatTool])
+        /// A worker's first prompt: its task, from the Lead.
+        case brief(String)
+        /// Solanum's reports to a Lead ("[Solanum] …"), or a message from the Lead to a worker ("[From the Lead] …").
+        case solanum(String)
+        /// "Interrupted", "Conversation compacted".
+        case notice(String)
+    }
+    let id: String
+    var kind: Kind
+}
+
+final class ChatLog {
+    private(set) var items: [ChatItem] = []
+    /// Bumped whenever items change, for the view to know.
+    private(set) var version = 0
+    /// Where each tool call is (item, call), to put its result in.
+    private var toolAt: [String: (Int, Int)] = [:]
+    /// A line cut off at the end of what was read, finished by the next read.
+    private var partial = Data()
+    private var sawPrompt = false
+    /// The session is a worker's: its first prompt is its brief.
+    var isWorker = false
+
+    init(isWorker: Bool = false) { self.isWorker = isWorker }
+
+    /// More of the file, as it's written.
+    func feed(_ data: Data) {
+        var buf = partial + data
+        partial = Data()
+        if let lastNewline = buf.lastIndex(of: 10) {
+            partial = buf[(lastNewline + 1)...]
+            buf = buf[..<lastNewline]
+        } else {
+            partial = buf
+            return
+        }
+        var changed = false
+        for raw in buf.split(separator: 10) where !raw.isEmpty {
+            guard let record = try? JSONSerialization.jsonObject(with: Data(raw)) as? [String: Any] else { continue }
+            if take(record) { changed = true }
+        }
+        if changed { version += 1 }
+    }
+
+    private func take(_ r: [String: Any]) -> Bool {
+        guard r["isSidechain"] as? Bool != true else { return false }
+        let id = r["uuid"] as? String ?? UUID().uuidString
+        switch r["type"] as? String {
+        case "user":
+            guard let message = r["message"] as? [String: Any] else { return false }
+            if let s = message["content"] as? String { return prompt(s, id: id, meta: r["isMeta"] as? Bool == true) }
+            guard let parts = message["content"] as? [[String: Any]] else { return false }
+            var changed = false
+            for p in parts {
+                switch p["type"] as? String {
+                case "text": if let t = p["text"] as? String, prompt(t, id: id, meta: r["isMeta"] as? Bool == true) { changed = true }
+                case "tool_result":
+                    guard let tid = p["tool_use_id"] as? String, let (i, j) = toolAt[tid], case .tools(var calls) = items[i].kind else { continue }
+                    calls[j].result = Self.resultText(p["content"])
+                    calls[j].failed = p["is_error"] as? Bool == true
+                    items[i].kind = .tools(calls)
+                    changed = true
+                default: continue
+                }
+            }
+            return changed
+        case "assistant":
+            guard let message = r["message"] as? [String: Any], let parts = message["content"] as? [[String: Any]] else { return false }
+            var changed = false
+            for (n, p) in parts.enumerated() {
+                switch p["type"] as? String {
+                case "text":
+                    guard let t = p["text"] as? String, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                    items.append(ChatItem(id: id + ".\(n)", kind: .assistant(t)))
+                    changed = true
+                case "tool_use":
+                    let input = p["input"] as? [String: Any] ?? [:]
+                    let name = p["name"] as? String ?? "tool"
+                    var call = ChatTool(id: p["id"] as? String ?? id, name: name, summary: ClaudeTranscript.toolSummary(name, input))
+                    (call.added, call.removed) = Self.editLines(name, input)
+                    if case .tools(var calls)? = items.last?.kind {
+                        calls.append(call)
+                        items[items.count - 1].kind = .tools(calls)
+                        toolAt[call.id] = (items.count - 1, calls.count - 1)
+                    } else {
+                        items.append(ChatItem(id: id + ".\(n)", kind: .tools([call])))
+                        toolAt[call.id] = (items.count - 1, 0)
+                    }
+                    changed = true
+                default: continue
+                }
+            }
+            return changed
+        case "system":
+            if r["subtype"] as? String == "compact_boundary" {
+                items.append(ChatItem(id: id, kind: .notice("Conversation compacted")))
+                return true
+            }
+            return false
+        default:
+            return false
+        }
+    }
+
+    /// Something typed (or pasted, or sent by Solanum) as a prompt; not the harness's own additions.
+    private func prompt(_ text: String, id: String, meta: Bool) -> Bool {
+        guard !meta else { return false }
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return false }
+        if t.hasPrefix("[Request interrupted") {
+            items.append(ChatItem(id: id, kind: .notice("Interrupted")))
+            return true
+        }
+        if t.hasPrefix("<") {
+            // A slash command shows as typed; the harness's other tags (command output, reminders) don't show.
+            guard let name = Self.tag("command-name", in: t) else { return false }
+            let args = Self.tag("command-args", in: t) ?? ""
+            t = args.isEmpty ? name : name + " " + args
+        }
+        defer { sawPrompt = true }
+        if t.hasPrefix("[Solanum]") || t.hasPrefix("[From the Lead]") {
+            items.append(ChatItem(id: id, kind: .solanum(t)))
+        } else if isWorker && !sawPrompt {
+            items.append(ChatItem(id: id, kind: .brief(t)))
+        } else {
+            items.append(ChatItem(id: id, kind: .user(t)))
+        }
+        return true
+    }
+
+    private static func tag(_ name: String, in s: String) -> String? {
+        guard let a = s.range(of: "<\(name)>"), let b = s.range(of: "</\(name)>", range: a.upperBound..<s.endIndex) else { return nil }
+        return String(s[a.upperBound..<b.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func resultText(_ content: Any?) -> String {
+        let s: String
+        if let str = content as? String {
+            s = str
+        } else if let parts = content as? [[String: Any]] {
+            s = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+        } else {
+            s = ""
+        }
+        return s.count > 4000 ? String(s.prefix(4000)) + "\n…" : s
+    }
+
+    /// An edit's lines: added and removed (a new file's all added).
+    static func editLines(_ name: String, _ input: [String: Any]) -> (Int, Int) {
+        func lines(_ s: Any?) -> Int { (s as? String).map { $0.isEmpty ? 0 : $0.split(separator: "\n", omittingEmptySubsequences: false).count } ?? 0 }
+        switch name {
+        case "Edit": return (lines(input["new_string"]), lines(input["old_string"]))
+        case "MultiEdit":
+            let edits = input["edits"] as? [[String: Any]] ?? []
+            return edits.reduce((0, 0)) { ($0.0 + lines($1["new_string"]), $0.1 + lines($1["old_string"])) }
+        case "Write": return (lines(input["content"]), 0)
+        default: return (0, 0)
+        }
+    }
+
+    /// A group of tool calls in one line: "Read 3 files, edited 2, ran a command".
+    static func groupSummary(_ calls: [ChatTool]) -> String {
+        var counts: [(String, Int)] = []
+        func add(_ key: String) {
+            if let i = counts.firstIndex(where: { $0.0 == key }) { counts[i].1 += 1 } else { counts.append((key, 1)) }
+        }
+        for c in calls {
+            switch c.name {
+            case "Read", "NotebookRead": add("read")
+            case "Edit", "MultiEdit", "NotebookEdit": add("edit")
+            case "Write": add("write")
+            case "Bash", "BashOutput", "KillShell", "KillBash": add("bash")
+            case "Grep", "Glob", "LS": add("search")
+            case "Task", "Agent": add("agent")
+            case "WebFetch", "WebSearch": add("web")
+            case "TodoWrite": add("todo")
+            default: add("other:" + c.name)
+            }
+        }
+        func n(_ k: Int, _ one: String, _ many: String) -> String { k == 1 ? one : "\(k) \(many)" }
+        var parts: [String] = []
+        for (key, k) in counts {
+            switch key {
+            case "read": parts.append("read " + n(k, "a file", "files"))
+            case "edit": parts.append("edited " + n(k, "a file", "files"))
+            case "write": parts.append("wrote " + n(k, "a file", "files"))
+            case "bash": parts.append("ran " + n(k, "a command", "commands"))
+            case "search": parts.append("searched " + n(k, "once", "times"))
+            case "agent": parts.append("ran " + n(k, "an agent", "agents"))
+            case "web": parts.append("looked " + (k == 1 ? "something" : "\(k) things") + " up")
+            case "todo": parts.append("updated the to-do list")
+            default:
+                let name = String(key.dropFirst(6)).replacingOccurrences(of: "mcp__", with: "").replacingOccurrences(of: "__", with: " ")
+                parts.append("used " + name + (k > 1 ? " ×\(k)" : ""))
+            }
+        }
+        let s = parts.joined(separator: ", ")
+        return s.prefix(1).uppercased() + s.dropFirst()
+    }
+
+    // MARK: A question on the terminal
+
+    /// A question Claude Code is asking in its terminal (a permission, a choice): what it says, and its numbered options,
+    /// from the screen's last rows (box drawing taken off). nil when there's no menu on screen.
+    static func question(_ rows: [String]) -> (text: [String], options: [(key: String, label: String, selected: Bool)])? {
+        let clean = rows.map { row -> String in
+            var s = row
+            for ch in ["│", "╭", "╮", "╰", "╯", "─", "┃"] { s = s.replacingOccurrences(of: ch, with: " ") }
+            return s.trimmingCharacters(in: .whitespaces)
+        }
+        guard let re = try? NSRegularExpression(pattern: #"^([❯›●▶>]\s*)?(\d+)[.)]\s+(.+)$"#) else { return nil }
+        var options: [(String, String, Bool)] = []
+        var first: Int?
+        for (i, line) in clean.enumerated() {
+            guard let m = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+                  let k = Range(m.range(at: 2), in: line), let l = Range(m.range(at: 3), in: line) else { continue }
+            // Options run together; a later menu starts over.
+            if let last = options.last, Int(String(line[k])) != (Int(last.0) ?? 0) + 1 { options = []; first = nil }
+            if first == nil { first = i }
+            options.append((String(line[k]), String(line[l]), m.range(at: 1).location != NSNotFound))
+        }
+        guard let start = first, options.count >= 2 else { return nil }
+        // What's above the options: the question, and what it's about (the command, the file), up to a second gap.
+        var text: [String] = []
+        var gaps = 0
+        var i = start - 1
+        while i >= 0, text.count < 10 {
+            let l = clean[i]
+            if l.isEmpty {
+                if !text.isEmpty, text.first != "" { gaps += 1; if gaps > 1 { break }; text.insert("", at: 0) }
+            } else {
+                text.insert(l, at: 0)
+            }
+            i -= 1
+        }
+        while text.first == "" { text.removeFirst() }
+        return (text, options)
+    }
+}
