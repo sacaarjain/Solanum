@@ -1795,11 +1795,17 @@ final class ChatInputBar: PageCanvas {
             for (i, (label, v)) in parts.enumerated() {
                 let pct = v.map { "\($0)%" } ?? "–"
                 let extra = label == "5h" ? u.reset.map { " (\($0))" } ?? "" : ""
-                let w = PageCanvas.textWidth(label + " ", f) + PageCanvas.textWidth(pct, f) + PageCanvas.textWidth(extra, f) + (i > 0 ? 12 : 0)
+                let barW: CGFloat = 36
+            let w = PageCanvas.textWidth(label + " ", f) + barW + 5 + PageCanvas.textWidth(pct, f) + PageCanvas.textWidth(extra, f) + (i > 0 ? 12 : 0)
                 guard ux + w <= x + room else { break }
                 if i > 0 { ux += 12 }
                 ux += text(label + " ", f, th.dimText, x: ux, y: (bounds.height - 15) / 2, width: 200)
-                let color = (v ?? 0) >= 90 ? th.ansi[1] : (v ?? 0) >= 70 ? th.ansi[3] : th.foreground.withAlphaComponent(0.85)
+                let color = (v ?? 0) >= 90 ? th.ansi[1] : (v ?? 0) >= 70 ? th.ansi[3] : th.ansi[2]
+                // A bar, filled to the percentage.
+                let track = NSRect(x: ux, y: bounds.height / 2 - 2.5, width: barW, height: 5)
+                fill(track, th.foreground.withAlphaComponent(0.12), radius: 2.5)
+                if let v, v > 0 { fill(NSRect(x: track.minX, y: track.minY, width: max(5, barW * CGFloat(min(v, 100)) / 100), height: 5), color, radius: 2.5) }
+                ux += barW + 5
                 ux += text(pct, f, color, x: ux, y: (bounds.height - 15) / 2, width: 60)
                 if !extra.isEmpty { ux += text(extra, f, th.dimText, x: ux, y: (bounds.height - 15) / 2, width: 120) }
             }
