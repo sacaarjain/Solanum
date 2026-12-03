@@ -65,6 +65,7 @@ enum ProjectTools {
                           "items": ["type": "object", "required": ["name", "task"], "properties": [
                             "name": ["type": "string", "description": "Short, lowercase, words joined by dashes."],
                             "task": ["type": "string", "description": "The whole task, standing on its own, as start_workers would get it."],
+                            "why": ["type": "string", "description": "Why it's a worker of its own, in a few words, for the card: \"risky auth change, wants its own branch\"."],
                             "files": ["type": "array", "items": ["type": "string"], "description": "With worktrees: false, the files it may change."],
                           ]]],
               "keep": ["type": "string", "description": "What you'll do yourself, and why (or empty)."],

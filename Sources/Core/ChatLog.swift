@@ -25,6 +25,8 @@ struct ChatPlan: Equatable {
         let name: String
         let task: String
         let files: [String]
+        /// Why it's a worker of its own, in a few words (else the task's first sentence).
+        var why = ""
     }
     /// Its tool call's id.
     let id: String
@@ -40,7 +42,8 @@ struct ChatPlan: Equatable {
         summary = input["summary"] as? String ?? ""
         workers = (input["workers"] as? [[String: Any]] ?? []).compactMap { w in
             guard let name = w["name"] as? String else { return nil }
-            return Worker(name: ProjectTools.cleanName(name) ?? name, task: w["task"] as? String ?? "", files: w["files"] as? [String] ?? [])
+            return Worker(name: ProjectTools.cleanName(name) ?? name, task: w["task"] as? String ?? "", files: w["files"] as? [String] ?? [],
+                          why: (w["why"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
         }
         keep = (input["keep"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         worktrees = input["worktrees"] as? Bool ?? true
@@ -68,6 +71,8 @@ struct ChatItem: Equatable {
         /// "Interrupted", "Conversation compacted".
         case notice(String)
         case plan(ChatPlan)
+        /// The user started a plan from its card: its workers.
+        case started([String])
     }
     let id: String
     var kind: Kind
@@ -195,8 +200,14 @@ final class ChatLog {
         defer { sawPrompt = true }
         // Any answer settles the plans before it.
         for i in items.indices { if case .plan(var plan) = items[i].kind, !plan.answered { plan.answered = true; items[i].kind = .plan(plan) } }
-        if t.hasPrefix("[Solanum]") || t.hasPrefix("[From the Lead]") {
+        if t.hasPrefix("[Solanum] The user started your plan from its card.") {
+            // The plan it started names its workers.
+            let plan = items.reversed().lazy.compactMap { item -> ChatPlan? in if case .plan(let p) = item.kind { return p } else { return nil } }.first
+            items.append(ChatItem(id: id, kind: .started(plan?.workers.map(\.name) ?? [])))
+        } else if t.hasPrefix("[Solanum]") || t.hasPrefix("[From the Lead]") {
             items.append(ChatItem(id: id, kind: .solanum(t)))
+        } else if let b = ChatCards.brief(t), !sawPrompt || isWorker {
+            items.append(ChatItem(id: id, kind: .brief(b.task)))
         } else if isWorker && !sawPrompt {
             items.append(ChatItem(id: id, kind: .brief(t)))
         } else {
@@ -351,6 +362,12 @@ final class ChatLog {
                 text.insert(l, at: 0)
             }
             i -= 1
+        }
+        // A permission prompt's header ("Bash command") can be a gap further up.
+        if !text.isEmpty, ChatCards.actions[text[0]] == nil,
+           let h = (max(0, i - 3)...max(0, i)).reversed().first(where: { $0 < start && ChatCards.actions[clean[$0]] != nil }) {
+            text = Array(clean[h..<start])
+            while text.last == "" { text.removeLast() }
         }
         while text.first == "" { text.removeFirst() }
         return (text, options)

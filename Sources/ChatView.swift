@@ -52,6 +52,8 @@ final class ChatController {
         let want = chosen ?? Config.shared.claudeChat
         if want != shown { show(want) }
         if shown {
+            readBranch(pane)
+            view.header.needsDisplay = true
             view.refreshQuestion(pane)
             if pane.agent?.status != .waiting { readMode(pane) }
         }
@@ -136,10 +138,15 @@ final class ChatController {
         }
     }
 
+    /// The switch (in the chat's header while it shows), and the chat; how far down the pane they reach.
     func layout(in bounds: NSRect) -> CGFloat {
         let w = ChatModeSwitch.width
-        toggle.frame = NSRect(x: bounds.width - w - TerminalView.scrollbarStrip, y: 10, width: w, height: 24)
+        let h = ChatModeSwitch.height
+        toggle.frame = shown
+            ? NSRect(x: bounds.width - w - 14, y: ((ChatView.headerHeight - h) / 2).rounded(), width: w, height: h)
+            : NSRect(x: bounds.width - w - TerminalView.scrollbarStrip, y: 10, width: w, height: h)
         view.frame = bounds
+        if shown { return ChatView.headerHeight }
         return toggle.isHidden ? 0 : toggle.frame.maxY
     }
 
@@ -379,20 +386,81 @@ final class ChatController {
 
     /// The workers still in this Lead's project.
     var liveWorkers: Set<String> { pane.map(Projects.workerNames(of:)) ?? [] }
+
+    func workerTab(_ name: String) -> TabSession? {
+        guard let tab = pane?.tab, let column = tab.owner as? TabColumn, let g = tab.group, g.project != nil else { return nil }
+        return column.tabs(in: g).first { $0.worker?.name == name }
+    }
+
+    func workerStatus(_ name: String) -> AgentStatus? { workerTab(name)?.focusedPane.agent?.status }
+
+    /// Its state's color (as on the rail), nil once it's left the project.
+    func workerColor(_ name: String) -> NSColor? {
+        guard let t = workerTab(name) else { return nil }
+        return t.focusedPane.agent?.status.color ?? .systemGray
+    }
+
+    /// Its tab, shown.
+    func openThread(_ name: String) {
+        guard let t = workerTab(name) else { return NSSound.beep() }
+        AgentsRunning.shared.go(to: t.focusedPane)
+    }
+
+    /// Undo on a plan's Started card: those workers stopped, asking first about any work they've done.
+    func undoStart(_ names: [String]) {
+        guard let tab = pane?.tab, let column = tab.owner as? TabColumn else { return }
+        let tabs = names.compactMap(workerTab)
+        guard !tabs.isEmpty else { return }
+        Projects.stopWorkers(tabs, in: column)
+        redraw()
+    }
+
+    // MARK: The header
+
+    /// The branch checked out where Claude Code runs (read every few seconds while the chat shows).
+    private(set) var branch: String?
+    private var branchCheckedAt = Date.distantPast
+
+    private func readBranch(_ pane: TerminalView) {
+        guard Date().timeIntervalSince(branchCheckedAt) > 5, pane.remote == nil, let dir = pane.currentDirectory else { return }
+        branchCheckedAt = Date()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let out = Projects.sh("git symbolic-ref -q --short HEAD || git rev-parse -q --short HEAD", in: dir, timeout: 3).out
+            let b = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let v = b.isEmpty || b.contains("\n") ? nil : b
+                if v != self.branch {
+                    self.branch = v
+                    self.view.header.needsDisplay = true
+                }
+            }
+        }
+    }
+
+    /// Who this is, for the header: the Lead, a worker (and its branch), or Claude Code in its folder.
+    var headerInfo: (lead: Bool, worker: Bool, name: String, branch: String?) {
+        guard let pane else { return (false, false, "Claude Code", nil) }
+        if let w = pane.tab?.worker { return (false, true, w.name, w.worktree?.branch ?? branch) }
+        if let p = pane.tab?.group?.project, p.leadPane == pane.paneID { return (true, false, "Lead", branch) }
+        let folder = pane.currentDirectory.map { ($0 as NSString).lastPathComponent } ?? ""
+        return (false, false, folder.isEmpty ? "Claude Code" : folder, branch)
+    }
 }
 
 /// The Chat | Terminal switch over a pane running Claude Code.
 final class ChatModeSwitch: NSView {
-    static let width: CGFloat = 132
+    static let width: CGFloat = 140
+    static let height: CGFloat = 26
     var chat = false { didSet { needsDisplay = true } }
     var onPick: ((Bool) -> Void)?
-    private static let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    private static let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
 
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
         let th = Config.shared.theme
-        let bg = NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2)
+        let bg = NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7)
         th.background.withAlphaComponent(0.85).setFill()
         bg.fill()
         th.foreground.withAlphaComponent(0.08).setFill()
@@ -404,7 +472,7 @@ final class ChatModeSwitch: NSView {
             if on {
                 th.foreground.withAlphaComponent(th.isDark ? 0.18 : 0.13).setFill()
                 let pill = r.insetBy(dx: 2, dy: 2)
-                NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
+                NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
             }
             let p = NSMutableParagraphStyle()
             p.alignment = .center
@@ -430,6 +498,8 @@ final class ChatView: NSView, NSTextViewDelegate {
     private let inputScroll = NSScrollView()
     let input = ChatInputView()
     let bar = ChatInputBar()
+    let header = ChatHeader()
+    static let headerHeight: CGFloat = 46
     private var version = -2
 
     override var isFlipped: Bool { true }
@@ -446,8 +516,8 @@ final class ChatView: NSView, NSTextViewDelegate {
         input.isRichText = false
         input.allowsUndo = true
         input.drawsBackground = false
-        input.font = .systemFont(ofSize: 13)
-        input.textContainerInset = NSSize(width: 6, height: 8)
+        input.font = .systemFont(ofSize: 14)
+        input.textContainerInset = NSSize(width: 6, height: 9)
         input.isAutomaticQuoteSubstitutionEnabled = false
         input.isAutomaticDashSubstitutionEnabled = false
         input.delegate = self
@@ -460,6 +530,8 @@ final class ChatView: NSView, NSTextViewDelegate {
         addSubview(inputScroll)
         bar.chat = self
         addSubview(bar)
+        header.chat = self
+        addSubview(header)
         applyTheme()
     }
 
@@ -476,7 +548,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     private var inputHeight: CGFloat {
         guard let lm = input.layoutManager, let tc = input.textContainer else { return 40 }
         lm.ensureLayout(for: tc)
-        return min(180, max(40, lm.usedRect(for: tc).height + 16))
+        return min(180, max(42, lm.usedRect(for: tc).height + 18))
     }
 
     override func layout() {
@@ -485,7 +557,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         let w = min(bounds.width - pad * 2, ChatCanvas.maxWidth)
         let x = ((bounds.width - w) / 2).rounded()
         let ih = inputHeight
-        let barH: CGFloat = 32
+        let barH: CGFloat = 40
         let box = NSRect(x: x, y: bounds.height - ih - barH - pad, width: w, height: ih + barH)
         inputScroll.frame = NSRect(x: box.minX + 8, y: box.minY, width: box.width - 16, height: ih)
         bar.frame = NSRect(x: box.minX + 6, y: box.maxY - barH, width: box.width - 12, height: barH - 4)
@@ -493,7 +565,8 @@ final class ChatView: NSView, NSTextViewDelegate {
         input.textContainer?.containerSize = NSSize(width: inputScroll.contentSize.width, height: .greatestFiniteMagnitude)
         input.textContainer?.widthTracksTextView = true
         let atBottom = canvas.isNearBottom
-        scroll.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, box.minY - 8))
+        header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: Self.headerHeight)
+        scroll.frame = NSRect(x: 0, y: Self.headerHeight, width: bounds.width, height: max(0, box.minY - 8 - Self.headerHeight))
         canvas.frame.size.width = scroll.contentSize.width
         canvas.resize(stickToBottom: atBottom)
     }
@@ -502,19 +575,24 @@ final class ChatView: NSView, NSTextViewDelegate {
         let th = Config.shared.theme
         // The box to type in.
         let box = NSRect(x: inputScroll.frame.minX - 8, y: inputScroll.frame.minY, width: inputScroll.frame.width + 16, height: bar.frame.maxY + 4 - inputScroll.frame.minY)
-        let path = NSBezierPath(roundedRect: box, xRadius: 12, yRadius: 12)
-        th.background.withAlphaComponent(0.35).setFill()
+        let path = NSBezierPath(roundedRect: box, xRadius: 14, yRadius: 14)
+        (th.isDark ? NSColor.black.withAlphaComponent(0.28) : th.foreground.withAlphaComponent(0.04)).setFill()
         path.fill()
-        th.foreground.withAlphaComponent(0.07).setFill()
-        path.fill()
-        th.foreground.withAlphaComponent(window?.firstResponder === input ? 0.28 : 0.14).setStroke()
+        th.foreground.withAlphaComponent(window?.firstResponder === input ? 0.24 : 0.12).setStroke()
         path.lineWidth = 1
         path.stroke()
         if input.string.isEmpty {
-            let hint = controller?.paneIsWorker.map { "Message \($0) directly (usually you'd ask the Lead)…" } ?? "Message Claude…  (⏎ sends, ⇧⏎ new line, esc stops it)"
-            (hint as NSString).draw(at: NSPoint(x: inputScroll.frame.minX + 11, y: inputScroll.frame.minY + 10),
-                                    withAttributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: th.dimText])
+            (placeholder as NSString).draw(at: NSPoint(x: inputScroll.frame.minX + 11, y: inputScroll.frame.minY + 10),
+                                           withAttributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: th.dimText])
         }
+    }
+
+    /// The box's hint, for what's going on: a worker's pane, Claude busy, a plan to answer.
+    var placeholder: String {
+        if let w = controller?.paneIsWorker { return "Message \(w) directly (usually you'd ask the Lead)…" }
+        if canvas.busy != nil { return "Queue a message for when Claude stops…" }
+        if canvas.awaitingPlan { return "Or reply: \"go\", \"keep it all here\"…" }
+        return "Message Claude…"
     }
 
     func textDidChange(_ notification: Notification) {
@@ -540,6 +618,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         let atBottom = canvas.isNearBottom
         canvas.items = items
         canvas.resize(stickToBottom: atBottom || v < 0)
+        needsDisplay = true
     }
 
     /// The question on the terminal, if Claude Code's asking one, and what it's doing.
@@ -564,7 +643,7 @@ final class ChatView: NSView, NSTextViewDelegate {
             // Its busy line is just above its input box, where the cursor is.
             let t = pane.terminal
             let rows = (max(0, t.cursorY - 10)..<min(t.rows, t.cursorY + 2)).map { t.screen[$0].text().trimmingCharacters(in: .whitespaces) }
-            busy = rows.last { $0.contains("esc to interrupt") || ($0.contains("…") && $0.contains("(")) } ?? "Working…"
+            busy = rows.last { $0.contains("esc to interrupt") || ($0.contains("…") && $0.contains("(")) }.map(ChatCards.busy) ?? "Working…"
         }
         if question != canvas.question || busy != canvas.busy {
             // A new question comes into view.
@@ -572,13 +651,15 @@ final class ChatView: NSView, NSTextViewDelegate {
             canvas.question = question
             canvas.busy = busy
             canvas.resize(stickToBottom: atBottom)
+            needsDisplay = true
+            bar.needsDisplay = true
         }
     }
 
     /// Return in the box: the message goes to Claude Code.
     func submit() {
         var text = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        let images = controller?.images ?? []
+        let images = (controller?.images ?? []).filter { ChatInputBar.thumbnail($0) != nil }
         guard !text.isEmpty || !images.isEmpty else { return }
         // The pictures by path, which Claude Code turns into attached images.
         if !images.isEmpty { text = (images.map(TerminalView.shellEscaped) + [text]).joined(separator: " ") }
@@ -634,6 +715,10 @@ final class ChatInputView: NSTextView {
 final class ChatCanvas: PageCanvas {
     weak var chat: ChatView?
     static let maxWidth: CGFloat = 1100
+    /// Claude's color (its mark here, as on the rail and the tabs).
+    static let claude = NSColor(srgbRed: 0.91, green: 0.53, blue: 0.35, alpha: 1)
+    /// Claude's text, tool lines and cards start this far in, past its mark.
+    static let indent: CGFloat = 26
     var items: [ChatItem] = []
     struct Question: Equatable {
         let text: [String]
@@ -642,26 +727,38 @@ final class ChatCanvas: PageCanvas {
     }
     var question: Question?
     var busy: String?
-    /// Where the conversation starts: under what's over the pane's top right (the switch, the pills).
-    var contentTop: CGFloat = 52 { didSet { if contentTop != oldValue { resize(stickToBottom: isNearBottom) } } }
+    /// Where the conversation starts: under what's over the pane's top right (the pills).
+    var contentTop: CGFloat = 14 { didSet { if contentTop != oldValue { resize(stickToBottom: isNearBottom) } } }
     /// Tool groups opened (by item id), and tool calls showing their result (by call id).
     private var openGroups = Set<String>()
     private var openCalls = Set<String>()
     /// Tool results shown whole, past their first lines.
     private var fullResults = Set<String>()
+    /// Reports' summaries shown whole, past their first paragraph (by item id and worker).
+    private var fullSummaries = Set<String>()
     /// How many of the latest messages are drawn.
     private var shownCount = 150
     /// Where each message was drawn, and its text (for copying it).
     private var messageRects: [(NSRect, String)] = []
+    /// The conversation's height, as last measured: a short one sits at the bottom, over the box to type in.
+    private var measured: CGFloat = 0
 
-    private static let bodyFont = NSFont.systemFont(ofSize: 13)
-    private static let smallFont = NSFont.systemFont(ofSize: 11.5)
-    private static let boldFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
-    private static let monoFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+    private static let bodyFont = NSFont.systemFont(ofSize: 14)
+    private static let smallFont = NSFont.systemFont(ofSize: 12.5)
+    private static let boldFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
+    private static let monoFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+    private static let nameFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)
+    private static let badgeFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
 
     var isNearBottom: Bool {
         guard let sv = enclosingScrollView else { return true }
         return sv.contentView.bounds.maxY >= frame.height - 40
+    }
+
+    /// An unanswered plan is the last thing said: the box's hint says it can be answered in words.
+    var awaitingPlan: Bool {
+        guard let last = items.last, case .plan(let p) = last.kind else { return false }
+        return !p.answered && chat?.controller?.planState[p.id] == nil
     }
 
     func resize(stickToBottom: Bool) {
@@ -680,17 +777,26 @@ final class ChatCanvas: PageCanvas {
     override func tip(for id: String) -> String? {
         if id.hasPrefix("group.") { return "Show each tool call" }
         if id.hasPrefix("call.") { return "Show what it returned" }
+        if id.hasPrefix("answer.") { return question?.options.first { "answer." + $0.0 == id }?.1 }
+        if id.hasPrefix("undo.") { return "Stop these workers (you're asked what to do with any work they've done)" }
+        if id.hasPrefix("thread.") { return "Go to the worker's tab" }
         return nil
     }
 
+    private var cardStyleDark: Bool { th.isDark }
+
+    /// A card's width: in from Claude's mark, and not the whole pane.
+    private func cardWidth(_ w: CGFloat) -> CGFloat { min(w - Self.indent, max(420, w * 0.86)) }
+
     override func render() -> CGFloat {
-        let w = min(bounds.width - 28, Self.maxWidth)
+        let w = min(bounds.width - 32, Self.maxWidth)
         let x0 = ((bounds.width - w) / 2).rounded()
-        // Clear of the switch and the pills over the top right.
-        var y: CGFloat = contentTop
+        // A short conversation sits at the bottom, by the box to type in.
+        let lift = measuring ? 0 : max(0, (enclosingScrollView?.contentSize.height ?? bounds.height) - measured)
+        var y: CGFloat = contentTop + lift
         messageRects = []
-        if items.isEmpty {
-            y += paragraph("Claude Code is running in this pane. Type below to talk to it; the switch at the top right shows its terminal.",
+        if items.isEmpty && question == nil && busy == nil {
+            y += paragraph("Claude Code is running in this pane. Type below to talk to it; Terminal, at the top right, shows its screen.",
                            Self.smallFont, th.dimText, x: x0, y: y, width: w) + 16
         }
         // A long session's latest messages; earlier ones on asking (each is measured on every redraw).
@@ -700,7 +806,7 @@ final class ChatCanvas: PageCanvas {
             let lw = PageCanvas.textWidth(label, Self.smallFont)
             let r = NSRect(x: x0 + (w - lw) / 2 - 8, y: y, width: lw + 16, height: 22)
             fill(r, th.foreground.withAlphaComponent(hover == "earlier" ? 0.12 : 0.06), radius: 11)
-            text(label, Self.smallFont, th.dimText, x: r.minX + 8, y: r.minY + 4, width: lw + 2)
+            text(label, Self.smallFont, th.dimText, x: r.minX + 8, y: r.minY + 3, width: lw + 2)
             hit(r, "earlier") { [weak self] in
                 guard let self else { return }
                 self.shownCount += 150
@@ -708,110 +814,240 @@ final class ChatCanvas: PageCanvas {
             }
             y += 34
         }
+        var previous: ChatItem.Kind?
         for item in items[from...] {
-            y = draw(item, x: x0, y: y, width: w) + 12
+            y = draw(item, after: previous, x: x0, y: y, width: w) + 14
+            previous = item.kind
         }
-        if let q = question { y = drawQuestion(q, x: x0, y: y, width: w) + 12 }
+        if let q = question { y = drawQuestion(q, x: x0 + Self.indent, y: y, width: cardWidth(w)) + 14 }
         if let b = busy {
-            symbol("sparkle", NSRect(x: x0, y: y, width: 14, height: 18), AgentStatus.working.color, size: 11)
-            text(b, Self.smallFont, th.dimText, x: x0 + 20, y: y + 1, width: w - 20)
-            y += 24
+            mark(x: x0, y: y)
+            text(b, Self.bodyFont, Self.claude, x: x0 + Self.indent, y: y, width: w - Self.indent)
+            y += 26
         }
-        return y + 12
+        let h = y + 8
+        if measuring { measured = h }
+        return h
     }
 
-    private func draw(_ item: ChatItem, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
+    /// Claude's mark, by its message.
+    private func mark(x: CGFloat, y: CGFloat) {
+        text("✳", .systemFont(ofSize: 14, weight: .bold), Self.claude, x: x + 2, y: y, width: 18)
+    }
+
+    /// A card that isn't tinted: a dark well (a light one on a light theme), with a faint edge.
+    private func plainCard(_ r: NSRect) {
+        fill(r, th.isDark ? NSColor.black.withAlphaComponent(0.24) : th.foreground.withAlphaComponent(0.035), radius: 12)
+        stroke(r, th.foreground.withAlphaComponent(0.11), radius: 12)
+    }
+
+    private func tintedCard(_ r: NSRect, _ tint: NSColor) {
+        fill(r, tint.withAlphaComponent(th.isDark ? 0.09 : 0.06), radius: 12)
+        stroke(r, tint.withAlphaComponent(0.4), radius: 12)
+    }
+
+    /// A small label in a color (a branch, "own worktree", "kept here"); returns its width.
+    @discardableResult
+    private func badge(_ s: String, symbol sym: String? = nil, color: NSColor?, x: CGFloat, y: CGFloat, maxWidth: CGFloat = 400) -> CGFloat {
+        let tw = min(PageCanvas.textWidth(s, Self.badgeFont), maxWidth - (sym == nil ? 14 : 30))
+        let w = tw + (sym == nil ? 14 : 30)
+        let r = NSRect(x: x, y: y, width: w, height: 20)
+        let c = color ?? th.foreground
+        fill(r, c.withAlphaComponent(color == nil ? 0.08 : th.isDark ? 0.15 : 0.12), radius: 5)
+        let fg = color == nil ? th.foreground.withAlphaComponent(0.85) : th.isDark ? c : c.mix(.black, 0.35)
+        var tx = r.minX + 7
+        if let sym {
+            symbol(sym, NSRect(x: tx, y: r.minY, width: 12, height: 20), fg, size: 10, weight: .semibold)
+            tx += 16
+        }
+        text(s, Self.badgeFont, fg, x: tx, y: r.minY + 2.5, width: tw + 1)
+        return w
+    }
+
+    /// "Solanum", filled, heading its cards.
+    @discardableResult
+    private func solanumBadge(x: CGFloat, y: CGFloat) -> CGFloat {
+        pill("Solanum", x: x, y: y, height: 20, color: th.accent, filled: true, font: .systemFont(ofSize: 11.5, weight: .semibold))
+    }
+
+    private func dot(_ color: NSColor, x: CGFloat, midY: CGFloat) {
+        fill(NSRect(x: x, y: midY - 3.5, width: 7, height: 7), color, radius: 3.5)
+    }
+
+    /// A user's bubble: rounded, but for the corner by the right edge it comes from.
+    private func bubble(_ r: NSRect) {
+        guard visible(r.insetBy(dx: -1, dy: -1)) else { return }
+        let p = NSBezierPath()
+        p.move(to: NSPoint(x: r.midX, y: r.minY))
+        p.appendArc(from: NSPoint(x: r.maxX, y: r.minY), to: NSPoint(x: r.maxX, y: r.maxY), radius: 14)
+        p.appendArc(from: NSPoint(x: r.maxX, y: r.maxY), to: NSPoint(x: r.minX, y: r.maxY), radius: 4)
+        p.appendArc(from: NSPoint(x: r.minX, y: r.maxY), to: NSPoint(x: r.minX, y: r.minY), radius: 14)
+        p.appendArc(from: NSPoint(x: r.minX, y: r.minY), to: NSPoint(x: r.maxX, y: r.minY), radius: 14)
+        p.close()
+        th.accent.withAlphaComponent(th.isDark ? 0.2 : 0.13).setFill()
+        p.fill()
+        th.accent.withAlphaComponent(0.35).setStroke()
+        p.lineWidth = 1
+        p.stroke()
+    }
+
+    private func draw(_ item: ChatItem, after previous: ChatItem.Kind?, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
         var y = y0
         switch item.kind {
         case .user(let t):
             // Yours: on a tint, at the right.
-            let maxW = w * 0.82
-            let tw = min(maxW - 24, PageCanvas.textWidth(t.split(separator: "\n").map(String.init).max { $0.count < $1.count } ?? t, Self.bodyFont) + 2)
-            let h = attributedHeight(MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground), width: tw)
-            let r = NSRect(x: x + w - tw - 24, y: y, width: tw + 24, height: h + 16)
-            fill(r, th.accent.withAlphaComponent(th.isDark ? 0.22 : 0.14), radius: 12)
-            drawAttributed(MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground), x: r.minX + 12, y: r.minY + 8, width: tw)
+            let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground)
+            let longest = t.split(separator: "\n").map { PageCanvas.textWidth(String($0), Self.bodyFont) }.max() ?? 0
+            let tw = min(w * 0.72 - 28, longest + 2)
+            let h = attributedHeight(a, width: tw)
+            let r = NSRect(x: x + w - tw - 28, y: y, width: tw + 28, height: h + 20)
+            bubble(r)
+            drawAttributed(a, x: r.minX + 14, y: r.minY + 10, width: tw)
             messageRects.append((r, t))
             return r.maxY
         case .assistant(let t):
-            symbol("sparkle", NSRect(x: x, y: y + 1, width: 14, height: 16), Config.shared.theme.accent, size: 11, weight: .semibold)
-            let h = MarkdownLite.draw(t, in: self, x: x + 22, y: y, width: w - 22, measuring: measuring)
-            messageRects.append((NSRect(x: x, y: y0, width: w, height: h), t))
-            return y + h
+            return assistant(t, x: x, y: y, width: w)
         case .tools(let calls):
-            let id = "group." + item.id
-            let open = openGroups.contains(item.id)
-            let failed = calls.contains { $0.failed }
-            let summary = ChatLog.groupSummary(calls) + (failed ? " · one failed" : "")
-            let r = NSRect(x: x + 18, y: y, width: min(w - 18, PageCanvas.textWidth(summary, Self.smallFont) + 36), height: 22)
-            if hover == id { fill(r, th.foreground.withAlphaComponent(0.07), radius: 6) }
-            symbol(open ? "chevron.down" : "chevron.right", NSRect(x: r.minX + 4, y: r.minY, width: 12, height: 22), th.dimText, size: 9, weight: .semibold)
-            let plain = ChatLog.groupSummary(calls)
-            text(plain, Self.smallFont, th.dimText, x: r.minX + 20, y: r.minY + 3, width: r.width - 22)
-            if failed { text(" · one failed", Self.smallFont, th.ansi[1], x: r.minX + 20 + PageCanvas.textWidth(plain, Self.smallFont), y: r.minY + 3, width: 90) }
-            hit(r, id) { [weak self] in self?.toggleGroup(item.id) }
-            y += 24
-            guard open else { return y }
-            for c in calls {
-                let cid = "call." + c.id
-                let cr = NSRect(x: x + 34, y: y, width: w - 34, height: 20)
-                if hover == cid { fill(cr, th.foreground.withAlphaComponent(0.06), radius: 5) }
-                let mark = c.result == nil ? "circle.dotted" : c.failed ? "xmark.circle.fill" : "checkmark.circle.fill"
-                symbol(mark, NSRect(x: cr.minX + 2, y: cr.minY, width: 14, height: 20), c.failed ? th.ansi[1] : c.result == nil ? th.dimText : th.ansi[2], size: 10)
-                var right: CGFloat = 0
-                if c.added + c.removed > 0 {
-                    let a = "+\(c.added)", d = " −\(c.removed)"
-                    right = PageCanvas.textWidth(a + d, Self.monoFont) + 6
-                    text(a, Self.monoFont, th.ansi[2], x: cr.maxX - right, y: cr.minY + 3, width: right)
-                    text(d, Self.monoFont, th.ansi[1], x: cr.maxX - right + PageCanvas.textWidth(a, Self.monoFont), y: cr.minY + 3, width: right)
-                }
-                text(c.summary, Self.monoFont, th.foreground.withAlphaComponent(0.85), x: cr.minX + 22, y: cr.minY + 3, width: cr.width - 26 - right)
-                hit(cr, cid) { [weak self] in self?.toggleCall(c.id) }
-                y += 21
-                if openCalls.contains(c.id), let res = c.result {
-                    // Its first 14 lines (all of them on asking), wrapped.
-                    let all = res.split(separator: "\n", omittingEmptySubsequences: false)
-                    let whole = fullResults.contains(c.id)
-                    let shown = (whole ? Array(all) : Array(all.prefix(14))).joined(separator: "\n")
-                    let a = MarkdownLite.wrappedMono(shown, font: Self.monoFont, color: th.dimText)
-                    let ah = attributedHeight(a, width: w - 56 - 16)
-                    let more = all.count > 14 && !whole
-                    let box = NSRect(x: x + 56, y: y, width: w - 56, height: ah + 10 + (more ? 22 : 0))
-                    fill(box, th.foreground.withAlphaComponent(0.05), radius: 6)
-                    drawAttributed(a, x: box.minX + 8, y: box.minY + 5, width: box.width - 16)
-                    if more {
-                        let label = "Show all \(all.count) lines"
-                        let lr = NSRect(x: box.minX + 8, y: box.maxY - 20, width: PageCanvas.textWidth(label, Self.smallFont) + 4, height: 18)
-                        text(label, Self.smallFont, hover == "all." + c.id ? th.foreground : th.accent, x: lr.minX, y: lr.minY, width: lr.width)
-                        hit(lr, "all." + c.id) { [weak self] in
-                            self?.fullResults.insert(c.id)
-                            self?.resize(stickToBottom: false)
-                        }
-                    }
-                    y = box.maxY + 4
-                }
-            }
-            return y
+            return drawTools(item.id, calls, x: x + Self.indent, y: y, width: w - Self.indent)
         case .brief(let t):
-            return card(title: "Brief from the Lead", subtitle: "sent when it started", body: t, x: x, y: y, width: w, tint: th.accent)
+            let inner = w - 40
+            let bodyH = MarkdownLite.draw(t, in: self, x: x + 20, y: 0, width: inner, measuring: true)
+            let r = NSRect(x: x, y: y, width: w, height: 46 + bodyH + 14)
+            plainCard(r)
+            symbol("star", NSRect(x: x + 18, y: y + 14, width: 14, height: 18), th.foreground, size: 12, weight: .semibold)
+            let tw = text("Brief from the Lead", Self.boldFont, th.foreground, x: x + 40, y: y + 14, width: inner)
+            text("sent when it started", Self.smallFont, th.dimText, x: x + 48 + tw, y: y + 15.5, width: inner - tw - 30)
+            _ = MarkdownLite.draw(t, in: self, x: x + 20, y: y + 46, width: inner, measuring: measuring)
+            messageRects.append((r, t))
+            return r.maxY
         case .solanum(let t):
             let fromLead = t.hasPrefix("[From the Lead]")
             let body = t.replacingOccurrences(of: fromLead ? "[From the Lead]" : "[Solanum]", with: "", options: .anchored).trimmingCharacters(in: .whitespacesAndNewlines)
-            // A report's workers, with what can be done with each (while they're still in the project).
-            let names = fromLead ? [] : ProjectReports.workerNames(inReport: body)
-            let live = names.isEmpty ? [] : (chat?.controller?.liveWorkers ?? [])
-            let actionable = names.filter { live.contains($0) || chat?.controller?.workerState[$0] != nil }
-            let isReport = !names.isEmpty
-            return card(title: fromLead ? "From the Lead" : "Solanum", subtitle: fromLead ? nil : isReport ? "worker report" : nil, body: body, x: x, y: y, width: w,
-                        tint: fromLead ? th.accent : AgentStatus.done.color, footer: actionable.isEmpty ? 0 : CGFloat(actionable.count) * 36 + 4) { [weak self] fy in
-                self?.reportActions(actionable, x: x + 14, y: fy, width: w - 28)
+            let cw = cardWidth(w), cx = x + Self.indent
+            if fromLead {
+                return note(title: "From the Lead", star: true, body: body, x: x, y: y, width: w)
             }
+            let report = ChatCards.report(body)
+            if report.workers.isEmpty { return note(title: nil, star: false, body: body, x: cx, y: y, width: cw) }
+            return drawReport(report, id: item.id, x: cx, y: y, width: cw)
         case .plan(let plan):
-            return drawPlan(plan, x: x, y: y, width: w)
+            // What it's for, as Claude's message when it didn't say it first.
+            if !plan.summary.isEmpty, !(previous.map { if case .assistant = $0 { return true } else { return false } } ?? false) {
+                y = assistant(plan.summary, x: x, y: y, width: w) + 12
+            }
+            return drawPlan(plan, x: x + Self.indent, y: y, width: cardWidth(w))
+        case .started(let names):
+            return drawStarted(names, id: item.id, x: x + Self.indent, y: y, width: cardWidth(w))
         case .notice(let t):
             text(t, Self.smallFont, th.dimText, x: x, y: y, width: w, align: .center)
             return y + 18
         }
+    }
+
+    private func assistant(_ t: String, x: CGFloat, y: CGFloat, width w: CGFloat) -> CGFloat {
+        mark(x: x, y: y + 1)
+        let h = MarkdownLite.draw(t, in: self, x: x + Self.indent, y: y, width: min(w - Self.indent, max(360, w * 0.88)), measuring: measuring)
+        messageRects.append((NSRect(x: x, y: y, width: w, height: h), t))
+        return y + h
+    }
+
+    /// A message from Solanum or the Lead that isn't a report: its badge or title, and the text.
+    private func note(title: String?, star: Bool, body: String, x: CGFloat, y: CGFloat, width w: CGFloat) -> CGFloat {
+        let inner = w - 36
+        let bodyH = MarkdownLite.draw(body, in: self, x: x + 18, y: 0, width: inner, measuring: true)
+        let r = NSRect(x: x, y: y, width: w, height: 44 + bodyH + 12)
+        plainCard(r)
+        if let title {
+            var tx = x + 18
+            if star {
+                symbol("star", NSRect(x: tx, y: y + 13, width: 14, height: 18), th.foreground, size: 12, weight: .semibold)
+                tx += 22
+            }
+            text(title, Self.boldFont, th.foreground, x: tx, y: y + 13, width: inner)
+        } else {
+            solanumBadge(x: x + 18, y: y + 13)
+        }
+        _ = MarkdownLite.draw(body, in: self, x: x + 18, y: y + 42, width: inner, measuring: measuring)
+        messageRects.append((r, body))
+        return r.maxY
+    }
+
+    // MARK: Tool calls
+
+    private func drawTools(_ itemID: String, _ calls: [ChatTool], x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
+        var y = y0
+        let single = calls.count == 1 ? calls[0] : nil
+        let id = single.map { "call." + $0.id } ?? "group." + itemID
+        let open = single.map { openCalls.contains($0.id) } ?? openGroups.contains(itemID)
+        let failed = calls.filter(\.failed).count
+        let pending = calls.contains { $0.result == nil }
+        var label = single?.summary ?? ChatLog.groupSummary(calls)
+        if single == nil, failed > 0 { label += " · \(failed) failed" }
+        let lines = single.map { $0.added + $0.removed > 0 ? (" · +\($0.added)", " −\($0.removed)") : nil } ?? nil
+        let statW = lines.map { PageCanvas.textWidth($0.0 + $0.1, Self.monoFont) } ?? 0
+        let lw = min(PageCanvas.textWidth(label, Self.monoFont), w - 60 - statW)
+        let r = NSRect(x: x, y: y, width: lw + statW + 52, height: 26)
+        fill(r, th.foreground.withAlphaComponent(hover == id ? 0.09 : 0.05), radius: 7)
+        stroke(r, th.foreground.withAlphaComponent(0.08), radius: 7)
+        dot(failed > 0 ? th.ansi[1] : pending ? th.dimText : th.ansi[2], x: r.minX + 11, midY: r.midY)
+        text(label, Self.monoFont, th.foreground.withAlphaComponent(0.8), x: r.minX + 26, y: r.minY + 5, width: lw + 1)
+        if let (a, d) = lines {
+            let sx = r.minX + 26 + lw
+            text(a, Self.monoFont, th.ansi[2], x: sx, y: r.minY + 5, width: statW)
+            text(d, Self.monoFont, th.ansi[1], x: sx + PageCanvas.textWidth(a, Self.monoFont), y: r.minY + 5, width: statW)
+        }
+        symbol(open ? "chevron.down" : "chevron.right", NSRect(x: r.maxX - 20, y: r.minY, width: 12, height: 26), th.dimText, size: 8.5, weight: .semibold)
+        if let c = single {
+            hit(r, id) { [weak self] in self?.toggleCall(c.id) }
+            y = r.maxY + 4
+            if open { y = result(c, x: x + 14, y: y, width: w - 14) }
+            return y
+        }
+        hit(r, id) { [weak self] in self?.toggleGroup(itemID) }
+        y = r.maxY + 4
+        guard open else { return y }
+        for c in calls {
+            let cid = "call." + c.id
+            let cr = NSRect(x: x + 14, y: y, width: w - 14, height: 22)
+            if hover == cid { fill(cr, th.foreground.withAlphaComponent(0.06), radius: 5) }
+            dot(c.failed ? th.ansi[1] : c.result == nil ? th.dimText : th.ansi[2], x: cr.minX + 6, midY: cr.midY)
+            var right: CGFloat = 0
+            if c.added + c.removed > 0 {
+                let a = "+\(c.added)", d = " −\(c.removed)"
+                right = PageCanvas.textWidth(a + d, Self.monoFont) + 6
+                text(a, Self.monoFont, th.ansi[2], x: cr.maxX - right, y: cr.minY + 4, width: right)
+                text(d, Self.monoFont, th.ansi[1], x: cr.maxX - right + PageCanvas.textWidth(a, Self.monoFont), y: cr.minY + 4, width: right)
+            }
+            text(c.summary, Self.monoFont, th.foreground.withAlphaComponent(0.85), x: cr.minX + 20, y: cr.minY + 4, width: cr.width - 26 - right)
+            hit(cr, cid) { [weak self] in self?.toggleCall(c.id) }
+            y += 23
+            if openCalls.contains(c.id) { y = result(c, x: x + 34, y: y, width: w - 34) }
+        }
+        return y
+    }
+
+    /// A call's result: its first 14 lines (all of them on asking), wrapped.
+    private func result(_ c: ChatTool, x: CGFloat, y: CGFloat, width w: CGFloat) -> CGFloat {
+        guard let res = c.result else { return y }
+        let all = res.split(separator: "\n", omittingEmptySubsequences: false)
+        let whole = fullResults.contains(c.id)
+        let shown = (whole ? Array(all) : Array(all.prefix(14))).joined(separator: "\n")
+        let a = MarkdownLite.wrappedMono(shown, font: Self.monoFont, color: th.dimText)
+        let ah = attributedHeight(a, width: w - 16)
+        let more = all.count > 14 && !whole
+        let box = NSRect(x: x, y: y, width: w, height: ah + 10 + (more ? 22 : 0))
+        fill(box, th.foreground.withAlphaComponent(0.05), radius: 6)
+        drawAttributed(a, x: box.minX + 8, y: box.minY + 5, width: box.width - 16)
+        if more {
+            let label = "Show all \(all.count) lines"
+            let lr = NSRect(x: box.minX + 8, y: box.maxY - 20, width: PageCanvas.textWidth(label, Self.smallFont) + 4, height: 18)
+            text(label, Self.smallFont, hover == "all." + c.id ? th.foreground : th.accent, x: lr.minX, y: lr.minY, width: lr.width)
+            hit(lr, "all." + c.id) { [weak self] in
+                self?.fullResults.insert(c.id)
+                self?.resize(stickToBottom: false)
+            }
+        }
+        return box.maxY + 6
     }
 
     /// Dev aid: every tool group open, and every call's result.
@@ -861,156 +1097,300 @@ final class ChatCanvas: PageCanvas {
             case .solanum(let t): return t
             case .notice(let t): return "— " + t + " —"
             case .plan(let p): return "Plan: " + p.workers.map { "\($0.name): \($0.task)" }.joined(separator: "\n") + (p.keep.isEmpty ? "" : "\nKept here: " + p.keep)
+            case .started(let names): return "Started " + names.joined(separator: ", ")
             }
         }.joined(separator: "\n\n")
     }
 
-    private func card(title: String, subtitle: String?, body: String, x: CGFloat, y: CGFloat, width w: CGFloat, tint: NSColor,
-                      footer: CGFloat = 0, drawFooter: ((CGFloat) -> Void)? = nil) -> CGFloat {
-        let inner = w - 28
-        let bodyH = MarkdownLite.draw(body, in: self, x: x + 14, y: y + 34, width: inner, measuring: true)
-        let r = NSRect(x: x, y: y, width: w, height: 34 + bodyH + 12 + footer)
-        fill(r, tint.withAlphaComponent(th.isDark ? 0.10 : 0.07), radius: 10)
-        stroke(r, tint.withAlphaComponent(0.35), radius: 10)
-        text(title, Self.boldFont, th.foreground, x: x + 14, y: y + 10, width: inner)
-        if let s = subtitle {
-            text(s, Self.smallFont, th.dimText, x: x + 20 + PageCanvas.textWidth(title, Self.boldFont), y: y + 12, width: inner)
-        }
-        _ = MarkdownLite.draw(body, in: self, x: x + 14, y: y + 34, width: inner, measuring: measuring)
-        drawFooter?(y + 34 + bodyH + 8)
+    // MARK: Cards
+
+    /// Lays out a card's contents twice: measured (for the card behind them), then drawn.
+    private func twice(_ top: CGFloat, _ body: (Bool, CGFloat) -> CGFloat, card: (NSRect) -> Void, x: CGFloat, width: CGFloat) -> CGFloat {
+        let h = body(false, top)
+        let r = NSRect(x: x, y: top, width: width, height: h)
+        card(r)
+        if !measuring { _ = body(true, top) }
         return r.maxY
     }
 
-    /// Under a report: for each of its workers, Diff, Merge and Discard (or what became of it).
-    private func reportActions(_ names: [String], x: CGFloat, y y0: CGFloat, width w: CGFloat) {
-        guard let c = chat?.controller else { return }
-        var y = y0
-        for name in names {
-            line(y, from: x, to: x + w, th.foreground.withAlphaComponent(0.1))
-            text(name, Self.boldFont, th.foreground, x: x, y: y + 9, width: w * 0.35)
-            if let state = c.workerState[name] {
-                text(state, Self.smallFont, th.dimText, x: x + w * 0.35, y: y + 10, width: w * 0.65, align: .right)
-            } else {
-                var bx = x + w
-                let armed = c.arming == name
-                bx -= button(armed ? "Discard its work?" : "Discard", id: "discard." + name, x: bx, y: y + 5, height: 26, style: armed ? .danger : .plain, rightAligned: true) {
-                    c.act(.discard, on: name)
-                } + 6
-                bx -= button("Merge", id: "merge." + name, x: bx, y: y + 5, height: 26, style: .primary, rightAligned: true) { c.act(.merge, on: name) } + 6
-                _ = button("Diff", id: "diff." + name, x: bx, y: y + 5, height: 26, style: .secondary, rightAligned: true) { c.act(.diff, on: name) }
-            }
-            y += 36
-        }
-    }
-
-    /// A Lead's proposed split: why, each worker and its task, what it keeps, and Start, Keep it all here, Edit.
+    /// A Lead's proposed split: a row for each worker (its name, where it works, why it's a worker), one for what the
+    /// Lead keeps, and Start, Keep it all here, Edit plan.
     private func drawPlan(_ plan: ChatPlan, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
-        let tint = th.accent
-        let inner = w - 28
         let state = chat?.controller?.planState[plan.id]
-        // Measured, then drawn.
-        func body(_ draw: Bool, _ top: CGFloat) -> CGFloat {
-            var y = top
-            let kept = plan.keep.isEmpty ? 0 : 1
+        let inner = w - 40
+        let nameW = max(92, (plan.workers.map { PageCanvas.textWidth($0.name, Self.nameFont) }.max() ?? 0) + 18)
+        func why(_ wk: ChatPlan.Worker) -> String {
+            if !wk.why.isEmpty { return wk.why }
+            let t = wk.task.split(separator: "\n").first.map(String.init) ?? ""
+            return t.range(of: ". ").map { String(t[..<$0.lowerBound]) } ?? t
+        }
+        return twice(y0, { draw, top in
+            var y = top + 16
             if draw {
-                text("Plan", Self.boldFont, th.foreground, x: x + 14, y: y, width: inner)
-                text("\(plan.workers.count) worker\(plan.workers.count == 1 ? "" : "s")" + (kept > 0 ? ", 1 piece kept here" : ""), Self.smallFont, th.dimText,
-                     x: x + 22 + PageCanvas.textWidth("Plan", Self.boldFont), y: y + 2, width: inner)
+                let tw = text("Plan", Self.boldFont, th.foreground, x: x + 20, y: y, width: inner)
+                let n = plan.workers.count
+                text("\(n) worker\(n == 1 ? "" : "s")" + (plan.keep.isEmpty ? "" : ", 1 kept here"), Self.smallFont, th.dimText, x: x + 28 + tw, y: y + 1.5, width: inner - tw)
             }
-            y += 24
-            if !plan.summary.isEmpty {
-                let a = MarkdownLite.inline(plan.summary, font: Self.bodyFont, color: th.foreground)
-                y += (draw ? drawAttributed(a, x: x + 14, y: y, width: inner) : attributedHeight(a, width: inner)) + 10
+            y += 32
+            func row(_ name: String, badge draw: () -> CGFloat, reason: String) {
+                text(name, Self.nameFont, th.foreground, x: x + 20, y: y + 1, width: nameW - 8)
+                let bw = draw()
+                text(reason, Self.smallFont, th.dimText, x: x + 20 + nameW + bw + 12, y: y + 2, width: max(0, inner - nameW - bw - 12))
             }
             for wk in plan.workers {
-                if draw { fill(NSRect(x: x + 14, y: y, width: inner, height: 1), th.foreground.withAlphaComponent(0.1)) }
-                y += 8
-                let where_ = plan.worktrees ? "own worktree" : "shared folder" + (wk.files.isEmpty ? "" : " · " + wk.files.joined(separator: ", "))
                 if draw {
-                    text(wk.name, Self.boldFont, th.foreground, x: x + 14, y: y, width: inner * 0.5)
-                    text(where_, Self.smallFont, th.dimText, x: x + 14 + inner * 0.4, y: y + 2, width: inner * 0.6, align: .right)
+                    row(wk.name, badge: {
+                        plan.worktrees
+                            ? badge("own worktree", symbol: "arrow.triangle.branch", color: .systemYellow, x: x + 20 + nameW, y: y)
+                            : badge("same folder" + (wk.files.isEmpty ? "" : " · " + wk.files.joined(separator: ", ")), symbol: "rectangle.split.2x1",
+                                    color: .systemBlue, x: x + 20 + nameW, y: y, maxWidth: inner - nameW - 80)
+                    }, reason: why(wk))
                 }
-                y += 20
-                let task = wk.task.split(separator: "\n").prefix(3).joined(separator: " ")
-                y += (draw ? paragraph(task, Self.smallFont, th.dimText, x: x + 14, y: y, width: inner, maxLines: 3)
-                           : min(attributedHeight(NSAttributedString(string: task, attributes: [.font: Self.smallFont]), width: inner), 3 * 17)) + 8
+                y += 32
             }
             if !plan.keep.isEmpty {
-                if draw { fill(NSRect(x: x + 14, y: y, width: inner, height: 1), th.foreground.withAlphaComponent(0.1)) }
-                y += 8
-                if draw { text("Kept here", Self.boldFont, th.foreground, x: x + 14, y: y, width: inner) }
-                y += 20
-                y += (draw ? paragraph(plan.keep, Self.smallFont, th.dimText, x: x + 14, y: y, width: inner, maxLines: 3)
-                           : min(attributedHeight(NSAttributedString(string: plan.keep, attributes: [.font: Self.smallFont]), width: inner), 3 * 17)) + 8
+                if draw { row("Lead", badge: { badge("kept here", color: nil, x: x + 20 + nameW, y: y) }, reason: plan.keep.replacingOccurrences(of: "\n", with: " ")) }
+                y += 32
             }
-            y += 6
+            y += 4
             if let state {
-                if draw { text(state, Self.smallFont, th.foreground, x: x + 14, y: y + 4, width: inner) }
+                if draw { text(state, Self.smallFont, th.foreground, x: x + 20, y: y + 2, width: inner) }
                 y += 24
             } else if plan.answered {
-                if draw { text("Answered", Self.smallFont, th.dimText, x: x + 14, y: y + 4, width: inner) }
+                if draw { text("Answered", Self.smallFont, th.dimText, x: x + 20, y: y + 2, width: inner) }
                 y += 24
             } else {
                 if draw, let c = chat?.controller {
-                    var bx = x + 14
-                    bx += button("Start \(plan.workers.count) worker\(plan.workers.count == 1 ? "" : "s")", id: "plan.start." + plan.id, x: bx, y: y, height: 28, style: .primary) { c.startPlan(plan) } + 8
-                    bx += button("Keep it all here", id: "plan.keep." + plan.id, x: bx, y: y, height: 28, style: .secondary) { c.keepPlan(plan) } + 8
-                    _ = button("Edit plan", id: "plan.edit." + plan.id, x: bx, y: y, height: 28, style: .plain) { c.editPlan() }
+                    var bx = x + 20
+                    let n = plan.workers.count
+                    bx += button("Start \(n) worker\(n == 1 ? "" : "s")", id: "plan.start." + plan.id, x: bx, y: y, height: 30, style: .primary) { c.startPlan(plan) } + 8
+                    bx += button("Keep it all here", id: "plan.keep." + plan.id, x: bx, y: y, height: 30, style: .secondary) { c.keepPlan(plan) } + 8
+                    _ = button("Edit plan", id: "plan.edit." + plan.id, x: bx, y: y, height: 30, style: .secondary) { c.editPlan() }
                 }
-                y += 34
-                if draw { text("Or reply in words: \"go\", \"keep the deps here\"…", Self.smallFont, th.dimText, x: x + 14, y: y, width: inner) }
-                y += 20
+                y += 30
             }
-            return y - top
-        }
-        let h = body(false, y0 + 12) + 24
-        let r = NSRect(x: x, y: y0, width: w, height: h)
-        fill(r, tint.withAlphaComponent(th.isDark ? 0.10 : 0.07), radius: 10)
-        stroke(r, tint.withAlphaComponent(0.4), radius: 10)
-        _ = body(!measuring, y0 + 12)
-        return r.maxY
+            return y + 18 - top
+        }, card: plainCard, x: x, width: w)
     }
 
-    private func drawQuestion(_ q: Question, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
-        let tint = AgentStatus.waiting.color
-        var y = y0 + 12
-        let inner = w - 28
-        // Measured first, for the card behind it.
-        var h: CGFloat = 12 + 20
-        for l in q.text { h += l.isEmpty ? 8 : attributedHeight(NSAttributedString(string: l, attributes: [.font: Self.monoFont]), width: inner) + 2 }
-        h += CGFloat(q.options.count) * 32 + 10 + (q.options.isEmpty ? 34 : 22)
-        let r = NSRect(x: x, y: y0, width: w, height: h)
-        fill(r, tint.withAlphaComponent(th.isDark ? 0.12 : 0.08), radius: 10)
-        stroke(r, tint.withAlphaComponent(0.5), radius: 10)
-        text(q.options.isEmpty ? "Claude Code is waiting for you in the terminal" : "Claude Code is asking", Self.boldFont, th.foreground, x: x + 14, y: y, width: inner)
-        y += 22
-        for l in q.text {
-            if l.isEmpty { y += 8; continue }
-            y += paragraph(l, Self.monoFont, th.foreground.withAlphaComponent(0.85), x: x + 14, y: y, width: inner) + 2
-        }
-        y += 6
-        for (key, label) in q.options {
-            let id = "answer." + key
-            let br = NSRect(x: x + 14, y: y, width: inner, height: 28)
-            fill(br, th.foreground.withAlphaComponent(hover == id ? 0.14 : 0.07), radius: 7)
-            text("\(key)", Self.monoFont, th.dimText, x: br.minX + 10, y: br.minY + 7, width: 16)
-            text(label, Self.bodyFont, th.foreground, x: br.minX + 28, y: br.minY + 6, width: br.width - 36)
-            hit(br, id) { [weak self] in self?.chat?.controller?.answer(key) }
-            y += 32
-        }
-        if q.options.isEmpty {
-            // Nothing to press here: the way to answer, as a button.
-            button("Answer in the Terminal", id: "terminal", x: x + 14, y: y + 2, height: 26, symbol: "terminal", style: .primary) { [weak self] in
-                self?.chat?.controller?.showTerminal()
+    /// The user started a plan from its card: its workers, each with its state's dot, and Undo.
+    private func drawStarted(_ names: [String], id: String, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
+        let c = chat?.controller
+        let live = names.filter { c?.workerTab($0) != nil }
+        return twice(y0, { draw, top in
+            var y = top + 16
+            if draw {
+                var tx = x + 18
+                tx += solanumBadge(x: tx, y: y) + 10
+                let title = "Started \(names.count) worker\(names.count == 1 ? "" : "s")"
+                tx += text(title, Self.boldFont, th.foreground, x: tx, y: y + 1, width: w - (tx - x) - 80) + 8
+                text("in tabs beside this one", Self.smallFont, th.dimText, x: tx, y: y + 2.5, width: max(0, w - (tx - x) - 90))
+                if !live.isEmpty, let c {
+                    button("Undo", id: "undo." + id, x: x + w - 16, y: y - 4, height: 28, style: .secondary, rightAligned: true) { c.undoStart(live) }
+                }
             }
-            return r.maxY
-        }
-        let link = "Answer in the terminal instead"
-        let lw = PageCanvas.textWidth(link, Self.smallFont)
-        let lr = NSRect(x: x + 14, y: y + 2, width: lw, height: 18)
-        text(link, Self.smallFont, hover == "terminal" ? th.foreground : th.accent, x: lr.minX, y: lr.minY, width: lw + 2)
-        hit(lr, "terminal") { [weak self] in self?.chat?.controller?.showTerminal() }
-        return r.maxY
+            y += 34
+            var cx = x + 18
+            for name in names {
+                let cw = PageCanvas.textWidth(name, Self.smallFont) + 34
+                if cx + cw > x + w - 16, cx > x + 18 {
+                    cx = x + 18
+                    y += 34
+                }
+                if draw {
+                    let r = NSRect(x: cx, y: y, width: cw, height: 26)
+                    let cid = "thread." + name
+                    fill(r, th.foreground.withAlphaComponent(hover == cid ? 0.1 : 0.05), radius: 13)
+                    stroke(r, th.foreground.withAlphaComponent(0.12), radius: 13)
+                    dot(c?.workerColor(name) ?? th.dimText, x: r.minX + 11, midY: r.midY)
+                    text(name, Self.smallFont, th.foreground, x: r.minX + 24, y: r.minY + 4.5, width: cw - 26)
+                    if live.contains(name), let c { hit(r, cid) { c.openThread(name) } }
+                }
+                cx += cw + 8
+            }
+            return y + 26 + 16 - top
+        }, card: plainCard, x: x, width: w)
+    }
+
+    /// Workers' reports: for each, its branch and lines, the facts (files, commits, whether it merges, tokens), its
+    /// last message, and Merge, Diff, Open thread (or what became of it).
+    private func drawReport(_ report: ChatCards.Report, id: String, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
+        let c = chat?.controller
+        let inner = w - 40
+        let names = report.workers.map(\.name)
+        let running = (c?.liveWorkers ?? []).filter { !names.contains($0) && c?.workerStatus($0) == .working }.sorted()
+        return twice(y0, { draw, top in
+            var y = top + 16
+            if draw {
+                var tx = x + 20
+                tx += solanumBadge(x: tx, y: y) + 10
+                let n = report.workers.count
+                let title = n == 1 ? "\(names[0]) finished" : "\(n) workers finished"
+                tx += text(title, Self.boldFont, th.foreground, x: tx, y: y + 1, width: inner - (tx - x)) + 10
+                if !running.isEmpty {
+                    let s = running.count == 1 ? "\(running[0]) still running" : "\(running.count) others still running"
+                    text(s, Self.smallFont, th.dimText, x: tx, y: y + 2.5, width: max(0, x + w - 20 - tx))
+                }
+            }
+            y += 30
+            if !report.notes.isEmpty {
+                let a = MarkdownLite.inline(report.notes, font: Self.smallFont, color: th.dimText)
+                y += (draw ? drawAttributed(a, x: x + 20, y: y, width: inner) : attributedHeight(a, width: inner)) + 8
+            }
+            for wk in report.workers {
+                if draw { line(y, from: x + 20, to: x + w - 20, th.foreground.withAlphaComponent(0.1)) }
+                y += 14
+                let state = c?.workerState[wk.name]
+                if draw {
+                    let color: NSColor = state == "Merged" ? th.accent : state == "Discarded" ? th.dimText : AgentStatus.done.color
+                    dot(color, x: x + 20, midY: y + 10)
+                    var tx = x + 34
+                    tx += text(wk.name, Self.boldFont, th.foreground, x: tx, y: y + 1, width: inner * 0.4) + 10
+                    if let b = wk.branch {
+                        tx += badge(b, symbol: "arrow.triangle.branch", color: .systemYellow, x: tx, y: y, maxWidth: inner * 0.45) + 10
+                    } else if wk.shared {
+                        tx += badge("same folder", symbol: "rectangle.split.2x1", color: .systemBlue, x: tx, y: y) + 10
+                    }
+                    if wk.added + wk.removed > 0 {
+                        let a = "+\(wk.added)", d = " −\(wk.removed)"
+                        let f = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+                        text(a, f, th.ansi[2], x: tx, y: y + 1.5, width: 80)
+                        text(d, f, th.ansi[1], x: tx + PageCanvas.textWidth(a, f), y: y + 1.5, width: 80)
+                    }
+                }
+                y += 28
+                let facts = ChatCards.factsLine(wk)
+                if !facts.isEmpty {
+                    let a = NSAttributedString(string: facts, attributes: [.font: Self.smallFont, .foregroundColor: th.dimText])
+                    y += (draw ? drawAttributed(a, x: x + 34, y: y, width: inner - 14) : attributedHeight(a, width: inner - 14)) + 8
+                }
+                if !wk.summary.isEmpty {
+                    // Its first paragraph; the rest on asking.
+                    let key = id + "." + wk.name
+                    let paras = wk.summary.components(separatedBy: "\n\n")
+                    let whole = fullSummaries.contains(key) || paras.count == 1
+                    let shown = whole ? wk.summary : paras[0]
+                    y += MarkdownLite.draw(shown, in: self, x: x + 34, y: y, width: inner - 14, measuring: !draw) + 6
+                    if !whole {
+                        let label = "Show the rest"
+                        if draw {
+                            let lr = NSRect(x: x + 34, y: y, width: PageCanvas.textWidth(label, Self.smallFont) + 4, height: 18)
+                            text(label, Self.smallFont, hover == "more." + key ? th.foreground : th.accent, x: lr.minX, y: lr.minY, width: lr.width)
+                            hit(lr, "more." + key) { [weak self] in
+                                self?.fullSummaries.insert(key)
+                                self?.resize(stickToBottom: false)
+                            }
+                        }
+                        y += 24
+                    }
+                }
+                if let c {
+                    if let state {
+                        if draw { text(state, Self.smallFont, th.foreground, x: x + 34, y: y + 4, width: inner - 14) }
+                        y += 28
+                    } else if c.liveWorkers.contains(wk.name) {
+                        if draw {
+                            var bx = x + 34
+                            let name = wk.name
+                            if wk.branch != nil, wk.commits > 0, wk.mergeable {
+                                bx += button("Merge into " + (wk.into ?? "your branch"), id: "merge." + name, x: bx, y: y, height: 28, style: .primary) { c.act(.merge, on: name) } + 8
+                            }
+                            bx += button("Diff", id: "diff." + name, x: bx, y: y, height: 28, style: .secondary) { c.act(.diff, on: name) } + 8
+                            bx += button("Open thread", id: "thread." + name, x: bx, y: y, height: 28, style: .secondary) { c.openThread(name) } + 8
+                            if wk.branch != nil {
+                                let armed = c.arming == name
+                                button(armed ? "Discard its work?" : "Discard", id: "discard." + name, x: bx, y: y, height: 28, style: armed ? .danger : .plain) { c.act(.discard, on: name) }
+                            }
+                        }
+                        y += 36
+                    }
+                }
+                y += 4
+            }
+            return y + 10 - top
+        }, card: { [weak self] r in self?.tintedCard(r, AgentStatus.done.color) }, x: x, width: w)
+    }
+
+    /// A question Claude Code is asking on its screen. A permission ("Bash command") is its action, the command in a
+    /// box, and its options in a row in a few words; another menu, its text and an option a row; no menu, what's on
+    /// screen and Answer in the Terminal.
+    private func drawQuestion(_ q: Question, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
+        let c = chat?.controller
+        let inner = w - 40
+        let perm = q.options.isEmpty ? nil : ChatCards.permission(q.text)
+        let who = c?.paneIsWorker ?? "Claude"
+        return twice(y0, { draw, top in
+            var y = top + 16
+            let title = perm.map { "\(who) wants to \($0.action)" } ?? (q.options.isEmpty ? "Claude Code is waiting for you in the terminal" : "\(who) is asking")
+            if draw {
+                dot(AgentStatus.waiting.color, x: x + 20, midY: y + 9.5)
+                text(title, Self.boldFont, th.foreground, x: x + 34, y: y, width: inner - 14)
+            }
+            y += 30
+            if let perm {
+                let code = MarkdownLite.wrappedMono(perm.code.joined(separator: "\n"), font: .monospacedSystemFont(ofSize: 13, weight: .regular), color: th.foreground)
+                let ch = attributedHeight(code, width: inner - 28)
+                let box = NSRect(x: x + 20, y: y, width: inner, height: ch + 22)
+                if draw {
+                    fill(box, th.isDark ? NSColor.black.withAlphaComponent(0.3) : th.foreground.withAlphaComponent(0.06), radius: 8)
+                    drawAttributed(code, x: box.minX + 14, y: box.minY + 11, width: inner - 28)
+                }
+                y = box.maxY + 12
+                if !perm.context.isEmpty {
+                    let a = NSAttributedString(string: perm.context, attributes: [.font: Self.smallFont, .foregroundColor: th.dimText])
+                    y += (draw ? drawAttributed(a, x: x + 20, y: y, width: inner) : attributedHeight(a, width: inner)) + 12
+                }
+                // Its options in a row (onto another when they don't fit), the first the main one.
+                let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+                var bx = x + 20
+                for (i, (key, label)) in q.options.enumerated() {
+                    let short = ChatCards.shortLabel(label)
+                    let bw = PageCanvas.textWidth(short, font) + 24
+                    if bx + bw > x + w - 20, bx > x + 20 {
+                        bx = x + 20
+                        y += 36
+                    }
+                    if draw { button(short, id: "answer." + key, x: bx, y: y, height: 30, style: i == 0 ? .primary : .secondary) { c?.answer(key) } }
+                    bx += bw + 8
+                }
+                y += 40
+            } else {
+                for l in q.text {
+                    if l.isEmpty { y += 8; continue }
+                    let a = MarkdownLite.wrappedMono(l, font: Self.monoFont, color: th.foreground.withAlphaComponent(0.85))
+                    y += (draw ? drawAttributed(a, x: x + 20, y: y, width: inner) : attributedHeight(a, width: inner)) + 2
+                }
+                y += 8
+                for (key, label) in q.options {
+                    let id = "answer." + key
+                    let br = NSRect(x: x + 20, y: y, width: inner, height: 30)
+                    if draw {
+                        fill(br, th.foreground.withAlphaComponent(hover == id ? 0.14 : 0.07), radius: 7)
+                        stroke(br, th.foreground.withAlphaComponent(0.1), radius: 7)
+                        let shown = key.hasPrefix("nav:") ? "" : key
+                        if !shown.isEmpty { text(shown, Self.monoFont, th.dimText, x: br.minX + 10, y: br.minY + 7, width: 16) }
+                        text(label, Self.bodyFont, th.foreground, x: br.minX + (shown.isEmpty ? 12 : 30), y: br.minY + 6, width: br.width - 40)
+                        hit(br, id) { c?.answer(key) }
+                    }
+                    y += 34
+                }
+                if q.options.isEmpty {
+                    // Nothing to press here: the way to answer, as a button.
+                    if draw {
+                        button("Answer in the Terminal", id: "terminal", x: x + 20, y: y, height: 30, symbol: "terminal", style: .primary) { c?.showTerminal() }
+                    }
+                    return y + 30 + 16 - top
+                }
+                y += 4
+            }
+            let link = "Or answer in the terminal"
+            if draw {
+                let lr = NSRect(x: x + 20, y: y - 4, width: PageCanvas.textWidth(link, Self.smallFont) + 2, height: 18)
+                text(link, Self.smallFont, hover == "terminal" ? th.foreground : th.dimText, x: lr.minX, y: lr.minY, width: lr.width)
+                hit(lr, "terminal") { c?.showTerminal() }
+            }
+            return y + 14 + 12 - top
+        }, card: { [weak self] r in self?.tintedCard(r, AgentStatus.waiting.color) }, x: x, width: w)
     }
 
     // MARK: Text
@@ -1038,7 +1418,8 @@ enum MarkdownLite {
             ?? NSAttributedString(string: s)
         let th = Config.shared.theme
         let para = NSMutableParagraphStyle()
-        para.lineSpacing = 3
+        // Body text at 14 on about 22 points a line.
+        para.lineSpacing = font.pointSize >= 14 ? 5 : 3
         parsed.enumerateAttributes(in: NSRange(location: 0, length: parsed.length)) { attrs, range, _ in
             var f = font
             var c = color
@@ -1067,8 +1448,8 @@ enum MarkdownLite {
     /// Draws `s` (or, measuring, only works out its height) at x, y in `canvas`; the height.
     static func draw(_ s: String, in canvas: ChatCanvas, x: CGFloat, y y0: CGFloat, width w: CGFloat, measuring: Bool) -> CGFloat {
         let th = Config.shared.theme
-        let body = NSFont.systemFont(ofSize: 13)
-        let mono = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        let body = NSFont.systemFont(ofSize: 14)
+        let mono = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         var y = y0
         var lines = s.components(separatedBy: "\n")[...]
         var paragraph: [String] = []
@@ -1097,7 +1478,7 @@ enum MarkdownLite {
                 flush()
             } else if let level = t.firstIndex(where: { $0 != "#" }).map({ t.distance(from: t.startIndex, to: $0) }), level > 0, level <= 6, t.dropFirst(level).hasPrefix(" ") {
                 flush()
-                let size: CGFloat = level == 1 ? 17 : level == 2 ? 15 : 13.5
+                let size: CGFloat = level == 1 ? 18 : level == 2 ? 16 : 14.5
                 let a = inline(String(t.dropFirst(level + 1)), font: .systemFont(ofSize: size, weight: .semibold), color: th.foreground)
                 y += 2
                 y += (measuring ? canvas.attributedHeight(a, width: w) : canvas.drawAttributed(a, x: x, y: y, width: w)) + 6
@@ -1158,7 +1539,7 @@ enum MarkdownLite {
     static func table(_ rows: [[String]], in canvas: ChatCanvas, x: CGFloat, y y0: CGFloat, width w: CGFloat, measuring: Bool) -> CGFloat {
         guard !rows.isEmpty else { return y0 }
         let th = Config.shared.theme
-        let body = NSFont.systemFont(ofSize: 12.5), bold = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        let body = NSFont.systemFont(ofSize: 13), bold = NSFont.systemFont(ofSize: 13, weight: .semibold)
         let n = rows.map(\.count).max() ?? 0
         var widths = (0..<n).map { c in rows.enumerated().map { i, r in c < r.count ? PageCanvas.textWidth(r[c], i == 0 ? bold : body) : 0 }.max() ?? 0 }
         widths = widths.map { min($0, 360) + 16 }
@@ -1173,7 +1554,7 @@ enum MarkdownLite {
                     cx += widths[c]
                 }
             }
-            y += 22
+            y += 24
             if !measuring { canvas.fill(NSRect(x: x, y: y - 1, width: min(w, total), height: 1), th.foreground.withAlphaComponent(i == 0 ? 0.2 : 0.07)) }
         }
         return y
@@ -1192,31 +1573,68 @@ enum MarkdownLite {
     }
 }
 
-/// Under the box to type in: + (files as @mentions), the model, the permission mode, and send.
+/// Over the chat: whose session it is (☆ the Lead, ✳ Claude Code or a worker), its branch, and the Chat | Terminal
+/// switch (a view of the pane's own, put here).
+final class ChatHeader: PageCanvas {
+    weak var chat: ChatView?
+
+    override func render() -> CGFloat {
+        guard let info = chat?.controller?.headerInfo else { return bounds.height }
+        let mid = bounds.height / 2
+        var x: CGFloat = 18
+        if info.lead {
+            symbol("star", NSRect(x: x, y: mid - 9, width: 14, height: 18), th.foreground, size: 12.5, weight: .semibold)
+        } else {
+            text("✳", .systemFont(ofSize: 14, weight: .bold), ChatCanvas.claude, x: x + 1, y: mid - 9, width: 16)
+        }
+        x += 24
+        let room = bounds.width - ChatModeSwitch.width - 40 - x
+        let bold = NSFont.systemFont(ofSize: 14, weight: .semibold)
+        x += text(info.name, bold, th.foreground, x: x, y: mid - 9, width: room * 0.5) + 10
+        if let b = info.branch {
+            let mono = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+            if info.worker {
+                let bw = min(PageCanvas.textWidth(b, mono), max(0, room * 0.5 - 70))
+                let r = NSRect(x: x, y: mid - 10, width: bw + 30, height: 20)
+                let c = NSColor.systemYellow
+                fill(r, c.withAlphaComponent(th.isDark ? 0.15 : 0.12), radius: 5)
+                let fg = th.isDark ? c : c.mix(.black, 0.35)
+                symbol("arrow.triangle.branch", NSRect(x: r.minX + 7, y: r.minY, width: 12, height: 20), fg, size: 10, weight: .semibold)
+                text(b, mono, fg, x: r.minX + 23, y: r.minY + 2.5, width: bw + 1)
+                x = r.maxX + 8
+                text("· a worker", .systemFont(ofSize: 12.5), th.dimText, x: x, y: mid - 8, width: max(0, bounds.width - ChatModeSwitch.width - 30 - x))
+            } else {
+                text(b, mono, th.dimText, x: x, y: mid - 7.5, width: max(0, bounds.width - ChatModeSwitch.width - 30 - x))
+            }
+        }
+        fill(NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1), th.foreground.withAlphaComponent(0.08))
+        return bounds.height
+    }
+}
+
+/// Under the box to type in: + (a picture or files), the model, the permission mode, and send (stop while Claude works).
 final class ChatInputBar: PageCanvas {
     weak var chat: ChatView?
-    private static let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+    private static let font = NSFont.systemFont(ofSize: 12, weight: .medium)
 
     override func tip(for id: String) -> String? {
         switch id {
         case "attach": return "Add a picture or files: from the clipboard, or from Finder"
         case "model": return "The model: picking one types /model in Claude Code"
         case "mode": return "Claude Code's permission mode (⇧⇥ in the terminal)"
-        case "send": return "Send (⏎)"
+        case "send": return "Send (⏎; ⇧⏎ for a new line)"
+        case "stop": return "Stop Claude (esc)"
         default: return nil
         }
     }
 
-    private func chip(_ label: String, id: String, x: CGFloat, symbol sym: String?) -> CGFloat {
-        let w = PageCanvas.textWidth(label, Self.font) + (sym == nil ? 16 : 30)
-        let r = NSRect(x: x, y: (bounds.height - 22) / 2, width: w, height: 22)
-        fill(r, th.foreground.withAlphaComponent(hover == id ? 0.13 : 0.06), radius: 11)
-        var tx = r.minX + 8
-        if let sym {
-            symbol(sym, NSRect(x: tx - 1, y: r.minY, width: 14, height: 22), th.dimText, size: 10)
-            tx += 14
-        }
-        text(label, Self.font, th.foreground.withAlphaComponent(0.85), x: tx, y: r.minY + 3, width: w)
+    /// A chip: its label in a thin outline.
+    private func chip(_ label: String, id: String, x: CGFloat) -> CGFloat {
+        let w = PageCanvas.textWidth(label, Self.font) + 22
+        let r = NSRect(x: x, y: (bounds.height - 26) / 2, width: w, height: 26)
+        if hover == id { fill(r, th.foreground.withAlphaComponent(0.08), radius: 13) }
+        stroke(r, th.foreground.withAlphaComponent(0.16), radius: 13)
+        text(label, Self.font, th.foreground.withAlphaComponent(0.9), x: r.minX + 11, y: r.minY + 5, width: w)
         return w
     }
 
@@ -1224,19 +1642,25 @@ final class ChatInputBar: PageCanvas {
         guard let c = chat?.controller else { return bounds.height }
         var x: CGFloat = 4
         // +
-        let plus = NSRect(x: x, y: (bounds.height - 22) / 2, width: 22, height: 22)
-        fill(plus, th.foreground.withAlphaComponent(hover == "attach" ? 0.13 : 0.06), radius: 11)
-        symbol("plus", plus, th.dimText, size: 10, weight: .semibold)
+        let plus = NSRect(x: x, y: (bounds.height - 26) / 2, width: 30, height: 26)
+        if hover == "attach" { fill(plus, th.foreground.withAlphaComponent(0.08), radius: 13) }
+        stroke(plus, th.foreground.withAlphaComponent(0.16), radius: 13)
+        symbol("plus", plus, th.foreground.withAlphaComponent(0.8), size: 10.5, weight: .semibold)
         hit(plus, "attach") { [weak self] in self?.attachMenu(at: plus) }
-        x += 28
+        x += 38
         // Pictures going with the message: thumbnails, each with × on hover.
         for (i, path) in c.images.enumerated() {
-            let r = NSRect(x: x, y: (bounds.height - 24) / 2, width: 24, height: 24)
-            if visible(r), let img = Self.thumbnail(path) {
-                NSGraphicsContext.saveGraphicsState()
-                NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5).addClip()
-                img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-                NSGraphicsContext.restoreGraphicsState()
+            let r = NSRect(x: x, y: (bounds.height - 26) / 2, width: 26, height: 26)
+            if let img = Self.thumbnail(path) {
+                if visible(r) {
+                    NSGraphicsContext.saveGraphicsState()
+                    NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5).addClip()
+                    img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+            } else {
+                // Gone, or not a picture: marked, and left out when sending.
+                symbol("exclamationmark.triangle", r, th.ansi[3], size: 11)
             }
             stroke(r, th.foreground.withAlphaComponent(0.25), radius: 5)
             let id = "image.\(i)"
@@ -1245,25 +1669,32 @@ final class ChatInputBar: PageCanvas {
                 symbol("xmark", r, .white, size: 9, weight: .bold)
             }
             hit(r, id) { c.images.remove(at: i) }
-            x += 30
+            x += 32
         }
-        let mw = chip(c.modelLabel, id: "model", x: x, symbol: "cpu")
+        let mw = chip(c.modelLabel, id: "model", x: x)
         let modelRect = NSRect(x: x, y: 0, width: mw, height: bounds.height)
         hit(modelRect, "model") { [weak self] in self?.modelMenu(at: modelRect) }
-        x += mw + 6
-        let modeW = chip(ChatLog.modeName(c.mode), id: "mode", x: x, symbol: c.mode == "plan" ? "list.bullet.clipboard" : c.mode == "default" ? "hand.raised" : "checkmark.shield")
+        x += mw + 8
+        let modeW = chip(ChatLog.modeName(c.mode), id: "mode", x: x)
         let modeRect = NSRect(x: x, y: 0, width: modeW, height: bounds.height)
         hit(modeRect, "mode") { [weak self] in self?.modeMenu(at: modeRect) }
         x += modeW + 10
-        // Send, at the right, and the hint before it.
+        // Send at the right (stop while Claude works and nothing's typed), and the hint before it.
         let empty = (chat?.input.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) && c.images.isEmpty
-        let send = NSRect(x: bounds.width - 26, y: (bounds.height - 24) / 2, width: 24, height: 24)
-        fill(send, empty ? th.foreground.withAlphaComponent(0.1) : th.accent.withAlphaComponent(hover == "send" ? 0.85 : 1), radius: 12)
-        symbol("arrow.up", send, empty ? th.dimText : .white, size: 11, weight: .bold)
-        hit(send, "send") { [weak self] in self?.chat?.submit() }
+        let stop = empty && chat?.canvas.busy != nil
+        let send = NSRect(x: bounds.width - 32, y: (bounds.height - 30) / 2, width: 30, height: 30)
+        let id = stop ? "stop" : "send"
+        let on = stop || !empty
+        fill(send, on ? th.accent.withAlphaComponent(hover == id ? 0.85 : 1) : th.accent.withAlphaComponent(0.35), radius: 15)
+        let ink = th.accent.luminance > 0.55 ? NSColor.black.withAlphaComponent(0.85) : NSColor.white
+        symbol(stop ? "stop.fill" : "arrow.up", send, on ? ink : ink.withAlphaComponent(0.6), size: stop ? 10 : 12, weight: .bold)
+        hit(send, id) { [weak self] in
+            if stop { c.interrupt() } else { self?.chat?.submit() }
+        }
         let hint = "@ files · / commands"
-        let hw = PageCanvas.textWidth(hint, Self.font)
-        if send.minX - 10 - hw > x { text(hint, Self.font, th.dimText, x: send.minX - 10 - hw, y: (bounds.height - 15) / 2, width: hw + 2) }
+        let mono = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        let hw = PageCanvas.textWidth(hint, mono)
+        if send.minX - 12 - hw > x { text(hint, mono, th.dimText, x: send.minX - 12 - hw, y: (bounds.height - 15) / 2, width: hw + 2) }
         return bounds.height
     }
 

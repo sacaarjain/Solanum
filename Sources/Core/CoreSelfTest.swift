@@ -973,6 +973,7 @@ enum CoreSelfTest {
                 case .solanum(let t): return "solanum:" + t.prefix(9)
                 case .notice(let t): return "notice:" + t
                 case .plan(let p): return "plan:" + p.workers.map(\.name).joined(separator: ",")
+                case .started(let n): return "started:" + n.joined(separator: ",")
                 }
             }
             check("chat: a transcript as a conversation", kinds == ["user:Fix the login.", "claude:Looking.", "tools:Read r/a.swift+0-0,Edit r/a.swift+3-2!", "claude:Done.",
@@ -1012,6 +1013,39 @@ enum CoreSelfTest {
                   && plainMenu?.options.map(\.key) == ["nav:0:0", "nav:0:1", "nav:0:2"], "\(String(describing: plainMenu))")
             check("chat: a question on the terminal", q?.text == ["Bash command", "npm install --save-exact", "Install it", "", "Do you want to proceed?"] && q?.options.map(\.key) == ["1", "2", "3"]
                   && q?.options.first?.selected == true && q?.options.last?.label.hasPrefix("No, and tell Claude") == true && ChatLog.question(["❯ hello", "1. only"]) == nil, "\(String(describing: q))")
+            let fx = ProjectReports.Facts(name: "fix-login", worked: 400, branch: "solanum/fix-login", commits: 2, uncommitted: 0,
+                                          shortstat: "3 files changed, 42 insertions(+), 7 deletions(-)", files: ["a.swift | 3 ++-"], merge: .clean, into: "main",
+                                          outputTokens: 38_000, context: 90_000, summary: "signIn trims the name.\n\nAlso added a test.")
+            var shared = ProjectReports.Facts(name: "csv-export", worked: 30)
+            shared.shared = true
+            shared.shortstat = "4 files changed, 88 insertions(+), 3 deletions(-)"
+            var conflict = ProjectReports.Facts(name: "bump", worked: 60, branch: "solanum/bump", commits: 1)
+            conflict.merge = .uncommitted(["package.json"])
+            conflict.into = "main"
+            let msg = ProjectReports.message(["[Solanum] The user merged docs.", ProjectReports.text(fx), ProjectReports.text(shared), ProjectReports.text(conflict)])
+            let report1 = ChatCards.report(String(msg.dropFirst(9)))
+            check("chat: a report's workers", report1.notes == "The user merged docs." && report1.workers.map(\.name) == ["fix-login", "csv-export", "bump"]
+                  && report1.workers[0].branch == "solanum/fix-login" && report1.workers[0].commits == 2 && report1.workers[0].added == 42 && report1.workers[0].removed == 7
+                  && report1.workers[0].mergeable && report1.workers[0].into == "main" && report1.workers[0].tokens == "38k" && report1.workers[0].summary == "signIn trims the name.\n\nAlso added a test."
+                  && report1.workers[1].shared && report1.workers[1].files == 4 && report1.workers[1].added == 88 && report1.workers[1].branch == nil
+                  && !report1.workers[2].mergeable && report1.workers[2].merge == "commit or stash package.json first", "\(report1)")
+            check("chat: a report's facts line", ChatCards.factsLine(report1.workers[0]) == "3 files · 2 commits · merges cleanly into main · 38k tokens · 6 min", ChatCards.factsLine(report1.workers[0]))
+            let fullBrief = ProjectTools.brief(name: "bump-deps", task: "Bump every dependency.\nKeep majors.", project: "p", worktree: .init(branch: "solanum/bump-deps", folder: "/x", base: "abc"))
+            check("chat: a brief's task", ChatCards.brief(fullBrief).map { $0.name + "|" + $0.task } == "bump-deps|Bump every dependency.\nKeep majors." && ChatCards.brief("hello") == nil)
+            let perm = ChatCards.permission(["Bash command", "npm install --save-exact", "Install it", "", "Do you want to proceed?"])
+            check("chat: a permission prompt", perm == .init(action: "run a command", code: ["npm install --save-exact"], context: "Install it · Do you want to proceed?")
+                  && ChatCards.permission(["Do you want to proceed?"]) == nil
+                  && ["Yes", "Yes, and don't ask again for npm install commands in /r", "No, and tell Claude what to do differently (esc)"].map(ChatCards.shortLabel)
+                  == ["Allow once", "Allow for this project", "Deny"], "\(String(describing: perm))")
+            let gapped = ChatLog.question(["", " Bash command", "", "   npm install", "   Install it", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No (esc)"])
+            check("chat: a permission prompt's header a gap up", gapped.flatMap { ChatCards.permission($0.text) }?.code == ["npm install"], "\(String(describing: gapped))")
+            check("chat: the busy line", ChatCards.busy("✻ Drafting the Export section… (20s · ↓ 1.2k tokens · esc to interrupt)") == "Drafting the Export section… 20s"
+                  && ChatCards.busy("· Thinking… (esc to interrupt)") == "Thinking…", ChatCards.busy("✻ Drafting the Export section… (20s · ↓ 1.2k tokens · esc to interrupt)"))
+            let startedLog = ChatLog()
+            startedLog.feed(Data(([#"{"type":"assistant","uuid":"p","message":{"content":[{"type":"tool_use","id":"tp","name":"mcp__solanum__propose_plan","input":{"summary":"s","workers":[{"name":"a","task":"x","why":"risky"},{"name":"b","task":"y"}]}}]}}"#,
+                                   #"{"type":"user","uuid":"s","message":{"content":"[Solanum] The user started your plan from its card. Started 2 workers."}}"#].joined(separator: "\n") + "\n").utf8))
+            check("chat: a plan started from its card", startedLog.items.last?.kind == .started(["a", "b"])
+                  && { if case .plan(let p)? = startedLog.items.first?.kind { return p.workers.first?.why == "risky" && p.answered }; return false }())
             check("projects: the brief says what it broke elsewhere", ProjectTools.brief(name: "a", task: "x", project: "p").contains("don't edit it: name it and say what it needs"))
             check("reports: line counts", ProjectReports.lineCounts(" 3 files changed, 40 insertions(+), 2 deletions(-)") == (3, 40, 2)
                   && ProjectReports.lineCounts(" 1 file changed, 1 deletion(-)") == (1, 0, 1) && ProjectReports.lineCounts("") == (0, 0, 0))

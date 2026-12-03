@@ -1,0 +1,194 @@
+import Foundation
+
+// What the chat's cards show, read from what Solanum and Claude Code write: a worker report's facts, worker by worker
+// (from ProjectReports.text's lines); a worker's brief, its task alone; a permission prompt on Claude Code's screen
+// (what it wants to do, and its options in a few words); and Claude Code's busy line, tidied.
+// Foundation only: Windows reads it too.
+
+enum ChatCards {
+    // MARK: Reports
+
+    struct Report: Equatable {
+        struct Worker: Equatable {
+            var name: String
+            /// How long its turn took ("6 min").
+            var worked = ""
+            var branch: String?
+            var commits = 0
+            var files = 0
+            var added = 0
+            var removed = 0
+            var uncommitted = 0
+            /// Whether its branch merges into the Lead's checkout, in a few words: "merges cleanly into main".
+            var merge: String?
+            /// Its commits merge cleanly.
+            var mergeable = false
+            /// The Lead's branch, that it merges into.
+            var into: String?
+            /// It shares the Lead's folder (its work is already there).
+            var shared = false
+            var tokens: String?
+            /// Its last message.
+            var summary = ""
+        }
+        /// What came before the reports: notes of what the user did.
+        var notes: String
+        var workers: [Worker]
+    }
+
+    /// A "[Solanum]" message (without that prefix), read as its notes and its workers' reports. The Lead's own
+    /// instructions at the end are left out.
+    static func report(_ body: String) -> Report {
+        var notes: [String] = []
+        var workers: [Report.Worker] = []
+        var inSummary = false
+        for raw in body.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("(Look with worker_diff") { break }
+            if let (name, worked) = finished(line) {
+                workers.append(Report.Worker(name: name, worked: worked))
+                inSummary = false
+                continue
+            }
+            guard var w = workers.last else {
+                if line == "A worker finished:" || (line.hasSuffix(" worker reports:") && Int(line.prefix { $0.isNumber }) != nil) { continue }
+                notes.append(raw)
+                continue
+            }
+            if inSummary {
+                if raw.hasPrefix(">") {
+                    let s = raw.dropFirst().hasPrefix(" ") ? String(raw.dropFirst(2)) : String(raw.dropFirst())
+                    w.summary += (w.summary.isEmpty ? "" : "\n") + s
+                    workers[workers.count - 1] = w
+                    continue
+                }
+                inSummary = false
+            }
+            if line.hasPrefix("Branch "), let colon = line.range(of: ": ") {
+                w.branch = String(line[line.index(line.startIndex, offsetBy: 7)..<colon.lowerBound])
+                for part in line[colon.upperBound...].components(separatedBy: "; ") {
+                    let p = part.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+                    if p.hasSuffix(" commits") || p.hasSuffix(" commit") { w.commits = Int(p.prefix { $0.isNumber }) ?? 0 }
+                    else if p.contains(" changed") { (w.files, w.added, w.removed) = ProjectReports.lineCounts(p) }
+                    else if p.contains("still uncommitted") { w.uncommitted = Int(p.prefix { $0.isNumber }) ?? 0 }
+                }
+            } else if line.hasPrefix("Its commits merge cleanly") {
+                w.mergeable = true
+                w.into = between(line, "into your ", ".")
+                w.merge = "merges cleanly" + (w.into.map { " into " + $0 } ?? "")
+            } else if line.hasPrefix("Its commits would conflict") {
+                w.into = between(line, "into your ", " in:")
+                let files = line.range(of: " in: ").map { line[$0.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: " .")) } ?? ""
+                let n = files.split(separator: ",").count
+                w.merge = "conflicts in " + (n > 2 ? "\(n) files" : files)
+            } else if line.hasPrefix("Its commits don't conflict") {
+                let files = between(line, "uncommitted changes in (", ")") ?? ""
+                let n = files.split(separator: ",").count
+                w.merge = "commit or stash " + (n > 2 ? "\(n) of your files" : files) + " first"
+            } else if line.hasPrefix("It works in your folder") {
+                w.shared = true
+                if let stat = between(line, "where git shows: ", ".") ?? between(line, "where git shows: ", "") { (w.files, w.added, w.removed) = ProjectReports.lineCounts(stat) }
+            } else if line.hasPrefix("Tokens: ") {
+                w.tokens = between(line, "Tokens: ", " written")
+            } else if line == "Its last message:" {
+                inSummary = true
+            }
+            workers[workers.count - 1] = w
+        }
+        while notes.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { notes.removeLast() }
+        return Report(notes: notes.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), workers: workers)
+    }
+
+    /// "fix-login finished its turn (6 min)." → its name and time.
+    private static func finished(_ line: String) -> (String, String)? {
+        guard let r = line.range(of: " finished its turn ("), line.hasSuffix(")."), !line[..<r.lowerBound].contains(" "), r.lowerBound > line.startIndex else { return nil }
+        return (String(line[..<r.lowerBound]), String(line[r.upperBound..<line.index(line.endIndex, offsetBy: -2)]))
+    }
+
+    private static func between(_ s: String, _ a: String, _ b: String) -> String? {
+        guard let ra = s.range(of: a) else { return nil }
+        if b.isEmpty { return String(s[ra.upperBound...]) }
+        guard let rb = s.range(of: b, range: ra.upperBound..<s.endIndex) else { return nil }
+        return String(s[ra.upperBound..<rb.lowerBound])
+    }
+
+    /// The facts line under a worker's name: "3 files · 2 commits · merges cleanly into main · 38k tokens".
+    static func factsLine(_ w: Report.Worker) -> String {
+        var parts: [String] = []
+        if w.files > 0 { parts.append("\(w.files) file\(w.files == 1 ? "" : "s")") }
+        if w.branch != nil { parts.append(w.commits == 0 ? "no commits" : "\(w.commits) commit\(w.commits == 1 ? "" : "s")") }
+        if w.uncommitted > 0 { parts.append("\(w.uncommitted) uncommitted") }
+        if w.shared { parts.append("already in your checkout") }
+        if let m = w.merge { parts.append(m) }
+        if let t = w.tokens { parts.append("\(t) tokens") }
+        if !w.worked.isEmpty { parts.append(w.worked) }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: A worker's brief
+
+    /// A worker's first prompt (ProjectTools.brief): its name and its task alone, without what every brief says.
+    static func brief(_ prompt: String) -> (name: String, task: String)? {
+        guard prompt.hasPrefix("You're \""), let end = prompt.range(of: "\", a worker in the Solanum project"),
+              let start = prompt.range(of: "\nYour task:\n") else { return nil }
+        let name = String(prompt[prompt.index(prompt.startIndex, offsetBy: 8)..<end.lowerBound])
+        let rest = prompt[start.upperBound...]
+        let task = rest.range(of: "\n\nWhen you're done").map { rest[..<$0.lowerBound] } ?? rest
+        return (name, task.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    // MARK: Permission prompts
+
+    struct Permission: Equatable {
+        /// What it wants to do: "run a command".
+        let action: String
+        /// The command, the file, the page.
+        let code: [String]
+        /// What it said about it, and its question.
+        let context: String
+    }
+
+    /// The headers of Claude Code's permission prompts, and what each asks to do.
+    static let actions = ["Bash command": "run a command", "Edit file": "edit a file", "Create file": "create a file", "Write file": "write a file",
+                          "Read file": "read a file", "Fetch": "fetch a page", "Web Search": "search the web", "Tool use": "use a tool",
+                          "Notebook edit": "edit a notebook"]
+
+    /// A question that's one of Claude Code's permission prompts ("Bash command", "Edit file"…), read for its card.
+    static func permission(_ text: [String]) -> Permission? {
+        let lines = text.map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let header = lines.first else { return nil }
+        guard let action = actions[header] else { return nil }
+        let rest = lines.dropFirst()
+        let question = rest.last { $0.hasSuffix("?") }
+        let body = rest.filter { !$0.isEmpty && $0 != question }
+        guard let first = body.first else { return nil }
+        if header == "Bash command" {
+            return Permission(action: action, code: [first], context: (Array(body.dropFirst()) + [question].compactMap { $0 }).joined(separator: " · "))
+        }
+        return Permission(action: action, code: Array(body.prefix(8)), context: question ?? "")
+    }
+
+    /// A permission prompt's option, in a few words: "Allow once", "Allow for this project", "Deny".
+    static func shortLabel(_ label: String) -> String {
+        let l = label.lowercased()
+        if l == "yes" { return "Allow once" }
+        if l.hasPrefix("no") { return "Deny" }
+        if l.contains("don't ask again for this domain") { return "Allow this domain" }
+        if l.contains("allow all edits") { return "Allow edits this session" }
+        if l.contains("don't ask again") { return "Allow for this project" }
+        return label
+    }
+
+    // MARK: The busy line
+
+    /// Claude Code's busy line, tidied: "✻ Drafting… (20s · ↓ 1.2k tokens · esc to interrupt)" → "Drafting… 20s".
+    static func busy(_ line: String) -> String {
+        var s = Substring(line.trimmingCharacters(in: .whitespaces))
+        while let c = s.first, !c.isLetter { s = s.dropFirst() }
+        guard let open = s.firstIndex(of: "(") else { return s.trimmingCharacters(in: .whitespaces) }
+        let head = s[..<open].trimmingCharacters(in: .whitespaces)
+        let first = s[s.index(after: open)...].prefix { $0 != "·" && $0 != ")" && $0 != "•" }.trimmingCharacters(in: .whitespaces)
+        let isTime = !first.isEmpty && first.first?.isNumber == true && first.allSatisfy { $0.isNumber || "hms ".contains($0) }
+        return isTime ? head + " " + first : head
+    }
+}
