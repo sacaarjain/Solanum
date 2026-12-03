@@ -244,8 +244,6 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         if agents { placeholder.isHidden = true }
         railScroll.isHidden = !agents
         needsLayout = true
-        // The pill gives way to the rail (it's the same list, docked).
-        AgentsRunning.shared.setNeedsRefresh()
     }
 
     override func layout() {

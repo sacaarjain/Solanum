@@ -1,10 +1,11 @@
 import AppKit
 
-// The agent rail: the file sidebar's Agents side (its switch is on the sidebar's title row), the agents pill docked.
-// Each project first: its Lead and what it's waiting on, each worker with what it has changed (or how long it's been
-// going) and what it's doing (its latest tool call, or ready to review and whether it merges cleanly, or waiting for
-// you), what it left running, and the project's other tabs. Then every other agent running in Solanum. A click goes to
-// that tab; a worker's right-click menu shows its changes or stops it.
+// The agent rail: the file sidebar's Agents side (its switch is on the sidebar's title row). It follows the tab shown,
+// as the file tree follows its terminal. A project's tab shows the project: its Lead and what it's waiting on, each
+// worker with what it has changed (or how long it's been going) and what it's doing (its latest tool call, or ready to
+// review and whether it merges cleanly, or waiting for you), what it left running, and the project's other tabs. Any
+// other tab shows its own agent and offers to make it a project (every agent in Solanum is the pill's to list). A click
+// goes to that tab; a worker's right-click menu shows its changes or stops it.
 
 extension Notification.Name {
     /// The agents running changed (AgentsRunning's refresh found something new).
@@ -82,13 +83,13 @@ final class AgentRailView: PageCanvas {
         let group: TabGroup
     }
 
-    private var projects: [Project] {
-        let windows = (NSApp.delegate as? AppDelegate)?.windows ?? []
-        // This window's first.
-        let mine = window?.windowController as? TerminalWindowController
-        return (windows.filter { $0 === mine } + windows.filter { $0 !== mine }).flatMap { wc in
-            wc.columns.flatMap { c in c.groups.compactMap { g in g.project.map { Project(info: $0, column: c, group: g) } } }
-        }
+    /// The tab the window shows (the rail follows it, as the file tree follows its terminal).
+    private var activeTab: TabSession? { (window?.windowController as? TerminalWindowController)?.activeTab }
+
+    /// The active tab's project, if it's in one.
+    private var project: Project? {
+        guard let t = activeTab, let c = t.owner as? TabColumn, let g = t.group, let p = g.project else { return nil }
+        return Project(info: p, column: c, group: g)
     }
 
     /// A path cut to fit `width` from the front, keeping its last folders: "…/Projects/Solanum".
@@ -165,31 +166,32 @@ final class AgentRailView: PageCanvas {
         targets = [:]
         let pad: CGFloat = 12, w = bounds.width
         var y: CGFloat = 8
-        let list = projects
-        let inProjects = Set(list.flatMap { p in p.column.tabs(in: p.group).flatMap(\.panes) }.map(ObjectIdentifier.init))
-        let others = AgentsRunning.shared.entries.compactMap(\.pane).filter { !inProjects.contains(ObjectIdentifier($0)) }
+        if let p = project { return project(p, y: y, pad: pad, width: w) + 8 }
 
-        if list.isEmpty && others.isEmpty {
-            y += 14
-            y += paragraph("No agents running. Start Claude Code in a tab, or start a project: Claude Code there can hand pieces of your request to workers in tabs beside it.",
-                           Self.lineFont, th.dimText, x: pad + 4, y: y, width: w - pad * 2 - 8) + 12
-            button("New Project Here", id: "new", x: pad + 4, y: y, height: 26, symbol: "sparkles") { [weak self] in self?.onNewProject?() }
-            return y + 26 + 12
-        }
-
-        for p in list {
-            y = project(p, y: y, pad: pad, width: w)
-            y += 10
-        }
-        if !others.isEmpty {
-            y = section(list.isEmpty ? "AGENTS" : "OTHER AGENTS", y: y, pad: pad)
-            for pane in others {
-                guard let tab = pane.tab, let a = Self.agent(pane) else { continue }
+        // Not a project's tab: its own agent, if one's running, and the offer to make it a project.
+        let tab = activeTab
+        let here = (tab?.panes ?? []).filter { Self.agent($0) != nil }
+        if !here.isEmpty, let tab {
+            y = section("THIS TAB", y: y, pad: pad)
+            for pane in here {
+                guard let a = Self.agent(pane) else { continue }
                 let id = "agent.\(pane.paneID)"
                 targets[id] = .pane(pane)
-                y = row(id: id, name: tab.group.map { "\($0.displayName) › \(tab.title)" } ?? tab.title, right: nil, status: a.status.label.capitalizedFirst,
-                        dot: a.status.color, tasks: tasks(of: pane), y: y, pad: pad, width: w)
+                y = row(id: id, name: tab.title, right: nil, status: a.status.label.capitalizedFirst, dot: a.status.color,
+                        tasks: tasks(of: pane), y: y, pad: pad, width: w)
             }
+            y += 6
+        }
+        y += 8
+        let note = here.isEmpty
+            ? "This tab isn't a project. Start one here: Claude Code in this tab can then hand pieces of your request to workers in tabs beside it, and they show here."
+            : "This tab isn't a project. Ask Claude Code here to split the work, or start a new project: its workers show here."
+        y += paragraph(note, Self.lineFont, th.dimText, x: pad + 4, y: y, width: w - pad * 2 - 8) + 12
+        button("New Project Here", id: "new", x: pad + 4, y: y, height: 26, symbol: "sparkles") { [weak self] in self?.onNewProject?() }
+        y += 26 + 14
+        let elsewhere = AgentsRunning.shared.entries.count - (here.isEmpty ? 0 : 1)
+        if elsewhere > 0 {
+            y += paragraph("\(elsewhere) more running in other tabs: the agents pill lists them.", Self.lineFont, th.dimText, x: pad + 4, y: y, width: w - pad * 2 - 8) + 4
         }
         return y + 8
     }

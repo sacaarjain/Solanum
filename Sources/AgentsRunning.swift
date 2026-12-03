@@ -169,7 +169,9 @@ final class AgentsRunning {
             }
         }
         // Any agent's change (a worker's too, which folding can hide) redraws the rails.
+        // (And which tab each window shows: the rail follows it.)
         let raw = list.map { "\($0.pane.map { ObjectIdentifier($0).hashValue } ?? 0) \($0.info.status) \($0.tasks.count)" }
+            + windows.map { "active \($0.activeTab.map { ObjectIdentifier($0).hashValue } ?? 0)" }
         if raw != rawSignature {
             rawSignature = raw
             DispatchQueue.main.async { NotificationCenter.default.post(name: .solanumAgentsChanged, object: nil) }
@@ -201,9 +203,7 @@ final class AgentsRunning {
         if changed { NotificationCenter.default.post(name: .solanumAgentsChanged, object: nil) }
         // Each window's pill, over its focused terminal (hidden while its tab shows only a file).
         for wc in windows {
-            // (Not in a window whose sidebar shows the rail: that's the same list, docked.)
-            let docked = wc.rootView.sidebarVisible && wc.rootView.sidebar.mode == .agents
-            let host = !list.isEmpty && !docked && Config.shared.showAgentsPill && wc.activeTab?.showsTerminal == true ? wc.activeTab?.focusedPane : nil
+            let host = !list.isEmpty && Config.shared.showAgentsPill && wc.activeTab?.showsTerminal == true ? wc.activeTab?.focusedPane : nil
             if host == nil, wc.agentsPillIfMade == nil { continue }
             wc.agentsPill.set(host: host, changed: changed)
         }

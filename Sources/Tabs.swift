@@ -2525,8 +2525,6 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
         rootView.sidebarVisible.toggle()
         UserDefaults.standard.set(rootView.sidebarVisible, forKey: "solanum.sidebar.visible")
         updateFileChrome()
-        // The pill gives way to the rail while it shows.
-        AgentsRunning.shared.setNeedsRefresh()
     }
 
     var hasRunningJobs: Bool { allTabs.contains { $0.hasRunningJobs } }
