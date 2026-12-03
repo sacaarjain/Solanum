@@ -168,6 +168,7 @@ enum Projects {
     static func handle(_ req: ProjectTools.Request) -> Data {
         switch req.tool {
         case "start_workers": return startWorkers(req)
+        case "propose_plan": return proposePlan(req)
         case "project_status": return projectStatus(req)
         case "worker_diff": return workerDiff(req)
         case "merge_worker": return mergeWorker(req)
@@ -552,6 +553,55 @@ enum Projects {
         p.leadStoppedAt = nil
         lead.sendPaste(text)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak lead] in lead?.send("\r") }
+    }
+
+    // MARK: The chat's cards
+
+    /// propose_plan: checked as start_workers would check it; the chat shows it as a card.
+    static func proposePlan(_ req: ProjectTools.Request) -> Data {
+        onMain {
+            guard let pane = caller(req) else { return notInSolanum }
+            guard let tab = pane.tab, let column = tab.owner as? TabColumn else { return ProjectTools.reply("This tab can't start workers.", error: true) }
+            if tab.worker != nil { return ProjectTools.reply("You're a worker: only the project's Lead starts workers.", error: true) }
+            let existing = tab.group.map { g in column.tabs(in: g).compactMap { $0.worker?.name } } ?? []
+            let running = tab.group.map { g in column.tabs(in: g).filter { $0.worker != nil }.count } ?? 0
+            if case .failure(let e) = ProjectTools.validate(req.args["workers"] as? [[String: Any]] ?? [], existing: existing, room: ProjectTools.maxWorkers - running) {
+                return ProjectTools.reply(e.message, error: true)
+            }
+            let chat = pane.chatShown ? "as a card in the chat with Start, Keep it all here and Edit buttons" : "in their terminal (in Solanum's chat view it's a card with buttons)"
+            return ProjectTools.reply("The plan is in front of the user, \(chat). Stop here and wait for their answer. If they start it from the card, Solanum starts the workers and tells you in a \"[Solanum]\" message; if they answer in words, act on that.")
+        }
+    }
+
+    /// A call to one of the tools, made for `pane` (from its chat's buttons rather than its Claude Code), off the main
+    /// thread; `done` gets its answer on the main thread.
+    static func call(_ tool: String, _ args: [String: Any], for pane: TerminalView, done: @escaping (String, Bool) -> Void) {
+        guard let req = ProjectTools.Request(ProjectTools.request(tool: tool, args: args, pane: pane.paneID, ancestors: []).dropLast()) else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let reply = ProjectTools.parseReply(handle(req)) ?? ("Solanum couldn't do that.", true)
+            DispatchQueue.main.async { done(reply.text, reply.error) }
+        }
+    }
+
+    /// Tells the Lead (Claude Code in `pane`) what the user did with a card: typed in now if it can take it, else
+    /// with the next reports.
+    static func tell(_ pane: TerminalView, _ text: String) {
+        if pane.chat?.send(text) == true { return }
+        if let p = pane.tab?.group?.project {
+            p.pending.append(text)
+            deliverSoon()
+        }
+    }
+
+    /// The workers still in `pane`'s project (a Lead's), by name.
+    static func workerNames(of pane: TerminalView) -> Set<String> {
+        guard let tab = pane.tab, let column = tab.owner as? TabColumn, let g = tab.group, g.project != nil else { return [] }
+        return Set(column.tabs(in: g).compactMap { $0.worker?.name })
+    }
+
+    static func worker(named name: String, of pane: TerminalView) -> WorkerInfo? {
+        guard let tab = pane.tab, let column = tab.owner as? TabColumn, let g = tab.group else { return nil }
+        return column.tabs(in: g).compactMap(\.worker).first { $0.name == name }
     }
 
     // MARK: Claims

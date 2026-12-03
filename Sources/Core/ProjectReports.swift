@@ -138,11 +138,31 @@ enum ProjectReports {
         return lines.joined(separator: "\n")
     }
 
-    /// Reports waiting for the Lead, as the one message pasted into its session.
-    static func message(_ reports: [String]) -> String {
-        let head = reports.count == 1 ? "[Solanum] A worker finished:" : "[Solanum] \(reports.count) worker reports:"
-        let tail = "(Look with worker_diff; merge_worker or discard_worker when you're sure; tell_worker to answer one or send it more. Tell the user what's done.)"
-        return ([head] + reports + [tail]).joined(separator: "\n\n")
+    /// The workers a pasted report is about ("fix-login finished its turn" lines), in order.
+    static func workerNames(inReport text: String) -> [String] {
+        var out: [String] = []
+        for line in text.split(separator: "\n") {
+            guard let r = line.range(of: " finished its turn") else { continue }
+            let name = String(line[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+            if !name.isEmpty, !name.contains(" "), !out.contains(name) { out.append(name) }
+        }
+        return out
+    }
+
+    /// What's waiting for the Lead, as the one message pasted into its session: notes of what the user did ("[Solanum]
+    /// The user merged …"), then workers' reports.
+    static func message(_ pending: [String]) -> String {
+        let notes = pending.filter { $0.hasPrefix("[Solanum]") }.map { $0.dropFirst(9).trimmingCharacters(in: .whitespacesAndNewlines) }
+        let reports = pending.filter { !$0.hasPrefix("[Solanum]") }
+        var parts: [String] = []
+        if !notes.isEmpty { parts.append("[Solanum] " + notes.joined(separator: "\n\n")) }
+        if !reports.isEmpty {
+            let head = reports.count == 1 ? "A worker finished:" : "\(reports.count) worker reports:"
+            parts.append(notes.isEmpty ? "[Solanum] " + head : head)
+            parts += reports
+            parts.append("(Look with worker_diff; merge_worker or discard_worker when you're sure; tell_worker to answer one or send it more. Tell the user what's done.)")
+        }
+        return parts.joined(separator: "\n\n")
     }
 
     /// Whether a report can be pasted into the Lead now: Claude Code there finished its turn (not working, not asking

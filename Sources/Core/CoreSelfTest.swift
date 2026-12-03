@@ -839,7 +839,7 @@ enum CoreSelfTest {
                   && (req?.args["workers"] as? [[String: Any]])?.first?["name"] as? String == "a")
             let rep = ProjectTools.parseReply(ProjectTools.reply("No.", error: true))
             check("projects: its answer", rep?.text == "No." && rep?.error == true)
-            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "tell_worker", "claim_files", "list_agents"])
+            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["propose_plan", "start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "tell_worker", "claim_files", "list_agents"])
             // Workers' worktrees.
             let wtBrief = ProjectTools.brief(name: "docs", task: "x", project: "S", worktree: .init(branch: "solanum/docs", folder: "/r/.claude/worktrees/docs", base: "abc1234"))
             check("projects: a worktree worker's brief", wtBrief.contains("on the branch solanum/docs, made from the Lead's commit abc1234") && wtBrief.contains("Commit your work on your branch")
@@ -881,6 +881,8 @@ enum CoreSelfTest {
             check("reports: what the Lead's told", rtext.hasPrefix("docs finished its turn (6 min).\nBranch solanum/docs: 2 commits; 3 files changed")
                   && rtext.contains("1 file still uncommitted") && rtext.contains("would conflict into your main in: a.md.")
                   && rtext.contains("Tokens: 12k written, 81k of context.") && rtext.hasSuffix("Its last message:\n> Wrote the docs.\n> Ran the build."), rtext)
+            check("reports: what the user did goes first, apart", ProjectReports.message(["[Solanum] The user merged x.", "r1"]) .hasPrefix("[Solanum] The user merged x.\n\nA worker finished:\n\nr1")
+                  && ProjectReports.message(["[Solanum] Kept."]) == "[Solanum] Kept.")
             check("reports: batched", ProjectReports.message(["a", "b"]).hasPrefix("[Solanum] 2 worker reports:\n\na\n\nb\n\n(") && ProjectReports.message(["a"]).hasPrefix("[Solanum] A worker finished:"))
             let t0 = Date(timeIntervalSince1970: 1000)
             check("reports: pasted only into an idle Lead nobody's typing to",
@@ -961,6 +963,7 @@ enum CoreSelfTest {
                 case .brief(let t): return "brief:" + t
                 case .solanum(let t): return "solanum:" + t.prefix(9)
                 case .notice(let t): return "notice:" + t
+                case .plan(let p): return "plan:" + p.workers.map(\.name).joined(separator: ",")
                 }
             }
             check("chat: a transcript as a conversation", kinds == ["user:Fix the login.", "claude:Looking.", "tools:Read r/a.swift+0-0,Edit r/a.swift+3-2!", "claude:Done.",
@@ -969,6 +972,18 @@ enum CoreSelfTest {
             let worker = ChatLog(isWorker: true)
             worker.feed(Data((#"{"type":"user","uuid":"b","message":{"content":"You're \"docs\"…"}}"# + "\n" + #"{"type":"user","uuid":"c","message":{"content":"More."}}"# + "\n").utf8))
             check("chat: a worker's brief", worker.items.map(\.kind) == [.brief("You're \"docs\"…"), .user("More.")])
+            let planLog = ChatLog()
+            planLog.feed(Data(([#"{"type":"assistant","uuid":"p","message":{"content":[{"type":"tool_use","id":"tp","name":"mcp__solanum__propose_plan","input":{"summary":"Two independent pieces.","workers":[{"name":"Fix Login","task":"Fix it."},{"name":"docs","task":"Write.","files":["docs/**"]}],"keep":"The changelog.","worktrees":false}}]}}"#,
+                                #"{"type":"user","uuid":"pr","message":{"content":[{"type":"tool_result","tool_use_id":"tp","content":"Shown."}]}}"#].joined(separator: "\n") + "\n").utf8))
+            if case .plan(let plan)? = planLog.items.first?.kind {
+                check("chat: a plan as a card", planLog.items.count == 1 && plan.workers.map(\.name) == ["fix-login", "docs"] && plan.keep == "The changelog."
+                      && !plan.worktrees && !plan.answered && (plan.startArguments["workers"] as? [[String: Any]])?.last?["files"] as? [String] == ["docs/**"])
+            } else {
+                check("chat: a plan as a card", false, "\(planLog.items)")
+            }
+            planLog.feed(Data((#"{"type":"user","uuid":"go","message":{"content":"go"}}"# + "\n").utf8))
+            if case .plan(let plan)? = planLog.items.first?.kind { check("chat: an answered plan", plan.answered) }
+            check("reports: the workers a report is about", ProjectReports.workerNames(inReport: "[Solanum] 2 worker reports:\n\nfix-login finished its turn (6 min).\nx\n\ndocs finished its turn (1 min).") == ["fix-login", "docs"])
             check("chat: tool groups in a line", ChatLog.groupSummary([ChatTool(id: "1", name: "Read", summary: ""), ChatTool(id: "2", name: "Read", summary: ""),
                                                                        ChatTool(id: "3", name: "Edit", summary: ""), ChatTool(id: "4", name: "Bash", summary: ""),
                                                                        ChatTool(id: "5", name: "mcp__solanum__start_workers", summary: "")])

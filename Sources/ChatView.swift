@@ -83,11 +83,12 @@ final class ChatController {
     /// another one (a /clear, say).
     private func follow() {
         guard let pane, !reading else { return }
-        if let dev = devPath, session != "dev" {
+        if let dev = devPath, path != dev {
             session = "dev"
             path = dev
             offset = 0
             log = ChatLog(isWorker: pane.tab?.worker != nil)
+            view.setItems([], version: -1)
         }
         if devPath == nil, Date().timeIntervalSince(checkedSessionAt) > 2 || session == nil {
             checkedSessionAt = Date()
@@ -159,6 +160,102 @@ final class ChatController {
     }
 
     var paneIsWorker: String? { pane?.tab?.worker?.name }
+
+    // MARK: Cards
+
+    /// What became of a plan started or kept from its card, by its id; and of a worker merged or thrown away from a
+    /// report, by its name (until the transcript says so itself).
+    var planState: [String: String] = [:]
+    var workerState: [String: String] = [:]
+    /// A Discard pressed once, waiting for the second press.
+    var arming: String?
+
+    private func redraw() { view.canvas.resize(stickToBottom: view.canvas.isNearBottom) }
+
+    func startPlan(_ plan: ChatPlan) {
+        guard let pane else { return }
+        planState[plan.id] = "Starting \(plan.workers.count) worker\(plan.workers.count == 1 ? "" : "s")…"
+        redraw()
+        Projects.call("start_workers", plan.startArguments, for: pane) { [weak self] text, failed in
+            guard let self, let pane = self.pane else { return }
+            self.planState[plan.id] = failed ? "Couldn't start: " + text : "Started"
+            self.redraw()
+            if failed {
+                Projects.tell(pane, "[Solanum] The user pressed Start on your plan's card, but the workers couldn't start: \(text)")
+            } else {
+                var msg = "[Solanum] The user started your plan from its card. \(text)"
+                if !plan.keep.isEmpty { msg += "\nWhat you kept: \(plan.keep)" }
+                Projects.tell(pane, msg)
+            }
+        }
+    }
+
+    func keepPlan(_ plan: ChatPlan) {
+        guard let pane else { return }
+        planState[plan.id] = "Kept here"
+        redraw()
+        Projects.tell(pane, "[Solanum] The user pressed \"Keep it all here\" on your plan's card: do all of it yourself, without workers.")
+    }
+
+    func editPlan() {
+        view.input.string = "Change the plan: "
+        view.textDidChange(Notification(name: NSText.didChangeNotification))
+        focusInput()
+        view.input.setSelectedRange(NSRange(location: (view.input.string as NSString).length, length: 0))
+    }
+
+    enum ReportAction { case diff, merge, discard }
+
+    func act(_ action: ReportAction, on name: String) {
+        guard let pane, let w = Projects.worker(named: name, of: pane) else { return }
+        switch action {
+        case .diff:
+            // Its changes since it started (committed or not, new files named) as a patch, opened over the chat.
+            let script: String, dir: String
+            if let wt = w.worktree {
+                (script, dir) = (ProjectReports.diffScript(base: wt.base, statOnly: false), wt.folder)
+            } else {
+                (script, dir) = ("git diff HEAD", pane.currentDirectory ?? NSHomeDirectory())
+            }
+            let file = (Projects.tempFolder.hasSuffix("/") ? Projects.tempFolder : Projects.tempFolder + "/") + "solanum-\(name).diff"
+            DispatchQueue.global(qos: .userInitiated).async {
+                let r = Projects.sh(script, in: dir, timeout: 30)
+                let text = r.out.isEmpty ? "# \(name) hasn't changed anything yet.\n" : r.out
+                try? text.write(toFile: file, atomically: true, encoding: .utf8)
+                DispatchQueue.main.async { [weak pane] in pane?.tab?.openFile(LocalFileSystem.shared, file) }
+            }
+        case .merge:
+            workerState[name] = "Merging…"
+            redraw()
+            Projects.call("merge_worker", ["name": name], for: pane) { [weak self] text, failed in
+                guard let self, let pane = self.pane else { return }
+                self.workerState[name] = failed ? "Not merged (the Lead's been told why)" : "Merged"
+                self.redraw()
+                Projects.tell(pane, "[Solanum] The user pressed Merge on \(name)'s report. " + (failed ? "It couldn't be merged: " : "") + text)
+            }
+        case .discard:
+            guard arming == name else {
+                arming = name
+                redraw()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                    if self?.arming == name { self?.arming = nil; self?.redraw() }
+                }
+                return
+            }
+            arming = nil
+            workerState[name] = "Discarding…"
+            redraw()
+            Projects.call("discard_worker", ["name": name], for: pane) { [weak self] text, failed in
+                guard let self, let pane = self.pane else { return }
+                self.workerState[name] = failed ? "Not discarded" : "Discarded"
+                self.redraw()
+                Projects.tell(pane, "[Solanum] The user pressed Discard on \(name)'s report. " + text)
+            }
+        }
+    }
+
+    /// The workers still in this Lead's project.
+    var liveWorkers: Set<String> { pane.map(Projects.workerNames(of:)) ?? [] }
 }
 
 /// The Chat | Terminal switch over a pane running Claude Code.
@@ -526,8 +623,17 @@ final class ChatCanvas: PageCanvas {
         case .solanum(let t):
             let fromLead = t.hasPrefix("[From the Lead]")
             let body = t.replacingOccurrences(of: fromLead ? "[From the Lead]" : "[Solanum]", with: "", options: .anchored).trimmingCharacters(in: .whitespacesAndNewlines)
-            return card(title: fromLead ? "From the Lead" : "Solanum", subtitle: fromLead ? nil : "worker reports", body: body, x: x, y: y, width: w,
-                        tint: fromLead ? th.accent : AgentStatus.done.color)
+            // A report's workers, with what can be done with each (while they're still in the project).
+            let names = fromLead ? [] : ProjectReports.workerNames(inReport: body)
+            let live = names.isEmpty ? [] : (chat?.controller?.liveWorkers ?? [])
+            let actionable = names.filter { live.contains($0) || chat?.controller?.workerState[$0] != nil }
+            let isReport = !names.isEmpty
+            return card(title: fromLead ? "From the Lead" : "Solanum", subtitle: fromLead ? nil : isReport ? "worker report" : nil, body: body, x: x, y: y, width: w,
+                        tint: fromLead ? th.accent : AgentStatus.done.color, footer: actionable.isEmpty ? 0 : CGFloat(actionable.count) * 36 + 4) { [weak self] fy in
+                self?.reportActions(actionable, x: x + 14, y: fy, width: w - 28)
+            }
+        case .plan(let plan):
+            return drawPlan(plan, x: x, y: y, width: w)
         case .notice(let t):
             text(t, Self.smallFont, th.dimText, x: x, y: y, width: w, align: .center)
             return y + 18
@@ -580,14 +686,16 @@ final class ChatCanvas: PageCanvas {
             case .brief(let t): return "Brief: " + t
             case .solanum(let t): return t
             case .notice(let t): return "— " + t + " —"
+            case .plan(let p): return "Plan: " + p.workers.map { "\($0.name): \($0.task)" }.joined(separator: "\n") + (p.keep.isEmpty ? "" : "\nKept here: " + p.keep)
             }
         }.joined(separator: "\n\n")
     }
 
-    private func card(title: String, subtitle: String?, body: String, x: CGFloat, y: CGFloat, width w: CGFloat, tint: NSColor) -> CGFloat {
+    private func card(title: String, subtitle: String?, body: String, x: CGFloat, y: CGFloat, width w: CGFloat, tint: NSColor,
+                      footer: CGFloat = 0, drawFooter: ((CGFloat) -> Void)? = nil) -> CGFloat {
         let inner = w - 28
         let bodyH = MarkdownLite.draw(body, in: self, x: x + 14, y: y + 34, width: inner, measuring: true)
-        let r = NSRect(x: x, y: y, width: w, height: 34 + bodyH + 12)
+        let r = NSRect(x: x, y: y, width: w, height: 34 + bodyH + 12 + footer)
         fill(r, tint.withAlphaComponent(th.isDark ? 0.10 : 0.07), radius: 10)
         stroke(r, tint.withAlphaComponent(0.35), radius: 10)
         text(title, Self.boldFont, th.foreground, x: x + 14, y: y + 10, width: inner)
@@ -595,6 +703,97 @@ final class ChatCanvas: PageCanvas {
             text(s, Self.smallFont, th.dimText, x: x + 20 + PageCanvas.textWidth(title, Self.boldFont), y: y + 12, width: inner)
         }
         _ = MarkdownLite.draw(body, in: self, x: x + 14, y: y + 34, width: inner, measuring: measuring)
+        drawFooter?(y + 34 + bodyH + 8)
+        return r.maxY
+    }
+
+    /// Under a report: for each of its workers, Diff, Merge and Discard (or what became of it).
+    private func reportActions(_ names: [String], x: CGFloat, y y0: CGFloat, width w: CGFloat) {
+        guard let c = chat?.controller else { return }
+        var y = y0
+        for name in names {
+            line(y, from: x, to: x + w, th.foreground.withAlphaComponent(0.1))
+            text(name, Self.boldFont, th.foreground, x: x, y: y + 9, width: w * 0.35)
+            if let state = c.workerState[name] {
+                text(state, Self.smallFont, th.dimText, x: x + w * 0.35, y: y + 10, width: w * 0.65, align: .right)
+            } else {
+                var bx = x + w
+                let armed = c.arming == name
+                bx -= button(armed ? "Discard its work?" : "Discard", id: "discard." + name, x: bx, y: y + 5, height: 26, style: armed ? .danger : .plain, rightAligned: true) {
+                    c.act(.discard, on: name)
+                } + 6
+                bx -= button("Merge", id: "merge." + name, x: bx, y: y + 5, height: 26, style: .primary, rightAligned: true) { c.act(.merge, on: name) } + 6
+                _ = button("Diff", id: "diff." + name, x: bx, y: y + 5, height: 26, style: .secondary, rightAligned: true) { c.act(.diff, on: name) }
+            }
+            y += 36
+        }
+    }
+
+    /// A Lead's proposed split: why, each worker and its task, what it keeps, and Start, Keep it all here, Edit.
+    private func drawPlan(_ plan: ChatPlan, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
+        let tint = th.accent
+        let inner = w - 28
+        let state = chat?.controller?.planState[plan.id]
+        // Measured, then drawn.
+        func body(_ draw: Bool, _ top: CGFloat) -> CGFloat {
+            var y = top
+            let kept = plan.keep.isEmpty ? 0 : 1
+            if draw {
+                text("Plan", Self.boldFont, th.foreground, x: x + 14, y: y, width: inner)
+                text("\(plan.workers.count) worker\(plan.workers.count == 1 ? "" : "s")" + (kept > 0 ? ", 1 piece kept here" : ""), Self.smallFont, th.dimText,
+                     x: x + 22 + PageCanvas.textWidth("Plan", Self.boldFont), y: y + 2, width: inner)
+            }
+            y += 24
+            if !plan.summary.isEmpty {
+                let a = MarkdownLite.inline(plan.summary, font: Self.bodyFont, color: th.foreground)
+                y += (draw ? drawAttributed(a, x: x + 14, y: y, width: inner) : attributedHeight(a, width: inner)) + 10
+            }
+            for wk in plan.workers {
+                if draw { fill(NSRect(x: x + 14, y: y, width: inner, height: 1), th.foreground.withAlphaComponent(0.1)) }
+                y += 8
+                let where_ = plan.worktrees ? "own worktree" : "shared folder" + (wk.files.isEmpty ? "" : " · " + wk.files.joined(separator: ", "))
+                if draw {
+                    text(wk.name, Self.boldFont, th.foreground, x: x + 14, y: y, width: inner * 0.5)
+                    text(where_, Self.smallFont, th.dimText, x: x + 14 + inner * 0.4, y: y + 2, width: inner * 0.6, align: .right)
+                }
+                y += 20
+                let task = wk.task.split(separator: "\n").prefix(3).joined(separator: " ")
+                y += (draw ? paragraph(task, Self.smallFont, th.dimText, x: x + 14, y: y, width: inner, maxLines: 3)
+                           : min(attributedHeight(NSAttributedString(string: task, attributes: [.font: Self.smallFont]), width: inner), 3 * 17)) + 8
+            }
+            if !plan.keep.isEmpty {
+                if draw { fill(NSRect(x: x + 14, y: y, width: inner, height: 1), th.foreground.withAlphaComponent(0.1)) }
+                y += 8
+                if draw { text("Kept here", Self.boldFont, th.foreground, x: x + 14, y: y, width: inner) }
+                y += 20
+                y += (draw ? paragraph(plan.keep, Self.smallFont, th.dimText, x: x + 14, y: y, width: inner, maxLines: 3)
+                           : min(attributedHeight(NSAttributedString(string: plan.keep, attributes: [.font: Self.smallFont]), width: inner), 3 * 17)) + 8
+            }
+            y += 6
+            if let state {
+                if draw { text(state, Self.smallFont, th.foreground, x: x + 14, y: y + 4, width: inner) }
+                y += 24
+            } else if plan.answered {
+                if draw { text("Answered", Self.smallFont, th.dimText, x: x + 14, y: y + 4, width: inner) }
+                y += 24
+            } else {
+                if draw, let c = chat?.controller {
+                    var bx = x + 14
+                    bx += button("Start \(plan.workers.count) worker\(plan.workers.count == 1 ? "" : "s")", id: "plan.start." + plan.id, x: bx, y: y, height: 28, style: .primary) { c.startPlan(plan) } + 8
+                    bx += button("Keep it all here", id: "plan.keep." + plan.id, x: bx, y: y, height: 28, style: .secondary) { c.keepPlan(plan) } + 8
+                    _ = button("Edit plan", id: "plan.edit." + plan.id, x: bx, y: y, height: 28, style: .plain) { c.editPlan() }
+                }
+                y += 34
+                if draw { text("Or reply in words: \"go\", \"keep the deps here\"…", Self.smallFont, th.dimText, x: x + 14, y: y, width: inner) }
+                y += 20
+            }
+            return y - top
+        }
+        let h = body(false, y0 + 12) + 24
+        let r = NSRect(x: x, y: y0, width: w, height: h)
+        fill(r, tint.withAlphaComponent(th.isDark ? 0.10 : 0.07), radius: 10)
+        stroke(r, tint.withAlphaComponent(0.4), radius: 10)
+        _ = body(!measuring, y0 + 12)
         return r.maxY
     }
 

@@ -19,6 +19,43 @@ struct ChatTool: Equatable {
     var failed = false
 }
 
+/// A Lead's proposed split (propose_plan), shown as a card to start with a click.
+struct ChatPlan: Equatable {
+    struct Worker: Equatable {
+        let name: String
+        let task: String
+        let files: [String]
+    }
+    /// Its tool call's id.
+    let id: String
+    let summary: String
+    let workers: [Worker]
+    let keep: String
+    let worktrees: Bool
+    /// You've answered since (in words, or with its buttons): no buttons any more.
+    var answered = false
+
+    init(id: String, input: [String: Any]) {
+        self.id = id
+        summary = input["summary"] as? String ?? ""
+        workers = (input["workers"] as? [[String: Any]] ?? []).compactMap { w in
+            guard let name = w["name"] as? String else { return nil }
+            return Worker(name: ProjectTools.cleanName(name) ?? name, task: w["task"] as? String ?? "", files: w["files"] as? [String] ?? [])
+        }
+        keep = (input["keep"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        worktrees = input["worktrees"] as? Bool ?? true
+    }
+
+    /// start_workers' arguments for it.
+    var startArguments: [String: Any] {
+        ["worktrees": worktrees, "workers": workers.map { w -> [String: Any] in
+            var d: [String: Any] = ["name": w.name, "task": w.task]
+            if !w.files.isEmpty { d["files"] = w.files }
+            return d
+        }]
+    }
+}
+
 struct ChatItem: Equatable {
     enum Kind: Equatable {
         case user(String)
@@ -30,6 +67,7 @@ struct ChatItem: Equatable {
         case solanum(String)
         /// "Interrupted", "Conversation compacted".
         case notice(String)
+        case plan(ChatPlan)
     }
     let id: String
     var kind: Kind
@@ -102,6 +140,11 @@ final class ChatLog {
                 case "tool_use":
                     let input = p["input"] as? [String: Any] ?? [:]
                     let name = p["name"] as? String ?? "tool"
+                    if name.hasSuffix("__propose_plan") {
+                        items.append(ChatItem(id: id + ".\(n)", kind: .plan(ChatPlan(id: p["id"] as? String ?? id, input: input))))
+                        changed = true
+                        continue
+                    }
                     var call = ChatTool(id: p["id"] as? String ?? id, name: name, summary: ClaudeTranscript.toolSummary(name, input))
                     (call.added, call.removed) = Self.editLines(name, input)
                     if case .tools(var calls)? = items.last?.kind {
@@ -144,6 +187,8 @@ final class ChatLog {
             t = args.isEmpty ? name : name + " " + args
         }
         defer { sawPrompt = true }
+        // Any answer settles the plans before it.
+        for i in items.indices { if case .plan(var plan) = items[i].kind, !plan.answered { plan.answered = true; items[i].kind = .plan(plan) } }
         if t.hasPrefix("[Solanum]") || t.hasPrefix("[From the Lead]") {
             items.append(ChatItem(id: id, kind: .solanum(t)))
         } else if isWorker && !sawPrompt {

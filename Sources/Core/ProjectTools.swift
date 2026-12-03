@@ -24,8 +24,10 @@ enum ProjectTools {
     or needs back-and-forth with the user. Most requests should not be split. Keep any piece that depends on the \
     others, and do it after they finish.
 
-    Before calling start_workers, show the user the plan (each worker's name and task, and what you'll keep) and wait \
-    for their OK, unless they've already asked for the work to run in parallel.
+    Before starting workers, show the user the plan with propose_plan (each worker's name and task, and what you'll \
+    keep), not as text: it's shown to them as a card they can start with a click. Then stop and wait. If they start it \
+    there, Solanum starts the workers and tells you; if they answer in words ("go", "keep the deps here"), act on that \
+    (start_workers when they agree). Skip the plan only when they've already asked for the work to run in parallel.
 
     Each task must stand on its own: what to change and where, how to check it, and what not to touch. In a git \
     repository each worker gets its own worktree: a checkout of its own on a branch named solanum/<name>, made from \
@@ -53,6 +55,18 @@ enum ProjectTools {
     }
 
     static let definitions: [[String: Any]] = [
+        tool("propose_plan", "Propose a plan",
+             "Shows the user how you'd split their request, as a card with Start, Keep it all here and Edit buttons. Call it instead of writing the plan out, then stop and wait for their answer.",
+             ["summary": ["type": "string", "description": "Why split, in a sentence or two: which pieces are independent and substantial."],
+              "workers": ["type": "array", "minItems": 1, "maxItems": maxWorkers,
+                          "items": ["type": "object", "required": ["name", "task"], "properties": [
+                            "name": ["type": "string", "description": "Short, lowercase, words joined by dashes."],
+                            "task": ["type": "string", "description": "The whole task, standing on its own, as start_workers would get it."],
+                            "files": ["type": "array", "items": ["type": "string"], "description": "With worktrees: false, the files it may change."],
+                          ]]],
+              "keep": ["type": "string", "description": "What you'll do yourself, and why (or empty)."],
+              "worktrees": ["type": "boolean", "description": "As for start_workers (default true)."]],
+             required: ["summary", "workers"], readOnly: true),
         tool("start_workers", "Start workers",
              "Start workers: Claude Code sessions in new tabs beside yours, each on one independent piece of the work. Your tab becomes the project's Lead. Show the user the plan first.",
              ["workers": ["type": "array", "minItems": 1, "maxItems": maxWorkers,
