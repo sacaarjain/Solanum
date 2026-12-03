@@ -756,6 +756,9 @@ enum Projects {
         }
         if f.commits == 0 { return ProjectTools.reply("\(name)'s branch \(wt.branch) has no commits to merge.", error: true) }
         let check = ProjectReports.parseMergeCheck(sh(ProjectReports.mergeCheckScript(branch: wt.branch), in: lead, timeout: 20).out)
+        if case .uncommitted(let files) = check.merge {
+            return ProjectTools.reply("\(wt.branch) changes files you have uncommitted changes in: \(files.joined(separator: ", ")). git won't merge over them: commit them (or set them aside with git stash) first, then merge again. Nothing was changed.", error: true)
+        }
         if case .conflicts(let files) = check.merge {
             return ProjectTools.reply("\(wt.branch) would conflict with your checkout in: \(files.joined(separator: ", ")). Merge it yourself (git merge \(wt.branch)) and resolve them; then discard_worker \(name) to clean up.", error: true)
         }
@@ -1065,8 +1068,89 @@ enum Projects {
     /// one without workers ends now.
     static func endProject(_ g: TabGroup, in column: TabColumn) {
         let workers = column.tabs(in: g).filter { $0.worker != nil }
-        guard workers.isEmpty else { return column.closeTabs(workers) }
+        guard workers.isEmpty else { return stopWorkers(workers, in: column) }
         dissolve(g, in: column)
+    }
+
+    /// Stops workers (Stop Project, the rail's Stop Worker). Those whose work isn't merged into the Lead's checkout
+    /// (commits it doesn't have, or uncommitted changes) are named first, with what to do with it: keep it on its
+    /// branch (the worktree stays, and the Lead is told where), or throw it away. The rest just close, their worktrees
+    /// and branches removed (nothing's lost).
+    static func stopWorkers(_ tabs: [TabSession], in column: TabColumn) {
+        let lead = tabs.first?.group?.project.flatMap { p in allPanes.first { $0.paneID == p.leadPane } }
+        let leadFolder = lead?.currentDirectory
+        let workers = tabs.compactMap { t in t.worker.map { (tab: t, info: $0) } }
+        DispatchQueue.global(qos: .userInitiated).async {
+            // What each has that the Lead's checkout doesn't.
+            var unmerged: [(tab: TabSession, info: WorkerInfo, what: String)] = []
+            var clean: [(tab: TabSession, info: WorkerInfo)] = []
+            for w in workers {
+                guard let wt = w.info.worktree, FileManager.default.fileExists(atPath: wt.folder) else { clean.append((w.tab, w.info)); continue }
+                var f = ProjectReports.Facts(name: w.info.name)
+                ProjectReports.parseFacts(sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 10).out, into: &f)
+                let merged = f.commits == 0 || leadFolder.map { sh("git merge-base --is-ancestor \(shellQuote(wt.branch)) HEAD", in: $0, timeout: 10).ok } == true
+                var parts: [String] = []
+                if f.commits > 0, !merged {
+                    let n = ProjectReports.lineCounts(f.shortstat)
+                    parts.append("\(f.commits) unmerged commit\(f.commits == 1 ? "" : "s") (+\(n.added) −\(n.removed))")
+                }
+                if f.uncommitted > 0 { parts.append("\(f.uncommitted) uncommitted file\(f.uncommitted == 1 ? "" : "s")") }
+                if parts.isEmpty { clean.append((w.tab, w.info)) } else { unmerged.append((w.tab, w.info, parts.joined(separator: " and "))) }
+            }
+            DispatchQueue.main.async {
+                func close(_ t: TabSession) {
+                    t.terminateAll()
+                    column.tabDidClose(t)
+                }
+                func removeWorktree(_ info: WorkerInfo) {
+                    guard let wt = info.worktree, let lf = leadFolder else { return }
+                    DispatchQueue.global(qos: .utility).async { _ = sh(ProjectReports.discardScript(branch: wt.branch), in: lf, timeout: 60) }
+                }
+                func finish(keep: Bool) {
+                    for w in clean { close(w.tab); removeWorktree(w.info) }
+                    for w in unmerged { close(w.tab); if !keep { removeWorktree(w.info) } }
+                    AgentsRunning.shared.setNeedsRefresh()
+                    let names = workers.map(\.info.name).joined(separator: ", ")
+                    var note = "[Solanum] The user stopped \(names)."
+                    if !unmerged.isEmpty {
+                        note += keep
+                            ? " Their unmerged work was kept: " + unmerged.compactMap { w in w.info.worktree.map { "\(w.info.name) on branch \($0.branch), in \($0.folder)" } }.joined(separator: "; ") + ". Merge it with git merge, or delete the branch, when the user says."
+                            : " Their unmerged work was thrown away."
+                    }
+                    if let lead, !lead.exited, lead.pty?.foregroundAgent == .claude { tell(lead, note) }
+                }
+                guard !unmerged.isEmpty else {
+                    // Nothing to lose: asked only if something's still running there, as closing any tab is.
+                    if workers.contains(where: { $0.tab.hasRunningJobs }), Config.shared.confirmQuit, let w = column.owner?.window, !Headless.active {
+                        let a = NSAlert()
+                        a.messageText = workers.count == 1 ? "Stop \(workers[0].info.name)?" : "Stop \(workers.count) workers?"
+                        a.informativeText = "Their Claude Code sessions will end. Nothing of theirs is unmerged."
+                        a.addButton(withTitle: "Stop")
+                        a.addButton(withTitle: "Cancel")
+                        a.beginSheetModal(for: w) { if $0 == .alertFirstButtonReturn { finish(keep: false) } }
+                    } else {
+                        finish(keep: false)
+                    }
+                    return
+                }
+                guard let w = column.owner?.window, !Headless.active else { return finish(keep: true) }
+                let a = NSAlert()
+                a.messageText = unmerged.count == 1 ? "\(unmerged[0].info.name) has work that isn't merged" : "\(unmerged.count) workers have work that isn't merged"
+                a.informativeText = unmerged.map { "• \($0.info.name): \($0.what)" }.joined(separator: "\n")
+                    + "\n\nKeep it on its branch (merge it later, or ask the Lead to), or throw it away?"
+                a.addButton(withTitle: "Keep Their Work")
+                a.addButton(withTitle: "Discard It")
+                a.addButton(withTitle: "Cancel")
+                a.buttons[1].hasDestructiveAction = true
+                a.beginSheetModal(for: w) { resp in
+                    switch resp {
+                    case .alertFirstButtonReturn: finish(keep: true)
+                    case .alertSecondButtonReturn: finish(keep: false)
+                    default: break
+                    }
+                }
+            }
+        }
     }
 
     private static func dissolve(_ g: TabGroup, in column: TabColumn, except closing: TabSession? = nil) {

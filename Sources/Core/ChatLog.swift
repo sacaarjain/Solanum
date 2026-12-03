@@ -334,6 +334,10 @@ final class ChatLog {
             if first == nil { first = i }
             options.append((String(line[k]), String(line[l]), m.range(at: 1).location != NSNotFound))
         }
+        if options.count < 2, let menu = unnumberedMenu(rows) {
+            options = menu.options
+            first = menu.start
+        }
         guard let start = first, options.count >= 2 else { return nil }
         // What's above the options: the question, and what it's about (the command, the file), up to a second gap.
         var text: [String] = []
@@ -350,5 +354,35 @@ final class ChatLog {
         }
         while text.first == "" { text.removeFirst() }
         return (text, options)
+    }
+
+    /// A menu without numbers: the chosen option marked ❯, the others lined up under its text. Each option's key says
+    /// how to pick it: "nav:<from>:<to>", moving the selection with the arrow keys.
+    private static func unnumberedMenu(_ rows: [String]) -> (start: Int, options: [(String, String, Bool)])? {
+        let raw = rows.map { row -> [Character] in
+            var s = row
+            for ch in ["│", "╭", "╮", "╰", "╯", "┃"] { s = s.replacingOccurrences(of: ch, with: " ") }
+            return Array(s)
+        }
+        // The last line with the marker, and where its option's text starts.
+        guard let sel = raw.lastIndex(where: { line in
+            guard let i = line.firstIndex(where: { $0 != " " }) else { return false }
+            return (line[i] == "❯" || line[i] == "›") && i + 2 < line.count && line[i + 1] == " " && line[i + 2] != " "
+        }), let mark = raw[sel].firstIndex(where: { $0 != " " }) else { return nil }
+        let col = mark + 2
+        func isOption(_ line: [Character]) -> Bool {
+            guard let i = line.firstIndex(where: { $0 != " " }) else { return false }
+            return i == col || (i == mark && (line[i] == "❯" || line[i] == "›"))
+        }
+        var lo = sel, hi = sel
+        while lo > 0, isOption(raw[lo - 1]), sel - lo < 8 { lo -= 1 }
+        while hi + 1 < raw.count, isOption(raw[hi + 1]), hi - sel < 8 { hi += 1 }
+        guard hi > lo else { return nil }
+        let picked = sel - lo
+        let options = (lo...hi).enumerated().map { (n, r) -> (String, String, Bool) in
+            let text = String(raw[r].dropFirst(col)).trimmingCharacters(in: .whitespaces)
+            return ("nav:\(picked):\(n)", text, n == picked)
+        }
+        return (lo, options)
     }
 }

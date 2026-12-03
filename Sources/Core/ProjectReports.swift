@@ -12,6 +12,9 @@ enum ProjectReports {
     enum MergeCheck: Equatable {
         case clean
         case conflicts([String])
+        /// It would merge, but git won't while these files, which its commits change, have uncommitted changes in the
+        /// Lead's checkout.
+        case uncommitted([String])
         /// git too old for merge-tree --write-tree (before 2.38), or no branch.
         case unknown
     }
@@ -66,13 +69,16 @@ enum ProjectReports {
     }
 
     /// Run in the Lead's folder: its branch, then whether `branch` merges into it (git merge-tree, which touches nothing):
-    /// "clean", or "conflicts" and the files, or "unknown".
+    /// "clean", or "conflicts" and the files, or "unknown"; then the files the branch changes, and the files with
+    /// uncommitted changes in the Lead's checkout (git refuses a merge that would overwrite those).
     static func mergeCheckScript(branch: String) -> String {
         let b = quote(branch)
         return """
         git symbolic-ref -q --short HEAD || git rev-parse --short HEAD; printf '\\036'
         out=$(git merge-tree --write-tree --name-only --no-messages HEAD \(b) 2>/dev/null); s=$?
         if [ $s -eq 0 ]; then echo clean; elif [ $s -eq 1 ]; then echo conflicts; printf '%s\\n' "$out" | sed 1d; else echo unknown; fi
+        printf '\\036'; git diff --name-only HEAD...\(b) 2>/dev/null
+        printf '\\036'; git status --porcelain 2>/dev/null | cut -c4-
         """
     }
 
@@ -80,6 +86,15 @@ enum ProjectReports {
         let p = out.components(separatedBy: "\u{1E}")
         let into = p.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let lines = (p.count > 1 ? p[1] : "").split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if p.count > 3 {
+            func paths(_ s: String) -> [String] {
+                s.split(separator: "\n").flatMap { $0.components(separatedBy: " -> ") }
+                    .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"")) }.filter { !$0.isEmpty }
+            }
+            let dirty = Set(paths(p[3]))
+            let overlap = paths(p[2]).filter { dirty.contains($0) }
+            if !overlap.isEmpty, lines.first != "conflicts" { return (into, .uncommitted(Array(Set(overlap)).sorted())) }
+        }
         switch lines.first {
         case "clean": return (into, .clean)
         case "conflicts": return (into, .conflicts(Array(Set(lines.dropFirst())).sorted()))
@@ -123,6 +138,9 @@ enum ProjectReports {
             case .clean where f.commits > 0: lines.append("Its commits merge cleanly\(into).")
             case .clean: break
             case .conflicts(let files): lines.append("Its commits would conflict\(into) in: " + files.joined(separator: ", ") + ".")
+            case .uncommitted(let files):
+                lines.append("Its commits don't conflict, but they change files you have uncommitted changes in (" + files.joined(separator: ", ")
+                             + "), so git won't merge them until those are committed or set aside.")
             case .unknown: break
             }
         } else if f.shared {

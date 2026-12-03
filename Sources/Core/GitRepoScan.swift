@@ -13,6 +13,10 @@ struct GitRepoSummary: Equatable {
     var detached = false
     /// Its `.git` is a file: a worktree of another repository, or a submodule.
     var linked = false
+    /// For a worktree: the top folder of the repository it belongs to (nil for a submodule).
+    var mainRepo: String?
+    /// For a repository: how many of its worktrees were found too (folded into it, see `GitRepoScan.folded`).
+    var worktrees = 0
     /// Files with uncommitted changes (untracked ones too).
     var changes: Int?
     /// Against its upstream; nil without one.
@@ -75,7 +79,7 @@ enum GitRepoScan {
           d=${g%/.git}
           [ "$d" = . ] && continue
           printf '%s\\037' "$d"
-          [ -f "$g" ] && printf L
+          [ -f "$g" ] && { printf L; git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | tr -d '\\n'; }
           printf '\\037'
           { git -C "$d" symbolic-ref -q --short HEAD 2>/dev/null || { printf @; git -C "$d" rev-parse -q --short HEAD 2>/dev/null; }; } | tr -d '\\n'
           printf '\\037'
@@ -97,7 +101,10 @@ enum GitRepoScan {
             let f = record.components(separatedBy: "\u{1F}")
             guard f.count >= 4, f[0].hasPrefix("./") else { continue }
             var s = GitRepoSummary(path: r + "/" + f[0].dropFirst(2))
-            s.linked = f[1] == "L"
+            s.linked = f[1].hasPrefix("L")
+            // A worktree's common folder is its repository's .git; a submodule's is inside another's .git/modules.
+            let common = String(f[1].dropFirst())
+            if common.hasSuffix("/.git") { s.mainRepo = String(common.dropLast(5)) }
             if f[2].hasPrefix("@") {
                 s.detached = true
                 s.branch = String(f[2].dropFirst())
@@ -116,6 +123,19 @@ enum GitRepoScan {
             out.append(s)
         }
         return out.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    /// Worktrees folded into their repository when it's among them too (counted on it), so a repository with three
+    /// worktrees is one repository; those whose repository is elsewhere stay.
+    static func folded(_ repos: [GitRepoSummary]) -> [GitRepoSummary] {
+        let paths = Set(repos.filter { !$0.linked }.map(\.path))
+        var counts: [String: Int] = [:]
+        for r in repos where r.linked { if let m = r.mainRepo, paths.contains(m) { counts[m, default: 0] += 1 } }
+        return repos.filter { r in !(r.linked && r.mainRepo.map(paths.contains) == true) }.map { r in
+            var r = r
+            r.worktrees = counts[r.path] ?? 0
+            return r
+        }
     }
 
     /// For a folder: the repositories somewhere inside it (not counting one it is itself).

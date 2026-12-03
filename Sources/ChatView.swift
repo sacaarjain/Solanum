@@ -159,8 +159,16 @@ final class ChatController {
         return true
     }
 
-    /// An option of the question on screen, pressed in the terminal.
-    func answer(_ key: String) { pane?.send(key) }
+    /// An option of the question on screen, pressed in the terminal: its number, or for a menu without numbers, the
+    /// arrow keys to it and Return.
+    func answer(_ key: String) {
+        guard let pane else { return }
+        let parts = key.split(separator: ":")
+        guard parts.count == 3, parts[0] == "nav", let from = Int(parts[1]), let to = Int(parts[2]) else { return pane.send(key) }
+        let arrow = to > from ? "\u{1b}[B" : "\u{1b}[A"
+        pane.send(String(repeating: arrow, count: abs(to - from)))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak pane] in pane?.send("\r") }
+    }
 
     /// Esc: stops what Claude is doing.
     func interrupt() { pane?.send("\u{1b}") }
@@ -544,7 +552,11 @@ final class ChatView: NSView, NSTextViewDelegate {
             if let q = ChatLog.question(rows) {
                 question = .init(text: q.text, options: q.options.map { ($0.key, $0.label) })
             } else {
-                question = .init(text: [], options: [])
+                // No menu to read: what's on screen above the cursor, so it's clear what it's waiting for.
+                let t = pane.terminal
+                let near = (max(0, t.cursorY - 8)...min(t.rows - 1, t.cursorY + 2)).map { t.screen[$0].text().trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty && !$0.allSatisfy { "─│╭╮╰╯ ".contains($0) } }
+                question = .init(text: Array(near.suffix(6)), options: [])
             }
         }
         var busy: String?
@@ -635,6 +647,8 @@ final class ChatCanvas: PageCanvas {
     /// Tool groups opened (by item id), and tool calls showing their result (by call id).
     private var openGroups = Set<String>()
     private var openCalls = Set<String>()
+    /// Tool results shown whole, past their first lines.
+    private var fullResults = Set<String>()
     /// How many of the latest messages are drawn.
     private var shownCount = 150
     /// Where each message was drawn, and its text (for copying it).
@@ -755,13 +769,24 @@ final class ChatCanvas: PageCanvas {
                 hit(cr, cid) { [weak self] in self?.toggleCall(c.id) }
                 y += 21
                 if openCalls.contains(c.id), let res = c.result {
-                    let lines = res.split(separator: "\n", omittingEmptySubsequences: false).prefix(14).map(String.init)
-                    let box = NSRect(x: x + 56, y: y, width: w - 56, height: CGFloat(lines.count) * 15 + 10)
+                    // Its first 14 lines (all of them on asking), wrapped.
+                    let all = res.split(separator: "\n", omittingEmptySubsequences: false)
+                    let whole = fullResults.contains(c.id)
+                    let shown = (whole ? Array(all) : Array(all.prefix(14))).joined(separator: "\n")
+                    let a = MarkdownLite.wrappedMono(shown, font: Self.monoFont, color: th.dimText)
+                    let ah = attributedHeight(a, width: w - 56 - 16)
+                    let more = all.count > 14 && !whole
+                    let box = NSRect(x: x + 56, y: y, width: w - 56, height: ah + 10 + (more ? 22 : 0))
                     fill(box, th.foreground.withAlphaComponent(0.05), radius: 6)
-                    var ly = box.minY + 5
-                    for l in lines {
-                        text(l.isEmpty ? " " : l, Self.monoFont, th.dimText, x: box.minX + 8, y: ly, width: box.width - 16)
-                        ly += 15
+                    drawAttributed(a, x: box.minX + 8, y: box.minY + 5, width: box.width - 16)
+                    if more {
+                        let label = "Show all \(all.count) lines"
+                        let lr = NSRect(x: box.minX + 8, y: box.maxY - 20, width: PageCanvas.textWidth(label, Self.smallFont) + 4, height: 18)
+                        text(label, Self.smallFont, hover == "all." + c.id ? th.foreground : th.accent, x: lr.minX, y: lr.minY, width: lr.width)
+                        hit(lr, "all." + c.id) { [weak self] in
+                            self?.fullResults.insert(c.id)
+                            self?.resize(stickToBottom: false)
+                        }
                     }
                     y = box.maxY + 4
                 }
@@ -953,7 +978,7 @@ final class ChatCanvas: PageCanvas {
         // Measured first, for the card behind it.
         var h: CGFloat = 12 + 20
         for l in q.text { h += l.isEmpty ? 8 : attributedHeight(NSAttributedString(string: l, attributes: [.font: Self.monoFont]), width: inner) + 2 }
-        h += CGFloat(q.options.count) * 32 + 10 + 22
+        h += CGFloat(q.options.count) * 32 + 10 + (q.options.isEmpty ? 34 : 22)
         let r = NSRect(x: x, y: y0, width: w, height: h)
         fill(r, tint.withAlphaComponent(th.isDark ? 0.12 : 0.08), radius: 10)
         stroke(r, tint.withAlphaComponent(0.5), radius: 10)
@@ -973,7 +998,14 @@ final class ChatCanvas: PageCanvas {
             hit(br, id) { [weak self] in self?.chat?.controller?.answer(key) }
             y += 32
         }
-        let link = q.options.isEmpty ? "Show Terminal" : "Answer in the terminal instead"
+        if q.options.isEmpty {
+            // Nothing to press here: the way to answer, as a button.
+            button("Answer in the Terminal", id: "terminal", x: x + 14, y: y + 2, height: 26, symbol: "terminal", style: .primary) { [weak self] in
+                self?.chat?.controller?.showTerminal()
+            }
+            return r.maxY
+        }
+        let link = "Answer in the terminal instead"
         let lw = PageCanvas.textWidth(link, Self.smallFont)
         let lr = NSRect(x: x + 14, y: y + 2, width: lw, height: 18)
         text(link, Self.smallFont, hover == "terminal" ? th.foreground : th.accent, x: lr.minX, y: lr.minY, width: lw + 2)
@@ -1052,17 +1084,15 @@ enum MarkdownLite {
                 flush()
                 var code: [String] = []
                 while let l = lines.popFirst(), !l.trimmingCharacters(in: .whitespaces).hasPrefix("```") { code.append(l) }
-                let h = CGFloat(code.count) * 16 + 14
-                let r = NSRect(x: x, y: y, width: w, height: h)
+                // Long lines wrap (at any character) rather than run off the box.
+                let a = wrappedMono(code.joined(separator: "\n").replacingOccurrences(of: "\t", with: "    "), font: mono, color: th.foreground.withAlphaComponent(0.9))
+                let th2 = canvas.attributedHeight(a, width: w - 20)
+                let r = NSRect(x: x, y: y, width: w, height: th2 + 14)
                 if !measuring {
                     canvas.fill(r, th.foreground.withAlphaComponent(0.06), radius: 8)
-                    var ly = y + 7
-                    for l in code {
-                        canvas.text(l.replacingOccurrences(of: "\t", with: "    "), mono, th.foreground.withAlphaComponent(0.9), x: x + 10, y: ly, width: w - 20)
-                        ly += 16
-                    }
+                    canvas.drawAttributed(a, x: x + 10, y: y + 7, width: w - 20)
                 }
-                y += h + 8
+                y += r.height + 8
             } else if t.isEmpty {
                 flush()
             } else if let level = t.firstIndex(where: { $0 != "#" }).map({ t.distance(from: t.startIndex, to: $0) }), level > 0, level <= 6, t.dropFirst(level).hasPrefix(" ") {
@@ -1092,18 +1122,61 @@ enum MarkdownLite {
                 }
                 y += h + 4
             } else if t.hasPrefix("|") {
-                // A table: its rows as they're written, in a monospaced font.
+                // A table: its rows in columns, the first row bold; a cell too wide for its column ends in "…".
                 flush()
-                if !t.replacingOccurrences(of: "|", with: "").allSatisfy({ $0 == "-" || $0 == ":" || $0 == " " }) {
-                    if !measuring { canvas.text(t, mono, th.foreground.withAlphaComponent(0.9), x: x, y: y, width: w) }
-                    y += 17
+                var rows: [[String]] = []
+                var next: Substring? = line[...]
+                while let l = next {
+                    let lt = l.trimmingCharacters(in: .whitespaces)
+                    guard lt.hasPrefix("|") else { lines.insert(String(l), at: lines.startIndex); break }
+                    if !lt.replacingOccurrences(of: "|", with: "").allSatisfy({ $0 == "-" || $0 == ":" || $0 == " " }) {
+                        var cells = lt.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+                        if cells.first == "" { cells.removeFirst() }
+                        if cells.last == "" { cells.removeLast() }
+                        rows.append(cells)
+                    }
+                    next = lines.popFirst().map { $0[...] }
                 }
+                y = table(rows, in: canvas, x: x, y: y, width: w, measuring: measuring) + 8
             } else {
                 paragraph.append(line)
             }
         }
         flush()
         return max(18, y - y0 - 4)
+    }
+
+    /// Monospaced text that wraps at any character.
+    static func wrappedMono(_ s: String, font: NSFont, color: NSColor) -> NSAttributedString {
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byCharWrapping
+        p.lineSpacing = 2
+        return NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: p])
+    }
+
+    /// A table's rows in columns sized to their contents (shrunk to fit `width`): the first row bold, a rule under it.
+    static func table(_ rows: [[String]], in canvas: ChatCanvas, x: CGFloat, y y0: CGFloat, width w: CGFloat, measuring: Bool) -> CGFloat {
+        guard !rows.isEmpty else { return y0 }
+        let th = Config.shared.theme
+        let body = NSFont.systemFont(ofSize: 12.5), bold = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        let n = rows.map(\.count).max() ?? 0
+        var widths = (0..<n).map { c in rows.enumerated().map { i, r in c < r.count ? PageCanvas.textWidth(r[c], i == 0 ? bold : body) : 0 }.max() ?? 0 }
+        widths = widths.map { min($0, 360) + 16 }
+        let total = widths.reduce(0, +)
+        if total > w { widths = widths.map { $0 * w / total } }
+        var y = y0
+        for (i, r) in rows.enumerated() {
+            var cx = x
+            if !measuring {
+                for (c, cell) in r.enumerated() where c < n {
+                    canvas.text(cell, i == 0 ? bold : body, th.foreground.withAlphaComponent(i == 0 ? 1 : 0.9), x: cx, y: y + 3, width: widths[c] - 12)
+                    cx += widths[c]
+                }
+            }
+            y += 22
+            if !measuring { canvas.fill(NSRect(x: x, y: y - 1, width: min(w, total), height: 1), th.foreground.withAlphaComponent(i == 0 ? 0.2 : 0.07)) }
+        }
+        return y
     }
 
     /// A list item's marker ("•", "1."), how deep it is, and its text.

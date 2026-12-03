@@ -122,6 +122,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     private var pinButton: SidebarHeaderButton { buttons[0] }
     let outline = FileOutlineView()
     private let scroll = NSScrollView()
+    private var lastScrollX: CGFloat = 0
 
     /// Files (the tree) or Agents (the rail: projects and agents, see AgentRail): switched on the title row.
     enum Mode: String { case files, agents }
@@ -201,6 +202,13 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         outline.setDraggingSourceOperationMask([.copy, .move], forLocal: false)
         outline.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
         scroll.documentView = outline
+        // Rows keep their marks at the edge in view as the tree scrolls sideways.
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self] _ in
+            guard let self, self.lastScrollX != self.scroll.contentView.bounds.minX else { return }
+            self.lastScrollX = self.scroll.contentView.bounds.minX
+            self.outline.enumerateAvailableRowViews { row, _ in row.needsDisplay = true }
+        }
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
@@ -727,7 +735,12 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
             return .init(branch: r.branch, changes: r.changes ?? 0, ahead: r.ahead ?? 0, behind: r.behind ?? 0, inside: 0)
         }
         guard !outline.isItemExpanded(n) else { return nil }
-        let k = GitRepoScan.inside(n.item.path, Array(repos.values))
+        // Worktrees count with their repository; a folder holding only worktrees (Solanum.worktrees) says so.
+        let all = Array(repos.values)
+        let k = GitRepoScan.inside(n.item.path, GitRepoScan.folded(all))
+        if k > 0, GitRepoScan.inside(n.item.path, all.filter { !$0.linked }) == 0 {
+            return .init(branch: "", changes: 0, ahead: 0, behind: 0, inside: k, worktrees: true)
+        }
         return k > 0 ? .init(branch: "", changes: 0, ahead: 0, behind: 0, inside: k) : nil
     }
 
@@ -1899,13 +1912,15 @@ final class SidebarRowView: NSTableRowView {
         var ahead: Int
         var behind: Int
         var inside: Int
+        /// What's inside is worktrees (of a repository elsewhere), not repositories.
+        var worktrees = false
 
         static let font = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
         static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
 
         /// What it says, in pieces with their colors.
         func parts(_ th: Theme) -> [(String, NSFont, NSColor)] {
-            if inside > 0 { return [("\(inside) repo\(inside == 1 ? "" : "s")", Self.font, th.dimText)] }
+            if inside > 0 { return [("\(inside) \(worktrees ? "worktree" : "repo")\(inside == 1 ? "" : "s")", Self.font, th.dimText)] }
             let name = branch.count > 18 ? String(branch.prefix(8)) + "…" + String(branch.suffix(8)) : branch
             var out: [(String, NSFont, NSColor)] = [(name, Self.font, th.dimText)]
             if changes > 0 { out.append(("●\(changes)", Self.countFont, GitTreeStatus.badge("M").color)) }
@@ -1919,7 +1934,7 @@ final class SidebarRowView: NSTableRowView {
         }
 
         var tip: String {
-            if inside > 0 { return "\(inside) repositor\(inside == 1 ? "y" : "ies") inside · click for Git Changes" }
+            if inside > 0 { return worktrees ? "\(inside) worktree\(inside == 1 ? "" : "s") inside · click for Git Changes" : "\(inside) repositor\(inside == 1 ? "y" : "ies") inside · click for Git Changes" }
             var t = "Repository on \(branch)"
             if changes > 0 { t += " · \(changes) changed file\(changes == 1 ? "" : "s")" }
             if ahead > 0 { t += " · \(ahead) to push" }
@@ -1957,8 +1972,9 @@ final class SidebarRowView: NSTableRowView {
             NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
         }
         // Right edge: a terminal glyph where the shell is (faded on a collapsed folder it's inside), and a dot
-        // on a collapsed folder holding the open file.
-        var x = pill.maxX - 7
+        // on a collapsed folder holding the open file. The edge that's in view: the column can be wider than the
+        // sidebar (a long name somewhere), and these would sit past it, cut off.
+        var x = min(pill.maxX, visibleRect.maxX - 6) - 7
         if let git {
             let attrs: [NSAttributedString.Key: Any] = [.font: Self.letterFont, .foregroundColor: git.color.withAlphaComponent(0.9)]
             let size = (git.letter as NSString).size(withAttributes: attrs)

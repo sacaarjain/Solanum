@@ -817,6 +817,13 @@ enum CoreSelfTest {
             check("repositories inside: parsed", inRepos.map(\.path) == ["/p/a", "/p/a-feature", "/p/b/api"] && inRepos[0].detached && inRepos[0].branch == "abc1234"
                   && inRepos[0].ahead == nil && inRepos[1].linked && inRepos[2].changes == 3 && inRepos[2].behind == 1 && inRepos[2].ahead == 2
                   && inRepos[2].relativePath(from: "/p") == "b/api" && GitRepoScan.inside("/p/b", inRepos) == 1, String(describing: inRepos))
+            // A worktree of a repository found too is folded into it; one of a repository elsewhere stays.
+            let wtOut = "./a\u{1f}\u{1f}main\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}./a.worktrees/x\u{1f}L/p/a/.git\u{1f}x\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}"
+                + "./other/y\u{1f}L/q/z/.git\u{1f}y\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}./sub\u{1f}L/p/a/.git/modules/sub\u{1f}main\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}"
+            let withWorktrees = GitRepoScan.parse(Data(wtOut.utf8), root: "/p")
+            let folded = GitRepoScan.folded(withWorktrees)
+            check("repositories inside: worktrees counted with their repository", withWorktrees[1].mainRepo == "/p/a" && withWorktrees[3].mainRepo == nil
+                  && folded.map(\.path) == ["/p/a", "/p/other/y", "/p/sub"] && folded[0].worktrees == 1, String(describing: folded.map { ($0.path, $0.worktrees) }))
             check("repositories inside: not the whole disk", !GitRepoScan.shouldScan("/") && !GitRepoScan.shouldScan("/Volumes/") && GitRepoScan.shouldScan("/private/tmp/x") && !GitRepoScan.shouldScan("C:/")
                   && GitRepoScan.shouldScan("/Users/me/Projects") && GitRepoScan.shouldScan("C:/Users/me"))
             let homeScript = GitRepoScan.script(root: "/Users/me", home: "/Users/me")
@@ -875,7 +882,9 @@ enum CoreSelfTest {
                   && facts.files == ["a.md | 30 +++", "b.md | 12 ++-", "notes.txt (new, not added)"], "\(facts)")
             let clean = ProjectReports.parseMergeCheck("main\n\u{1E}clean\n"), clash = ProjectReports.parseMergeCheck("main\n\u{1E}conflicts\nb.md\na.md\nb.md\n")
             check("reports: merging", clean.into == "main" && clean.merge == .clean && clash.merge == .conflicts(["a.md", "b.md"])
-                  && ProjectReports.parseMergeCheck("x\u{1E}unknown").merge == .unknown)
+                  && ProjectReports.parseMergeCheck("x\u{1E}unknown").merge == .unknown
+                  && ProjectReports.parseMergeCheck("main\u{1E}clean\n\u{1E}README.md\na.swift\n\u{1E}README.md\nold -> b.swift\n").merge == .uncommitted(["README.md"])
+                  && ProjectReports.parseMergeCheck("main\u{1E}clean\n\u{1E}a.swift\n\u{1E}README.md\n").merge == .clean)
             facts.merge = .conflicts(["a.md"]); facts.into = "main"; facts.outputTokens = 12400; facts.context = 81000; facts.summary = "Wrote the docs.\nRan the build."
             let rtext = ProjectReports.text(facts)
             check("reports: what the Lead's told", rtext.hasPrefix("docs finished its turn (6 min).\nBranch solanum/docs: 2 commits; 3 files changed")
@@ -998,6 +1007,9 @@ enum CoreSelfTest {
             let screen = ["", " Bash command", "   npm install --save-exact", "   Install it", "", " Do you want to proceed?", " ❯ 1. Yes",
                           "   2. Yes, and don't ask again for npm install commands in /r", "   3. No, and tell Claude what to do differently (esc)", ""]
             let q = ChatLog.question(screen)
+            let plainMenu = ChatLog.question(["", " Allow Claude to fetch example.com?", "", "  ❯ Yes", "    Yes, and don't ask again for this domain", "    No, and tell Claude what to do (esc)", ""])
+            check("chat: a menu without numbers", plainMenu?.text == ["Allow Claude to fetch example.com?"] && plainMenu?.options.map(\.label) == ["Yes", "Yes, and don't ask again for this domain", "No, and tell Claude what to do (esc)"]
+                  && plainMenu?.options.map(\.key) == ["nav:0:0", "nav:0:1", "nav:0:2"], "\(String(describing: plainMenu))")
             check("chat: a question on the terminal", q?.text == ["Bash command", "npm install --save-exact", "Install it", "", "Do you want to proceed?"] && q?.options.map(\.key) == ["1", "2", "3"]
                   && q?.options.first?.selected == true && q?.options.last?.label.hasPrefix("No, and tell Claude") == true && ChatLog.question(["❯ hello", "1. only"]) == nil, "\(String(describing: q))")
             check("projects: the brief says what it broke elsewhere", ProjectTools.brief(name: "a", task: "x", project: "p").contains("don't edit it: name it and say what it needs"))

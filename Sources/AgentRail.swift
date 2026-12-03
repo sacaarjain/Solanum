@@ -130,7 +130,9 @@ final class AgentRailView: PageCanvas {
             return ("Stopped with an error", a.status.color)
         case .done:
             var s = w.live.commits > 0 ? "Ready to review" : "Done"
-            if case .conflicts(let files)? = w.lastMerge, w.live.commits > 0 {
+            if case .uncommitted(let files)? = w.lastMerge, w.live.commits > 0 {
+                s += " · commit your changes to \(files.count == 1 ? files[0] : "\(files.count) files") first"
+            } else if case .conflicts(let files)? = w.lastMerge, w.live.commits > 0 {
                 s += " · conflicts in \(files.count) file\(files.count == 1 ? "" : "s")"
             } else if w.lastMerge == .clean, w.live.commits > 0 {
                 s += " · merges cleanly"
@@ -147,6 +149,12 @@ final class AgentRailView: PageCanvas {
         case .waiting: return ("Needs you", a.status.color)
         case .failed: return ("Stopped with an error", a.status.color)
         case .done:
+            // A worker that needs you, first: it's what holds the project up.
+            let asking = p.column.tabs(in: p.group).compactMap { t -> String? in
+                guard let w = t.worker, Self.agent(t.focusedPane)?.status == .waiting else { return nil }
+                return w.name
+            }
+            if !asking.isEmpty { return (asking.joined(separator: ", ") + (asking.count == 1 ? " needs you" : " need you"), AgentStatus.waiting.color) }
             if !p.info.pending.isEmpty { return ("\(p.info.pending.count) report\(p.info.pending.count == 1 ? "" : "s") to read", a.status.color) }
             let busy = p.column.tabs(in: p.group).compactMap { t -> String? in
                 guard let w = t.worker, Self.agent(t.focusedPane)?.status == .working else { return nil }
@@ -178,7 +186,7 @@ final class AgentRailView: PageCanvas {
                 let id = "agent.\(pane.paneID)"
                 targets[id] = .pane(pane)
                 y = row(id: id, name: tab.title, right: nil, status: a.status.label.capitalizedFirst, dot: a.status.color,
-                        tasks: tasks(of: pane), y: y, pad: pad, width: w)
+                        tasks: tasks(of: pane), y: y, pad: pad, width: w, current: true)
             }
             y += 6
         }
@@ -221,7 +229,7 @@ final class AgentRailView: PageCanvas {
             let id = "lead.\(lp.paneID)"
             targets[id] = .pane(lp)
             let (s, c) = leadStatus(p, lp)
-            y = row(id: id, name: "Lead", right: nil, status: s, dot: c, tasks: tasks(of: lp), y: y, pad: pad, width: w)
+            y = row(id: id, name: "Lead", right: nil, status: s, dot: c, tasks: tasks(of: lp), y: y, pad: pad, width: w, current: lp.tab === activeTab)
         }
 
         if !workers.isEmpty {
@@ -237,7 +245,7 @@ final class AgentRailView: PageCanvas {
                 } else {
                     right = [(Self.elapsed(info.started), th.dimText)]
                 }
-                y = row(id: id, name: info.name, right: right, status: s, dot: c, tasks: tasks(of: pane), y: y, pad: pad, width: w)
+                y = row(id: id, name: info.name, right: right, status: s, dot: c, tasks: tasks(of: pane), y: y, pad: pad, width: w, current: t === activeTab)
             }
         }
 
@@ -249,7 +257,7 @@ final class AgentRailView: PageCanvas {
                 let id = "tab.\(ObjectIdentifier(t).hashValue).\(i)"
                 targets[id] = .tab(t)
                 let r = NSRect(x: pad - 4, y: y, width: w - pad * 2 + 8, height: 24)
-                if hover == id { fill(r, th.foreground.withAlphaComponent(0.07), radius: PageCanvas.radius) }
+                markCurrent(r, current: t === activeTab, hovered: hover == id)
                 symbol("terminal", NSRect(x: pad, y: y, width: 14, height: 24), th.dimText, size: 10)
                 text(t.title, Self.lineFont, th.foreground, x: pad + 20, y: y + 4, width: w - pad * 2 - 24)
                 hit(r, id) { [weak self] in self?.go(id) }
@@ -259,17 +267,27 @@ final class AgentRailView: PageCanvas {
         return y
     }
 
+    /// The tab the window shows: its row lit, with a bar at its left, as a sidebar marks what's open.
+    private func markCurrent(_ r: NSRect, current: Bool, hovered: Bool) {
+        if current {
+            fill(r, th.accent.withAlphaComponent(th.isDark ? 0.18 : 0.13), radius: PageCanvas.radius)
+            fill(NSRect(x: r.minX, y: r.minY + 6, width: 3, height: r.height - 12), th.accent, radius: 1.5)
+        } else if hovered {
+            fill(r, th.foreground.withAlphaComponent(0.07), radius: PageCanvas.radius)
+        }
+    }
+
     /// A row: its dot and name, what's on the right (lines changed, or how long), its state under them, then what it left
     /// running. The y after it.
     private func row(id: String, name: String, right: [(String, NSColor)]?, status: String, dot: NSColor, tasks: [AgentTask],
-                     y y0: CGFloat, pad: CGFloat, width w: CGFloat) -> CGFloat {
+                     y y0: CGFloat, pad: CGFloat, width w: CGFloat, current: Bool = false) -> CGFloat {
         let lines = tasks.map { t -> String in
             let s = max(0, Int(-t.started.timeIntervalSinceNow))
             return "▸ \(t.shown) · " + (s < 60 ? "<1m" : s < 3600 ? "\(s / 60)m" : "\(s / 3600)h \(s % 3600 / 60)m")
         }
         let h: CGFloat = 40 + CGFloat(lines.count) * 15
         let r = NSRect(x: pad - 4, y: y0, width: w - pad * 2 + 8, height: h)
-        if hover == id { fill(r, th.foreground.withAlphaComponent(0.07), radius: PageCanvas.radius) }
+        markCurrent(r, current: current, hovered: hover == id)
         fill(NSRect(x: pad + 2, y: y0 + 10, width: 7, height: 7), dot, radius: 3.5)
         var rightW: CGFloat = 0
         if let right {
@@ -316,7 +334,7 @@ final class AgentRailView: PageCanvas {
             if let wt = w.worktree {
                 item("Show Its Changes") { [weak self] in self?.onOpenGitChanges?(wt.folder) }
                 menu.addItem(.separator())
-                item("Stop Worker (keeps its worktree and branch)") { Self.close(pane) }
+                item("Stop Worker…") { Self.close(pane) }
             } else {
                 menu.addItem(.separator())
                 item("Stop Worker") { Self.close(pane) }
@@ -327,7 +345,7 @@ final class AgentRailView: PageCanvas {
 
     private static func close(_ pane: TerminalView) {
         guard let tab = pane.tab, let c = tab.owner as? TabColumn else { return }
-        c.closeTabs([tab])
+        Projects.stopWorkers([tab], in: c)
     }
 }
 
