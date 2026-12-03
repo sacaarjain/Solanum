@@ -39,6 +39,8 @@ final class SnippetStore {
     func load() {
         if let data = try? Data(contentsOf: fileURL), let s = try? JSONDecoder().decode([Snippet].self, from: data) {
             snippets = s
+        } else if FileManager.default.fileExists(atPath: fileURL.path) {
+            // There but not readable (a typo while editing it): left as it is, not replaced with the starters.
         } else {
             snippets = Self.starters
             save()
