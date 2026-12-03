@@ -142,6 +142,21 @@ enum ProjectReports {
         return lastKey < stoppedAt
     }
 
+    /// A worker's activity and tokens so far, for project_status: "now: Edit a.swift (20 s ago); to-do 2/5: Writing
+    /// tests; tokens 28k written, 1.2M read".
+    static func progressLine(_ a: ClaudeTranscript.Activity?, usage: (output: Int, input: Int, context: Int)?, now: Date) -> String {
+        var parts: [String] = []
+        if let a {
+            if let t = a.lastTool {
+                let ago = a.lastToolAt.map { max(0, Int(now.timeIntervalSince($0))) }
+                parts.append("now: \(t)" + (ago.map { " (\($0 < 60 ? "\($0) s" : "\($0 / 60) min") ago)" } ?? ""))
+            }
+            if a.todosTotal > 0 { parts.append("to-do \(a.todosDone)/\(a.todosTotal)" + (a.todo.map { ": " + $0 } ?? "")) }
+        }
+        if let u = usage { parts.append("tokens \(tokens(u.output)) written, \(tokens(u.input)) read") }
+        return parts.joined(separator: "; ")
+    }
+
     // MARK: Merging and throwing away
 
     /// Run in the Lead's folder: merges `branch` into its checkout (a merge commit unless it fast-forwards), printing the
@@ -178,10 +193,11 @@ enum ProjectReports {
 }
 
 extension ClaudeTranscript {
-    /// Tokens a session used, from its transcript: written in all (each message counted once, though Claude Code logs
-    /// a message's parts on lines of their own), and the context its last message had.
-    static func usage(_ data: Data) -> (output: Int, context: Int)? {
-        var output: [String: Int] = [:]
+    /// Tokens a session used, from its transcript: written in all and read in all (each message counted once, though
+    /// Claude Code logs a message's parts on lines of their own; reading counts the cached context each turn reads
+    /// again), and the context its last message had.
+    static func usage(_ data: Data) -> (output: Int, input: Int, context: Int)? {
+        var output: [String: Int] = [:], input: [String: Int] = [:]
         var context: Int?
         var n = 0
         for raw in data.split(separator: UInt8(ascii: "\n")) {
@@ -191,10 +207,67 @@ extension ClaudeTranscript {
                   let message = record["message"] as? [String: Any], let u = message["usage"] as? [String: Any] else { continue }
             func int(_ k: String) -> Int { (u[k] as? NSNumber)?.intValue ?? 0 }
             n += 1
-            output[message["id"] as? String ?? "#\(n)"] = int("output_tokens")
-            context = int("input_tokens") + int("cache_creation_input_tokens") + int("cache_read_input_tokens") + int("output_tokens")
+            let id = message["id"] as? String ?? "#\(n)"
+            let read = int("input_tokens") + int("cache_creation_input_tokens") + int("cache_read_input_tokens")
+            output[id] = int("output_tokens")
+            input[id] = read
+            context = read + int("output_tokens")
         }
         guard let context else { return nil }
-        return (output.values.reduce(0, +), context)
+        return (output.values.reduce(0, +), input.values.reduce(0, +), context)
+    }
+
+    /// What a session is doing, from its transcript: its latest tool call ("Edit Sources/a.swift") and when, and its
+    /// to-do list (TodoWrite): the item in progress, and how many of how many are done.
+    struct Activity: Equatable {
+        var lastTool: String?
+        var lastToolAt: Date?
+        var todo: String?
+        var todosDone = 0
+        var todosTotal = 0
+    }
+
+    static func activity(_ data: Data) -> Activity {
+        var a = Activity()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        for raw in data.split(separator: UInt8(ascii: "\n")) {
+            guard raw.contains(UInt8(ascii: "t")),
+                  let record = try? JSONSerialization.jsonObject(with: Data(raw)) as? [String: Any],
+                  record["type"] as? String == "assistant", record["isSidechain"] as? Bool != true,
+                  let message = record["message"] as? [String: Any], let parts = message["content"] as? [[String: Any]] else { continue }
+            for part in parts where part["type"] as? String == "tool_use" {
+                let name = part["name"] as? String ?? "tool"
+                let input = part["input"] as? [String: Any] ?? [:]
+                if name == "TodoWrite", let todos = input["todos"] as? [[String: Any]] {
+                    a.todosTotal = todos.count
+                    a.todosDone = todos.filter { $0["status"] as? String == "completed" }.count
+                    let current = todos.first { $0["status"] as? String == "in_progress" }
+                    a.todo = (current?["activeForm"] as? String) ?? (current?["content"] as? String)
+                    continue
+                }
+                a.lastTool = toolSummary(name, input)
+                a.lastToolAt = (record["timestamp"] as? String).flatMap { iso.date(from: $0) }
+            }
+        }
+        return a
+    }
+
+    /// A tool call in a few words: its name and what it's on.
+    static func toolSummary(_ name: String, _ input: [String: Any]) -> String {
+        func short(_ path: String) -> String {
+            let parts = path.split(separator: "/")
+            return parts.suffix(2).joined(separator: "/")
+        }
+        func cut(_ s: String, _ n: Int = 60) -> String {
+            let line = s.split(separator: "\n").first.map(String.init) ?? s
+            return line.count > n ? String(line.prefix(n)) + "…" : line
+        }
+        if let p = input["file_path"] as? String ?? input["notebook_path"] as? String { return "\(name) \(short(p))" }
+        if name == "Bash", let c = input["description"] as? String ?? input["command"] as? String { return "Bash: " + cut(c) }
+        if let p = input["pattern"] as? String { return "\(name) " + cut(p, 40) }
+        if let d = input["description"] as? String { return "\(name): " + cut(d) }
+        if let u = input["url"] as? String ?? input["query"] as? String { return "\(name) " + cut(u) }
+        return name
     }
 }

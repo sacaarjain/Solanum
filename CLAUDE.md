@@ -11,6 +11,9 @@ The user works on this Mac while you test. A test must never put a window, Dock 
 take keyboard focus, or open another app.
 
 - **Emulator checks:** `~/Applications/Solanum.app/Contents/MacOS/Solanum --selftest` (no UI at all).
+- **In a worktree** (a Projects worker's, under `.claude/worktrees/`): build with `./build.sh --no-install`, which
+  leaves the installed app alone, and run `./build/Solanum.app/Contents/MacOS/Solanum` (for `--selftest` and
+  snapshot runs) instead of the copy in ~/Applications.
 - **Anything visual or interactive:** a snapshot run, which is headless (`Headless` in `Sources/DevTools.swift`):
   no Dock icon or menu bar, the app never activates, and every window is transparent and click-through while still
   drawing normally. The PNG is drawn from the views, so it shows exactly what the window would.

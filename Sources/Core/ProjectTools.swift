@@ -143,7 +143,9 @@ enum ProjectTools {
         \(task)
 
         When you're done, check your work as the task says. \(finish) Then end with a short summary: what you changed \
-        (files), how you checked it, and anything left undone or uncertain.
+        (files), how you checked it, and anything left undone or uncertain. If your change breaks, or makes out of \
+        date, something outside what your task lets you touch (a test or check elsewhere, a caller, docs), don't edit \
+        it: name it and say what it needs, in your summary.
         """
     }
 

@@ -2,6 +2,8 @@
 # Builds Solanum.app from source and installs it to ~/Applications.
 #   ./build.sh            release build + install
 #   ./build.sh --debug    debug build + install
+#   ./build.sh --no-install   (or SOLANUM_NO_INSTALL=1) builds build/Solanum.app only, leaving the installed app
+#                         alone: for a worktree (a Projects worker's), whose build is run as ./build/Solanum.app/…
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -26,7 +28,14 @@ INSTALL_DIR="$HOME/Applications"
 # files (a new property on TabGroup or TerminalView) takes about 6s instead of about 25s.
 HOT="TerminalView PTY Redraw"
 CORE_OPT="-O -enforce-exclusivity=unchecked"; APP_OPT="-Onone -enforce-exclusivity=unchecked"; MODE="release"
-[[ "${1:-}" == "--debug" ]] && { CORE_OPT="-Onone -g"; APP_OPT="-Onone -g"; HOT=""; MODE="debug"; }
+NO_INSTALL="${SOLANUM_NO_INSTALL:-}"
+for arg in "$@"; do
+  case "$arg" in
+    --debug) CORE_OPT="-Onone -g"; APP_OPT="-Onone -g"; HOT=""; MODE="debug" ;;
+    --no-install) NO_INSTALL=1 ;;
+    *) echo "✗ Unknown option $arg (--debug, --no-install)" >&2; exit 1 ;;
+  esac
+done
 
 fail() { echo "✗ $*" >&2; exit 1; }
 
@@ -189,6 +198,12 @@ else
 fi
 if [[ -z "$SIGNED" ]]; then
   OUT="$(codesign --force --deep -s - "$APP" 2>&1)" || { echo "$OUT" >&2; fail "Couldn't sign the app."; }
+fi
+
+if [[ -n "$NO_INSTALL" ]]; then
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$PWD/$APP" 2>/dev/null || true
+  echo "✓ Built $PWD/$APP (not installed; its self-tests: $PWD/$APP/Contents/MacOS/$APP_NAME --selftest)"
+  exit 0
 fi
 
 # Copied in beside the old copy and then swapped with it, so a failed copy (a full disk) never leaves no Solanum at all.

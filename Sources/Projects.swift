@@ -22,6 +22,7 @@ final class ProjectInfo {
     var pending: [String] = []
     /// When the Lead last finished a turn.
     var leadStoppedAt: Date?
+    var leadSession: String?
 
     init(lead: TabSession, leadPane: String, name: String, ownsGroup: Bool) {
         self.lead = lead
@@ -37,6 +38,8 @@ final class WorkerInfo {
     let task: String
     let worktree: ProjectTools.Worktree?
     let started = Date()
+    /// Its Claude Code session, once seen (kept after Claude Code ends, for its transcript).
+    var session: String?
 
     init(name: String, task: String, worktree: ProjectTools.Worktree? = nil) {
         self.name = name
@@ -359,7 +362,8 @@ enum Projects {
     /// Makes a worker's report (git and its transcript read off the main thread) and queues it for the Lead.
     static func report(_ w: WorkerInfo, pane: TerminalView, project p: ProjectInfo, worked: TimeInterval, then: ((String) -> Void)? = nil) {
         let leadFolder = allPanes.first { $0.paneID == p.leadPane }?.currentDirectory
-        let session = pane.pty?.foregroundPID.flatMap(ClaudeSessions.id(group:))
+        if let id = session(of: pane) { w.session = id }
+        let session = w.session
         let sharedFolder = pane.currentDirectory
         DispatchQueue.global(qos: .utility).async {
             var f = ProjectReports.Facts(name: w.name, worked: worked)
@@ -606,11 +610,11 @@ enum Projects {
 
     /// project_status: who's in the caller's project and how each is doing, with each worktree's commits (read here).
     static func projectStatus(_ req: ProjectTools.Request) -> Data {
-        typealias Row = (name: String, state: String, started: Date, worktree: ProjectTools.Worktree?)
-        let gathered: Result<(header: String, rows: [Row]), ProjectTools.ProjectError> = onMain {
+        typealias Row = (name: String, state: String, started: Date, worktree: ProjectTools.Worktree?, session: String?)
+        let gathered: Result<(header: String, rows: [Row], lead: String?), ProjectTools.ProjectError> = onMain {
             guard let pane = caller(req) else { return .failure(.init(notInSolanumText)) }
             guard let tab = pane.tab, let column = tab.owner as? TabColumn, let g = tab.group, let p = g.project else {
-                return .success(("This tab isn't in a project yet: it becomes one when you start workers (start_workers).", []))
+                return .success(("This tab isn't in a project yet: it becomes one when you start workers (start_workers).", [], nil))
             }
             var header = "Project \"\(p.name)\"" + (tab === p.lead ? " (you're its Lead)" : tab.worker.map { " (you're its worker \"\($0.name)\")" } ?? "") + ":"
             // Reports not pasted in yet come with it, and so aren't pasted later.
@@ -618,19 +622,29 @@ enum Projects {
                 header = ProjectReports.message(p.pending) + "\n\n" + header
                 p.pending = []
             }
+            if let lead = allPanes.first(where: { $0.paneID == p.leadPane }), let id = session(of: lead) { p.leadSession = id }
             let rows: [Row] = column.tabs(in: g).compactMap { w in
-                w.worker.map { ($0.name, state(w.focusedPane), $0.started, $0.worktree) }
+                guard let info = w.worker else { return nil }
+                if let id = session(of: w.focusedPane) { info.session = id }
+                return (info.name, state(w.focusedPane), info.started, info.worktree, info.session)
             }
-            return .success((header, rows))
+            return .success((header, rows, p.leadSession))
         }
         switch gathered {
         case .failure(let e): return ProjectTools.reply(e.message, error: true)
         case .success(let s):
             var lines = [s.header]
             if s.rows.isEmpty, s.header.hasPrefix("Project") { lines.append("No workers running.") }
+            let now = Date()
+            var written = 0, read = 0
             for r in s.rows {
-                let mins = Int(Date().timeIntervalSince(r.started) / 60)
+                let mins = Int(now.timeIntervalSince(r.started) / 60)
                 var line = "- \(r.name): \(r.state), started \(mins == 0 ? "under a minute" : "\(mins) min") ago"
+                let t = transcript(r.session)
+                let progress = ProjectReports.progressLine(t.activity, usage: t.usage, now: now)
+                if !progress.isEmpty { line += "; " + progress }
+                written += t.usage?.output ?? 0
+                read += t.usage?.input ?? 0
                 if let wt = r.worktree {
                     line += "; branch \(wt.branch) in \(FilePaths.abbreviate(wt.folder, home: NSHomeDirectory()))"
                     if !FileManager.default.fileExists(atPath: wt.folder) {
@@ -641,8 +655,29 @@ enum Projects {
                 }
                 lines.append(line)
             }
+            if !s.rows.isEmpty {
+                let lead = transcript(s.lead).usage
+                var total = "Tokens so far: workers \(ProjectReports.tokens(written)) written, \(ProjectReports.tokens(read)) read"
+                if let lead {
+                    total += "; the Lead \(ProjectReports.tokens(lead.output)) written, \(ProjectReports.tokens(lead.input)) read"
+                    total += "; together \(ProjectReports.tokens(written + lead.output)) written, \(ProjectReports.tokens(read + lead.input)) read"
+                }
+                lines.append(total + ".")
+            }
             return ProjectTools.reply(lines.joined(separator: "\n"))
         }
+    }
+
+    /// The Claude Code session running in a pane, if one is.
+    static func session(of pane: TerminalView) -> String? {
+        guard pane.remote == nil, pane.pty?.foregroundAgent == .claude else { return nil }
+        return pane.pty?.foregroundPID.flatMap(ClaudeSessions.id(group:))
+    }
+
+    /// A session's activity and tokens, from its transcript (off the main thread).
+    static func transcript(_ id: String?) -> (activity: ClaudeTranscript.Activity?, usage: (output: Int, input: Int, context: Int)?) {
+        guard let id, let path = ClaudeSessions.transcript(id), let data = ClaudeTranscript.tail(of: path, bytes: 64 << 20) else { return (nil, nil) }
+        return (ClaudeTranscript.activity(data), ClaudeTranscript.usage(data))
     }
 
     static func listAgents() -> String {

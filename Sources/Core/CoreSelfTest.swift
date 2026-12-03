@@ -896,7 +896,19 @@ enum CoreSelfTest {
             {"type":"assistant","message":{"id":"m2","usage":{"input_tokens":5,"cache_creation_input_tokens":200,"cache_read_input_tokens":1100,"output_tokens":70}}}
             """
             let used = ClaudeTranscript.usage(Data(usageLog.utf8))
-            check("reports: tokens from the transcript", used?.output == 120 && used?.context == 1375 && ClaudeTranscript.usage(Data()) == nil, "\(String(describing: used))")
+            check("reports: tokens from the transcript", used?.output == 120 && used?.input == 2315 && used?.context == 1375 && ClaudeTranscript.usage(Data()) == nil, "\(String(describing: used))")
+            let activityLog = """
+            {"type":"assistant","timestamp":"2026-12-02T10:00:00.000Z","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"Read","status":"completed","activeForm":"Reading"},{"content":"Write tests","status":"in_progress","activeForm":"Writing tests"},{"content":"Check","status":"pending"}]}}]}}
+            {"type":"assistant","timestamp":"2026-12-02T10:00:05.000Z","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","name":"Edit","input":{"file_path":"/r/Sources/Core/a.swift"}}]}}
+            {"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/elsewhere"}}]}}
+            """
+            let act = ClaudeTranscript.activity(Data(activityLog.utf8))
+            check("projects: a worker's activity", act.lastTool == "Edit Core/a.swift" && act.todo == "Writing tests" && act.todosDone == 1 && act.todosTotal == 3 && act.lastToolAt != nil, "\(act)")
+            check("projects: tool calls in a few words", ClaudeTranscript.toolSummary("Bash", ["command": "swiftc -typecheck x\nmore", "description": "Typecheck Core"]) == "Bash: Typecheck Core"
+                  && ClaudeTranscript.toolSummary("Grep", ["pattern": "foo"]) == "Grep foo" && ClaudeTranscript.toolSummary("Think", [:]) == "Think")
+            let line = ProjectReports.progressLine(act, usage: (28_000, 1_200_000, 90_000), now: act.lastToolAt!.addingTimeInterval(20))
+            check("projects: a worker's progress line", line == "now: Edit Core/a.swift (20 s ago); to-do 1/3: Writing tests; tokens 28k written, 1.2M read", line)
+            check("projects: the brief says what it broke elsewhere", ProjectTools.brief(name: "a", task: "x", project: "p").contains("don't edit it: name it and say what it needs"))
             check("reports: token counts", ProjectReports.tokens(950) == "950" && ProjectReports.tokens(12_400) == "12k" && ProjectReports.tokens(1_250_000) == "1.2M")
             atlassian(results)
             promptChanges(results)
