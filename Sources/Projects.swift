@@ -848,12 +848,9 @@ enum Projects {
     /// A worker's tab closed: when it was the project's last, the project ends (its group too, if made for it).
     static func workerClosed(_ tab: TabSession, in column: TabColumn) {
         defer { DispatchQueue.main.async { NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil) } }
-        guard tab.worker != nil, let g = tab.group, let p = g.project else { return }
+        guard tab.worker != nil, let g = tab.group, g.project != nil else { return }
         guard !column.tabs(in: g).contains(where: { $0 !== tab && $0.worker != nil }) else { return }
-        g.project = nil
-        if p.ownsGroup {
-            column.tabs(in: g).filter { $0 !== tab }.forEach { $0.group = nil }
-        }
+        dissolve(g, in: column, except: tab)
     }
 
     // MARK: Status
@@ -962,8 +959,11 @@ enum Projects {
 
     // MARK: Starting a project
 
-    /// New Project Here: Claude Code in the focused tab (or, when that's busy, a new tab in its folder), with Solanum's
-    /// MCP server registered first if it isn't, so the session can start workers.
+    /// New Project Here: the tab becomes a project at once (its chip and the rail show it), with Claude Code in it as the
+    /// Lead, told so. Claude Code already running there is used: as it is, when it has Solanum's tools; else restarted in
+    /// place with --continue (it keeps the conversation), since a session only loads the tools it had when it started.
+    /// A tab at a shell prompt starts Claude Code; only a tab busy with something else gets a new tab beside it.
+    /// Solanum's MCP server is registered with Claude Code first, if it isn't.
     static func newProjectHere(_ controller: TerminalWindowController?, tab picked: TabSession? = nil) {
         guard let controller, let tab = picked ?? controller.focused.activeTab, let column = tab.owner as? TabColumn else { return NSSound.beep() }
         let pane = tab.focusedPane
@@ -971,24 +971,111 @@ enum Projects {
             ThemedAlertView.show("Projects", "Projects run Claude Code on this Mac; this tab is on an ssh host.", in: controller.window)
             return
         }
-        let start = {
-            if pane.hasStarted, !pane.exited, !pane.terminal.usingAlt, !pane.hasRunningJob {
+        if tab.group?.project != nil || tab.worker != nil { return NSSound.beep() }
+        let go = {
+            pane.updateAgent()
+            let folder = pane.currentDirectory ?? NSHomeDirectory()
+            if pane.pty?.foregroundAgent == .claude, pane.pty?.hasForegroundJob == true {
+                makeProject(tab, pane: pane, column: column, folder: folder)
+                if pane.pty?.foregroundPID.map(sessionHasTools) == true {
+                    tellWhenReady(pane, ProjectTools.leadIntro)
+                } else {
+                    // Restarted where it is, keeping its conversation, so it loads the tools.
+                    pane.send("/exit")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { pane.send("\r") }
+                    pane.pendingCommand = "claude --continue"
+                    pane.pendingCommandRuns = true
+                    tellWhenReady(pane, ProjectTools.leadIntro, after: 2)
+                }
+            } else if pane.hasStarted, !pane.exited, !pane.terminal.usingAlt, !pane.hasRunningJob {
+                makeProject(tab, pane: pane, column: column, folder: folder)
                 pane.send("\u{15}claude\r")
-                pane.window?.makeFirstResponder(pane)
+                tellWhenReady(pane, ProjectTools.leadIntro, after: 1)
             } else {
-                column.addTab(cwd: pane.currentDirectory).focusedPane.pendingCommand = "claude"
+                // Busy with something else: Claude Code beside it.
+                let t = column.addTab(cwd: folder)
+                t.focusedPane.pendingCommand = "claude"
+                makeProject(t, pane: t.focusedPane, column: column, folder: folder)
+                tellWhenReady(t.focusedPane, ProjectTools.leadIntro, after: 1)
             }
+            pane.window?.makeFirstResponder(pane)
         }
         ClaudeMCP.status(ProjectTools.serverName) { status in
-            if status == .registered { return start() }
+            if status == .registered { return go() }
             ClaudeMCP.register(ProjectTools.serverName) { outcome in
                 switch outcome {
-                case .ok, .skipped: start()
+                case .ok, .skipped: go()
                 case .failed(let why):
                     ThemedAlertView.show("Couldn't start a project", "Solanum's MCP server couldn't be registered with Claude Code: \(why)", in: controller.window)
                 }
             }
         }
+    }
+
+    /// The tab made a project's Lead now, before it has workers: its chip, and the rail turned to it.
+    static func makeProject(_ tab: TabSession, pane: TerminalView, column: TabColumn, folder: String) {
+        promote(tab, pane: pane.paneID, in: column, folder: folder)
+        column.refreshTabBar()
+        AgentsRunning.shared.setNeedsRefresh()
+        NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)
+        if let wc = column.owner, wc.rootView.sidebarVisible { wc.rootView.sidebar.mode = .agents }
+    }
+
+    /// Whether the Claude Code session `pid` loaded Solanum's MCP server (a `Solanum --mcp solanum` among the processes
+    /// it started).
+    static func sessionHasTools(_ pid: pid_t) -> Bool {
+        var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
+        let count = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+        var children: [pid_t: [pid_t]] = [:]
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        for p in pids.prefix(Int(max(count, 0))) where p > 0 {
+            var info = proc_bsdinfo()
+            guard proc_pidinfo(p, PROC_PIDTBSDINFO, 0, &info, size) == size else { continue }
+            children[pid_t(info.pbi_ppid), default: []].append(p)
+        }
+        var stack = children[pid] ?? []
+        var looked = 0
+        while let c = stack.popLast(), looked < 200 {
+            looked += 1
+            let args = PTYProcess.arguments(of: c)
+            if let i = args.firstIndex(of: "--mcp"), i + 1 < args.count, args[i + 1] == ProjectTools.serverName { return true }
+            stack += children[c] ?? []
+        }
+        return false
+    }
+
+    /// Types `text` into Claude Code in `pane` and sends it, once it's running there and ready for input (waiting
+    /// `after` seconds first, for one that's starting).
+    static func tellWhenReady(_ pane: TerminalView, _ text: String, after: TimeInterval = 0) {
+        let deadline = Date().addingTimeInterval(after + 60)
+        DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak pane] in
+            Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak pane] t in
+                guard let pane, !pane.exited, Date() < deadline else { return t.invalidate() }
+                pane.updateAgent()
+                guard pane.pty?.foregroundAgent == .claude, pane.pty?.hasForegroundJob == true, AgentChats.readyForPaste(
+                    bracketed: pane.terminal.bracketedPaste, status: pane.agent?.status, quietFor: Date().timeIntervalSince(pane.lastOutputAt)) else { return }
+                t.invalidate()
+                pane.sendPaste(text)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak pane] in pane?.send("\r") }
+            }
+        }
+    }
+
+    /// Stop Project: the workers' tabs closed (asking first if they're busy), and the project ends with the last;
+    /// one without workers ends now.
+    static func endProject(_ g: TabGroup, in column: TabColumn) {
+        let workers = column.tabs(in: g).filter { $0.worker != nil }
+        guard workers.isEmpty else { return column.closeTabs(workers) }
+        dissolve(g, in: column)
+    }
+
+    private static func dissolve(_ g: TabGroup, in column: TabColumn, except closing: TabSession? = nil) {
+        guard let p = g.project else { return }
+        g.project = nil
+        if p.ownsGroup { column.tabs(in: g).filter { $0 !== closing }.forEach { $0.group = nil } }
+        column.refreshTabBar()
+        AgentsRunning.shared.setNeedsRefresh()
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil) }
     }
 
     // MARK: Connecting Claude Code

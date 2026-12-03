@@ -295,7 +295,11 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
             Projects.newProjectHere((NSApp.keyWindow?.windowController ?? NSApp.mainWindow?.windowController) as? TerminalWindowController)
         }
         newProject.keywords = "orchestrate parallel agents workers lead claude start"
-        out.append(newProject)
+        // Not offered in a tab that's already a project's.
+        let front = (NSApp.keyWindow?.windowController ?? NSApp.mainWindow?.windowController) as? TerminalWindowController
+            ?? NSApp.windows.lazy.compactMap { $0.windowController as? TerminalWindowController }.first
+        let activeTab = front?.activeTab
+        if activeTab?.group?.project == nil, activeTab?.worker == nil { out.append(newProject) }
         var chatView = Item(title: "Claude Code: Switch Between Chat and Terminal", path: "Two views of the Claude Code session in the focused pane", shortcut: "") {
             let wc = (NSApp.keyWindow?.windowController ?? NSApp.mainWindow?.windowController) as? TerminalWindowController
             guard let pane = wc?.activeTab?.focusedPane, let chat = pane.chat, !chat.toggle.isHidden else { return NSSound.beep() }

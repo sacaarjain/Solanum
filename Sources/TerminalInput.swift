@@ -248,7 +248,7 @@ extension TerminalView {
     }
 
     /// Writes the clipboard's image as a PNG in a temporary folder; returns its path.
-    private static func savePastedImage(_ pb: NSPasteboard) -> String? {
+    static func savePastedImage(_ pb: NSPasteboard) -> String? {
         var data = pb.data(forType: .png)
         if data == nil, let tiff = pb.data(forType: .tiff), let bmp = NSBitmapImageRep(data: tiff) {
             data = bmp.representation(using: .png, properties: [:])

@@ -46,6 +46,9 @@ enum ProjectTools {
     what's done and what's left.
     """
 
+    /// What a Claude Code session is told when its tab is made a project (New Project Here).
+    static let leadIntro = "[Solanum] This tab is now a Solanum project, and you're its Lead. When the user asks for something with substantial, independent pieces, you can hand them to workers: other Claude Code sessions in tabs beside this one, each in its own worktree. Propose the split with propose_plan (the user sees a card they can start with a click), and Solanum tells you when each worker finishes. Keep small or sequential work yourself. Nothing to do yet: say in a line that you're ready, and wait for their request."
+
     static func tool(_ name: String, _ title: String, _ description: String, _ props: [String: Any] = [:], required: [String] = [],
                      readOnly: Bool) -> [String: Any] {
         var schema: [String: Any] = ["type": "object", "properties": props]

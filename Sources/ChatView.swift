@@ -223,22 +223,57 @@ final class ChatController {
         }
     }
 
-    /// +: files picked go in the message as @mentions (relative to Claude Code's folder when inside it).
-    func attach() {
+    /// Images going with the next message (files, shown as thumbnails in the bar): Claude Code attaches an image
+    /// it's given by path.
+    var images: [String] = [] { didSet { view.bar.needsDisplay = true; view.needsLayout = true } }
+
+    /// What's on the clipboard that can go in a message: an image (saved as a PNG), or files copied in Finder.
+    var clipboardHasAttachment: Bool {
+        let pb = NSPasteboard.general
+        return pb.availableType(from: [.png, .tiff, .fileURL]) != nil
+    }
+
+    /// From the clipboard: an image becomes a thumbnail; files copied in Finder are added as Finder's would be.
+    @discardableResult
+    func attachFromClipboard() -> Bool {
+        let pb = NSPasteboard.general
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            add(urls)
+            return true
+        }
+        guard pb.availableType(from: [.png, .tiff]) != nil, let path = TerminalView.savePastedImage(pb) else { return false }
+        images.append(path)
+        focusInput()
+        return true
+    }
+
+    /// From Finder: pictures become thumbnails, other files @mentions (relative to Claude Code's folder when inside it).
+    func attachFromFinder() {
         guard let pane, !Headless.active, let w = pane.window else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
         if let d = pane.currentDirectory { panel.directoryURL = URL(fileURLWithPath: d) }
         panel.beginSheetModal(for: w) { [weak self] resp in
-            guard resp == .OK, let self else { return }
-            let base = pane.currentDirectory.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
-            let mentions = panel.urls.map { url -> String in
-                let p = url.path
-                return "@" + (base.flatMap { p.hasPrefix($0) ? String(p.dropFirst($0.count)) : nil } ?? p)
-            }
-            self.view.insertMention(mentions.joined(separator: " "))
+            guard resp == .OK else { return }
+            self?.add(panel.urls)
         }
+    }
+
+    static let imageTypes: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "tif", "bmp"]
+
+    func add(_ urls: [URL]) {
+        let base = pane?.currentDirectory.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+        var mentions: [String] = []
+        for url in urls {
+            if Self.imageTypes.contains(url.pathExtension.lowercased()) {
+                images.append(url.path)
+            } else {
+                let p = url.path
+                mentions.append("@" + (base.flatMap { p.hasPrefix($0) ? String(p.dropFirst($0.count)) : nil } ?? p))
+            }
+        }
+        if !mentions.isEmpty { view.insertMention(mentions.joined(separator: " ")) } else { focusInput() }
     }
 
     // MARK: Cards
@@ -530,12 +565,16 @@ final class ChatView: NSView, NSTextViewDelegate {
 
     /// Return in the box: the message goes to Claude Code.
     func submit() {
-        let text = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        var text = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let images = controller?.images ?? []
+        guard !text.isEmpty || !images.isEmpty else { return }
+        // The pictures by path, which Claude Code turns into attached images.
+        if !images.isEmpty { text = (images.map(TerminalView.shellEscaped) + [text]).joined(separator: " ") }
         guard controller?.send(text) == true else {
             NSSound.beep()
             return
         }
+        controller?.images = []
         input.string = ""
         needsLayout = true
         needsDisplay = true
@@ -564,12 +603,25 @@ final class ChatInputView: NSTextView {
         chat?.needsDisplay = true
         return super.becomeFirstResponder()
     }
+
+    /// ⌘V with a picture (or files from Finder) on the clipboard attaches it; text pastes as text.
+    override func paste(_ sender: Any?) {
+        let pb = NSPasteboard.general
+        let hasFiles = pb.availableType(from: [.fileURL]) != nil
+        if (hasFiles || pb.string(forType: .string) == nil), chat?.controller?.attachFromClipboard() == true { return }
+        super.paste(sender)
+    }
+
+    override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        if type == .png || type == .tiff, chat?.controller?.attachFromClipboard() == true { return true }
+        return super.readSelection(from: pboard, type: type)
+    }
 }
 
 /// The conversation, drawn.
 final class ChatCanvas: PageCanvas {
     weak var chat: ChatView?
-    static let maxWidth: CGFloat = 760
+    static let maxWidth: CGFloat = 1100
     var items: [ChatItem] = []
     struct Question: Equatable {
         let text: [String]
@@ -1074,7 +1126,7 @@ final class ChatInputBar: PageCanvas {
 
     override func tip(for id: String) -> String? {
         switch id {
-        case "attach": return "Add files to the message (as @mentions)"
+        case "attach": return "Add a picture or files: from the clipboard, or from Finder"
         case "model": return "The model: picking one types /model in Claude Code"
         case "mode": return "Claude Code's permission mode (⇧⇥ in the terminal)"
         case "send": return "Send (⏎)"
@@ -1102,8 +1154,26 @@ final class ChatInputBar: PageCanvas {
         let plus = NSRect(x: x, y: (bounds.height - 22) / 2, width: 22, height: 22)
         fill(plus, th.foreground.withAlphaComponent(hover == "attach" ? 0.13 : 0.06), radius: 11)
         symbol("plus", plus, th.dimText, size: 10, weight: .semibold)
-        hit(plus, "attach") { c.attach() }
+        hit(plus, "attach") { [weak self] in self?.attachMenu(at: plus) }
         x += 28
+        // Pictures going with the message: thumbnails, each with × on hover.
+        for (i, path) in c.images.enumerated() {
+            let r = NSRect(x: x, y: (bounds.height - 24) / 2, width: 24, height: 24)
+            if visible(r), let img = Self.thumbnail(path) {
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5).addClip()
+                img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            stroke(r, th.foreground.withAlphaComponent(0.25), radius: 5)
+            let id = "image.\(i)"
+            if hover == id {
+                fill(r, NSColor.black.withAlphaComponent(0.45), radius: 5)
+                symbol("xmark", r, .white, size: 9, weight: .bold)
+            }
+            hit(r, id) { c.images.remove(at: i) }
+            x += 30
+        }
         let mw = chip(c.modelLabel, id: "model", x: x, symbol: "cpu")
         let modelRect = NSRect(x: x, y: 0, width: mw, height: bounds.height)
         hit(modelRect, "model") { [weak self] in self?.modelMenu(at: modelRect) }
@@ -1113,7 +1183,7 @@ final class ChatInputBar: PageCanvas {
         hit(modeRect, "mode") { [weak self] in self?.modeMenu(at: modeRect) }
         x += modeW + 10
         // Send, at the right, and the hint before it.
-        let empty = chat?.input.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+        let empty = (chat?.input.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) && c.images.isEmpty
         let send = NSRect(x: bounds.width - 26, y: (bounds.height - 24) / 2, width: 24, height: 24)
         fill(send, empty ? th.foreground.withAlphaComponent(0.1) : th.accent.withAlphaComponent(hover == "send" ? 0.85 : 1), radius: 12)
         symbol("arrow.up", send, empty ? th.dimText : .white, size: 11, weight: .bold)
@@ -1122,6 +1192,24 @@ final class ChatInputBar: PageCanvas {
         let hw = PageCanvas.textWidth(hint, Self.font)
         if send.minX - 10 - hw > x { text(hint, Self.font, th.dimText, x: send.minX - 10 - hw, y: (bounds.height - 15) / 2, width: hw + 2) }
         return bounds.height
+    }
+
+    private static var thumbnails: [String: NSImage] = [:]
+    static func thumbnail(_ path: String) -> NSImage? {
+        if let t = thumbnails[path] { return t }
+        guard let img = NSImage(contentsOfFile: path) else { return nil }
+        thumbnails[path] = img
+        return img
+    }
+
+    private func attachMenu(at r: NSRect) {
+        guard let c = chat?.controller else { return }
+        let menu = NSMenu()
+        let clip = ActionMenuItem("From Clipboard") { if !c.attachFromClipboard() { NSSound.beep() } }
+        clip.isEnabled = c.clipboardHasAttachment
+        menu.addItem(clip)
+        menu.addItem(ActionMenuItem("From Finder…") { c.attachFromFinder() })
+        ThemedDropdown.show(menu, under: self, rect: r, minWidth: 170)
     }
 
     private func modelMenu(at r: NSRect) {

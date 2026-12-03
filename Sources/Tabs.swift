@@ -4639,7 +4639,7 @@ final class TabBarView: NSView, NSTextFieldDelegate {
             }
             items += [
                 .separator,
-                .item("Stop Project…", detail: "closes the workers' tabs") { [weak c] in c?.closeTabs(c?.tabs(in: g).filter { $0.worker != nil } ?? []) },
+                .item("Stop Project…", detail: "closes the workers' tabs") { [weak c] in if let c { Projects.endProject(g, in: c) } },
                 .separator,
             ]
         }
