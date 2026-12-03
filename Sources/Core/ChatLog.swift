@@ -354,6 +354,22 @@ final class ChatLog {
         return nil
     }
 
+    /// What's in Claude Code's input box, from its screen: the rows from its "❯ " (or "> ") down to the cursor's row,
+    /// box drawing taken off. nil when it's empty.
+    static func promptBox(_ rows: [String], cursorRow: Int) -> String? {
+        guard rows.indices.contains(cursorRow) else { return nil }
+        func clean(_ r: String) -> String {
+            var t = r
+            for ch in ["│", "┃"] { t = t.replacingOccurrences(of: ch, with: " ") }
+            return t.trimmingCharacters(in: .whitespaces)
+        }
+        guard let start = (max(0, cursorRow - 12)...cursorRow).reversed().first(where: { let t = clean(rows[$0]); return t.hasPrefix("❯") || t.hasPrefix(">") }) else { return nil }
+        var lines = rows[start...cursorRow].map(clean)
+        lines[0] = String(lines[0].dropFirst()).trimmingCharacters(in: .whitespaces)
+        let text = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
     static func modeName(_ mode: String) -> String {
         switch mode {
         case "acceptEdits": return "Accept edits"

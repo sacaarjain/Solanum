@@ -178,7 +178,21 @@ final class ChatController {
     }
 
     /// Esc: stops what Claude is doing.
-    func interrupt() { pane?.send("\u{1b}") }
+    func interrupt() {
+        pane?.send("\u{1b}")
+        // Stopped before it began, Claude Code puts the message back in its box: it comes back to this one instead.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, let pane = self.pane, self.view.input.string.isEmpty else { return }
+            let t = pane.terminal
+            let rows = (0..<t.rows).map { t.screen[$0].text() }
+            guard let text = ChatLog.promptBox(rows, cursorRow: t.cursorY) else { return }
+            self.view.input.string = text
+            self.view.textDidChange(Notification(name: NSText.didChangeNotification))
+            self.focusInput()
+            // Cleared there (⌃U clears a line before the cursor), so sending it doesn't add it twice.
+            pane.send(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
+        }
+    }
 
     func showTerminal() {
         chosen = false
