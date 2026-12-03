@@ -1042,6 +1042,19 @@ enum CoreSelfTest {
             let cmds = ChatComplete.builtins.map { ChatComplete.Suggestion(insert: "/" + $0.0, label: "/" + $0.0, detail: $0.1) }
             check("chat: commands matched", ChatComplete.commands("com", all: cmds).first?.insert == "/compact" && ChatComplete.describe(text: "---\nname: x\ndescription: Does a thing\n---\nbody") == "Does a thing"
                   && ChatComplete.describe(text: "# Review the PR\nmore") == "Review the PR")
+            check("sheets: CSV", Spreadsheet.csv("a,b\n\"x, y\",\"say \"\"hi\"\"\"\n\"two\nlines\",3\n", delimiter: ",") == [["a", "b"], ["x, y", "say \"hi\""], ["two\nlines", "3"]]
+                  && Spreadsheet.csv("\u{FEFF}h1;h2\r\n1;2", delimiter: ";") == [["h1", "h2"], ["1", "2"]])
+            check("sheets: the separator", Spreadsheet.delimiter(path: "a.csv", sample: "a;b;c\n1;2;3") == ";" && Spreadsheet.delimiter(path: "a.tsv", sample: "a,b") == "\t"
+                  && Spreadsheet.delimiter(path: "a.csv", sample: "a,b\n1,2") == ",")
+            check("sheets: columns and cells", Spreadsheet.columnName(0) == "A" && Spreadsheet.columnName(26) == "AA" && Spreadsheet.columnName(701) == "ZZ"
+                  && Spreadsheet.cellRef("C12").map { "\($0.col),\($0.row)" } == "2,11" && Spreadsheet.number("3.0") == "3" && Spreadsheet.number("0.1000000000000001") == "0.1")
+            let wbXML = Data(#"<workbook xmlns:r="x"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#.utf8)
+            let relsXML = Data(#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#.utf8)
+            let sharedXML = Data(#"<sst><si><t>Name</t></si><si><r><t>Ada </t></r><r><t>L</t></r></si></sst>"#.utf8)
+            let sheetXML = Data(#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1"><v>2.50</v></c></row><row r="3"><c r="B3" t="s"><v>1</v></c><c r="C3" t="b"><v>1</v></c></row></sheetData></worksheet>"#.utf8)
+            let parts = Spreadsheet.sheets(workbook: wbXML, rels: relsXML)
+            check("sheets: an xlsx workbook", parts.map { "\($0.name)|\($0.part)" } == ["Data|xl/worksheets/sheet1.xml"]
+                  && Spreadsheet.rows(sheet: sheetXML, shared: Spreadsheet.sharedStrings(sharedXML)) == [["Name", "", "2.5"], [], ["", "Ada L", "TRUE"]])
             check("chat: a brief's task", ChatCards.brief(fullBrief).map { $0.name + "|" + $0.task } == "bump-deps|Bump every dependency.\nKeep majors." && ChatCards.brief("hello") == nil)
             let perm = ChatCards.permission(["Bash command", "npm install --save-exact", "Install it", "", "Do you want to proceed?"])
             check("chat: a permission prompt", perm == .init(action: "run a command", code: ["npm install --save-exact"], context: "Install it · Do you want to proceed?")
