@@ -45,7 +45,9 @@ enum MarkdownDoc {
             // Fenced code.
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
                 flush()
-                let fence = String(trimmed.prefix(3)), language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                // A fence closes only on a run of its own character at least as long (```` can hold ```).
+                let run = trimmed.prefix { $0 == trimmed.first }.count
+                let fence = String(trimmed.prefix(run)), language = String(trimmed.dropFirst(run)).trimmingCharacters(in: .whitespaces)
                 var code: [String] = []
                 i += 1
                 while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(fence) {
@@ -74,7 +76,9 @@ enum MarkdownDoc {
                 if level <= 6, rest.isEmpty || rest.first == " " {
                     flush()
                     var title = rest.trimmingCharacters(in: .whitespaces)
-                    while title.hasSuffix("#") { title.removeLast() }
+                    // Closing #s go only when they stand apart ("# C#" keeps its #).
+                    let closing = title.reversed().prefix { $0 == "#" }.count
+                    if closing == title.count || title.dropLast(closing).last == " " { title.removeLast(closing) }
                     blocks.append(.heading(level: level, spans: inline(title.trimmingCharacters(in: .whitespaces))))
                     i += 1
                     continue
@@ -158,8 +162,14 @@ enum MarkdownDoc {
     private static func cells(_ row: String) -> [String] {
         var t = row.trimmingCharacters(in: .whitespaces)
         if t.hasPrefix("|") { t.removeFirst() }
-        if t.hasSuffix("|") { t.removeLast() }
-        return t.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        if t.hasSuffix("|"), !t.hasSuffix("\\|") { t.removeLast() }
+        // An escaped \| is a pipe in the cell, not between cells.
+        var cells = [""], escaped = false
+        for ch in t {
+            if ch == "|", !escaped { cells.append("") } else { cells[cells.count - 1].append(ch) }
+            escaped = ch == "\\" && !escaped
+        }
+        return cells.map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
     /// "- ", "* ", "+ ", or "12. " / "12) ": whether it's numbered, its number, and where its text starts.
@@ -188,7 +198,26 @@ enum MarkdownDoc {
             let m = Array(mark)
             var j = i
             while j + m.count <= c.count {
-                if Array(c[j..<(j + m.count)]) == m, j > i { return j }
+                if Array(c[j..<(j + m.count)]) == m, j > i {
+                    // * or _ emphasis closes at the end of a longer run (*a **b***), and passes over one twice its
+                    // length, which is the other emphasis nested inside (*a **b** c*).
+                    guard m[0] == "*" || m[0] == "_" else { return j }
+                    let run = c[j...].prefix { $0 == m[0] }.count
+                    if run != 2 * m.count { return j + run - m.count }
+                    j += run
+                    continue
+                }
+                j += 1
+            }
+            return nil
+        }
+        /// Where the bracket at `open` is closed, counting brackets inside it ([[x]], a_(b)).
+        func matching(_ open: Int) -> Int? {
+            let (o, cl): (Character, Character) = c[open] == "[" ? ("[", "]") : ("(", ")")
+            var depth = 0, j = open
+            while j < c.count {
+                if c[j] == "\\" { j += 2; continue }
+                if c[j] == o { depth += 1 } else if c[j] == cl { depth -= 1; if depth == 0 { return j } }
                 j += 1
             }
             return nil
@@ -213,7 +242,7 @@ enum MarkdownDoc {
             // Images show as their description; links as their text, carrying where they go.
             if ch == "[" || (ch == "!" && i + 1 < c.count && c[i + 1] == "[") {
                 let open = ch == "!" ? i + 1 : i
-                if let mid = close("](", from: open), let end = close(")", from: mid + 2) {
+                if let mid = matching(open), mid + 1 < c.count, c[mid + 1] == "(", let end = matching(mid + 1) {
                     flushPlain()
                     let label = String(c[(open + 1)..<mid]), target = String(c[(mid + 2)..<end]).split(separator: " ").first.map(String.init) ?? ""
                     for span in inline(ch == "!" ? (label.isEmpty ? "image" : label) : label) {
