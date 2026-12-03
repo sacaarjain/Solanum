@@ -311,6 +311,7 @@ final class ChatLog {
             if l.contains("accept edits on") { return "acceptEdits" }
             if l.contains("plan mode on") { return "plan" }
             if l.contains("bypass permissions on") { return "bypassPermissions" }
+            if l.contains("auto mode on") || l.contains("auto-accept") && l.contains("auto mode") { return "auto" }
         }
         return "default"
     }
@@ -374,6 +375,7 @@ final class ChatLog {
         switch mode {
         case "acceptEdits": return "Accept edits"
         case "plan": return "Plan mode"
+        case "auto": return "Auto mode"
         case "bypassPermissions": return "Bypass permissions"
         default: return "Ask before edits"
         }

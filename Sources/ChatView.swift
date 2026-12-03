@@ -239,7 +239,7 @@ final class ChatController {
             pane.send("\u{1b}[Z")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { step(left - 1) }
         }
-        step(4)
+        step(5)
         _ = pane
     }
 
@@ -1883,7 +1883,8 @@ final class ChatInputBar: PageCanvas {
     private func modeMenu(at r: NSRect) {
         guard let c = chat?.controller else { return }
         let menu = NSMenu()
-        for m in ["default", "acceptEdits", "plan"] {
+        // The ones ⇧⇥ cycles through (auto mode where Claude Code offers it).
+        for m in ["default", "acceptEdits", "plan", "auto"] {
             menu.addItem(ActionMenuItem(ChatLog.modeName(m), checked: c.mode == m) { c.setMode(m) })
         }
         ThemedDropdown.show(menu, under: self, rect: r, minWidth: 180)
