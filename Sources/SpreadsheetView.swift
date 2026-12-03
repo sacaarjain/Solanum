@@ -80,11 +80,15 @@ final class SpreadsheetView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func scrolled() { grid.needsDisplay = true }
+    @objc private func scrolled() {
+        grid.needsDisplay = true
+        window?.invalidateCursorRects(for: grid)
+    }
 
     func show(_ i: Int) {
         guard sheets.indices.contains(i) else { return }
         current = i
+        grid.custom = [:]
         grid.rows = sheets[i].rows
         grid.scroll(.zero)
         bar.needsDisplay = true
@@ -113,6 +117,10 @@ final class SheetGridView: NSView {
     static let rowH: CGFloat = 24
     static let headerH: CGFloat = 24
     private var widths: [CGFloat] = []
+    /// Columns resized by hand (dragging a letter's right edge), kept when the file's read again.
+    var custom: [Int: CGFloat] = [:]
+    /// The column being resized: which, and its width and the pointer's x when the drag began.
+    private var resizing: (col: Int, width: CGFloat, x: CGFloat)?
     /// Where each column starts (after the row numbers), and the row numbers' width.
     private var starts: [CGFloat] = []
     private var rowHeaderW: CGFloat = 40
@@ -138,9 +146,9 @@ final class SheetGridView: NSView {
             let w = sample.map { c < $0.count ? PageCanvas.textWidth($0[c], Self.font) : 0 }.max() ?? 0
             return min(320, max(64, w + 18, PageCanvas.textWidth(Spreadsheet.columnName(c), Self.headerFont) + 18))
         }
+        for (c, w) in custom where c < widths.count { widths[c] = w }
         rowHeaderW = max(40, PageCanvas.textWidth(String(rows.count), Self.headerFont) + 20)
-        var x = rowHeaderW
-        starts = widths.map { w in defer { x += w }; return x }
+        layoutColumns()
         if let first = rows.first, rows.count > 1, !first.isEmpty {
             headed = first.allSatisfy { !$0.isEmpty && Double($0) == nil }
         } else { headed = false }
@@ -148,6 +156,41 @@ final class SheetGridView: NSView {
         head = nil
         fit(to: viewport)
         needsDisplay = true
+    }
+
+    private func layoutColumns() {
+        var x = rowHeaderW
+        starts = widths.map { w in defer { x += w }; return x }
+    }
+
+    /// The column whose right edge is at `x` (within a few points), in the letters' row.
+    private func edge(at p: NSPoint) -> Int? {
+        guard p.y < visibleRect.minY + Self.headerH, p.x > visibleRect.minX + rowHeaderW else { return nil }
+        return starts.indices.first { abs(starts[$0] + widths[$0] - p.x) <= 4 }
+    }
+
+    /// A column as wide as its widest cell (of its first 5,000).
+    private func autofit(_ c: Int) {
+        let w = rows.prefix(5000).map { c < $0.count ? PageCanvas.textWidth($0[c], headed && $0 == rows[0] ? Self.bold : Self.font) : 0 }.max() ?? 0
+        setWidth(c, min(800, max(40, w + 18)))
+    }
+
+    private func setWidth(_ c: Int, _ w: CGFloat) {
+        widths[c] = w
+        custom[c] = w
+        layoutColumns()
+        fit(to: viewport)
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func resetCursorRects() {
+        let vis = visibleRect
+        for c in starts.indices {
+            let x = starts[c] + widths[c]
+            guard x > vis.minX + rowHeaderW, x < vis.maxX + 4 else { continue }
+            addCursorRect(NSRect(x: x - 4, y: vis.minY, width: 8, height: Self.headerH), cursor: .resizeLeftRight)
+        }
     }
 
     func fit(to size: NSSize) {
@@ -267,6 +310,11 @@ final class SheetGridView: NSView {
     override func mouseDown(with e: NSEvent) {
         window?.makeFirstResponder(self)
         let p = convert(e.locationInWindow, from: nil)
+        // A letter's right edge: drag to resize the column, double-click to fit it to its contents.
+        if let c = edge(at: p) {
+            if e.clickCount == 2 { autofit(c) } else { resizing = (c, widths[c], p.x) }
+            return
+        }
         let vis = visibleRect
         let inColumnHeader = p.y < vis.minY + Self.headerH
         let inRowHeader = p.x < vis.minX + rowHeaderW
@@ -282,9 +330,15 @@ final class SheetGridView: NSView {
         onSelect?()
     }
 
+    override func mouseUp(with e: NSEvent) { resizing = nil }
+
     override func mouseDragged(with e: NSEvent) {
-        guard anchor != nil else { return }
         let p = convert(e.locationInWindow, from: nil)
+        if let r = resizing {
+            setWidth(r.col, max(30, r.width + p.x - r.x))
+            return
+        }
+        guard anchor != nil else { return }
         autoscroll(with: e)
         let row = max(0, min(rows.count - 1, Int((p.y - Self.headerH) / Self.rowH)))
         guard let col = column(at: max(p.x, rowHeaderW)) else { return }

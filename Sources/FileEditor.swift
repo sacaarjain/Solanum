@@ -1358,10 +1358,13 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         guard !sheetAsText else { return }
         guard !sheets.isEmpty else { return showMessage(note ?? "No sheets could be read from this file.") }
         let keep = sheet?.current ?? 0
+        let widths = sheet?.grid.custom ?? [:]
         sheet?.removeFromSuperview()
         let view = SpreadsheetView(sheets: sheets)
         view.note = note
         if keep > 0 { view.show(keep) }
+        // Columns resized by hand stay so when the file's read again.
+        if !widths.isEmpty { view.grid.custom = widths; view.grid.rows = view.grid.rows }
         sheet = view
         message.isHidden = true
         scroll.isHidden = true
