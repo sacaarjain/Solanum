@@ -429,7 +429,7 @@ enum SelfTest {
                 f.text = "fix"; f.user = "Ben Guo"; f.days = 7; f.path = "Sources/a b.swift"; f.branch = "origin/main"
                 let sc = f.script()
                 check("graph filter: everything", sc.contains("git log 'origin/main' --parents") && sc.contains("--author='^Ben Guo <'")
-                      && sc.contains("--since='7 days ago'") && sc.contains("--grep='fix' -F -i") && sc.contains("-- 'Sources/a b.swift'\n") && sc.hasSuffix("git log 'origin/main' --topo-order -n 50000 --format='%H %P'"), sc)
+                      && sc.contains("--since='7 days ago'") && sc.contains("--grep='fix' -E -i") && sc.contains("-- 'Sources/a b.swift'\n") && sc.hasSuffix("git log 'origin/main' --topo-order -n 50000 --format='%H %P'"), sc)
                 f = GraphFilter(); f.text = "f607a7e"; f.regex = true; f.matchCase = true
                 check("graph filter: a hash too", f.script().contains("--grep='f607a7e' -E\n") && f.script().contains("rev-parse -q --verify 'f607a7e^{commit}'"))
                 let c = { (h: String, p: [String], t: Double) in GraphCommit(hash: h, parents: p, author: "a", date: Date(timeIntervalSince1970: t), subject: h, refs: []) }
