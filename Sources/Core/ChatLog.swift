@@ -315,6 +315,45 @@ final class ChatLog {
         return "default"
     }
 
+    /// Usage, from a status line on Claude Code's screen that shows it (as a statusLine script can): the session's
+    /// context, and the 5-hour and weekly limits, in percent; and when the 5-hour one resets, if it says.
+    struct Usage: Equatable {
+        var context: Int?
+        var fiveHour: Int?
+        var week: Int?
+        var reset: String?
+    }
+
+    static func usage(_ rows: [String]) -> Usage? {
+        func match(_ pattern: String, _ s: String) -> (Int, Range<String.Index>)? {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                  let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)), let r = Range(m.range(at: 1), in: s),
+                  let whole = Range(m.range, in: s), let n = Int(s[r]) else { return nil }
+            return (n, whole)
+        }
+        for row in rows.reversed() where row.contains("%") {
+            let five = match(#"(?<![A-Za-z0-9])5h[^0-9%]{0,40}?(\d{1,3})%"#, row)
+            let week = match(#"(?<![A-Za-z0-9])(?:wk|7d|week|weekly)[^0-9%]{0,40}?(\d{1,3})%"#, row)
+            guard five != nil || week != nil else { continue }
+            var u = Usage(fiveHour: five?.0, week: week?.0)
+            if let f = five {
+                let after = row[f.1.upperBound...]
+                if let open = after.firstIndex(of: "("), after.distance(from: after.startIndex, to: open) < 6, let close = after[open...].firstIndex(of: ")") {
+                    u.reset = String(after[after.index(after: open)..<close])
+                }
+            }
+            if let c = match(#"(?:ctx|context)[^0-9%]{0,40}?(\d{1,3})%"#, row) {
+                u.context = c.0
+            } else {
+                // Unlabelled: the first percentage before the limits.
+                let end = [five?.1.lowerBound, week?.1.lowerBound].compactMap { $0 }.min() ?? row.endIndex
+                u.context = match(#"(?<![0-9])(\d{1,3})%"#, String(row[..<end]))?.0
+            }
+            return u
+        }
+        return nil
+    }
+
     static func modeName(_ mode: String) -> String {
         switch mode {
         case "acceptEdits": return "Accept edits"

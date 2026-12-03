@@ -1039,6 +1039,8 @@ enum CoreSelfTest {
                   == ["Allow once", "Allow for this project", "Deny"], "\(String(describing: perm))")
             let gapped = ChatLog.question(["", " Bash command", "", "   npm install", "   Install it", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No (esc)"])
             check("chat: a permission prompt's header a gap up", gapped.flatMap { ChatCards.permission($0.text) }?.code == ["npm install"], "\(String(describing: gapped))")
+            let usage = ChatLog.usage(["> hi", "✓ │ Solanum │ ███░░░░ 34% │ $1.20 │ 🤖 Opus 5.5 │ 5h █████████░ 96% 🚨(2h 10m) │ wk ████░░░ 61%"])
+            check("chat: usage from the status line", usage == .init(context: 34, fiveHour: 96, week: 61, reset: "2h 10m") && ChatLog.usage(["50% done"]) == nil, "\(String(describing: usage))")
             check("chat: the busy line", ChatCards.busy("✻ Drafting the Export section… (20s · ↓ 1.2k tokens · esc to interrupt)") == "Drafting the Export section… 20s"
                   && ChatCards.busy("· Thinking… (esc to interrupt)") == "Thinking…", ChatCards.busy("✻ Drafting the Export section… (20s · ↓ 1.2k tokens · esc to interrupt)"))
             let startedLog = ChatLog()

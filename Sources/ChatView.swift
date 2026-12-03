@@ -195,6 +195,8 @@ final class ChatController {
     var pickedModel: String?
     /// Claude Code's permission mode, as its status line shows it.
     var mode = "default"
+    /// Context and limits, from Claude Code's status line (when it shows them).
+    var usage: ChatLog.Usage?
     private var modeTarget: String?
 
     var modelLabel: String {
@@ -231,6 +233,11 @@ final class ChatController {
         // Its status line is under its input box, by the cursor (at the screen's foot only once output has filled it).
         let t = pane.terminal
         let rows = (max(0, t.cursorY - 3)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
+        let u = ChatLog.usage(rows)
+        if u != usage {
+            usage = u
+            view.bar.needsDisplay = true
+        }
         let m = ChatLog.permissionMode(rows)
         if m != mode {
             mode = m
@@ -1742,6 +1749,7 @@ final class ChatInputBar: PageCanvas {
         case "mode": return "Claude Code's permission mode (⇧⇥ in the terminal)"
         case "send": return "Send (⏎; ⇧⏎ for a new line)"
         case "stop": return "Stop Claude (esc)"
+        case "usage": return "From Claude Code's status line: the session's context, and your 5-hour and weekly limits"
         default: return nil
         }
     }
@@ -1773,7 +1781,31 @@ final class ChatInputBar: PageCanvas {
         let modeW = chip(ChatLog.modeName(c.mode), id: "mode", x: x)
         let modeRect = NSRect(x: x, y: 0, width: modeW, height: bounds.height)
         hit(modeRect, "mode") { [weak self] in self?.modeMenu(at: modeRect) }
-        x += modeW + 10
+        x += modeW + 14
+        // Usage, when Claude Code's status line shows it: context, the 5-hour limit (and its reset), the week's.
+        var usageEnd = x
+        if let u = c.usage {
+            let f = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+            let room = bounds.width - 44 - x
+            var parts: [(String, Int?)] = []
+            if let v = u.context { parts.append(("Context", v)) }
+            if let v = u.fiveHour { parts.append(("5h", v)) }
+            if let v = u.week { parts.append(("Week", v)) }
+            var ux = x
+            for (i, (label, v)) in parts.enumerated() {
+                let pct = v.map { "\($0)%" } ?? "–"
+                let extra = label == "5h" ? u.reset.map { " (\($0))" } ?? "" : ""
+                let w = PageCanvas.textWidth(label + " ", f) + PageCanvas.textWidth(pct, f) + PageCanvas.textWidth(extra, f) + (i > 0 ? 12 : 0)
+                guard ux + w <= x + room else { break }
+                if i > 0 { ux += 12 }
+                ux += text(label + " ", f, th.dimText, x: ux, y: (bounds.height - 15) / 2, width: 200)
+                let color = (v ?? 0) >= 90 ? th.ansi[1] : (v ?? 0) >= 70 ? th.ansi[3] : th.foreground.withAlphaComponent(0.85)
+                ux += text(pct, f, color, x: ux, y: (bounds.height - 15) / 2, width: 60)
+                if !extra.isEmpty { ux += text(extra, f, th.dimText, x: ux, y: (bounds.height - 15) / 2, width: 120) }
+            }
+            usageEnd = ux + 10
+        }
+        x = usageEnd
         // Send at the right (stop while Claude works and nothing's typed), and the hint before it.
         let empty = (chat?.input.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) && c.images.isEmpty
         let stop = empty && chat?.canvas.busy != nil

@@ -972,6 +972,7 @@ final class TerminalView: NSView, TerminalDelegate {
             if let bottom = ap.bottom(in: self) { top = bottom - 4 }
         }
         promptChanges?.layout(in: bounds, top: top)
+        if chatShown { promptChanges?.bringToFront() }
         // The conversation starts under its header, and under the pills when they're over it.
         if let chat, chat.shown { chat.view.canvas.contentTop = top - ChatView.headerHeight + (promptChanges?.active == true ? AgentsPill.height + 18 : 14) }
         if let bar = lostBar {

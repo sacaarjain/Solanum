@@ -560,6 +560,13 @@ final class PromptChangesController {
     }
 
     /// Top right of the pane, under `top` (the find bar, when it's open).
+    /// Over whatever was added to the pane after it (the chat), so it shows and takes clicks there.
+    func bringToFront() {
+        guard let pane, pane.subviews.last !== panel else { return }
+        pane.addSubview(pillCard, positioned: .above, relativeTo: nil)
+        pane.addSubview(panel, positioned: .above, relativeTo: nil)
+    }
+
     func layout(in bounds: NSRect, top: CGFloat) {
         // Right of it, the scrollbar's strip: the pill ends where prompts' boxes and outlines do.
         let inset: CGFloat = 10, right = TerminalView.scrollbarStrip
