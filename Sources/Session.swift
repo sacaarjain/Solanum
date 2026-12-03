@@ -31,6 +31,8 @@ indirect enum PaneNode: Codable {
 struct TabState: Codable {
     var title: String?
     var group: Int?
+    /// A Projects worker's tab: who it is (see WorkerState).
+    var worker: WorkerState?
     var focused: Int
     var layout: PaneNode
     /// Local files open above the terminal, the one showing, and whether it's a file tab (terminal hidden).
@@ -71,6 +73,30 @@ struct GroupState: Codable {
     var name: String
     var color: String
     var collapsed: Bool
+    /// It's a project's group (Projects.swift): kept so a restart brings the project back, its Lead and workers.
+    var project: ProjectState?
+}
+
+struct ProjectState: Codable {
+    var name: String
+    var folder: String
+    var ownsGroup: Bool
+    /// The Lead: its tab (in the column's tabs) and its pane (in that tab's panes).
+    var leadTab: Int
+    var leadPane: Int
+    var handoff: String?
+    var leadSession: String?
+}
+
+/// A worker tab's WorkerInfo, kept with the tab.
+struct WorkerState: Codable {
+    var name: String
+    var task: String
+    var branch: String?
+    var folder: String?
+    var base: String?
+    var claims: [String]?
+    var session: String?
 }
 
 /// The right-hand column of a split window.
@@ -174,7 +200,15 @@ extension TerminalWindowController {
     private static func state(of c: TabColumn) -> (active: Int, groups: [GroupState], tabs: [TabState]) {
         let groups = c.groups
         return (c.activeIndex,
-                groups.map { GroupState(name: $0.name, color: $0.color.rawValue, collapsed: $0.collapsed) },
+                groups.map { g in
+                    var gs = GroupState(name: g.name, color: g.color.rawValue, collapsed: g.collapsed)
+                    if let p = g.project, let lead = p.lead, let ti = c.tabs.firstIndex(of: lead) {
+                        gs.project = ProjectState(name: p.name, folder: p.folder, ownsGroup: p.ownsGroup, leadTab: ti,
+                                                  leadPane: lead.panes.firstIndex { $0.paneID == p.leadPane } ?? 0,
+                                                  handoff: p.handoff.isEmpty ? nil : p.handoff, leadSession: p.leadSession)
+                    }
+                    return gs
+                },
                 c.tabs.map { t in t.savedState(group: t.group.flatMap { g in groups.firstIndex { $0 === g } }) })
     }
 }
@@ -195,7 +229,7 @@ extension TabSession {
         let pages = kept.map { TabState.pageName($0.mode) }
         // A pin on an ssh host: kept with the host (matched by its user@host once logged in again).
         let pinHost = pinnedFolder?.fs as? RemoteSession
-        return TabState(title: customTitle, group: group,
+        var state = TabState(title: customTitle, group: group,
                  focused: panes.firstIndex(of: focusedPane) ?? 0,
                  layout: root.subviews.first.flatMap(TabSession.node) ?? .pane(PaneState()),
                  files: kept.isEmpty ? nil : kept.map { TabState.pageName($0.mode) == nil ? $0.path : "" },
@@ -207,6 +241,11 @@ extension TabSession {
                  pinnedFolder: pinnedFolder.flatMap { $0.fs.isRemote && pinHost?.hostLabel == nil ? nil : $0.path },
                  pinnedHost: pinHost?.hostLabel,
                  pinnedSSH: pinHost.map { $0.sshArgs ?? "" })
+        if let w = worker {
+            state.worker = WorkerState(name: w.name, task: w.task, branch: w.worktree?.branch, folder: w.worktree?.folder, base: w.worktree?.base,
+                                       claims: w.claims.isEmpty ? nil : w.claims, session: w.session)
+        }
+        return state
     }
 
     fileprivate static func node(_ v: NSView) -> PaneNode? {

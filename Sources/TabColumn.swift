@@ -378,6 +378,30 @@ final class TabColumn: NSObject, TabOwner {
         }
         tabs = saved.map { makeTab($0, group: $0.group.flatMap { groups.indices.contains($0) ? groups[$0] : nil }) }
         guard !tabs.isEmpty else { return false }
+        // Projects come back: each worker tab knows who it is, and each project's group its Lead.
+        for (t, ts) in zip(tabs, saved) {
+            guard let w = ts.worker else { continue }
+            let wt = w.branch.flatMap { b in w.folder.flatMap { f in w.base.map { ProjectTools.Worktree(branch: b, folder: f, base: $0) } } }
+            let info = WorkerInfo(name: w.name, task: w.task, worktree: wt)
+            info.claims = w.claims ?? []
+            info.session = w.session
+            t.worker = info
+        }
+        var anyProject = false
+        for (g, gs) in zip(groups, savedGroups) {
+            guard let ps = gs.project, tabs.indices.contains(ps.leadTab) else { continue }
+            let lead = tabs[ps.leadTab]
+            let pane = lead.panes.indices.contains(ps.leadPane) ? lead.panes[ps.leadPane] : lead.focusedPane
+            let p = ProjectInfo(lead: lead, leadPane: pane.paneID, name: ps.name, folder: ps.folder, ownsGroup: ps.ownsGroup)
+            p.handoff = ps.handoff ?? ""
+            p.leadSession = ps.leadSession
+            g.project = p
+            anyProject = true
+        }
+        if anyProject {
+            Projects.startLive()
+            NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)
+        }
         select(index: min(max(active, 0), tabs.count - 1))
         return true
     }
