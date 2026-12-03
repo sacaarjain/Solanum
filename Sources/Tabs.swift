@@ -3416,6 +3416,13 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         return n == 0 ? 0 : CGFloat(n) * 8 + 2
     }
 
+    /// Whether `x` is on a project chip's dots (with a little room either side).
+    private func onProjectDots(_ g: TabGroup, x: CGFloat) -> Bool {
+        let w = projectDotsWidth(g)
+        guard w > 0, let r = chips.first(where: { $0.group === g })?.rect else { return false }
+        return x >= r.maxX - w - 8 && x <= r.maxX
+    }
+
     private func computeRects() {
         guard let c = controller else { return }
         // Tabs stay over the column's own content, not the sidebars beside it, so the active tab opens onto
@@ -4946,8 +4953,8 @@ final class TabBarView: NSView, NSTextFieldDelegate {
 
     override func mouseUp(with e: NSEvent) {
         if let g = dragGroup, !dragGroupMoved {
-            // A project's chip is its control: a click lists its Lead and workers.
-            if g.project != nil { showGroupMenu(g) } else { controller?.setCollapsed(g, !g.collapsed) }
+            // A click toggles collapse, as on any group's chip; on a project's dots it lists its Lead and workers.
+            if onProjectDots(g, x: dragStartX) { showGroupMenu(g) } else { controller?.setCollapsed(g, !g.collapsed) }
         }
         if let g = dragGroup, dragGroupMoved {
             NSCursor.pop()
