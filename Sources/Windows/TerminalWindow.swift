@@ -197,6 +197,7 @@ final class TerminalWindow {
         // WSL's distributions, for the shell menus, once known.
         Shells.findWSL(post: { [weak self] work in self?.runOnWindowThread(work) }, done: {})
         Self.windows[created] = self
+        if !Self.testing { _ = SetTimer(created, Self.autosaveTimer, 30_000, nil) }
         askpass = Askpass.Server(post: { [weak self] work in self?.runOnWindowThread(work) })
         askpass.handler = { [weak self] request, reply in self?.answerAskpass(request, reply) ?? reply(nil) }
         for sidebar in [left, right] {
@@ -602,6 +603,20 @@ final class TerminalWindow {
     /// Redraw Terminal (Ctrl+Shift+L): the tab's program repaints its whole screen, as after a resize, and the window's
     /// drawn afresh. For when output that came during a resize (Claude Code's, say) is left garbled.
     private static let redrawTimer: UINT_PTR = 12
+    /// Saves what's open every half minute, as the Mac does, so a crash or the PC going down (not just closing the
+    /// window) still brings back the tabs, their folders and pins.
+    private static let autosaveTimer: UINT_PTR = 20
+    private var lastAutosave: Data?
+
+    /// Writes the session when it's changed since it was last written. One window's session is the file's, so with
+    /// several open it's left to closing them (which saves the last).
+    func autosave() {
+        guard !panes.isEmpty, !Self.testing, Self.windows.count == 1, SavedSession.file != nil else { return }
+        let session = currentSession()
+        guard let data = try? JSONEncoder().encode(session), data != lastAutosave else { return }
+        lastAutosave = data
+        session.save()
+    }
     private weak var redrawing: TerminalPane?
     /// For tests: the size is still nudged.
     var isRedrawingTerminal: Bool { redrawing != nil }
@@ -1407,6 +1422,8 @@ final class TerminalWindow {
             } else if wParam == WPARAM(Self.steamTimer) {
                 updateSteam()
                 invalidate()
+            } else if wParam == WPARAM(Self.autosaveTimer) {
+                autosave()
             } else if wParam == WPARAM(Self.redrawTimer) {
                 KillTimer(hwnd, Self.redrawTimer)
                 redrawing?.endRedraw()
@@ -2405,6 +2422,8 @@ final class TerminalWindow {
         if sidebar.pinned == nil { sidebar.followed = nil }
         followTerminalFolder()
         invalidate()
+        // A pin is kept at once, not at the next half-minute's save.
+        autosave()
     }
 
     private func toggleHidden(_ sidebar: FileSidebar) {
@@ -4991,6 +5010,7 @@ final class TerminalWindow {
             followTerminalFolder()
         }
         invalidate()
+        autosave()
     }
 
     /// The status bar's folder parts under the pointer. True if it dealt with the mouse.

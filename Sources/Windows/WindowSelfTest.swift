@@ -1894,6 +1894,20 @@ enum WindowSelfTest {
             window.restoreForTest(session)
         }, done: { window.panes.count == 3 && window.activePane.customTitle == "restored" && window.leftPinned == pinnedRoot && window.leftTree.root == pinnedRoot }))
         steps.append(Step(name: "per tab: and it closes", action: { press(0x57) }, done: { window.panes.count == 2 }))
+        // Several restored, the pinned one not in front (the restart after a crash): it's pinned when gone back to, and
+        // the one after it isn't.
+        steps.append(Step(name: "per tab: a pinned tab restored behind another", action: {
+            var session = window.sessionForTest
+            session.tabs = [SavedSession.Tab(folder: pane.terminal.cwd, title: "pinned behind", column: 0, text: "", pinned: pinnedRoot),
+                            SavedSession.Tab(folder: pane.terminal.cwd, title: "in front", column: 0, text: "")]
+            session.groups = []
+            session.active = window.panes.count + 1
+            window.restoreForTest(session)
+        }, done: { window.panes.count == 4 && window.activePane.customTitle == "in front" && window.leftPinned == nil }))
+        steps.append(Step(name: "per tab: going back to it, it's pinned", action: { window.selectTab(2) },
+                          done: { window.activePane.customTitle == "pinned behind" && window.leftPinned == pinnedRoot && window.leftTree.root == pinnedRoot }))
+        steps.append(Step(name: "per tab: and both close", action: { window.selectTab(3); press(0x57) }, done: { window.panes.count == 3 }))
+        steps.append(Step(name: "per tab: the other too", action: { window.selectTab(2); press(0x57) }, done: { window.panes.count == 2 }))
         steps.append(Step(name: "per tab: unpinned", action: { window.click(window.leftButton(.pin)) }, done: { window.leftPinned == nil }))
         // Dragging tabs.
         steps.append(Step(name: "drag: a third tab to move", action: { window.newTab() }, done: { window.panes.count == 3 && pane.atPrompt }))
