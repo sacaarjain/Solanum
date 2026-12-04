@@ -188,6 +188,7 @@ final class TerminalWindow {
         self.canvas = canvas
         TerminalPalette.current = ThemeColors(AppSettings.shared.theme)
         TerminalPalette.boldIsBright = AppSettings.shared.boldIsBright
+        TerminalPalette.minimumContrast = AppSettings.shared.file.bool("minimum-contrast", true)
         applyFont(to: canvas)
         canvas.padding = scaledPadding()
         applyBackdrop()
@@ -387,6 +388,7 @@ final class TerminalWindow {
             TerminalPalette.current = colors
         }
         TerminalPalette.boldIsBright = settings.boldIsBright
+        TerminalPalette.minimumContrast = settings.file.bool("minimum-contrast", true)
         applyFont(to: canvas)
         canvas.padding = scaledPadding()
         applyBackdrop()
@@ -1577,6 +1579,18 @@ final class TerminalWindow {
         case Win.WM_RESTART:
             restart(fresh: false)
             return 0
+        case Win.WM_CLOSE where !closeConfirmed && !sessionHandled && !Self.testing && AppSettings.shared.file.bool("confirm-quit", true):
+            // Settings › Ask before closing with something running, as on the Mac. A restart doesn't ask: it brings it all back.
+            let busy = panes.compactMap { pane in Self.runningProgram(in: pane).map { (pane.tabTitle, $0) } }
+            guard !busy.isEmpty else { return DefWindowProcW(hwnd, message, wParam, lParam) }
+            let named = busy.prefix(3).map { "\($0.1) in \($0.0)" }.joined(separator: ", ") + (busy.count > 3 ? ", and more" : "")
+            ask(DialogModel(title: "Close this window?", message: "Still running: \(named). Closing stops \(busy.count == 1 ? "it" : "them").",
+                            primary: "Close") { [weak self] in
+                guard let self else { return }
+                self.closeConfirmed = true
+                PostMessageW(self.hwnd, Win.WM_CLOSE, 0, 0)
+            })
+            return 0
         case Win.WM_DESTROY:
             // Closing the last window keeps what it had for next time; with no tabs left (closed one by one), it starts over.
             if !sessionHandled { saveSession() }
@@ -2191,7 +2205,7 @@ final class TerminalWindow {
                 case .newTabRight: newTab(column: 1)
                 case .closeSplit: closeSplit()
                 case .chip(let first): if let g = panes[first].group { setCollapsed(g, !g.collapsed) }
-                case .flower: SettingsWindow.shared.show()
+                case .flower: SettingsWindow.shared.show(Updater.shared.needsAttention ? .system : nil)
                 case .toggleLeft: toggleSidebar(left)
                 case .hosts: showHostsMenu()
                 case .shell: showShellMenu()
@@ -3133,6 +3147,20 @@ final class TerminalWindow {
 
     /// Set once Restart has saved (or, starting fresh, cleared) the session, so closing doesn't write it again.
     private var sessionHandled = false
+    /// Closing was asked about and agreed to (see WM_CLOSE).
+    private var closeConfirmed = false
+    /// The window tests close windows with programs running, and nobody's there to answer.
+    private static let testing = CommandLine.arguments.contains("--window-test")
+
+    /// What a tab's shell is running, by its program's name ("python", "claude"); nil at its prompt. The console host
+    /// that every shell has isn't counted.
+    static func runningProgram(in pane: TerminalPane) -> String? {
+        let pid = pane.shellProcessID
+        guard pid != 0 else { return nil }
+        let quiet: Set<String> = ["conhost.exe", "openconsole.exe"]
+        guard let p = ProcessTree.descendants(of: pid).first(where: { !quiet.contains($0.name.lowercased()) }) else { return nil }
+        return p.name.lowercased().hasSuffix(".exe") ? String(p.name.dropLast(4)) : p.name
+    }
 
     private func currentSession() -> SavedSession {
         var groups: [TabGroup] = []
@@ -6786,7 +6814,7 @@ final class TerminalWindow {
         Diagnostics.refresh()
         if prepare() {
             window = TerminalWindow(commandLine: settings.shellCommandLine, cols: settings.windowColumns, rows: settings.windowRows,
-                                    session: SavedSession.load(), failure: &failure)
+                                    session: AppRestart.sessionToRestore(), failure: &failure)
         }
         // Watches main for updates, as on the Mac.
         if window != nil { Updater.shared.start() }

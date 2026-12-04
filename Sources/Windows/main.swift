@@ -144,6 +144,33 @@ if let flag = CommandLine.arguments.firstIndex(of: "--draw-cup"), CommandLine.ar
     exit(canvas.savePNG(to: CommandLine.arguments[flag + 1]) ? 0 : 1)
 }
 
+// A PDF, video or song in the file panel (see MediaViewer), once it's loaded and its first page drawn: --draw-media <file> <png>
+if let flag = CommandLine.arguments.firstIndex(of: "--draw-media"), CommandLine.arguments.indices.contains(flag + 2) {
+    let path = CommandLine.arguments[flag + 1], width: Float = 900, height: Float = 1000
+    guard let canvas = Canvas(width: Int(width), height: Int(height), fontPixels: 13) else { exit(1) }
+    let name = path.split(separator: "\\").last.map(String.init) ?? path
+    let file = FileEditorPanel(path: path, name: name, folder: WindowsPath.parent(path) ?? "C:\\", isLocal: true,
+                               read: { _, done in done(FileManager.default.contents(atPath: path), false) }, write: { _, done in done(nil) })
+    let lock = NSLock()
+    var pending: [() -> Void] = []
+    file.post = { work in lock.lock(); pending.append(work); lock.unlock() }
+    file.cellSize = (canvas.metrics.cellWidth, canvas.metrics.cellHeight)
+    file.reload()
+    for round in 0..<80 {
+        lock.lock(); let work = pending; pending = []; lock.unlock()
+        work.forEach { $0() }
+        guard sol_canvas_begin(canvas.raw, TerminalPalette.background) >= 0 else { exit(1) }
+        file.draw(on: canvas, in: UIRect(x: 0, y: 0, width: width, height: height), scale: 1)
+        guard sol_canvas_end(canvas.raw) >= 0 else { exit(1) }
+        let viewer = file.mediaViewer
+        let done = viewer.map { $0.kind == .pdf ? $0.firstPageDrawn : round > 10 } ?? false
+        if done && round > 3 { break }
+        Sleep(100)
+    }
+    print("pages: \(file.mediaViewer?.pageCount ?? -1)")
+    exit(canvas.savePNG(to: CommandLine.arguments[flag + 2]) ? 0 : 1)
+}
+
 // Ctrl+F's two bars at 200%, for comparing with the Mac's by eye: a file's (Replace showing) above the terminal's.
 // --draw-find <png>
 if let flag = CommandLine.arguments.firstIndex(of: "--draw-find"), CommandLine.arguments.indices.contains(flag + 1) {
@@ -609,6 +636,7 @@ if let flag = CommandLine.arguments.firstIndex(of: "--draw-settings"), CommandLi
     if name == "theme-editor" || name == "theme-editor-red" {
         exit(SettingsWindow.shared.drawEditorForTesting(picking: name == "theme-editor" ? "selection" : "ansi-1", to: CommandLine.arguments[flag + 2]) ? 0 : 1)
     }
+    if name == "releases" { exit(SettingsWindow.shared.drawReleasesForTesting(to: CommandLine.arguments[flag + 2]) ? 0 : 1) }
     guard let page = SettingsWindow.Page.allCases.first(where: { "\($0)" == name }) else { exit(2) }
     exit(SettingsWindow.shared.drawPage(page, width: 900, height: 1500, to: CommandLine.arguments[flag + 2]) ? 0 : 1)
 }

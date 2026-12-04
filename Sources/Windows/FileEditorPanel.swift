@@ -24,6 +24,8 @@ final class FileEditorPanel: ColumnPanel {
         case failed(String)
         /// A NumPy file, in its viewer (see NumpyViewer).
         case numpy
+        /// A PDF, video or song, in its viewer (see MediaViewer).
+        case media
     }
 
     struct Pos: Equatable, Comparable {
@@ -353,6 +355,44 @@ final class FileEditorPanel: ColumnPanel {
     /// A NumPy file's viewer, and whether its text shows instead.
     private(set) var numpyViewer: NumpyViewer?
     private(set) var showingNumpyText = false
+    /// A PDF, video or song: shown as itself rather than as text, as on the Mac.
+    var mediaKind: MediaViewer.Kind? { MediaViewer.kind(of: name) }
+    private(set) var mediaViewer: MediaViewer?
+
+    /// A PDF is read (here or from the host) and drawn page by page; a video or song on this PC is opened where it is,
+    /// one on a host read and copied over first.
+    private func openMedia(_ kind: MediaViewer.Kind) {
+        if kind != .pdf && isLocal { return showMedia(kind, data: nil) }
+        read(Self.numpyLimit) { [weak self] data, cut in
+            self?.post {
+                guard let self else { return }
+                self.reading = false
+                guard let data else {
+                    if case .loading = self.content { self.content = .failed("Couldn't read this file.") }
+                    return self.invalidate()
+                }
+                if cut {
+                    self.content = .failed("Too large to show here (over \(Self.numpyLimit / 1024 / 1024) MB).")
+                    return self.invalidate()
+                }
+                if case .media = self.content, data == self.original { return }
+                self.original = data
+                self.showMedia(kind, data: data)
+            }
+        }
+    }
+
+    private func showMedia(_ kind: MediaViewer.Kind, data: Data?) {
+        reading = false
+        changedOnDisk = false
+        deletedOnDisk = false
+        let viewer = MediaViewer(kind: kind, name: name, data: data, localPath: isLocal ? path : nil, post: post)
+        viewer.invalidate = { [weak self] in self?.invalidate() }
+        mediaViewer = viewer
+        content = .media
+        readOnly = true
+        invalidate()
+    }
 
     init(path: String, name: String, folder: String, isLocal: Bool,
          read: @escaping (_ limit: Int, _ done: @escaping (Data?, Bool) -> Void) -> Void,
@@ -400,6 +440,7 @@ final class FileEditorPanel: ColumnPanel {
     }
 
     private func readNow() {
+        if let kind = mediaKind { return openMedia(kind) }
         let image = isImage || isNumpy
         if pager != nil { return pagerReload() }
         // Opened by its end where it can be, so a big file or log shows at once (see `pager`).
@@ -1244,6 +1285,8 @@ final class FileEditorPanel: ColumnPanel {
         case .numpy:
             numpyViewer?.cellSize = cellSize
             numpyViewer?.draw(on: canvas, in: b, p, s)
+        case .media:
+            mediaViewer?.draw(on: canvas, in: b, p, s)
         case .text:
             if let rows = compareRows { drawCompare(rows, on: canvas, in: a, p, s) } else { drawText(on: canvas, in: a, p, s) }
         }
@@ -1365,6 +1408,9 @@ final class FileEditorPanel: ColumnPanel {
             if let pager {
                 let mb = Double(pager.total) / 1024 / 1024
                 detail = "read-only: \(mb >= 10 ? String(Int(mb)) : String(format: "%.1f", mb)) MB, read as you scroll  ·  " + folder
+            } else if let kind = mediaKind {
+                let pages = mediaViewer?.pageCount ?? 0
+                detail = (kind == .pdf ? (pages > 0 ? "PDF, \(pages) page\(pages == 1 ? "" : "s")" : "PDF") : kind == .video ? "Video" : "Audio") + "  ·  " + folder
             } else if isNumpy {
                 detail = "NumPy, read-only" + (original.count >= Self.numpyLimit ? ": only its first \(Self.numpyLimit / 1024 / 1024) MB" : "") + "  ·  " + folder
             } else if readOnly { detail = "read-only: only its first \(Self.textLimit / 1024 / 1024) MB  ·  " + folder }
@@ -1586,6 +1632,10 @@ final class FileEditorPanel: ColumnPanel {
         } else if case .numpy = content, message == Win.WM_MOUSEMOVE {
             numpyViewer?.mouseLeft()
         }
+        if case .media = content, let viewer = mediaViewer {
+            if onButton == nil, inText, viewer.mouse(message, x: x, y: y) { return true }
+            if !inText || onButton != nil { viewer.mouseLeft() }
+        }
         if case .text = content {
             switch message {
             case Win.WM_LBUTTONDOWN where onButton == nil && inText:
@@ -1653,6 +1703,7 @@ final class FileEditorPanel: ColumnPanel {
 
     func scroll(lines: Int, x: Float, y: Float, in a: UIRect, scale s: Float) {
         if case .numpy = content { numpyViewer?.scroll(lines: lines, x: x, y: y); return }
+        if case .media = content { mediaViewer?.scroll(lines: lines, scale: s); return }
         if compareRows != nil {
             compareScroll = max(compareScroll - lines, 0)
             return invalidate()
@@ -1669,6 +1720,7 @@ final class FileEditorPanel: ColumnPanel {
     func key(_ key: Int32, shift: Bool, ctrl: Bool) -> Bool {
         guard case .text = content else {
             if case .numpy = content, let viewer = numpyViewer, viewer.key(key, shift: shift, ctrl: ctrl) { return true }
+            if case .media = content, let viewer = mediaViewer, !ctrl, viewer.key(key) { return true }
             if key == Win.VK_ESCAPE { close(); return true }
             return ctrl
         }

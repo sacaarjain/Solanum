@@ -10,6 +10,81 @@ import WinSDK
 // build.ps1 does. Solanum only restarts into it when asked: Restart Now on the "ready" card or in Settings, or a restart
 // of your own (Ctrl+Shift+R). The build's output goes to %LOCALAPPDATA%\Solanum\Logs\update.log.
 
+/// Settings › System › Release History, as on the Mac (ReleaseHistory.swift there): every push to main, newest first.
+/// Each is a commit on main's own line (a merge is one release, not each commit it brought in), with the version
+/// build.sh gives it (0.1.<commits>), its message, who and when.
+struct ReleaseEntry: Equatable {
+    let hash: String
+    let version: Int
+    let author: String
+    let date: Date
+    let subject: String
+    /// The message's first paragraph after the subject (attribution lines left out).
+    let summary: String
+
+    /// The Mac's script, run by Git for Windows' sh: main's line newest first, then each one's commit count, then the remote.
+    static func script(limit: Int = 150) -> String {
+        """
+        git fetch --quiet origin main 2>/dev/null
+        ref=origin/main; git rev-parse -q --verify origin/main >/dev/null || ref=HEAD
+        git log --first-parent -n \(limit) --format='%H%x1f%an%x1f%at%x1f%s%x1f%b%x1e' "$ref"
+        printf '\\035'
+        for h in $(git log --first-parent -n \(limit) --format=%H "$ref"); do printf '%s %s\\n' "$h" "$(git rev-list --count "$h")"; done
+        printf '\\035'
+        git remote get-url origin 2>/dev/null
+        """
+    }
+
+    static func parse(_ out: Data) -> (releases: [ReleaseEntry], web: String?) {
+        let parts = String(decoding: out, as: UTF8.self).components(separatedBy: "\u{1d}")
+        var counts: [String: Int] = [:]
+        if parts.count > 1 {
+            for line in parts[1].split(whereSeparator: \.isNewline) {
+                let f = line.split(separator: " ")
+                if f.count == 2, let n = Int(f[1]) { counts[String(f[0])] = n }
+            }
+        }
+        var releases: [ReleaseEntry] = []
+        for record in parts[0].components(separatedBy: "\u{1e}") {
+            let f = record.trimmingCharacters(in: .newlines).components(separatedBy: "\u{1f}")
+            guard f.count == 5 else { continue }
+            releases.append(ReleaseEntry(hash: f[0], version: counts[f[0]] ?? 0, author: f[1],
+                                         date: Date(timeIntervalSince1970: TimeInterval(f[2]) ?? 0), subject: f[3], summary: summary(f[4])))
+        }
+        let remote = parts.count > 2 ? parts[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        return (releases, webURL(remote))
+    }
+
+    /// The body's first paragraph, joined onto one line; attribution trailers (Co-Authored-By:, Signed-off-by:) dropped.
+    static func summary(_ body: String) -> String {
+        let paragraphs = body.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n\n").map { p in
+            p.split(separator: "\n").filter { line in
+                let l = line.lowercased()
+                return !l.hasPrefix("co-authored-by:") && !l.hasPrefix("signed-off-by:") && !l.hasPrefix("claude-session:")
+            }.joined(separator: " ")
+        }
+        return (paragraphs.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? "").trimmingCharacters(in: .whitespaces)
+    }
+
+    /// A GitHub (or similar) page for the repository, from its remote: https://host/owner/repo.
+    static func webURL(_ remote: String) -> String? {
+        var r = remote.trimmingCharacters(in: .whitespaces)
+        guard !r.isEmpty else { return nil }
+        if r.hasSuffix(".git") { r.removeLast(4) }
+        if r.hasPrefix("git@"), let colon = r.firstIndex(of: ":") {
+            return "https://" + r[r.index(r.startIndex, offsetBy: 4)..<colon] + "/" + r[r.index(after: colon)...]
+        }
+        if r.hasPrefix("https://") || r.hasPrefix("http://") {
+            // Credentials in the URL aren't for showing.
+            if let at = r.firstIndex(of: "@"), let scheme = r.range(of: "://"), at > scheme.upperBound {
+                return String(r[..<scheme.upperBound]) + r[r.index(after: at)...]
+            }
+            return r
+        }
+        return nil
+    }
+}
+
 final class Updater {
     static let shared = Updater()
 
@@ -24,7 +99,20 @@ final class Updater {
     }
 
     private(set) var state = State.idle {
-        didSet { if state != oldValue { SettingsWindow.shared.refresh() } }
+        didSet {
+            guard state != oldValue else { return }
+            SettingsWindow.shared.refresh()
+            // The flower's badge.
+            TerminalWindow.allWindows.forEach { InvalidateRect($0.hwnd, nil, false) }
+        }
+    }
+
+    /// Something to act on: the flower shows a badge.
+    var needsAttention: Bool {
+        switch state {
+        case .available, .ready: return true
+        default: return false
+        }
     }
     /// Commits this build has that main doesn't (work not pushed): an update leaves them out, and the card says so.
     private(set) var unpushed = 0

@@ -192,6 +192,23 @@ int32_t sol_canvas_save_png(SolCanvas *canvas, const uint16_t *path);
 /// `length` must be a multiple of 16. Returns false if it failed.
 int32_t sol_protect_memory(void *bytes, uint32_t length, int32_t reveal);
 
+// Media (media.cpp), each on a background thread: PDFs through Windows' renderer, Explorer's thumbnails and details.
+
+/// Memory these hand back.
+void sol_free(void *p);
+/// A PDF from its bytes, and its page count; null when Windows can't read it (or it has a password).
+void *sol_pdf_open(const uint8_t *bytes, int32_t length, int32_t *pages);
+/// A page's size in points.
+void sol_pdf_page_size(void *pdf, int32_t page, float *width, float *height);
+/// A page as a PNG `width` pixels wide (free with sol_free); null if it couldn't be drawn.
+uint8_t *sol_pdf_render(void *pdf, int32_t page, uint32_t width, int32_t *length);
+void sol_pdf_close(void *pdf);
+/// Explorer's thumbnail of a file (a video's frame, an album's cover) as a PNG about `size` pixels (free with sol_free);
+/// null when there's none but the file type's icon.
+uint8_t *sol_shell_thumbnail(const uint16_t *path, int32_t size, int32_t *length);
+/// A video's or a song's length in seconds, as Explorer has it; 0 when unknown.
+double sol_media_duration(const uint16_t *path);
+
 #ifdef __cplusplus
 }
 #endif

@@ -234,6 +234,14 @@ struct WindowChrome {
         } else {
             canvas.drawArt("flower", corner, scale: scale)
         }
+        // An update waiting (its card dismissed), as on the Mac: a "1" on the flower; clicking it opens it in Settings.
+        if Updater.shared.needsAttention {
+            let b = (13 * scale).rounded(), bx = corner.maxX - 9 * scale, by = corner.y - 2 * scale
+            sol_canvas_fill_ellipse(canvas.raw, bx + b / 2, by + b / 2, b / 2, b / 2, TerminalPalette.accent, 1)
+            let units = Array("1".utf16)
+            let w = sol_canvas_measure_label(canvas.raw, units, Int32(units.count), 9 * scale, 1)
+            sol_canvas_draw_label(canvas.raw, bx + (b - w) / 2, by, w + 1, b, units, Int32(units.count), 9 * scale, 1, 0xFFFFFF, 1)
+        }
         drawCaptionButtons()
     }
 

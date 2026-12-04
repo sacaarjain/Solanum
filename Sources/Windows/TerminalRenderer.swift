@@ -75,6 +75,56 @@ enum TerminalPalette {
     static func tuple(_ rgb: UInt32) -> (UInt8, UInt8, UInt8) {
         (UInt8((rgb >> 16) & 0xFF), UInt8((rgb >> 8) & 0xFF), UInt8(rgb & 0xFF))
     }
+
+    // MARK: Keeping text readable
+
+    /// Settings › Keep text readable on light themes (minimum-contrast), as on the Mac: on a light theme, text too faint
+    /// over what's behind it (programs mostly pick their colors for dark backgrounds) is darkened just enough to read.
+    static var minimumContrast = true
+    private static var contrastCache: [UInt64: UInt32] = [:]
+
+    /// `fg` over `bg`, as it's to be drawn: darkened (or lightened) just enough, its hue kept, when that's asked for and
+    /// the theme is light. Text the same color as its background stays that way (that's how programs hide it); dim text
+    /// asks less of the color.
+    @inline(__always) static func readable(_ fg: UInt32, over bg: UInt32, dim: Bool) -> UInt32 {
+        guard minimumContrast, fg != bg, !isDark else { return fg }
+        let key = UInt64(fg) << 32 | UInt64(bg) << 1 | (dim ? 1 : 0)
+        if let hit = contrastCache[key] { return hit }
+        let out = adjusted(fg, over: bg, minimum: dim ? 3 : 4.5)
+        if contrastCache.count > 4096 { contrastCache.removeAll() }
+        contrastCache[key] = out
+        return out
+    }
+
+    /// WCAG relative luminance.
+    private static func luminance(_ c: (r: Float, g: Float, b: Float)) -> Float {
+        func lin(_ v: Float) -> Float { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+
+    private static func components(_ rgb: UInt32) -> (r: Float, g: Float, b: Float) {
+        (Float((rgb >> 16) & 0xFF) / 255, Float((rgb >> 8) & 0xFF) / 255, Float(rgb & 0xFF) / 255)
+    }
+
+    /// The Mac's: toward black on a light background (white on a dark one), the least mix that reaches `minimum`.
+    static func adjusted(_ fg: UInt32, over bg: UInt32, minimum: Float) -> UInt32 {
+        let f = components(fg), b = components(bg), lb = luminance(b)
+        let to: Float = lb > 0.18 ? 0 : 1
+        func color(_ t: Float) -> (r: Float, g: Float, b: Float) { (f.r + (to - f.r) * t, f.g + (to - f.g) * t, f.b + (to - f.b) * t) }
+        func ratio(_ c: (r: Float, g: Float, b: Float)) -> Float {
+            let l = luminance(c)
+            return (max(l, lb) + 0.05) / (min(l, lb) + 0.05)
+        }
+        guard ratio(f) < minimum else { return fg }
+        var lo: Float = 0, hi: Float = 1
+        for _ in 0..<12 {
+            let t = (lo + hi) / 2
+            if ratio(color(t)) < minimum { lo = t } else { hi = t }
+        }
+        let c = color(hi)
+        func byte(_ v: Float) -> UInt32 { UInt32(max(0, min(255, (v * 255).rounded()))) }
+        return byte(c.r) << 16 | byte(c.g) << 8 | byte(c.b)
+    }
 }
 
 /// Owns a canvas: a window's, or a bitmap for snapshots.
@@ -321,7 +371,8 @@ struct TerminalRenderer {
         if cell.flags.contains(.inverse) != terminal.reverseVideo { swap(&fg, &bg) }
         if selected { bg = TerminalPalette.selection }
         if cell.flags.contains(.invisible) { fg = bg }
-        else if cell.flags.contains(.dim) { fg = TerminalPalette.mix(fg, bg, 0.6) }
+        else if cell.flags.contains(.dim) { fg = TerminalPalette.readable(TerminalPalette.mix(fg, bg, 0.6), over: bg, dim: true) }
+        else { fg = TerminalPalette.readable(fg, over: bg, dim: false) }
         return (fg, bg)
     }
 
