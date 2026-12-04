@@ -2135,6 +2135,13 @@ enum SnapshotHelper {
                             pane.selection = Selection(mode: .char, aStart: a, aEnd: a, hStart: z, hEnd: z)
                         }
                     }
+                    if action.hasPrefix("sheet-"), let sv = c.activeTab?.editor?.devSheet {
+                        // sheet-sort:<col>:<asc|desc>, sheet-scroll:<y>, sheet-set:<row>:<col>:<value> (in shown rows).
+                        let f = action.split(separator: ":", maxSplits: 3).map(String.init)
+                        if f[0] == "sheet-sort", f.count == 3, let col = Int(f[1]) { sv.grid.sort(by: col, ascending: f[2] == "asc") }
+                        if f[0] == "sheet-scroll", f.count == 2, let y = Double(f[1]) { sv.grid.scroll(NSPoint(x: 0, y: y)) }
+                        if f[0] == "sheet-set", f.count == 4, let r = Int(f[1]), let col = Int(f[2]) { sv.grid.devSet(r, col, f[3]) }
+                    }
                     if action.hasPrefix("type:") { pane.send(String(action.dropFirst(5)).replacingOccurrences(of: "\\r", with: "\r")) }
                     if action.hasPrefix("newtab-run:") { c.addTab(cwd: nil).focusedPane.pendingCommand = String(action.dropFirst(11)) }
                     if action == "git-branches" { c.git?.showBranches() }

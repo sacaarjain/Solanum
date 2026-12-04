@@ -107,6 +107,27 @@ enum Spreadsheet {
         return rows
     }
 
+    /// How a CSV file is written: kept from how it was read, so saving changes only the cells changed.
+    struct TextFormat: Equatable {
+        var delimiter: Character
+        var newline: String
+        var endsWithNewline: Bool
+        var bom: Bool
+    }
+
+    /// Rows written as CSV: a cell with the separator, a quote, a line break, or spaces at its ends is quoted (its
+    /// quotes doubled).
+    static func csvText(_ rows: [[String]], format: TextFormat) -> String {
+        let sep = String(format.delimiter)
+        func quote(_ s: String) -> String {
+            let needs = s.contains(format.delimiter) || s.contains("\"") || s.contains("\n") || s.contains("\r")
+                || s.first == " " || s.last == " "
+            return needs ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
+        }
+        let body = rows.map { $0.map(quote).joined(separator: sep) }.joined(separator: format.newline)
+        return (format.bom ? "\u{FEFF}" : "") + body + (format.endsWithNewline ? format.newline : "")
+    }
+
     // MARK: xlsx
 
     /// The workbook's sheets in order: each one's name and its part's path in the archive ("xl/worksheets/sheet1.xml").

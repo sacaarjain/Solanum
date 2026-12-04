@@ -808,6 +808,10 @@ enum CoreSelfTest {
         func check(_ name: String, _ cond: Bool, _ detail: @autoclosure () -> String = "") { results.check(name, cond, detail()) }
         check("sheets: CSV", Spreadsheet.csv("a,b\n\"x, y\",\"say \"\"hi\"\"\"\n\"two\nlines\",3\n", delimiter: ",") == [["a", "b"], ["x, y", "say \"hi\""], ["two\nlines", "3"]]
               && Spreadsheet.csv("\u{FEFF}h1;h2\r\n1;2", delimiter: ";") == [["h1", "h2"], ["1", "2"]])
+        let fmt = Spreadsheet.TextFormat(delimiter: ",", newline: "\n", endsWithNewline: true, bom: false)
+        let original = "a,b\n\"x, y\",\"say \"\"hi\"\"\"\n\"two\nlines\",3\n"
+        check("sheets: CSV written back", Spreadsheet.csvText(Spreadsheet.csv(original, delimiter: ","), format: fmt) == original
+              && Spreadsheet.csvText([["1", " pad"]], format: .init(delimiter: ";", newline: "\r\n", endsWithNewline: false, bom: true)) == "\u{FEFF}1;\" pad\"")
         check("sheets: the separator", Spreadsheet.delimiter(path: "a.csv", sample: "a;b;c\n1;2;3") == ";" && Spreadsheet.delimiter(path: "a.tsv", sample: "a,b") == "\t"
               && Spreadsheet.delimiter(path: "a.csv", sample: "a,b\n1,2") == ",")
         check("sheets: columns and cells", Spreadsheet.columnName(0) == "A" && Spreadsheet.columnName(26) == "AA" && Spreadsheet.columnName(701) == "ZZ"
