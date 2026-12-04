@@ -222,6 +222,9 @@ final class SettingsWindow {
 
     private func invalidate() { if let hwnd { InvalidateRect(hwnd, nil, false) } }
 
+    /// Something shown changed outside Settings (an update's progress).
+    func refresh() { invalidate() }
+
     private func handle(_ message: UINT, _ wParam: WPARAM, _ lParam: LPARAM) -> LRESULT {
         guard let hwnd else { return 0 }
         switch message {
@@ -342,6 +345,13 @@ final class SettingsWindow {
         case Win.WM_TIMER where wParam == Self.scrollBarTimer:
             invalidate()
             return 0
+        case Win.WM_TIMER where wParam == Self.flashTimer:
+            if flash.map({ Date().timeIntervalSince($0.start) > Self.flashLength }) ?? true {
+                flash = nil
+                KillTimer(hwnd, Self.flashTimer)
+            }
+            invalidate()
+            return 0
         case Win.WM_CLOSE where isDirty:
             // As on the Mac: save, don't save, or stay.
             confirmLeavingTheme { [weak self] in if let hwnd = self?.hwnd { DestroyWindow(hwnd) } }
@@ -374,7 +384,140 @@ final class SettingsWindow {
 
     // MARK: What's on each page
 
-    private func blocks(_ page: Page) -> [Block] {
+    // MARK: Search (the command palette)
+
+    /// A setting, for the command palette, as on the Mac (SettingsSearch there): read from the pages themselves, so the
+    /// list is never behind them.
+    struct SearchEntry {
+        let page: Page
+        /// The section it's under, as written ("Claude Code").
+        let section: String?
+        let title: String
+        /// What it says of itself, and more words it's found by.
+        let keywords: String?
+
+        /// Settings › Preferences › Claude Code
+        var path: String { (["Settings", page.title] + (section.map { [$0] } ?? [])).joined(separator: " \u{203A} ") }
+    }
+
+    /// More words a setting is found by, where its title doesn't say what people look for: its key in the config file,
+    /// and the usual names for it (the Mac's, for the rows Windows has).
+    static let extraWords: [String: String] = [
+        "Lines kept per tab": "scrollback-lines scrollback history buffer",
+        "Notify after (seconds)": "notify-after-seconds notification long command",
+        "Bell sound": "audible-bell beep",
+        "Keep text readable on light themes": "minimum-contrast",
+        "Shows through": "see-through transparency wallpaper",
+        "Background opacity": "background-opacity transparency translucent",
+        "Blur behind the window": "background-blur acrylic frosted",
+        "Theme icon": "theme-icon planet flower",
+        "Icon pack": "file-icons",
+        "Continue coding agents": "continue-agents resume claude codex restart",
+        "Reopen windows and tabs": "restore-session reopen tabs",
+        "Include recent output": "restore-scrollback",
+        "Files-changed pill": "files-changed-pill diffs",
+        "Show edits in the files-changed pill": "hide-agent-edit-diffs",
+        "Agents running pill": "agents-pill",
+        "New tabs open in": "new-tab-folder home",
+        "Keep awake for (seconds)": "keep-awake-seconds caffeinate sleep",
+        "Copy on select": "copy-on-select clipboard selection",
+        "Check for updates daily": "check-for-updates auto update",
+        "Padding": "padding margin spacing",
+        "Font": "font-family typeface",
+        "Size": "font-size",
+        "Line height": "line-height",
+        "Tab size": "editor-tab-size indent",
+        "Insert spaces": "editor-insert-spaces indent",
+        "Style": "cursor-style block bar underline",
+        "Blink": "cursor-blink",
+        "Shell": "shell powershell cmd default",
+        "Scroll speed": "scroll-speed wheel touchpad",
+        "Columns": "window-columns width size",
+        "Rows": "window-rows height size",
+    ]
+
+    /// Every row of every page as it first opens (not a theme being edited), with the section it's under; your aliases
+    /// too, by name.
+    func searchEntries() -> [SearchEntry] {
+        var out: [SearchEntry] = []
+        for page in Page.allCases {
+            var section: String?
+            for block in blocks(page, plain: true) {
+                switch block {
+                case .header(let text):
+                    section = text
+                case .card(let rows):
+                    for row in rows where !row.title.trimmingCharacters(in: .whitespaces).isEmpty {
+                        let words = [row.detail, Self.extraWords[row.title]].compactMap { $0 }.joined(separator: " ")
+                        out.append(SearchEntry(page: page, section: section, title: row.title, keywords: words.isEmpty ? nil : words))
+                    }
+                case .aliases:
+                    for alias in AliasFile.load() where !alias.name.isEmpty {
+                        out.append(SearchEntry(page: page, section: nil, title: alias.name, keywords: alias.command + " alias"))
+                    }
+                default:
+                    break
+                }
+            }
+        }
+        return out
+    }
+
+    /// Opens Settings at a setting (picked in the command palette): its page, scrolled so its row is in the middle,
+    /// the row lit up for a moment. The scrolling waits for the page to be laid out (see `draw`).
+    func reveal(_ s: SearchEntry) {
+        revealing = (s, Date())
+        show(s.page)
+        invalidate()
+    }
+
+    /// The setting to scroll to once its page is drawn (asked for just now: a question first, such as unsaved theme
+    /// changes, that's answered much later shouldn't scroll).
+    private var revealing: (entry: SearchEntry, asked: Date)?
+    /// The row lit up in the accent, fading out.
+    private var flash: (title: String, start: Date)?
+    private static let flashTimer: UINT_PTR = 3
+    private static let flashLength: TimeInterval = 1.85
+
+    /// Scrolls to the setting being revealed when its page is the one laid out; true when it moved.
+    private func scrollToRevealed(_ laid: [Piece]) -> Bool {
+        guard let r = revealing else { return false }
+        guard Date().timeIntervalSince(r.asked) < 10 else { revealing = nil; return false }
+        guard page == r.entry.page, draft == nil, height > 0 else { return false }
+        revealing = nil
+        var section: String?, exact: UIRect?, loose: UIRect?
+        for piece in laid {
+            switch piece {
+            case .header(let text, _): section = text
+            case .row(let row, let rect, _) where row.title == r.entry.title:
+                if exact == nil, section == r.entry.section?.uppercased() { exact = rect }
+                if loose == nil { loose = rect }
+            case .control(.field(let id, _, _, _, _), let rect) where id.hasPrefix("alias-name-") && r.entry.page == .aliases:
+                // An alias: its name field.
+                if loose == nil, let i = Int(id.dropFirst("alias-name-".count)), aliases.indices.contains(i), aliases[i].name == r.entry.title { loose = rect }
+            default: break
+            }
+        }
+        guard let target = exact ?? loose else { return false }
+        scroll += target.y + target.height / 2 - Float(height - Int(footerHeight)) / 2
+        clampScroll()
+        flash = (r.entry.title, Date())
+        if let hwnd { _ = SetTimer(hwnd, Self.flashTimer, 16, nil) }
+        return true
+    }
+
+    /// How lit up a row is: the accent at its strongest a moment after Settings opens there, easing out.
+    private func flashAlpha(_ title: String) -> Float {
+        guard let f = flash, f.title == title else { return 0 }
+        let t = Float((Date().timeIntervalSince(f.start) - 0.25) / (Self.flashLength - 0.25))
+        if t <= 0 { return 0.28 }
+        return t >= 1 ? 0 : 0.28 * (1 - t * t)
+    }
+
+    // MARK: Pages
+
+    /// `plain`: the page as it first opens (not a theme being edited), for the command palette's list of settings.
+    private func blocks(_ page: Page, plain: Bool = false) -> [Block] {
         let s = AppSettings.shared
         func toggle(_ key: String, _ value: @escaping () -> Bool) -> Control {
             .toggle(get: value, set: { s.set(key, $0) })
@@ -404,7 +547,11 @@ final class SettingsWindow {
                 .card([Row(glyph: 0xE8A5, title: "Config file", detail: AppSettings.fileURL?.path ?? "Not saved in tests",
                            control: .button("Open", { if let url = AppSettings.fileURL { _ = wide(url.path).withUnsafeBufferPointer { ShellExecuteW(nil, nil, $0.baseAddress, nil, nil, 1) } } }))]),
                 .header("Software Update"),
-                .card([Row(glyph: 0xE895, title: "Updates", detail: "Solanum for Windows doesn't update itself yet: pull the branch and run build.ps1.", control: .none)]),
+                .card([Row(glyph: 0xE895, title: "Updates", detail: Updater.shared.summary.detail,
+                           control: Updater.shared.summary.button.map { .button($0, { Updater.shared.act() }) } ?? .none),
+                       Row(glyph: 0xE895, title: "Check for updates daily",
+                           detail: "Fetches main from the repository this build came from; a card offers what's new. Updating builds it beside your checkout, which it never touches.",
+                           control: toggle("check-for-updates") { s.file.bool("check-for-updates", true) })]),
             ]
         case .preferences:
             return [
@@ -463,7 +610,7 @@ final class SettingsWindow {
                                }))
                 }),
             ]
-        case .appearance where draft != nil:
+        case .appearance where draft != nil && !plain:
             return editorBlocks()
         case .appearance:
             // As on the Mac: Solanum's themes and your own, then VS Code's; the window; the status bar.
@@ -907,7 +1054,8 @@ final class SettingsWindow {
         let s = scale, fg = TerminalPalette.foreground
         let w = Float(width), h = Float(height)
         sol_canvas_fill_gradient(target.raw, 0, 0, w, h, TerminalPalette.background, TerminalPalette.backgroundBottom)
-        let laid = pieces(target, width: width, height: height)
+        var laid = pieces(target, width: width, height: height)
+        if scrollToRevealed(laid) { laid = pieces(target, width: width, height: height) }
         sol_canvas_push_clip(target.raw, sidebarWidth, 0, w - sidebarWidth, h)
         for piece in laid { draw(piece, on: target) }
         drawFooter(on: target)
@@ -993,6 +1141,8 @@ final class SettingsWindow {
         case .divider(let r):
             sol_canvas_fill_rect(target.raw, r.x, r.y, r.width, 1, fg, 0.07)
         case .row(let row, let r, let detailHeight):
+            let lit = flashAlpha(row.title)
+            if lit > 0 { sol_canvas_fill_rounded(target.raw, r.x + 2 * s, r.y + 2 * s, r.width - 4 * s, r.height - 4 * s, 8 * s, TerminalPalette.accent, lit) }
             var textLeft = r.x + 18 * s
             if let glyph = row.glyph {
                 let tile = UIRect(x: r.x + 16 * s, y: (r.midY - 15 * s).rounded(), width: 30 * s, height: 30 * s)

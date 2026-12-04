@@ -37,6 +37,19 @@ final class TerminalWindow {
         return notice
     }
 
+    /// A card about Solanum itself (an update), not a tab: in the window in front, else the first; the taskbar button
+    /// flashes when Solanum isn't in front.
+    @discardableResult
+    static func postAppNotice(_ card: NoticeRules.Card, button: (title: String, action: () -> Void)? = nil, lifetime: TimeInterval = 30) -> CornerNotice? {
+        let foreground = windows.values.first { $0.hwnd == GetForegroundWindow() }
+        guard let shown = foreground ?? allWindows.first else { return nil }
+        let notice = CornerNotice(card, button: button, lifetime: lifetime)
+        shown.notices.show(notice)
+        shown.invalidate()
+        if foreground == nil { FlashWindow(shown.hwnd, true) }
+        return notice
+    }
+
     /// The pane is on screen in front of the user: this window in front, its tab showing.
     func isWatching(_ pane: TerminalPane) -> Bool {
         hwnd == GetForegroundWindow() && visiblePanes.contains { $0 === pane }
@@ -339,6 +352,26 @@ final class TerminalWindow {
 
     private func applyFont(to target: Canvas) {
         target.setFont(family: AppSettings.shared.fontFamily, pixels: fontPixels(), lineHeight: Float(AppSettings.shared.lineHeight))
+        if target === canvas { syncCellSizes() }
+    }
+
+    /// The pages above the terminals lay text out by the font's cell, copied when each opened: after the font changes
+    /// (moving to a display of another scale, the text size, Settings) they take the new one, or each run of text would
+    /// be placed by the old size and drawn at the new, running into the next.
+    private func syncCellSizes() {
+        guard canvas != nil else { return }
+        let size = (canvas.metrics.cellWidth, canvas.metrics.cellHeight)
+        for pane in panes {
+            for item in pane.editors {
+                switch item.panel {
+                case let p as FileEditorPanel: p.cellSize = size
+                case let p as MarkdownPreviewPanel: p.cellSize = size
+                case let p as GitCommitPanel: p.cellSize = size
+                case let p as GitChangesPanel: p.cellSize = size
+                default: break
+                }
+            }
+        }
     }
 
     /// Settings have changed, here or in the file: everything that depends on them follows.
@@ -6099,6 +6132,15 @@ final class TerminalWindow {
         for (i, pane) in panes.enumerated() {
             items.append(PaletteItem(title: "Go to Tab: \(pane.tabTitle)", category: "Tabs", shortcut: i < 9 ? "Ctrl+\(i + 1)" : "") { [weak self] in self?.selectTab(i) })
         }
+        items.append(PaletteItem(title: "Check for Updates\u{2026}", category: "Solanum") { Updater.shared.check(manual: true) })
+        // Every setting, as on the Mac: by its title, page and section, or words in what it says of itself (and its
+        // config key); Enter opens Settings there. Only once something's typed.
+        for s in SettingsWindow.shared.searchEntries() {
+            var item = PaletteItem(title: s.title, category: s.path) { SettingsWindow.shared.reveal(s) }
+            item.keywords = s.keywords
+            item.searchOnly = true
+            items.append(item)
+        }
         return items
     }
 
@@ -6746,6 +6788,8 @@ final class TerminalWindow {
             window = TerminalWindow(commandLine: settings.shellCommandLine, cols: settings.windowColumns, rows: settings.windowRows,
                                     session: SavedSession.load(), failure: &failure)
         }
+        // Watches main for updates, as on the Mac.
+        if window != nil { Updater.shared.start() }
         guard window != nil else {
             _ = wide(failure).withUnsafeBufferPointer { text in
                 wide("Solanum").withUnsafeBufferPointer { title in

@@ -108,6 +108,12 @@ if ($upToDate) {
     Write-Host "Built $out\Solanum.exe and $out\Solanum-test.exe in $([int]((Get-Date) - $started).TotalSeconds)s"
 }
 
+# The commit built, for updates (Updater.swift): Solanum checks main against it.
+try {
+    $commit = git rev-parse HEAD 2>$null
+    if ($LASTEXITCODE -eq 0 -and $commit) { Set-Content "$out\built-commit.txt" $commit }
+} catch { }
+
 if ($Restart) {
     # Asks the running Solanum to save what's open and restart into this build (or starts it, if none is running). Run
     # inside Solanum, this shell goes with it and comes back in the new one, showing this build's output.
