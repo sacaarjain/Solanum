@@ -51,7 +51,8 @@ final class GitReposView: NSView {
     }
 
     func show(_ repos: [GitRepoSummary]) {
-        list.repos = repos
+        // A repository's worktrees are part of it, not repositories of their own.
+        list.repos = GitRepoScan.folded(repos)
         list.fitSize()
     }
 
@@ -251,6 +252,7 @@ final class GitReposListView: NSView {
             rx -= 6
         }
         if r.ahead == nil, !r.detached { putRight("no upstream", small) }
+        if r.worktrees > 0 { putRight("\(r.worktrees) worktree\(r.worktrees == 1 ? "" : "s")", small) }
         let limit = rx - 4
         // "Archive/old/" dim, then "legacy-api" bold.
         let rel = r.relativePath(from: root)

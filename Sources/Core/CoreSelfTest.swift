@@ -817,6 +817,13 @@ enum CoreSelfTest {
             check("repositories inside: parsed", inRepos.map(\.path) == ["/p/a", "/p/a-feature", "/p/b/api"] && inRepos[0].detached && inRepos[0].branch == "abc1234"
                   && inRepos[0].ahead == nil && inRepos[1].linked && inRepos[2].changes == 3 && inRepos[2].behind == 1 && inRepos[2].ahead == 2
                   && inRepos[2].relativePath(from: "/p") == "b/api" && GitRepoScan.inside("/p/b", inRepos) == 1, String(describing: inRepos))
+            // A worktree of a repository found too is folded into it; one of a repository elsewhere stays.
+            let wtOut = "./a\u{1f}\u{1f}main\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}./a.worktrees/x\u{1f}L/p/a/.git\u{1f}x\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}"
+                + "./other/y\u{1f}L/q/z/.git\u{1f}y\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}./sub\u{1f}L/p/a/.git/modules/sub\u{1f}main\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}"
+            let withWorktrees = GitRepoScan.parse(Data(wtOut.utf8), root: "/p")
+            let folded = GitRepoScan.folded(withWorktrees)
+            check("repositories inside: worktrees counted with their repository", withWorktrees[1].mainRepo == "/p/a" && withWorktrees[3].mainRepo == nil
+                  && folded.map(\.path) == ["/p/a", "/p/other/y", "/p/sub"] && folded[0].worktrees == 1, String(describing: folded.map { ($0.path, $0.worktrees) }))
             check("repositories inside: not the whole disk", !GitRepoScan.shouldScan("/") && !GitRepoScan.shouldScan("/Volumes/") && GitRepoScan.shouldScan("/private/tmp/x") && !GitRepoScan.shouldScan("C:/")
                   && GitRepoScan.shouldScan("/Users/me/Projects") && GitRepoScan.shouldScan("C:/Users/me"))
             let homeScript = GitRepoScan.script(root: "/Users/me", home: "/Users/me")
