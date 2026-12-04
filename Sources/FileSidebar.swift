@@ -1924,6 +1924,15 @@ final class SidebarRowView: NSTableRowView {
             th.accent.withAlphaComponent(0.16).setFill()
             NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
         }
+        // A repository's folder: outlined, so it stands out among the folders around it.
+        if let repo, repo.inside == 0 {
+            let box = NSBezierPath(roundedRect: pill.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
+            th.accent.withAlphaComponent(0.06).setFill()
+            box.fill()
+            th.accent.withAlphaComponent(th.isDark ? 0.55 : 0.6).setStroke()
+            box.lineWidth = 1
+            box.stroke()
+        }
         // Right edge: a terminal glyph where the shell is (faded on a collapsed folder it's inside), and a dot
         // on a collapsed folder holding the open file. The edge that's in view: the column can be wider than the
         // sidebar (a long name somewhere), and these would sit past it, cut off.
