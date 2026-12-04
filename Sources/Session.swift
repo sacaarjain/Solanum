@@ -86,6 +86,8 @@ struct ProjectState: Codable {
     var leadPane: Int
     var handoff: String?
     var leadSession: String?
+    var setup: String?
+    var env: [String: String]?
 }
 
 /// A worker tab's WorkerInfo, kept with the tab.
@@ -97,6 +99,7 @@ struct WorkerState: Codable {
     var base: String?
     var claims: [String]?
     var session: String?
+    var index: Int?
 }
 
 /// The right-hand column of a split window.
@@ -205,7 +208,8 @@ extension TerminalWindowController {
                     if let p = g.project, let lead = p.lead, let ti = c.tabs.firstIndex(of: lead) {
                         gs.project = ProjectState(name: p.name, folder: p.folder, ownsGroup: p.ownsGroup, leadTab: ti,
                                                   leadPane: lead.panes.firstIndex { $0.paneID == p.leadPane } ?? 0,
-                                                  handoff: p.handoff.isEmpty ? nil : p.handoff, leadSession: p.leadSession)
+                                                  handoff: p.handoff.isEmpty ? nil : p.handoff, leadSession: p.leadSession,
+                                                  setup: p.setup.isEmpty ? nil : p.setup, env: p.env.isEmpty ? nil : p.env)
                     }
                     return gs
                 },
@@ -243,7 +247,7 @@ extension TabSession {
                  pinnedSSH: pinHost.map { $0.sshArgs ?? "" })
         if let w = worker {
             state.worker = WorkerState(name: w.name, task: w.task, branch: w.worktree?.branch, folder: w.worktree?.folder, base: w.worktree?.base,
-                                       claims: w.claims.isEmpty ? nil : w.claims, session: w.session)
+                                       claims: w.claims.isEmpty ? nil : w.claims, session: w.session, index: w.index)
         }
         return state
     }

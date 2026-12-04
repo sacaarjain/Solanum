@@ -26,8 +26,10 @@ enum ProjectTools {
 
     Workers start cold: what you've learned in this conversation they must learn again, and in a large or unfamiliar \
     codebase that can take most of a worker's budget before it writes anything. So prefer one or two workers to many, \
-    and split only when each piece is big next to that catching up. Don't split work whose value comes from running \
-    things and checking as you go when the workers would share what runs it (one dev server, a database, test data), or \
+    and split only when each piece is big next to that catching up. Each worker gets ports of its own (SOLANUM_PORT, \
+    and the nine after it) to run its own copy of a dev server on; start_workers' setup (a command each worker's \
+    folder runs before it starts) and env give each its own database or test data. Don't split work whose value comes \
+    from running things and checking as you go when the workers would still share something that can't be copied, or \
     pieces that would all change the same shared code (split by that shared code instead, or keep it). When you do \
     split, write a handoff (propose_plan's and start_workers' handoff): what every worker needs so it needn't explore, \
     such as the design in brief, the key files (paths, and what's in each), decisions made, conventions, how to build \
@@ -96,6 +98,8 @@ enum ProjectTools {
                             "files": ["type": "array", "items": ["type": "string"], "description": "For workers sharing your folder: the files it may change (paths, folders or globs like src/api/**, relative to your folder). Its edits elsewhere are refused."],
                           ]]],
               "handoff": handoffProperty,
+              "setup": ["type": "string", "description": "A shell command each worker's folder runs before its Claude Code starts, with its environment set (SOLANUM_WORKER, SOLANUM_WORKER_INDEX, SOLANUM_PORT and env): to give each its own copy of what it runs, e.g. \"cp test.db test-$SOLANUM_WORKER.db\" or \"npm ci\". Without it, the project's last setup is used."],
+              "env": ["type": "object", "additionalProperties": ["type": "string"], "description": "Environment variables for every worker (values may use $SOLANUM_PORT, $SOLANUM_WORKER…): e.g. {\"PORT\": \"$SOLANUM_PORT\", \"DATABASE_URL\": \"sqlite:test-$SOLANUM_WORKER.db\"}."],
               "worktrees": ["type": "boolean", "description": "Give each worker its own git worktree and branch (the default, in a git repository). false: they work in your folder, on your uncommitted changes, so their files must not overlap."]],
              required: ["workers"], readOnly: false),
         tool("project_status", "Project status",
@@ -171,14 +175,37 @@ enum ProjectTools {
     }
 
     /// What a worker's session starts with: who it is, its task, where it works, and how to finish.
-    static func brief(name: String, task: String, project: String, worktree: Worktree? = nil, files: [String] = [], handoff: String = "") -> String {
-        let place: String
+    /// A worker's ports: ten from this one, by its place in the project (1 to maxWorkers).
+    static func port(index: Int) -> Int { 41_000 + index * 10 }
+
+    /// The shell line that starts a worker: its environment exported (its name, place and ports, and the Lead's env,
+    /// whose values may use those), the setup run, then `command`.
+    static func launch(_ command: String, name: String, index: Int, env: [String: String], setup: String) -> String {
+        func dq(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "`", with: "\\`") + "\"" }
+        var parts = ["export SOLANUM_WORKER=\(dq(name)) SOLANUM_WORKER_INDEX=\(index) SOLANUM_PORT=\(port(index: index))"]
+        let names = env.keys.filter { k in !k.isEmpty && k.allSatisfy { $0 == "_" || $0.isLetter || $0.isNumber } && !(k.first?.isNumber ?? true) }.sorted()
+        if !names.isEmpty { parts.append("export " + names.map { "\($0)=\(dq(env[$0] ?? ""))" }.joined(separator: " ")) }
+        let s = setup.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !s.isEmpty { parts.append("( " + s + " )") }
+        parts.append(command)
+        return parts.joined(separator: "; ")
+    }
+
+    static func brief(name: String, task: String, project: String, worktree: Worktree? = nil, files: [String] = [], handoff: String = "",
+                      index: Int? = nil, setup: String = "") -> String {
+        var place: String
         if let w = worktree {
             place = "You work in a git worktree of your own (this folder), on the branch \(w.branch), made from the Lead's commit \(w.base); nobody else works here."
         } else if !files.isEmpty {
             place = "Other workers are working in this folder at the same time, each on its own files. Yours: \(files.joined(separator: ", ")). Solanum refuses your edits to other files (claim_files claims more that no one has), and don't change files through the shell either (sed, mv, rm, formatters) outside yours."
         } else {
             place = "Other workers may be working in this folder at the same time, so change only what your task covers."
+        }
+        if let index {
+            let p = port(index: index)
+            place += " Your own ports: \(p) to \(p + 9) (SOLANUM_PORT=\(p)). Run anything you need to run (a dev server, a database) as your own copy on those; don't use or stop the Lead's or other workers' processes, and don't change shared test data: copy it."
+            let s = setup.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !s.isEmpty { place += " Before you started, your folder ran: \(s)" }
         }
         let finish = worktree == nil
             ? "Don't commit unless the task says to."

@@ -25,8 +25,10 @@ final class ProjectInfo {
     /// When the Lead last finished a turn.
     var leadStoppedAt: Date?
     var leadSession: String?
-    /// What the Lead last handed its workers (start_workers' handoff).
+    /// What the Lead last handed its workers (start_workers' handoff), and their setup and environment.
     var handoff = ""
+    var setup = ""
+    var env: [String: String] = [:]
 
     init(lead: TabSession, leadPane: String, name: String, folder: String, ownsGroup: Bool) {
         self.lead = lead
@@ -45,6 +47,8 @@ final class WorkerInfo {
     let started = Date()
     /// Its Claude Code session, once seen (kept after Claude Code ends, for its transcript).
     var session: String?
+    /// Its place in the project (1, 2…), which sets its ports (ProjectTools.port).
+    var index = 0
     /// Sharing the Lead's folder: the files it may change, relative to the project's folder (empty: no claims).
     var claims: [String] = []
     /// What the rail shows of it, read every few seconds (see `refreshLive`): lines changed since it started, its
@@ -337,6 +341,10 @@ enum Projects {
             let project = promote(lead, pane: pane.paneID, in: column, folder: ask.folder)
             // The Lead's handoff, kept for workers it adds later without one.
             if let h = (req.args["handoff"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty { project.handoff = h }
+            if let s = (req.args["setup"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { project.setup = s }
+            if let e = req.args["env"] as? [String: Any] { project.env = e.compactMapValues { $0 as? String ?? ($0 as? NSNumber)?.stringValue } }
+            // Each worker's place in the project, for its ports: the lowest not taken.
+            var taken = Set((lead.group.map { column.tabs(in: $0) } ?? []).compactMap { $0.worker?.index })
             guard let g = lead.group else { return ProjectTools.reply("Couldn't make the project.", error: true) }
             var lines: [String] = []
             for w in starting {
@@ -346,14 +354,18 @@ enum Projects {
                 tab.customTitle = w.name
                 tab.worker = WorkerInfo(name: w.name, task: w.task, worktree: ready?.worktree)
                 tab.worker?.claims = claimed[w.name] ?? []
+                let index = (1...ProjectTools.maxWorkers + 4).first { !taken.contains($0) } ?? 1
+                taken.insert(index)
+                tab.worker?.index = index
                 // Headless test runs can start something other than Claude Code (no sessions, no tokens).
                 var agent = Headless.active ? ProcessInfo.processInfo.environment["SOLANUM_DEV_WORKER_COMMAND"] ?? "claude" : "claude"
                 // In a worktree of its own a worker's edits touch nobody else's files, so they needn't be approved one by one.
                 if agent == "claude", ready != nil { agent += " --permission-mode acceptEdits" }
                 // Sharing the folder, its edits are checked against the workers' claims first (ProjectClaims).
                 if agent == "claude", ready == nil, let hook = claimHookSettings() { agent += " --settings " + shellQuote(hook) }
-                let brief = ProjectTools.brief(name: w.name, task: w.task, project: project.name, worktree: ready?.worktree, files: claimed[w.name] ?? [], handoff: project.handoff)
-                tab.focusedPane.pendingCommand = agent + " " + shellQuote(brief)
+                let brief = ProjectTools.brief(name: w.name, task: w.task, project: project.name, worktree: ready?.worktree, files: claimed[w.name] ?? [], handoff: project.handoff,
+                                                index: index, setup: project.setup)
+                tab.focusedPane.pendingCommand = ProjectTools.launch(agent + " " + shellQuote(brief), name: w.name, index: index, env: project.env, setup: project.setup)
                 column.startInBackground(tab)
                 if let r = ready {
                     var line = "- \(w.name): branch \(r.worktree.branch), in \(FilePaths.abbreviate(r.cwd, home: NSHomeDirectory()))"
@@ -510,6 +522,7 @@ enum Projects {
             }
             if let id = session, let path = ClaudeSessions.transcript(id), let data = ClaudeTranscript.tail(of: path, bytes: 16 << 20) {
                 if let u = ClaudeTranscript.usage(data) { (f.outputTokens, f.context) = (u.output, u.context) }
+                f.rampUp = ClaudeTranscript.rampUp(data)
                 f.summary = ClaudeTranscript.lastExchange(data).reply
             }
             let text = ProjectReports.text(f)

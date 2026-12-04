@@ -1042,6 +1042,18 @@ enum CoreSelfTest {
             let cmds = ChatComplete.builtins.map { ChatComplete.Suggestion(insert: "/" + $0.0, label: "/" + $0.0, detail: $0.1) }
             check("chat: commands matched", ChatComplete.commands("com", all: cmds).first?.insert == "/compact" && ChatComplete.describe(text: "---\nname: x\ndescription: Does a thing\n---\nbody") == "Does a thing"
                   && ChatComplete.describe(text: "# Review the PR\nmore") == "Review the PR")
+            let rampLines = [
+                #"{"type":"user","timestamp":"2026-12-03T10:00:00.000Z","message":{"content":"go"}}"#,
+                #"{"type":"assistant","timestamp":"2026-12-03T10:05:00.000Z","message":{"id":"m1","usage":{"input_tokens":10,"cache_read_input_tokens":290},"content":[{"type":"tool_use","name":"Read","input":{}}]}}"#,
+                #"{"type":"assistant","timestamp":"2026-12-03T10:12:00.000Z","message":{"id":"m2","usage":{"input_tokens":100},"content":[{"type":"tool_use","name":"Edit","input":{}}]}}"#,
+                #"{"type":"assistant","timestamp":"2026-12-03T10:16:00.000Z","message":{"id":"m3","usage":{"input_tokens":0},"content":[{"type":"text","text":"done"}]}}"#,
+            ].joined(separator: "\n")
+            let ramp = ClaudeTranscript.rampUp(Data(rampLines.utf8))
+            check("reports: what catching up cost", ramp == .init(before: 300, total: 400, minutesBefore: 12, minutes: 16, edited: true)
+                  && ramp.map(ProjectReports.rampUpLine) == "Catching up: 300 of 400 tokens read (75%) and 12 of 16 min, before its first edit.", "\(String(describing: ramp))")
+            let launch = ProjectTools.launch("claude 'x'", name: "fix-login", index: 2, env: ["PORT": "$SOLANUM_PORT", "bad key": "x"], setup: "npm ci")
+            check("projects: a worker's ports and setup", launch == "export SOLANUM_WORKER=\"fix-login\" SOLANUM_WORKER_INDEX=2 SOLANUM_PORT=41020; export PORT=\"$SOLANUM_PORT\"; ( npm ci ); claude 'x'"
+                  && ProjectTools.brief(name: "a", task: "t", project: "p", index: 1).contains("Your own ports: 41010 to 41019"), launch)
             check("chat: a brief's task", ChatCards.brief(fullBrief).map { $0.name + "|" + $0.task } == "bump-deps|Bump every dependency.\nKeep majors." && ChatCards.brief("hello") == nil)
             let perm = ChatCards.permission(["Bash command", "npm install --save-exact", "Install it", "", "Do you want to proceed?"])
             check("chat: a permission prompt", perm == .init(action: "run a command", code: ["npm install --save-exact"], context: "Install it · Do you want to proceed?")

@@ -36,6 +36,8 @@ enum ProjectReports {
         var outputTokens: Int?
         var context: Int?
         var summary: String?
+        /// What it read before its first edit, next to all it read.
+        var rampUp: ClaudeTranscript.RampUp?
         /// Shares the Lead's folder (no worktree of its own).
         var shared = false
     }
@@ -149,11 +151,21 @@ enum ProjectReports {
         if let o = f.outputTokens {
             lines.append("Tokens: \(tokens(o)) written" + (f.context.map { ", \(tokens($0)) of context" } ?? "") + ".")
         }
+        if let r = f.rampUp, r.total > 0 { lines.append(rampUpLine(r)) }
         if let s = f.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
             let cut = s.count > 2500 ? String(s.prefix(2500)) + " […]" : s
             lines.append("Its last message:\n" + cut.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n"))
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// "Catching up: 1.2M of 1.6M tokens read (75%) and 14 of 18 min, before its first edit."
+    static func rampUpLine(_ r: ClaudeTranscript.RampUp) -> String {
+        guard r.edited else { return "Catching up: it edited nothing; all \(tokens(r.total)) tokens it read went on reading (100%)." }
+        let pct = Int((Double(r.before) / Double(max(1, r.total)) * 100).rounded())
+        var s = "Catching up: \(tokens(r.before)) of \(tokens(r.total)) tokens read (\(pct)%)"
+        if let a = r.minutesBefore, let b = r.minutes, b >= 1 { s += " and \(Int(a.rounded())) of \(Int(b.rounded())) min" }
+        return s + ", before its first edit."
     }
 
     /// The workers a pasted report is about ("fix-login finished its turn" lines), in order.
@@ -264,6 +276,51 @@ extension ClaudeTranscript {
         }
         guard let context else { return nil }
         return (output.values.reduce(0, +), input.values.reduce(0, +), context)
+    }
+
+    /// What a session read before its first edit (Edit, MultiEdit, Write, NotebookEdit) next to what it read in all,
+    /// and how long that took next to its whole time: what catching up cost it. `edited` false: it changed nothing.
+    struct RampUp: Equatable {
+        var before: Int
+        var total: Int
+        var minutesBefore: Double?
+        var minutes: Double?
+        var edited: Bool
+    }
+
+    static func rampUp(_ data: Data) -> RampUp? {
+        var read: [String: Int] = [:]
+        var order: [String] = []
+        var firstEdit: Int?
+        var start: Date?, editAt: Date?, end: Date?
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var n = 0
+        for raw in data.split(separator: UInt8(ascii: "\n")) {
+            guard let record = try? JSONSerialization.jsonObject(with: Data(raw)) as? [String: Any], record["isSidechain"] as? Bool != true else { continue }
+            if let t = (record["timestamp"] as? String).flatMap({ iso.date(from: $0) }) {
+                if start == nil { start = t }
+                end = t
+            }
+            guard record["type"] as? String == "assistant", let message = record["message"] as? [String: Any] else { continue }
+            n += 1
+            let id = message["id"] as? String ?? "#\(n)"
+            if let u = message["usage"] as? [String: Any] {
+                func int(_ k: String) -> Int { (u[k] as? NSNumber)?.intValue ?? 0 }
+                if read[id] == nil { order.append(id) }
+                read[id] = int("input_tokens") + int("cache_creation_input_tokens") + int("cache_read_input_tokens")
+            }
+            if firstEdit == nil, let parts = message["content"] as? [[String: Any]],
+               parts.contains(where: { $0["type"] as? String == "tool_use" && ["Edit", "MultiEdit", "Write", "NotebookEdit"].contains($0["name"] as? String ?? "") }) {
+                firstEdit = order.firstIndex(of: id) ?? order.count
+                editAt = (record["timestamp"] as? String).flatMap { iso.date(from: $0) }
+            }
+        }
+        guard !order.isEmpty else { return nil }
+        let total = order.compactMap { read[$0] }.reduce(0, +)
+        let before = order.prefix(firstEdit ?? order.count).compactMap { read[$0] }.reduce(0, +)
+        func mins(_ a: Date?, _ b: Date?) -> Double? { a.flatMap { a in b.map { $0.timeIntervalSince(a) / 60 } } }
+        return RampUp(before: before, total: total, minutesBefore: mins(start, editAt), minutes: mins(start, end), edited: firstEdit != nil)
     }
 
     /// What a session is doing, from its transcript: its latest tool call ("Edit Sources/a.swift") and when, and its

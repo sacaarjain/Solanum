@@ -28,6 +28,8 @@ enum ChatCards {
             /// It shares the Lead's folder (its work is already there).
             var shared = false
             var tokens: String?
+            /// How much of what it read went on catching up, before its first edit: "75%".
+            var catchUp: String?
             /// Its last message.
             var summary = ""
         }
@@ -88,6 +90,8 @@ enum ChatCards {
             } else if line.hasPrefix("It works in your folder") {
                 w.shared = true
                 if let stat = between(line, "where git shows: ", ".") ?? between(line, "where git shows: ", "") { (w.files, w.added, w.removed) = ProjectReports.lineCounts(stat) }
+            } else if line.hasPrefix("Catching up: ") {
+                w.catchUp = between(line, "(", "%)").map { $0 + "%" }
             } else if line.hasPrefix("Tokens: ") {
                 w.tokens = between(line, "Tokens: ", " written")
             } else if line == "Its last message:" {
@@ -121,6 +125,7 @@ enum ChatCards {
         if w.shared { parts.append("already in your checkout") }
         if let m = w.merge { parts.append(m) }
         if let t = w.tokens { parts.append("\(t) tokens") }
+        if let c = w.catchUp { parts.append("\(c) catching up") }
         if !w.worked.isEmpty { parts.append(w.worked) }
         return parts.joined(separator: " · ")
     }
