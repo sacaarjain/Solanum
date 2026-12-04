@@ -1466,13 +1466,18 @@ final class FileEditorView: NSView, NSTextViewDelegate {
             case .success(let data):
                 DispatchQueue.global(qos: .userInitiated).async {
                     let read = workbook ? SpreadsheetFiles.workbook(data) : SpreadsheetFiles.text(data, path: path)
-                    DispatchQueue.main.async { [weak self] in self?.showSheet(read.sheets, note: read.note) }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        // What it just saved, read back: the grid's already showing it.
+                        if self.sheet != nil, data == self.sheetSaved { return }
+                        self.showSheet(read.sheets, note: read.note, format: read.format)
+                    }
                 }
             }
         }
     }
 
-    private func showSheet(_ sheets: [Spreadsheet.Sheet], note: String?) {
+    private func showSheet(_ sheets: [Spreadsheet.Sheet], note: String?, format: Spreadsheet.TextFormat?) {
         guard !sheetAsText else { return }
         guard !sheets.isEmpty else { return showMessage(note ?? "No sheets could be read from this file.") }
         let keep = sheet?.current ?? 0
@@ -1480,6 +1485,11 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         sheet?.removeFromSuperview()
         let view = SpreadsheetView(sheets: sheets)
         view.note = note
+        // A CSV read whole, on a file it can write: its cells can be changed, each change saved.
+        if let format {
+            view.format = format
+            view.onEdit = { [weak self] rows in self?.saveSheet(rows, format: format) }
+        }
         if keep > 0 { view.show(keep) }
         // Columns resized by hand stay so when the file's read again.
         if !widths.isEmpty { view.grid.custom = widths; view.grid.rows = view.grid.rows }
@@ -1490,6 +1500,25 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         needsLayout = true
         loaded = true
         if window?.firstResponder === textView || window?.firstResponder === window { focus() }
+    }
+
+    var devSheet: SpreadsheetView? { sheet }
+
+    /// The data last saved from the grid, so reading it back doesn't rebuild the grid.
+    private var sheetSaved: Data?
+
+    private func saveSheet(_ rows: [[String]], format: Spreadsheet.TextFormat) {
+        let data = Data(Spreadsheet.csvText(rows, format: format).utf8)
+        sheetSaved = data
+        fs.write(data, to: path) { [weak self] error in
+            guard let self else { return }
+            if let error {
+                self.presentAlert("Couldn't save “\((self.path as NSString).lastPathComponent)”", error.localizedDescription)
+            } else {
+                self.header.status = "Saved"
+                self.clearStatus(after: 1.5)
+            }
+        }
     }
 
     /// A CSV between its grid and its text.
