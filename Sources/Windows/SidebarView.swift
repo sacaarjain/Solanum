@@ -41,6 +41,8 @@ final class FileSidebar {
     var followed: String?
     var isFocused = false
     var hoveredRow: Int?
+    /// The folder whose repository badge is under the pointer.
+    var hoveredRepoBadge: String?
     var hoveredButton: SidebarButton?
     /// The pointer's on the heading (the tab's name), which a click renames.
     var hoveredTitle = false
@@ -69,6 +71,38 @@ final class FileSidebar {
     var gitRoot: String?
     var gitRunning = false
     var gitCheckedAt = Date.distantPast
+    /// Repositories a few folders down from the root (Core's GitRepoScan), by path as `repoKey` writes it: a badge on
+    /// each one's folder, and on a collapsed folder holding some, as on the Mac.
+    var repos: [String: GitRepoSummary] = [:]
+    var reposRoot: String?
+    var reposRunning = false
+    var reposCheckedAt = Date.distantPast
+    /// Where the badges were drawn last, for a click on one (Git Changes for that folder).
+    var repoBadges: [(path: String, rect: UIRect)] = []
+
+    /// A path as `repos` keys it: as it is on a host, lowercased on this PC, whose paths don't care about case.
+    static func repoKey(_ path: String) -> String { AnyPath.isUnix(path) ? path : path.lowercased() }
+
+    /// A folder's repository badge: its branch and state if it's a repository; how many are inside if it's a collapsed
+    /// folder holding some ("2 worktrees" when they're only worktrees).
+    func repoBadge(_ path: String, expanded: Bool) -> (text: String, changes: Int, ahead: Int, behind: Int)? {
+        guard reposRoot == tree.root, !repos.isEmpty else { return nil }
+        let key = Self.repoKey(path)
+        if let r = repos[key] { return (r.branch, r.changes ?? 0, r.ahead ?? 0, r.behind ?? 0) }
+        guard !expanded else { return nil }
+        let all = Array(repos.values), sep = AnyPath.isUnix(path) ? "/" : "\\"
+        func inside(_ list: [GitRepoSummary]) -> Int { list.filter { Self.repoKey($0.path).hasPrefix(key + sep) }.count }
+        let k = inside(GitRepoScan.folded(all))
+        guard k > 0 else { return nil }
+        if inside(all.filter { !$0.linked }) == 0 { return ("\(k) worktree\(k == 1 ? "" : "s")", 0, 0, 0) }
+        return ("\(k) repo\(k == 1 ? "" : "s")", 0, 0, 0)
+    }
+
+    /// The folder is a repository found, or holds some.
+    func hasRepos(_ path: String) -> Bool {
+        let key = Self.repoKey(path), sep = AnyPath.isUnix(path) ? "/" : "\\"
+        return repos[key] != nil || repos.keys.contains { $0.hasPrefix(key + sep) }
+    }
 
     init(visible: Bool, width: Float) {
         isVisible = visible
@@ -136,6 +170,7 @@ struct SidebarView {
 
     func draw() {
         let a = layout.area, tree = sidebar.tree
+        sidebar.repoBadges = []
         sol_canvas_backdrop_rect(canvas.raw, a.x, a.y, a.width, a.height, TerminalPalette.chrome)
         sol_canvas_push_clip(canvas.raw, a.x, a.y, a.width, a.height)
         defer { sol_canvas_pop_clip(canvas.raw) }
@@ -300,7 +335,31 @@ struct SidebarView {
         let dim: Float = entry.isDeleted || tree.cutPaths.contains(entry.path) ? 0.45 : entry.isHidden ? 0.5 : 0.9
         // Git's letter at the row's right edge, so they line up; the name stops clear of it.
         var nameEnd = r.maxX - 8 * scale
-        if let badge {
+        // A repository's folder (or a collapsed one holding some): a pill with its branch, changes and how it stands
+        // against its upstream, at the edge; a click on it opens Git Changes there.
+        if entry.isDirectory, let repo = sidebar.repoBadge(entry.path, expanded: tree.isExpanded(entry.path)) {
+            let pixels = 10.5 * scale
+            var parts: [(String, UInt32, Float)] = [(repo.text, fg, 0.75)]
+            if repo.changes > 0 { parts.append(("\u{25CF}\(repo.changes)", GitLook.badge("M").color, 0.95)) }
+            if repo.ahead > 0 { parts.append(("\u{2191}\(repo.ahead)", TerminalPalette.accent, 0.95)) }
+            if repo.behind > 0 { parts.append(("\u{2193}\(repo.behind)", GitLook.badge("M").color, 0.95)) }
+            let widths = parts.map { p -> Float in let u = Array(p.0.utf16); return sol_canvas_measure_label(canvas.raw, u, Int32(u.count), pixels, 1).rounded(.up) }
+            let gap = 5 * scale, pad = 6 * scale
+            var w = widths.reduce(0, +) + gap * Float(parts.count - 1) + pad * 2
+            w = min(w, max(r.width * 0.55, 40 * scale))
+            let pill = UIRect(x: r.maxX - inset - 4 * scale - w, y: r.y + 3 * scale, width: w, height: r.height - 6 * scale)
+            sol_canvas_fill_rounded(canvas.raw, pill.x, pill.y, pill.width, pill.height, pill.height / 2, TerminalPalette.accent, sidebar.hoveredRepoBadge == entry.path ? 0.26 : 0.13)
+            sol_canvas_push_clip(canvas.raw, pill.x + pad, pill.y, max(pill.width - pad * 2, 0), pill.height)
+            var x = pill.x + pad
+            for (i, p) in parts.enumerated() {
+                let u = Array(p.0.utf16)
+                sol_canvas_draw_label(canvas.raw, x, pill.y, widths[i] + 2, pill.height, u, Int32(u.count), pixels, 1, i == 0 ? TerminalPalette.accent : p.1, p.2)
+                x += widths[i] + gap
+            }
+            sol_canvas_pop_clip(canvas.raw)
+            sidebar.repoBadges.append((entry.path, pill))
+            nameEnd = pill.x - 6 * scale
+        } else if let badge {
             let units = Array(badge.letter.utf16), pixels = 11 * scale
             let w = sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels, 1)
             let x = r.maxX - inset - 7 * scale - w

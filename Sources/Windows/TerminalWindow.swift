@@ -37,6 +37,19 @@ final class TerminalWindow {
         return notice
     }
 
+    /// A card about Solanum itself (an update), not a tab: in the window in front, else the first; the taskbar button
+    /// flashes when Solanum isn't in front.
+    @discardableResult
+    static func postAppNotice(_ card: NoticeRules.Card, button: (title: String, action: () -> Void)? = nil, lifetime: TimeInterval = 30) -> CornerNotice? {
+        let foreground = windows.values.first { $0.hwnd == GetForegroundWindow() }
+        guard let shown = foreground ?? allWindows.first else { return nil }
+        let notice = CornerNotice(card, button: button, lifetime: lifetime)
+        shown.notices.show(notice)
+        shown.invalidate()
+        if foreground == nil { FlashWindow(shown.hwnd, true) }
+        return notice
+    }
+
     /// The pane is on screen in front of the user: this window in front, its tab showing.
     func isWatching(_ pane: TerminalPane) -> Bool {
         hwnd == GetForegroundWindow() && visiblePanes.contains { $0 === pane }
@@ -175,6 +188,7 @@ final class TerminalWindow {
         self.canvas = canvas
         TerminalPalette.current = ThemeColors(AppSettings.shared.theme)
         TerminalPalette.boldIsBright = AppSettings.shared.boldIsBright
+        TerminalPalette.minimumContrast = AppSettings.shared.file.bool("minimum-contrast", true)
         applyFont(to: canvas)
         canvas.padding = scaledPadding()
         applyBackdrop()
@@ -183,6 +197,7 @@ final class TerminalWindow {
         // WSL's distributions, for the shell menus, once known.
         Shells.findWSL(post: { [weak self] work in self?.runOnWindowThread(work) }, done: {})
         Self.windows[created] = self
+        if !Self.testing { _ = SetTimer(created, Self.autosaveTimer, 30_000, nil) }
         askpass = Askpass.Server(post: { [weak self] work in self?.runOnWindowThread(work) })
         askpass.handler = { [weak self] request, reply in self?.answerAskpass(request, reply) ?? reply(nil) }
         for sidebar in [left, right] {
@@ -339,6 +354,26 @@ final class TerminalWindow {
 
     private func applyFont(to target: Canvas) {
         target.setFont(family: AppSettings.shared.fontFamily, pixels: fontPixels(), lineHeight: Float(AppSettings.shared.lineHeight))
+        if target === canvas { syncCellSizes() }
+    }
+
+    /// The pages above the terminals lay text out by the font's cell, copied when each opened: after the font changes
+    /// (moving to a display of another scale, the text size, Settings) they take the new one, or each run of text would
+    /// be placed by the old size and drawn at the new, running into the next.
+    private func syncCellSizes() {
+        guard canvas != nil else { return }
+        let size = (canvas.metrics.cellWidth, canvas.metrics.cellHeight)
+        for pane in panes {
+            for item in pane.editors {
+                switch item.panel {
+                case let p as FileEditorPanel: p.cellSize = size
+                case let p as MarkdownPreviewPanel: p.cellSize = size
+                case let p as GitCommitPanel: p.cellSize = size
+                case let p as GitChangesPanel: p.cellSize = size
+                default: break
+                }
+            }
+        }
     }
 
     /// Settings have changed, here or in the file: everything that depends on them follows.
@@ -354,6 +389,7 @@ final class TerminalWindow {
             TerminalPalette.current = colors
         }
         TerminalPalette.boldIsBright = settings.boldIsBright
+        TerminalPalette.minimumContrast = settings.file.bool("minimum-contrast", true)
         applyFont(to: canvas)
         canvas.padding = scaledPadding()
         applyBackdrop()
@@ -567,6 +603,20 @@ final class TerminalWindow {
     /// Redraw Terminal (Ctrl+Shift+L): the tab's program repaints its whole screen, as after a resize, and the window's
     /// drawn afresh. For when output that came during a resize (Claude Code's, say) is left garbled.
     private static let redrawTimer: UINT_PTR = 12
+    /// Saves what's open every half minute, as the Mac does, so a crash or the PC going down (not just closing the
+    /// window) still brings back the tabs, their folders and pins.
+    private static let autosaveTimer: UINT_PTR = 20
+    private var lastAutosave: Data?
+
+    /// Writes the session when it's changed since it was last written. One window's session is the file's, so with
+    /// several open it's left to closing them (which saves the last).
+    func autosave() {
+        guard !panes.isEmpty, !Self.testing, Self.windows.count == 1, SavedSession.file != nil else { return }
+        let session = currentSession()
+        guard let data = try? JSONEncoder().encode(session), data != lastAutosave else { return }
+        lastAutosave = data
+        session.save()
+    }
     private weak var redrawing: TerminalPane?
     /// For tests: the size is still nudged.
     var isRedrawingTerminal: Bool { redrawing != nil }
@@ -914,10 +964,7 @@ final class TerminalWindow {
     /// What a pane shows has changed. Only the one on screen needs drawing.
     func paneChanged(_ pane: TerminalPane) {
         guard panes.indices.contains(activeIndex), visiblePanes.contains(where: { $0 === pane }) else { return }
-        // Just its terminal: the rest of the window stays as it was drawn (see `paint`).
-        let a = area(for: pane)
-        var r = RECT(left: LONG(a.x.rounded(.down)), top: LONG(a.y.rounded(.down)), right: LONG(a.maxX.rounded(.up)), bottom: LONG(a.maxY.rounded(.up)))
-        InvalidateRect(hwnd, &r, false)
+        invalidate()
         // Posted messages outrank painting, so a program printing nonstop would otherwise never be seen.
         if Date().timeIntervalSince(lastDrawn) > 1.0 / 30 { UpdateWindow(hwnd) }
     }
@@ -983,8 +1030,8 @@ final class TerminalWindow {
                 chrome.rightSSHHost = r.sshHost
             }
             chrome.otherActiveTab = otherActivePane.flatMap { o in panes.firstIndex { $0 === o } }
-            chrome.git = l.git.map { GitBadge($0, busy: l.gitBusy) }
-            if let r = rightActivePane { chrome.rightGit = r.git.map { GitBadge($0, busy: r.gitBusy) } }
+            chrome.git = gitBadge(l)
+            if let r = rightActivePane { chrome.rightGit = gitBadge(r) }
             chrome.hoveredGit = hoveredGit
         }
         chrome.hoveredCrumb = hoveredCrumb
@@ -1088,10 +1135,7 @@ final class TerminalWindow {
         var ps = PAINTSTRUCT()
         _ = BeginPaint(hwnd, &ps)
         defer { EndPaint(hwnd, &ps) }
-        guard !panes.isEmpty else { return }
-        // Only a terminal's output has changed: just that terminal is drawn again, with what sits over it.
-        if paintTerminalOnly(ps.rcPaint) { return }
-        guard sol_canvas_begin(canvas.raw, TerminalPalette.background) >= 0 else { return }
+        guard !panes.isEmpty, sol_canvas_begin(canvas.raw, TerminalPalette.background) >= 0 else { return }
         DrawnFields.clear(canvas)
         ScrollBars.clear(canvas)
         defer { updateScrollBarTimer() }
@@ -1116,40 +1160,6 @@ final class TerminalWindow {
         paints += 1
         lastDrawn = Date()
     }
-
-    /// A frame for one terminal (`dirty` within it) while nothing else floats over it: the terminal, its pills, the cards'
-    /// edges and the corner cards, inside it only; the rest of the window as the last frame left it. False when the whole
-    /// window needs drawing (something else changed too, or it's the first frame, or the graphics device was lost).
-    private func paintTerminalOnly(_ dirty: RECT) -> Bool {
-        let d = UIRect(x: Float(dirty.left), y: Float(dirty.top), width: Float(dirty.right - dirty.left), height: Float(dirty.bottom - dirty.top))
-        guard paints > 0, d.width > 0, d.height > 0, menu == nil, palette == nil, dialog == nil, dragGhost == nil, reading == nil,
-              tabSplitTarget == nil, editorDropColumn == nil,
-              let pane = visiblePanes.first(where: { p in
-                  let a = area(for: p)
-                  return d.x >= a.x.rounded(.down) && d.y >= a.y.rounded(.down) && d.maxX <= a.maxX.rounded(.up) && d.maxY <= a.maxY.rounded(.up)
-              }) else { return false }
-        let a = area(for: pane)
-        let region = UIRect(x: a.x.rounded(.down), y: a.y.rounded(.down), width: a.maxX.rounded(.up) - a.x.rounded(.down), height: a.maxY.rounded(.up) - a.y.rounded(.down))
-        guard sol_canvas_begin_region(canvas.raw, TerminalPalette.background, region.x, region.y, region.width, region.height) == 0 else { return false }
-        DrawnFields.clear(canvas, within: region)
-        ScrollBars.clear(canvas, within: region)
-        drawColumn(pane, on: canvas, snapshot: false)
-        if pane === activePane { drawPromptPanel(on: canvas) }
-        drawCards(on: canvas)
-        notices.draw(on: canvas, windowWidth: Float(clientWidth), top: layout.tabBarHeight, scale: scale)
-        let bar = chrome(on: canvas, layout: layout)
-        bar.drawKeepAwakeTip()
-        bar.drawThemeHoverCard()
-        _ = sol_canvas_end(canvas.raw)
-        paints += 1
-        partialPaints += 1
-        lastDrawn = Date()
-        updateScrollBarTimer()
-        return true
-    }
-
-    /// For tests: frames that drew only a terminal.
-    private(set) var partialPaints = 0
 
     /// Where the sidebars, a tab's files and each terminal are drawn as cards, as on the Mac: rounded, outlined, on the
     /// tab bar's color, with gaps between (the bands between columns and between files and terminal are those gaps).
@@ -1412,6 +1422,8 @@ final class TerminalWindow {
             } else if wParam == WPARAM(Self.steamTimer) {
                 updateSteam()
                 invalidate()
+            } else if wParam == WPARAM(Self.autosaveTimer) {
+                autosave()
             } else if wParam == WPARAM(Self.redrawTimer) {
                 KillTimer(hwnd, Self.redrawTimer)
                 redrawing?.endRedraw()
@@ -1523,6 +1535,8 @@ final class TerminalWindow {
                 if let strip = editorStrip(for: under), strip.strip.contains(point.x, point.y) { scrollStrip(under, by: swiped * 80 * scale) }
                 else if let file = under.panel as? FileEditorPanel, editorSplit(for: under).page?.contains(point.x, point.y) == true {
                     file.scrollSideways(columns: Int((swiped * 4).rounded()))
+                } else if let changes = under.panel as? GitChangesPanel, editorSplit(for: under).page?.contains(point.x, point.y) == true {
+                    changes.scrollSideways(columns: Int((swiped * 4).rounded()))
                 }
                 return 1
             }
@@ -1583,6 +1597,18 @@ final class TerminalWindow {
             return 0
         case Win.WM_RESTART:
             restart(fresh: false)
+            return 0
+        case Win.WM_CLOSE where !closeConfirmed && !sessionHandled && !Self.testing && AppSettings.shared.file.bool("confirm-quit", true):
+            // Settings › Ask before closing with something running, as on the Mac. A restart doesn't ask: it brings it all back.
+            let busy = panes.compactMap { pane in Self.runningProgram(in: pane).map { (pane.tabTitle, $0) } }
+            guard !busy.isEmpty else { return DefWindowProcW(hwnd, message, wParam, lParam) }
+            let named = busy.prefix(3).map { "\($0.1) in \($0.0)" }.joined(separator: ", ") + (busy.count > 3 ? ", and more" : "")
+            ask(DialogModel(title: "Close this window?", message: "Still running: \(named). Closing stops \(busy.count == 1 ? "it" : "them").",
+                            primary: "Close") { [weak self] in
+                guard let self else { return }
+                self.closeConfirmed = true
+                PostMessageW(self.hwnd, Win.WM_CLOSE, 0, 0)
+            })
             return 0
         case Win.WM_DESTROY:
             // Closing the last window keeps what it had for next time; with no tabs left (closed one by one), it starts over.
@@ -1705,6 +1731,11 @@ final class TerminalWindow {
             // The terminal's find bar: the I-beam over its field, the arrow over its buttons.
             if editorSplit(for: under).showsTerminal || under.editors.isEmpty, let findPart = under.findPart(atX: px, y: py) {
                 SetCursor(LoadCursorW(nil, findPart == .field ? Win.ibeamCursor : Win.arrowCursor))
+                return 1
+            }
+            if let page = editorSplit(for: under).page, page.contains(px, py), let file = under.panel as? FileEditorPanel,
+               file.wantsResizeCursor(x: px, y: py) {
+                SetCursor(LoadCursorW(nil, Win.resizeCursor))
                 return 1
             }
             if let page = editorSplit(for: under).page, page.contains(px, py), let file = under.panel as? FileEditorPanel,
@@ -2198,7 +2229,7 @@ final class TerminalWindow {
                 case .newTabRight: newTab(column: 1)
                 case .closeSplit: closeSplit()
                 case .chip(let first): if let g = panes[first].group { setCollapsed(g, !g.collapsed) }
-                case .flower: SettingsWindow.shared.show()
+                case .flower: SettingsWindow.shared.show(Updater.shared.needsAttention ? .system : nil)
                 case .toggleLeft: toggleSidebar(left)
                 case .hosts: showHostsMenu()
                 case .shell: showShellMenu()
@@ -2312,6 +2343,8 @@ final class TerminalWindow {
         for sidebar in [left, right] where sidebar.isVisible {
             sidebar.tree.refresh()
             refreshSidebarGit(sidebar)
+            // Repositories' pills on their folders are off for now, as on the Mac (see `sidebarRepoPills`).
+            refreshSidebarRepos(sidebar)
         }
         visiblePanes.forEach { refreshGit($0) }
         AppSettings.shared.reloadIfChanged()
@@ -2344,6 +2377,31 @@ final class TerminalWindow {
                     self.invalidate()
                 }
             }
+        }
+    }
+
+    static let sidebarRepoPills = false
+
+    /// Looks for repositories under a sidebar's folder again, for the badges on their folders: at once for a new folder,
+    /// then at most every 20 seconds (a minute over ssh), as the Mac's.
+    private func refreshSidebarRepos(_ sidebar: FileSidebar) {
+        guard Self.sidebarRepoPills, let root = sidebar.tree.root, !sidebar.reposRunning else { return }
+        let moved = root != sidebar.reposRoot, onHost = AnyPath.isUnix(root)
+        guard moved || Date().timeIntervalSince(sidebar.reposCheckedAt) > (onHost ? 60 : 20) else { return }
+        let connection = onHost ? remote(for: sidebar) : nil
+        if onHost && connection == nil { return }
+        if moved { sidebar.repos = [:]; sidebar.reposRoot = nil }
+        sidebar.reposRunning = true
+        sidebar.reposCheckedAt = Date()
+        RepoScanner.scan(GitPlace(dir: root, remote: connection), maxAge: onHost ? 60 : 20, post: { [weak self] in self?.runOnWindowThread($0) }) { [weak self, weak sidebar] found in
+            guard let self, let sidebar else { return }
+            sidebar.reposRunning = false
+            guard sidebar.tree.root == root else { return self.refreshSidebarRepos(sidebar) }
+            let next = Dictionary(found.map { (FileSidebar.repoKey($0.path), $0) }, uniquingKeysWith: { a, _ in a })
+            guard next != sidebar.repos || sidebar.reposRoot != root else { return }
+            sidebar.repos = next
+            sidebar.reposRoot = root
+            self.invalidate()
         }
     }
 
@@ -2398,6 +2456,8 @@ final class TerminalWindow {
         if sidebar.pinned == nil { sidebar.followed = nil }
         followTerminalFolder()
         invalidate()
+        // A pin is kept at once, not at the next half-minute's save.
+        autosave()
     }
 
     private func toggleHidden(_ sidebar: FileSidebar) {
@@ -2758,6 +2818,17 @@ final class TerminalWindow {
         let visible = l.visibleRow(atY: y)
         let index = visible.map { $0 + sidebar.tree.scrollTop }
         let row = index.flatMap { sidebar.tree.rows.indices.contains($0) ? sidebar.tree.rows[$0] : nil }
+        // A folder's repository badge: Git Changes for it (the repository's, or the list of those inside), not the row.
+        let badge = sidebar.repoBadges.first { $0.rect.contains(x, y) }?.path
+        if message == Win.WM_MOUSEMOVE, badge != sidebar.hoveredRepoBadge {
+            sidebar.hoveredRepoBadge = badge
+            invalidate()
+        }
+        if let badge, message == Win.WM_LBUTTONDOWN || message == Win.WM_LBUTTONDBLCLK { return true }
+        if let badge, message == Win.WM_LBUTTONUP {
+            showGitChanges(in: pane(for: sidebar), place: GitPlace(dir: badge, remote: remoteIfUnix(badge, sidebar)))
+            return true
+        }
         // A deleted file's row is just shown: a click selects it and nothing more (no opening, dragging or menu of its own).
         if let row, row.entry.isDeleted, [Win.WM_LBUTTONDOWN, Win.WM_LBUTTONDBLCLK, Win.WM_RBUTTONDOWN, Win.WM_RBUTTONUP].contains(message) {
             if message == Win.WM_LBUTTONDOWN || message == Win.WM_RBUTTONDOWN {
@@ -2856,38 +2927,113 @@ final class TerminalWindow {
     // MARK: - Git
 
     /// Where a tab's git commands run: its folder here, or over ssh the host's, once the sidebar's connection is up.
+    /// Outside a repository with only one inside, that one, which the status bar follows.
     private func gitPlace(for pane: TerminalPane, top: Bool = false) -> GitPlace? {
+        guard let folder = folderPlace(for: pane) else { return nil }
+        if let following = pane.gitFollowing { return GitPlace(dir: following, remote: folder.remote) }
+        guard top, let root = pane.git?.root else { return folder }
+        return GitPlace(dir: folder.localPath(root), remote: folder.remote)
+    }
+
+    /// The tab's own folder, as git's commands are given it.
+    private func folderPlace(for pane: TerminalPane) -> GitPlace? {
         if pane.sshArguments != nil {
             guard let r = pane.remote, r.state == .ready, let dir = pane.remoteTerminalFolder ?? r.home else { return nil }
-            return GitPlace(dir: top ? pane.git?.root ?? dir : dir, remote: r)
+            return GitPlace(dir: dir, remote: r)
         }
         guard let dir = pane.terminal.cwd else { return nil }
-        return GitPlace(dir: top ? pane.git.map { GitPlace(dir: "", remote: nil).localPath($0.root) } ?? dir : dir, remote: nil)
+        return GitPlace(dir: dir, remote: nil)
     }
 
     /// Reads the tab's repository state again, at most every few seconds unless `now`.
     private func refreshGit(_ pane: TerminalPane, now: Bool = false) {
-        guard let place = gitPlace(for: pane) else {
-            if pane.git != nil { pane.git = nil; invalidate() }
+        guard let folder = folderPlace(for: pane) else {
+            if pane.git != nil || !pane.gitRepos.isEmpty { pane.git = nil; pane.gitRepos = []; invalidate() }
             pane.gitKey = nil
+            pane.gitFollowing = nil
             return
         }
-        if place.key != pane.gitKey {
-            pane.gitKey = place.key
+        if folder.key != pane.gitKey {
+            pane.gitKey = folder.key
             pane.git = nil
+            pane.gitFollowing = nil
+            pane.gitRepos = []
             pane.gitCheckedAt = .distantPast
         }
         guard now || Date().timeIntervalSince(pane.gitCheckedAt) > 4 else { return }
         pane.gitCheckedAt = Date()
-        let key = place.key
+        let key = folder.key, following = pane.gitFollowing
+        let place = following.map { GitPlace(dir: $0, remote: folder.remote) } ?? folder
         place.run(GitInfo.statusScript, timeout: 15) { [weak self, weak pane] status, out, _ in
             let info = status == 0 ? GitInfo(statusOutput: out) : nil
             self?.runOnWindowThread {
-                guard let self, let pane, pane.gitKey == key, info != pane.git else { return }
+                guard let self, let pane, pane.gitKey == key, pane.gitFollowing == following else { return }
+                if info == nil {
+                    if following != nil {
+                        // The repository it followed is gone: back to the folder.
+                        pane.gitFollowing = nil
+                        pane.git = nil
+                        self.invalidate()
+                        return self.refreshGit(pane, now: true)
+                    }
+                    self.lookInside(pane, folder)
+                } else if following == nil, !pane.gitRepos.isEmpty {
+                    pane.gitRepos = []
+                    self.invalidate()
+                } else if following != nil {
+                    // Still the only one inside? (Looked at again at most every half a minute.)
+                    self.lookInside(pane, folder)
+                }
+                guard info != pane.git else { return }
                 pane.git = info
                 self.invalidate()
             }
         }
+    }
+
+    /// Outside a repository: the repositories inside the folder (looked for again every half a minute). One, the bar
+    /// follows as if the folder were it; more, the bar lists.
+    private func lookInside(_ pane: TerminalPane, _ folder: GitPlace) {
+        let following = pane.gitFollowing
+        RepoScanner.scan(folder, maxAge: 30, post: { [weak self] in self?.runOnWindowThread($0) }) { [weak self, weak pane] found in
+            guard let self, let pane, pane.gitKey == folder.key, pane.gitFollowing == following else { return }
+            let repos = found.filter { !$0.linked }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            if repos.count == 1 {
+                guard pane.gitFollowing != repos[0].path else { return }
+                pane.gitRepos = []
+                pane.gitFollowing = repos[0].path
+                pane.git = nil
+                self.refreshGit(pane, now: true)
+            } else {
+                // None, or more than one now: the bar lists them rather than following one.
+                guard pane.gitFollowing != nil || repos != pane.gitRepos else { return }
+                pane.gitFollowing = nil
+                pane.git = nil
+                pane.gitRepos = repos
+                self.invalidate()
+            }
+        }
+    }
+
+    /// The repositories inside the tab's folder, each with its branch and changes: picking one opens its Git Changes.
+    private func showRepos(for pane: TerminalPane, at spot: UIRect) {
+        guard let folder = folderPlace(for: pane), !pane.gitRepos.isEmpty else { return }
+        var items = [MenuItem.header("Repositories in " + AnyPath.name(folder.dir))]
+        let sep = folder.onHost ? "/" : "\\"
+        let prefix = folder.dir.hasSuffix(sep) ? folder.dir : folder.dir + sep
+        for repo in pane.gitRepos {
+            var detail = repo.branch
+            if let c = repo.changes, c > 0 { detail += " \u{00B7} \(c) changed" }
+            let shown = repo.path.hasPrefix(prefix) ? String(repo.path.dropFirst(prefix.count)) : repo.name
+            var item = MenuItem(title: shown, run: { [weak self, weak pane] in
+                guard let self, let pane else { return }
+                self.showGitChanges(in: pane, place: GitPlace(dir: repo.path, remote: folder.remote))
+            })
+            item.icon = 0xE8AB
+            item.detail = detail.isEmpty ? nil : detail
+            items.append(item)
+        }
+        openMenu(items, x: spot.x, y: spot.y - 2 * scale, above: true)
     }
 
     func paneCommandFinished(_ pane: TerminalPane) {
@@ -2934,11 +3080,24 @@ final class TerminalWindow {
         openMenu(items, x: a.x, y: a.y - 2 * scale, above: true)
     }
 
+    /// A tab's git state for the status bar: its repository's (with the folder's name when it's one inside the tab's
+    /// folder), or how many repositories are inside.
+    private func gitBadge(_ pane: TerminalPane) -> GitBadge? {
+        if let info = pane.git {
+            var b = GitBadge(info, busy: pane.gitBusy)
+            b.folder = pane.gitFollowing.map(AnyPath.name)
+            return b
+        }
+        return pane.gitRepos.count > 1 ? GitBadge(repos: pane.gitRepos.count) : nil
+    }
+
     private func gitClick(_ part: GitPart, at spot: UIRect) {
         gitMenuAnchor = spot
         let pane = activePane
+        if part == .repos { return showRepos(for: pane, at: spot) }
         guard let info = pane.git else { return }
         switch part {
+        case .repos: break
         case .branch: showBranches(for: pane)
         case .sync:
             var items: [MenuItem] = []
@@ -3060,6 +3219,11 @@ final class TerminalWindow {
     func showGitChanges() {
         let pane = activePane
         guard let place = gitPlace(for: pane, top: true) else { return fileProblem() }
+        showGitChanges(in: pane, place: place)
+    }
+
+    /// Git Changes for a folder: a repository's, or one that isn't, whose page lists the repositories inside it.
+    func showGitChanges(in pane: TerminalPane, place: GitPlace) {
         let key = "changes\n" + place.key
         if focusEditor(key, in: pane) { return }
         let panel = GitChangesPanel(place: place)
@@ -3134,12 +3298,64 @@ final class TerminalWindow {
         panel.confirm = { [weak self] question, button, run in
             self?.ask(DialogModel(title: button + "?", message: question, primary: button, run: run))
         }
+        // The sub-tab says which worktree, or which repository from a folder's list, it shows.
+        panel.retitle = { [weak self, weak panel] title in
+            guard let self, let panel, let pane = self.owner(of: panel),
+                  let item = pane.editors.first(where: { $0.panel === panel }), item.title != title else { return }
+            item.title = title
+            self.invalidate()
+        }
+        panel.openTab = { [weak self] dir in self?.addPane(cwd: dir) }
+        panel.askText = { [weak self] placeholder, action, done in
+            guard let self else { return }
+            self.palette = PaletteModel(query: "", placeholder: placeholder, icon: 0xE8AB, emptyMessage: "Type the branch's name") { typed in
+                let text = typed.trimmingCharacters(in: .whitespaces)
+                guard !text.isEmpty else { return [] }
+                let said = action(text)
+                return [PaletteItem(title: said.title, category: said.detail, shortcut: "Enter") { done(text) }]
+            }
+            self.activePane.setFocused(false)
+            self.invalidate()
+        }
+        panel.tabsIn = { [weak self] list in self?.tabsIn(list) ?? [:] }
+    }
+
+    /// The tabs whose folders are in each worktree (the deepest one holding theirs), by its path; a tab running an agent
+    /// marked ✳, as on the Mac.
+    private func tabsIn(_ list: [GitWorktree]) -> [String: [String]] {
+        guard list.count > 1 else { return [:] }
+        func norm(_ s: String) -> String { s.replacingOccurrences(of: "/", with: "\\").lowercased() }
+        var out: [String: [String]] = [:]
+        for window in Self.windows.values {
+            for pane in window.panes where pane.sshArguments == nil {
+                guard let dir = pane.terminal.cwd.map(norm),
+                      let w = list.filter({ dir == norm($0.path) || dir.hasPrefix(norm($0.path) + "\\") }).max(by: { $0.path.count < $1.path.count })
+                else { continue }
+                let name = (pane.agent != nil ? "\u{2733} " : "") + pane.tabTitle
+                if !(out[w.path] ?? []).contains(name) { out[w.path, default: []].append(name) }
+            }
+        }
+        return out
     }
 
     // MARK: - Session and restart
 
     /// Set once Restart has saved (or, starting fresh, cleared) the session, so closing doesn't write it again.
     private var sessionHandled = false
+    /// Closing was asked about and agreed to (see WM_CLOSE).
+    private var closeConfirmed = false
+    /// The window tests close windows with programs running, and nobody's there to answer.
+    private static let testing = CommandLine.arguments.contains("--window-test")
+
+    /// What a tab's shell is running, by its program's name ("python", "claude"); nil at its prompt. The console host
+    /// that every shell has isn't counted.
+    static func runningProgram(in pane: TerminalPane) -> String? {
+        let pid = pane.shellProcessID
+        guard pid != 0 else { return nil }
+        let quiet: Set<String> = ["conhost.exe", "openconsole.exe"]
+        guard let p = ProcessTree.descendants(of: pid).first(where: { !quiet.contains($0.name.lowercased()) }) else { return nil }
+        return p.name.lowercased().hasSuffix(".exe") ? String(p.name.dropLast(4)) : p.name
+    }
 
     private func currentSession() -> SavedSession {
         var groups: [TabGroup] = []
@@ -3823,7 +4039,13 @@ final class TerminalWindow {
 
     private func drawPromptPanel(on target: Canvas) {
         guard !panes.isEmpty else { return }
-        let pane = activePane, terminal = area(for: pane)
+        let pane = activePane
+        var terminal = area(for: pane)
+        // The terminal's find bar (Ctrl+F) sits where they would: they move down under it, 8 below, rather than behind it.
+        if let find = pane.findBar?.bar.box {
+            let top = find.maxY - 2 * scale
+            terminal = UIRect(x: terminal.x, y: top, width: terminal.width, height: max(0, terminal.maxY - top))
+        }
         // The agents pill, top right of the focused terminal; its files-changed pill under it.
         agentsPill.follow(showsAgentsPill ? pane : nil)
         let agentsShown = showsAgentsPill && !AgentsRunning.shared.entries.isEmpty
@@ -4243,6 +4465,12 @@ final class TerminalWindow {
                 item("Open in Solanum") { [weak self] in self?.openInTerminal(entry.path, sidebar) }
                 if !onHost { item("Open in New Tab") { [weak self] in self?.openInNewTab(entry.path, sidebar) } }
                 item("Pin as Sidebar Root") { [weak self] in self?.pin(sidebar, to: entry.path) }
+                if sidebar.hasRepos(entry.path) {
+                    item("Show Git Changes") { [weak self] in
+                        guard let self else { return }
+                        self.showGitChanges(in: self.pane(for: sidebar), place: GitPlace(dir: entry.path, remote: self.remoteIfUnix(entry.path, sidebar)))
+                    }
+                }
             } else {
                 item("Open", "Space") { [weak self] in self?.showFile(entry.path, in: self!.pane(for: sidebar), remote: self?.remoteIfUnix(entry.path, sidebar)) }
                 if MarkdownDoc.isMarkdown(path: entry.path) {
@@ -4349,6 +4577,8 @@ final class TerminalWindow {
         invalidate()
         guard commit else { return }
         let name = e.field.text.trimmingCharacters(in: .whitespaces)
+        // A file named to be hidden (.env) while hidden files are off would seem never to have been made: they're shown.
+        if name.hasPrefix("."), name != ".", name != "..", !sidebar.tree.showHidden { toggleHidden(sidebar) }
         func again() {
             fileProblem()
             switch e.kind {
@@ -4962,6 +5192,7 @@ final class TerminalWindow {
             followTerminalFolder()
         }
         invalidate()
+        autosave()
     }
 
     /// The status bar's folder parts under the pointer. True if it dealt with the mouse.
@@ -5150,12 +5381,14 @@ final class TerminalWindow {
     /// when it returns among them, so it never shows as a group of its own.
     private var tabHomeGroup: TabGroup?
 
-    /// After a dragged tab has moved: in its group while it's beside one of the group's tabs, otherwise in none.
-    private func regroupDragged(_ i: Int) {
-        guard let home = tabHomeGroup, panes.indices.contains(i) else { return }
-        let column = panes[i].column
-        func member(_ k: Int) -> Bool { panes.indices.contains(k) && k != i && panes[k].group === home && panes[k].column == column }
-        panes[i].group = member(i - 1) || member(i + 1) ? home : nil
+    /// After a dragged tab has moved: in its group while it's beside one of the group's tabs, otherwise in none. Done
+    /// to the tabs as they're being changed, before `reorder` gathers each group's tabs together: a tab still in its group
+    /// when it had moved away was pulled back to it, and the tab it had passed was put in the group in its place.
+    private static func regroupDragged(_ i: Int, home: TabGroup?, in tabs: [TerminalPane]) {
+        guard let home, tabs.indices.contains(i) else { return }
+        let column = tabs[i].column
+        func member(_ k: Int) -> Bool { tabs.indices.contains(k) && k != i && tabs[k].group === home && tabs[k].column == column }
+        tabs[i].group = member(i - 1) || member(i + 1) ? home : nil
     }
 
     /// A press, move or release while a tab is held. True if it dealt with the mouse.
@@ -5212,20 +5445,26 @@ final class TerminalWindow {
                     if press.index + 1 < range.upperBound {
                         let next = span(press.index + 1), e = stripExtent(next, l)
                         if floating.maxX > (e.x + e.maxX) / 2 {
-                            reorder { tabs in tabs.insert(tabs.remove(at: press.index), at: next.upperBound) }
-                            press.index = next.upperBound
+                            let home = tabHomeGroup
+                            reorder { tabs in
+                                tabs.insert(tabs.remove(at: press.index), at: next.upperBound)
+                                Self.regroupDragged(next.upperBound, home: home, in: tabs)
+                            }
+                            press.index = panes.firstIndex { $0 === pane } ?? next.upperBound
                             moved = true
-                            regroupDragged(press.index)
                             continue
                         }
                     }
                     if press.index > range.lowerBound {
                         let before = span(press.index - 1), e = stripExtent(before, l)
                         if floating.x < (e.x + e.maxX) / 2 {
-                            reorder { tabs in tabs.insert(tabs.remove(at: press.index), at: before.lowerBound) }
-                            press.index = before.lowerBound
+                            let home = tabHomeGroup
+                            reorder { tabs in
+                                tabs.insert(tabs.remove(at: press.index), at: before.lowerBound)
+                                Self.regroupDragged(before.lowerBound, home: home, in: tabs)
+                            }
+                            press.index = panes.firstIndex { $0 === pane } ?? before.lowerBound
                             moved = true
-                            regroupDragged(press.index)
                         }
                     }
                 }
@@ -5441,6 +5680,30 @@ final class TerminalWindow {
         _ = SendMessageW(hwnd, Win.WM_MOUSEMOVE, 1, at(x, y))
         check?()
         _ = SendMessageW(hwnd, Win.WM_LBUTTONUP, 0, at(x, y))
+    }
+
+    /// Presses a tab and drags it along the bar to `x` in small steps, as a hand on a mouse does. For tests.
+    func dragTabSmoothly(_ i: Int, toX x: Float, steps: Int = 30) {
+        let r = layout.tab(i), y = r.midY, from = r.x + 20
+        func at(_ px: Float) -> LPARAM { LPARAM(Int(px) & 0xFFFF) | (LPARAM(Int(y) & 0xFFFF) << 16) }
+        _ = SendMessageW(hwnd, Win.WM_LBUTTONDOWN, 1, at(from))
+        for k in 1...steps { _ = SendMessageW(hwnd, Win.WM_MOUSEMOVE, 1, at(from + (x - from) * Float(k) / Float(steps))) }
+        _ = SendMessageW(hwnd, Win.WM_LBUTTONUP, 0, at(x))
+    }
+
+    /// The strip as a line, for tests: each tab's title, with its group's name ("a [web: b c] d").
+    var stripForTest: String {
+        var out: [String] = [], open: TabGroup?
+        for p in panes {
+            if p.group !== open {
+                if open != nil { out[out.count - 1] += "]" }
+                if let g = p.group { out.append("[" + (g.name.isEmpty ? "g" : g.name) + ":") }
+                open = p.group
+            }
+            out.append(p.tabTitle)
+        }
+        if open != nil { out[out.count - 1] += "]" }
+        return out.joined(separator: " ")
     }
 
     /// What a drag shows while it's held: the overlay's column, a chip lit up, and the landing bar. For tests.
@@ -6131,6 +6394,15 @@ final class TerminalWindow {
         for (i, pane) in panes.enumerated() {
             items.append(PaletteItem(title: "Go to Tab: \(pane.tabTitle)", category: "Tabs", shortcut: i < 9 ? "Ctrl+\(i + 1)" : "") { [weak self] in self?.selectTab(i) })
         }
+        items.append(PaletteItem(title: "Check for Updates\u{2026}", category: "Solanum") { Updater.shared.check(manual: true) })
+        // Every setting, as on the Mac: by its title, page and section, or words in what it says of itself (and its
+        // config key); Enter opens Settings there. Only once something's typed.
+        for s in SettingsWindow.shared.searchEntries() {
+            var item = PaletteItem(title: s.title, category: s.path) { SettingsWindow.shared.reveal(s) }
+            item.keywords = s.keywords
+            item.searchOnly = true
+            items.append(item)
+        }
         return items
     }
 
@@ -6659,6 +6931,20 @@ final class TerminalWindow {
     var activePanel: ColumnPanel? { activePane.panel }
     func gitSpot(_ part: GitPart) -> UIRect? { chrome(on: canvas, layout: layout).gitSpots().first { $0.part == part }?.rect }
     func refreshGitForTest() { refreshGit(activePane, now: true) }
+    /// For tests: the status bar's git part as drawn, and the repositories inside looked for again now.
+    var activeGitBadge: GitBadge? { gitBadge(activePane) }
+    func rescanReposForTest() {
+        if let place = folderPlace(for: activePane) { RepoScanner.forget(place) }
+        if let root = left.tree.root { RepoScanner.forget(GitPlace(dir: root, remote: nil)) }
+        left.reposCheckedAt = .distantPast
+        refreshSidebarRepos(left)
+        refreshGit(activePane, now: true)
+    }
+    /// The left sidebar's repository badge on a folder of that name.
+    func leftRepoBadge(named name: String) -> String? {
+        guard let e = leftEntry(named: name) else { return nil }
+        return left.repoBadge(e.path, expanded: left.tree.isExpanded(e.path))?.text
+    }
     var splitColumnCounts: [Int] { isSplit ? [panes.filter { $0.column == 0 }.count, panes.filter { $0.column == 1 }.count] : [panes.count] }
     var focusedColumn: Int { activePane.column }
     var shownPaneIDs: [UInt] { visiblePanes.map(\.id) }
@@ -6776,8 +7062,10 @@ final class TerminalWindow {
         Diagnostics.refresh()
         if prepare() {
             window = TerminalWindow(commandLine: settings.shellCommandLine, cols: settings.windowColumns, rows: settings.windowRows,
-                                    session: SavedSession.load(), failure: &failure)
+                                    session: AppRestart.sessionToRestore(), failure: &failure)
         }
+        // Watches main for updates, as on the Mac.
+        if window != nil { Updater.shared.start() }
         guard window != nil else {
             _ = wide(failure).withUnsafeBufferPointer { text in
                 wide("Solanum").withUnsafeBufferPointer { title in

@@ -60,12 +60,16 @@ enum GitRepoScan {
         return true
     }
 
-    /// The script, run in `root`. `home` (this Mac's, for a local scan; nil over ssh) keeps out the folders macOS guards.
-    /// Each repository found is a record: its folder relative to `root`, "L" when its .git is a file, its branch ("@"
+    /// Folders in a Windows profile that hold thousands of others and no work of the user's (AppData isn't hidden by its
+    /// name, as a dot-folder is, so `find` would go all through it).
+    static let windowsSkipped = ["AppData", "Application Data", "Local Settings", "$Recycle.Bin", "System Volume Information"]
+
+    /// The script, run in `root`. `home` (this Mac's, for a local scan; nil over ssh) keeps out the folders macOS guards;
+    /// `skip`, more folder names never looked in (Windows passes `windowsSkipped`). Each repository found is a record: its folder relative to `root`, "L" when its .git is a file, its branch ("@"
     /// and a commit when detached), changed files, behind and ahead of its upstream, and its last commit, as
     /// unit-separated fields ending in a record separator. `root` itself, if it's a repository, isn't listed.
-    static func script(root: String, home: String?) -> String {
-        var prune = ["\\( -name '.?*' ! -name .git \\)"] + skipped.map { "-name \(quote($0))" }
+    static func script(root: String, home: String?, skip: [String] = []) -> String {
+        var prune = ["\\( -name '.?*' ! -name .git \\)"] + (skipped + skip).map { "-name \(quote($0))" }
         if let home {
             let r = root.hasSuffix("/") ? String(root.dropLast()) : root
             for name in protectedInHome {

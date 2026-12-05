@@ -144,6 +144,38 @@ if let flag = CommandLine.arguments.firstIndex(of: "--draw-cup"), CommandLine.ar
     exit(canvas.savePNG(to: CommandLine.arguments[flag + 1]) ? 0 : 1)
 }
 
+// A PDF, video or song in the file panel (see MediaViewer), once it's loaded and its first page drawn: --draw-media <file> <png>
+if let flag = CommandLine.arguments.firstIndex(of: "--draw-media"), CommandLine.arguments.indices.contains(flag + 2) {
+    let path = CommandLine.arguments[flag + 1], width: Float = 900, height: Float = 1000
+    guard let canvas = Canvas(width: Int(width), height: Int(height), fontPixels: 13) else { exit(1) }
+    let name = path.split(separator: "\\").last.map(String.init) ?? path
+    let file = FileEditorPanel(path: path, name: name, folder: WindowsPath.parent(path) ?? "C:\\", isLocal: true,
+                               read: { _, done in done(FileManager.default.contents(atPath: path), false) }, write: { _, done in done(nil) })
+    let lock = NSLock()
+    var pending: [() -> Void] = []
+    file.post = { work in lock.lock(); pending.append(work); lock.unlock() }
+    file.cellSize = (canvas.metrics.cellWidth, canvas.metrics.cellHeight)
+    file.reload()
+    for round in 0..<80 {
+        lock.lock(); let work = pending; pending = []; lock.unlock()
+        work.forEach { $0() }
+        guard sol_canvas_begin(canvas.raw, TerminalPalette.background) >= 0 else { exit(1) }
+        file.draw(on: canvas, in: UIRect(x: 0, y: 0, width: width, height: height), scale: 1)
+        guard sol_canvas_end(canvas.raw) >= 0 else { exit(1) }
+        let viewer = file.mediaViewer
+        let done = viewer.map { $0.kind == .pdf ? $0.firstPageDrawn : round > 10 } ?? (file.sheetViewer != nil)
+        // A spreadsheet: a cell selected, so the bar under it shows one, and (with a fourth argument) sorted by column B.
+        if file.sheetViewer?.selectedCell == nil, let sheet = file.sheetViewer {
+            sheet.selectForTesting(2, 1)
+            if CommandLine.arguments.indices.contains(flag + 3) { sheet.sort(by: 1, ascending: false) }
+        }
+        if done && round > 3 { break }
+        Sleep(100)
+    }
+    print("pages: \(file.mediaViewer?.pageCount ?? -1)" + (file.sheetViewer.map { " sheets: \($0.sheets.count) rows: \($0.rows.count)" } ?? ""))
+    exit(canvas.savePNG(to: CommandLine.arguments[flag + 2]) ? 0 : 1)
+}
+
 // Ctrl+F's two bars at 200%, for comparing with the Mac's by eye: a file's (Replace showing) above the terminal's.
 // --draw-find <png>
 if let flag = CommandLine.arguments.firstIndex(of: "--draw-find"), CommandLine.arguments.indices.contains(flag + 1) {
@@ -517,6 +549,16 @@ if let flag = CommandLine.arguments.firstIndex(of: "--draw-status-bar"), Command
     info.behind = 1
     info.changes = Array(repeating: GitChange(code: "M", path: "a"), count: 13)
     chrome.git = GitBadge(info, busy: nil)
+    // SOLANUM_GIT_FOLDER: as when following a repository inside the folder ("repo · main"), with nothing to sync.
+    if let followed = ProcessInfo.processInfo.environment["SOLANUM_GIT_FOLDER"] {
+        info.branch = "main"
+        info.ahead = 0
+        info.behind = 0
+        info.changes = []
+        info.upstream = nil
+        chrome.git = GitBadge(info, busy: nil)
+        chrome.git?.folder = followed
+    }
     chrome.folder = "C:/work"
     chrome.draw()
     // A line through the bar's middle, to see each icon against.
@@ -609,6 +651,7 @@ if let flag = CommandLine.arguments.firstIndex(of: "--draw-settings"), CommandLi
     if name == "theme-editor" || name == "theme-editor-red" {
         exit(SettingsWindow.shared.drawEditorForTesting(picking: name == "theme-editor" ? "selection" : "ansi-1", to: CommandLine.arguments[flag + 2]) ? 0 : 1)
     }
+    if name == "releases" { exit(SettingsWindow.shared.drawReleasesForTesting(to: CommandLine.arguments[flag + 2]) ? 0 : 1) }
     guard let page = SettingsWindow.Page.allCases.first(where: { "\($0)" == name }) else { exit(2) }
     exit(SettingsWindow.shared.drawPage(page, width: 900, height: 1500, to: CommandLine.arguments[flag + 2]) ? 0 : 1)
 }

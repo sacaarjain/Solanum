@@ -1,4 +1,4 @@
-# Builds Solanum for Windows into build\windows:
+﻿# Builds Solanum for Windows into build\windows:
 #   Solanum.exe         the app
 #   Solanum-test.exe    the same code as a console program, for --selftest and --window-test
 #
@@ -43,6 +43,17 @@ if ($canvasSources | Where-Object { Is-Newer $_ $canvasObject }) {
     if ($LASTEXITCODE -ne 0) { Write-Error 'The canvas failed to compile (the errors are above).' }
 }
 
+# PDFs and media (Windows' PDF renderer through C++/WinRT, which needs exceptions, so it's compiled apart).
+$mediaObject = "$objects\media.obj"
+$mediaSources = 'Sources\Windows\CCanvas\media.cpp', 'Sources\Windows\CCanvas\canvas.h'
+if ($mediaSources | Where-Object { Is-Newer $_ $mediaObject }) {
+    Write-Host '> Compiling media...'
+    $mArgs = @('/nologo', '/MD', '/std:c++20', '/EHsc', '/c', '/D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH', '-Wno-everything')
+    if ($Debug) { $mArgs += '/Od', '/Zi' } else { $mArgs += '/O2' }
+    & clang-cl @mArgs "/Fo$mediaObject" 'Sources\Windows\CCanvas\media.cpp'
+    if ($LASTEXITCODE -ne 0) { Write-Error 'media.cpp failed to compile (the errors are above).' }
+}
+
 # The icon, and the Quantum Moon's script, symbol and font, need a resource compiler: LLVM's comes with Swift, and
 # Windows' with its SDK. Without either Solanum still works, with the generic icon and no reading on the Quantum Moon,
 # so a problem here doesn't stop the build.
@@ -77,7 +88,7 @@ $map | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 "$objects\output-fil
 if ($LASTEXITCODE -ne 0) { Write-Error 'Swift failed to compile (the errors are above).' }
 
 # Nothing to link when nothing has changed since the programs were made.
-$inputs = @($swiftObjects) + $canvasObject + @(if (Test-Path $iconResource) { $iconResource })
+$inputs = @($swiftObjects) + $canvasObject + $mediaObject + @(if (Test-Path $iconResource) { $iconResource })
 $newest = ($inputs | ForEach-Object { (Get-Item $_).LastWriteTime } | Measure-Object -Maximum).Maximum
 $programs = "$out\Solanum.exe", "$out\Solanum-test.exe"
 $kind = if ($Debug) { 'debug' } else { 'release' }
@@ -89,7 +100,8 @@ if ($upToDate) {
     Write-Host '> Linking...'
     # The linker announces the import library it makes for each program, which nothing here uses.
     # comdlg32: the Open dialog, for uploading files to an ssh host.
-    function Link-Program { & swiftc -module-name Solanum @swiftObjects $canvasObject @linkIcon -lcomdlg32 @args 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -notmatch 'Creating library' } | Write-Host }
+    # WindowsApp, propsys: PDFs and media's details (media.cpp).
+    function Link-Program { & swiftc -module-name Solanum @swiftObjects $canvasObject $mediaObject @linkIcon -lcomdlg32 -lWindowsApp -lpropsys @args 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -notmatch 'Creating library' } | Write-Host }
     Link-Program -o "$out\Solanum-test.exe"
     if ($LASTEXITCODE -ne 0) { Write-Error 'Linking Solanum-test.exe failed.' }
     # A running Solanum.exe can't be overwritten, but it can be renamed: it carries on as Solanum.old-<time>.exe and the
@@ -107,6 +119,12 @@ if ($upToDate) {
     Set-Content "$out\last-build.txt" $kind
     Write-Host "Built $out\Solanum.exe and $out\Solanum-test.exe in $([int]((Get-Date) - $started).TotalSeconds)s"
 }
+
+# The commit built, for updates (Updater.swift): Solanum checks main against it.
+try {
+    $commit = git rev-parse HEAD 2>$null
+    if ($LASTEXITCODE -eq 0 -and $commit) { Set-Content "$out\built-commit.txt" $commit }
+} catch { }
 
 if ($Restart) {
     # Asks the running Solanum to save what's open and restart into this build (or starts it, if none is running). Run

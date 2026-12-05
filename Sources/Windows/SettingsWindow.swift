@@ -99,6 +99,8 @@ final class SettingsWindow {
         case themePreview
         /// Its 16 terminal colors, normal over bright.
         case palette
+        /// Release History's timeline.
+        case releases
     }
 
     /// What's drawn where, worked out once per frame, and used for clicks too.
@@ -116,14 +118,23 @@ final class SettingsWindow {
         case removeAlias(Int, UIRect)
         case preview(ThemeSpec, UIRect)
         case palette(UIRect)
+        /// A release's card on the timeline (its index in `releases`), and the line's top and bottom for the first.
+        case release(Int, UIRect)
     }
 
     static let shared = SettingsWindow()
     private static let className = wide("SolanumSettingsWindow")
     private(set) var hwnd: HWND?
     private var canvas: Canvas!
-    private(set) var page = Page.system
+    private(set) var page = Page.system {
+        didSet { if page != oldValue { showingReleases = false } }
+    }
     private var scroll: Float = 0
+    /// System › Release History, as on the Mac: main's pushes, read once each time it opens.
+    private(set) var showingReleases = false
+    private var releases: [ReleaseEntry] = []
+    private var releaseWeb: String?
+    private var releaseStatus = "Reading main's history\u{2026}"
     private var width = 0, height = 0
     private var hovered: (x: Float, y: Float)?
     private var menu: MenuModel?
@@ -221,6 +232,9 @@ final class SettingsWindow {
     }
 
     private func invalidate() { if let hwnd { InvalidateRect(hwnd, nil, false) } }
+
+    /// Something shown changed outside Settings (an update's progress).
+    func refresh() { invalidate() }
 
     private func handle(_ message: UINT, _ wParam: WPARAM, _ lParam: LPARAM) -> LRESULT {
         guard let hwnd else { return 0 }
@@ -342,6 +356,13 @@ final class SettingsWindow {
         case Win.WM_TIMER where wParam == Self.scrollBarTimer:
             invalidate()
             return 0
+        case Win.WM_TIMER where wParam == Self.flashTimer:
+            if flash.map({ Date().timeIntervalSince($0.start) > Self.flashLength }) ?? true {
+                flash = nil
+                KillTimer(hwnd, Self.flashTimer)
+            }
+            invalidate()
+            return 0
         case Win.WM_CLOSE where isDirty:
             // As on the Mac: save, don't save, or stay.
             confirmLeavingTheme { [weak self] in if let hwnd = self?.hwnd { DestroyWindow(hwnd) } }
@@ -374,7 +395,188 @@ final class SettingsWindow {
 
     // MARK: What's on each page
 
-    private func blocks(_ page: Page) -> [Block] {
+    // MARK: Search (the command palette)
+
+    /// A setting, for the command palette, as on the Mac (SettingsSearch there): read from the pages themselves, so the
+    /// list is never behind them.
+    struct SearchEntry {
+        let page: Page
+        /// The section it's under, as written ("Claude Code").
+        let section: String?
+        let title: String
+        /// What it says of itself, and more words it's found by.
+        let keywords: String?
+
+        /// Settings › Preferences › Claude Code
+        var path: String { (["Settings", page.title] + (section.map { [$0] } ?? [])).joined(separator: " \u{203A} ") }
+    }
+
+    /// More words a setting is found by, where its title doesn't say what people look for: its key in the config file,
+    /// and the usual names for it (the Mac's, for the rows Windows has).
+    static let extraWords: [String: String] = [
+        "Lines kept per tab": "scrollback-lines scrollback history buffer",
+        "Notify after (seconds)": "notify-after-seconds notification long command",
+        "Bell sound": "audible-bell beep",
+        "Keep text readable on light themes": "minimum-contrast",
+        "Shows through": "see-through transparency wallpaper",
+        "Background opacity": "background-opacity transparency translucent",
+        "Blur behind the window": "background-blur acrylic frosted",
+        "Theme icon": "theme-icon planet flower",
+        "Icon pack": "file-icons",
+        "Continue coding agents": "continue-agents resume claude codex restart",
+        "Reopen windows and tabs": "restore-session reopen tabs",
+        "Include recent output": "restore-scrollback",
+        "Files-changed pill": "files-changed-pill diffs",
+        "Show edits in the files-changed pill": "hide-agent-edit-diffs",
+        "Agents running pill": "agents-pill",
+        "New tabs open in": "new-tab-folder home",
+        "Keep awake for (seconds)": "keep-awake-seconds caffeinate sleep",
+        "Copy on select": "copy-on-select clipboard selection",
+        "Check for updates daily": "check-for-updates auto update",
+        "Padding": "padding margin spacing",
+        "Font": "font-family typeface",
+        "Size": "font-size",
+        "Line height": "line-height",
+        "Tab size": "editor-tab-size indent",
+        "Insert spaces": "editor-insert-spaces indent",
+        "Style": "cursor-style block bar underline",
+        "Blink": "cursor-blink",
+        "Default shell": "shell powershell pwsh cmd git bash wsl default terminal",
+        "Custom shell": "shell path program command line zsh fish nushell",
+        "Scroll speed": "scroll-speed wheel touchpad",
+        "Columns": "window-columns width size",
+        "Rows": "window-rows height size",
+    ]
+
+    /// Every row of every page as it first opens (not a theme being edited), with the section it's under; your aliases
+    /// too, by name.
+    func searchEntries() -> [SearchEntry] {
+        var out: [SearchEntry] = []
+        for page in Page.allCases {
+            var section: String?
+            for block in blocks(page, plain: true) {
+                switch block {
+                case .header(let text):
+                    section = text
+                case .card(let rows):
+                    for row in rows where !row.title.trimmingCharacters(in: .whitespaces).isEmpty {
+                        let words = [row.detail, Self.extraWords[row.title]].compactMap { $0 }.joined(separator: " ")
+                        out.append(SearchEntry(page: page, section: section, title: row.title, keywords: words.isEmpty ? nil : words))
+                    }
+                case .aliases:
+                    for alias in AliasFile.load() where !alias.name.isEmpty {
+                        out.append(SearchEntry(page: page, section: nil, title: alias.name, keywords: alias.command + " alias"))
+                    }
+                default:
+                    break
+                }
+            }
+        }
+        return out
+    }
+
+    /// Opens Settings at a setting (picked in the command palette): its page, scrolled so its row is in the middle,
+    /// the row lit up for a moment. The scrolling waits for the page to be laid out (see `draw`).
+    func reveal(_ s: SearchEntry) {
+        revealing = (s, Date())
+        show(s.page)
+        invalidate()
+    }
+
+    /// The setting to scroll to once its page is drawn (asked for just now: a question first, such as unsaved theme
+    /// changes, that's answered much later shouldn't scroll).
+    private var revealing: (entry: SearchEntry, asked: Date)?
+    /// The row lit up in the accent, fading out.
+    private var flash: (title: String, start: Date)?
+    private static let flashTimer: UINT_PTR = 3
+    private static let flashLength: TimeInterval = 1.85
+
+    /// Scrolls to the setting being revealed when its page is the one laid out; true when it moved.
+    private func scrollToRevealed(_ laid: [Piece]) -> Bool {
+        guard let r = revealing else { return false }
+        guard Date().timeIntervalSince(r.asked) < 10 else { revealing = nil; return false }
+        guard page == r.entry.page, draft == nil, height > 0 else { return false }
+        revealing = nil
+        var section: String?, exact: UIRect?, loose: UIRect?
+        for piece in laid {
+            switch piece {
+            case .header(let text, _): section = text
+            case .row(let row, let rect, _) where row.title == r.entry.title:
+                if exact == nil, section == r.entry.section?.uppercased() { exact = rect }
+                if loose == nil { loose = rect }
+            case .control(.field(let id, _, _, _, _), let rect) where id.hasPrefix("alias-name-") && r.entry.page == .aliases:
+                // An alias: its name field.
+                if loose == nil, let i = Int(id.dropFirst("alias-name-".count)), aliases.indices.contains(i), aliases[i].name == r.entry.title { loose = rect }
+            default: break
+            }
+        }
+        guard let target = exact ?? loose else { return false }
+        scroll += target.y + target.height / 2 - Float(height - Int(footerHeight)) / 2
+        clampScroll()
+        flash = (r.entry.title, Date())
+        if let hwnd { _ = SetTimer(hwnd, Self.flashTimer, 16, nil) }
+        return true
+    }
+
+    /// How lit up a row is: the accent at its strongest a moment after Settings opens there, easing out.
+    private func flashAlpha(_ title: String) -> Float {
+        guard let f = flash, f.title == title else { return 0 }
+        let t = Float((Date().timeIntervalSince(f.start) - 0.25) / (Self.flashLength - 0.25))
+        if t <= 0 { return 0.28 }
+        return t >= 1 ? 0 : 0.28 * (1 - t * t)
+    }
+
+    // MARK: Pages
+
+    /// `plain`: the page as it first opens (not a theme being edited), for the command palette's list of settings.
+    /// Custom… was picked from the shells, and its field shows (until a shell's picked again, or a command saved).
+    private var customShellPicked = false
+
+    /// The shell new tabs open in: those found on this PC (the status bar's shell button lists the same), or Custom…,
+    /// any program by its path or a command line, typed in a field that shows under it.
+    private func shellRows(_ s: AppSettings) -> [Row] {
+        let shells = Shells.available, configured = s.shell.trimmingCharacters(in: .whitespaces)
+        let known = shells.first { Shells.setting(for: $0) == configured }
+        let custom = customShellPicked || (known == nil && !configured.isEmpty)
+        var rows = [Row(glyph: 0xE756, title: "Default shell", detail: "New tabs open in it. Custom… runs any other, by its path or a command line.",
+                        control: .choice(options: shells.map(\.name) + ["Custom\u{2026}"],
+                                         get: { custom ? "Custom\u{2026}" : (known ?? Shells.defaultShell)?.name ?? "PowerShell" },
+                                         set: { [weak self] name in
+                                             guard let self else { return }
+                                             if let shell = shells.first(where: { $0.name == name }) {
+                                                 self.customShellPicked = false
+                                                 s.set("shell", Shells.setting(for: shell))
+                                             } else {
+                                                 self.customShellPicked = true
+                                             }
+                                             self.refresh()
+                                         }))]
+        guard custom else { return rows }
+        var detail = "Any program: its full path, or a command line with arguments. Empty goes back to PowerShell."
+        if known == nil, !configured.isEmpty, let missing = Self.missingProgram(configured) { detail = "Not found: \(missing). " + detail }
+        rows.append(Row(glyph: 0xE8B7, title: "Custom shell", detail: detail,
+                        control: .field(id: "shell", get: { known == nil ? s.shell : "" }, placeholder: "C:\\path\\to\\shell.exe", width: 260, commit: { [weak self] text in
+                            let line = text.trimmingCharacters(in: .whitespaces)
+                            if line.isEmpty { self?.customShellPicked = false }
+                            s.set("shell", line)
+                            self?.refresh()
+                        })))
+        return rows
+    }
+
+    /// The program a command line starts, when it's a path that isn't there (a bare name is looked for on the PATH).
+    static func missingProgram(_ line: String) -> String? {
+        let first = line.hasPrefix("\"") ? String(line.dropFirst().prefix { $0 != "\"" }) : String(line.prefix { $0 != " " })
+        guard !first.isEmpty else { return nil }
+        if first.contains("\\") || first.contains("/") || first.contains(":") {
+            return FileManager.default.fileExists(atPath: first) ? nil : first
+        }
+        var found = [UInt16](repeating: 0, count: Int(MAX_PATH))
+        let name = first.lowercased().hasSuffix(".exe") ? first : first + ".exe"
+        return SearchPathW(nil, wide(name), nil, DWORD(found.count), &found, nil) > 0 ? nil : first
+    }
+
+    private func blocks(_ page: Page, plain: Bool = false) -> [Block] {
         let s = AppSettings.shared
         func toggle(_ key: String, _ value: @escaping () -> Bool) -> Control {
             .toggle(get: value, set: { s.set(key, $0) })
@@ -385,8 +587,9 @@ final class SettingsWindow {
                 if trimmed.isEmpty || Double(trimmed) != nil { s.set(key, trimmed.isEmpty ? (AppSettings.defaults[key] ?? "") : trimmed) }
             })
         }
-        let later = "Not on Windows yet. Saved for when it is."
         switch page {
+        case .system where showingReleases && !plain:
+            return [.links([("\u{2039} System", { [weak self] in self?.showReleases(false) })]), .note(releaseStatus), .releases]
         case .system:
             let exe = CommandLine.arguments.first ?? ""
             let built = ((try? FileManager.default.attributesOfItem(atPath: exe))?[.modificationDate] as? Date).map { "\($0)" } ?? "Unknown"
@@ -404,7 +607,12 @@ final class SettingsWindow {
                 .card([Row(glyph: 0xE8A5, title: "Config file", detail: AppSettings.fileURL?.path ?? "Not saved in tests",
                            control: .button("Open", { if let url = AppSettings.fileURL { _ = wide(url.path).withUnsafeBufferPointer { ShellExecuteW(nil, nil, $0.baseAddress, nil, nil, 1) } } }))]),
                 .header("Software Update"),
-                .card([Row(glyph: 0xE895, title: "Updates", detail: "Solanum for Windows doesn't update itself yet: pull the branch and run build.ps1.", control: .none)]),
+                .card([Row(glyph: 0xE895, title: "Updates", detail: Updater.shared.summary.detail,
+                           control: Updater.shared.summary.button.map { .button($0, { Updater.shared.act() }) } ?? .none),
+                       Row(glyph: 0xE895, title: "Check for updates daily",
+                           detail: "Fetches main from the repository this build came from; a card offers what's new. Updating builds it beside your checkout, which it never touches.",
+                           control: toggle("check-for-updates") { s.file.bool("check-for-updates", true) })]),
+                .links([("Release History", { [weak self] in self?.showReleases(true) })]),
             ]
         case .preferences:
             return [
@@ -424,9 +632,7 @@ final class SettingsWindow {
                        Row(glyph: 0xE81C, title: "Lines kept per tab", detail: "Older output is dropped past this.",
                            control: number("scrollback-lines", { "\(s.scrollback)" }, placeholder: "10000", width: 90))]),
                 .header("Shell"),
-                .card([Row(glyph: 0xE756, title: "Shell", detail: "Empty for PowerShell. A command line works too, such as cmd.exe. New tabs use it.",
-                           control: .field(id: "shell", get: { s.shell }, placeholder: "PowerShell", width: 220, commit: { s.set("shell", $0.trimmingCharacters(in: .whitespaces)) })),
-                       Row(glyph: 0xE943, title: "Shell integration", detail: "Marks prompts and commands, and follows the current folder, in PowerShell.",
+                .card(shellRows(s) + [Row(glyph: 0xE943, title: "Shell integration", detail: "Marks prompts and commands, and follows the current folder, in PowerShell.",
                            control: toggle("shell-integration") { s.shellIntegration })]),
                 .header("ssh"),
                 .card([Row(glyph: 0xE72E, title: "Remember ssh passwords for the sidebar",
@@ -436,12 +642,15 @@ final class SettingsWindow {
                 .card([Row(glyph: 0xEC32, title: "Keep awake for (seconds)", detail: "How long Ctrl+Shift+A keeps this PC and its display awake. The default, 28800, is 8 hours.",
                            control: number("keep-awake-seconds", { s.file["keep-awake-seconds"] ?? "28800" }, placeholder: "28800", width: 90))]),
                 .header("Sessions"),
-                .card([Row(glyph: 0xE8F1, title: "Reopen windows and tabs", detail: later, control: toggle("restore-session") { s.file.bool("restore-session", true) }),
-                       Row(glyph: 0xE81C, title: "Include recent output", detail: later, control: toggle("restore-scrollback") { s.file.bool("restore-scrollback", true) }),
+                .card([Row(glyph: 0xE8F1, title: "Reopen windows and tabs", detail: "On launch, what was open when Solanum last closed comes back. Restarting (Ctrl+Shift+R) always brings it back.",
+                           control: toggle("restore-session") { s.file.bool("restore-session", true) }),
+                       Row(glyph: 0xE81C, title: "Include recent output", detail: "Each reopened tab shows what it last showed, above its new prompt.",
+                           control: toggle("restore-scrollback") { s.file.bool("restore-scrollback", true) }),
                        Row(glyph: 0xE72C, title: "Continue coding agents",
                            detail: "Agents running when Solanum closed pick up their last session in their tab, with the command below.",
                            control: toggle("continue-agents") { s.file.bool("continue-agents", true) }),
-                       Row(glyph: 0xE711, title: "Ask before closing with something running", detail: later, control: toggle("confirm-quit") { s.file.bool("confirm-quit", true) })]),
+                       Row(glyph: 0xE711, title: "Ask before closing with something running", detail: "Closing a window while a tab runs a program (a build, a server, an agent) asks first.",
+                           control: toggle("confirm-quit") { s.file.bool("confirm-quit", true) })]),
                 .header("Claude Code"),
                 .card([Row(glyph: 0xE8A5, title: "Files-changed pill",
                            detail: "Over a tab running Claude Code: the files your latest prompt changed, and each one's diff.",
@@ -463,7 +672,7 @@ final class SettingsWindow {
                                }))
                 }),
             ]
-        case .appearance where draft != nil:
+        case .appearance where draft != nil && !plain:
             return editorBlocks()
         case .appearance:
             // As on the Mac: Solanum's themes and your own, then VS Code's; the window; the status bar.
@@ -496,7 +705,8 @@ final class SettingsWindow {
                            detail: "Your wallpaper looks the same whether Solanum is in front or not; windows behind shows whatever is there.",
                            control: .choice(options: ["Your Wallpaper", "Windows Behind"], get: { s.showsWallpaper ? "Your Wallpaper" : "Windows Behind" },
                                             set: { s.set("see-through", $0 == "Windows Behind" ? "windows" : "wallpaper") })),
-                       Row(glyph: 0xE7B3, title: "Keep text readable on light themes", detail: later,
+                       Row(glyph: 0xE7B3, title: "Keep text readable on light themes",
+                           detail: "On a light theme, text in colors meant for dark backgrounds is darkened just enough to read.",
                            control: toggle("minimum-contrast") { s.file.bool("minimum-contrast", true) }),
                        Row(glyph: 0xE7F4, title: "Padding", detail: "Space between the text and the window edge, in points.",
                            control: number("padding", { s.file["padding"] ?? "6" }, placeholder: "6"))]),
@@ -733,6 +943,117 @@ final class SettingsWindow {
         return sol_canvas_paragraph(target.raw, 0, 0, width, units, Int32(units.count), pixels, 0, 0, 0, 1)
     }
 
+    /// A paragraph's height, at most `lines` lines of it.
+    private func clampedHeight(_ target: Canvas, _ text: String, width: Float, pixels: Float, lines: Int) -> Float {
+        guard !text.isEmpty else { return 0 }
+        return min(paragraphHeight(target, text, width: width, pixels: pixels), (pixels * 1.36 * Float(lines)).rounded(.up))
+    }
+
+    // MARK: Release History
+
+    func showReleases(_ on: Bool) {
+        commitEditing()
+        page = .system
+        showingReleases = on
+        scroll = 0
+        invalidate()
+        guard on else { return }
+        releaseStatus = "Reading main's history\u{2026}"
+        guard let repo = Updater.shared.repo else {
+            releaseStatus = "This copy of Solanum doesn't know which repository it came from (build it with .\\build.ps1 in a clone)."
+            return
+        }
+        GitPlace(dir: repo, remote: nil).run(ReleaseEntry.script(), timeout: 120) { [weak self] _, out, err in
+            let (list, web) = ReleaseEntry.parse(out)
+            TerminalWindow.allWindows.first?.runOnWindowThreadPublic {
+                guard let self else { return }
+                self.releases = list
+                self.releaseWeb = web
+                if list.isEmpty {
+                    self.releaseStatus = err.isEmpty ? "Couldn't read main's history." : err
+                } else {
+                    let built = Updater.shared.built
+                    let current = list.first { r in built.map { r.hash.hasPrefix($0) } ?? false }
+                    let newer = current.map { c in list.prefix { $0.hash != c.hash }.count } ?? 0
+                    var text = "\(list.count) releases on main"
+                    if let current { text += " \u{00B7} running 0.1.\(current.version) (\(current.hash.prefix(7)))" }
+                    if newer > 0 { text += " \u{00B7} \(newer) newer" }
+                    self.releaseStatus = text
+                }
+                self.invalidate()
+            }
+        }
+    }
+
+    private static let releaseDates: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return f
+    }()
+
+    /// A release on the timeline, as on the Mac: its dot on the line (filled for the one running, ringed in the accent
+    /// for newer ones), version, hash and badge, the date, the subject, the summary and who.
+    private func drawRelease(_ i: Int, _ f: UIRect, on target: Canvas) {
+        guard releases.indices.contains(i) else { return }
+        let s = scale, c = target.raw, fg = TerminalPalette.foreground, accent = TerminalPalette.accent, pad = 14 * s
+        let r = releases[i]
+        let running = Updater.shared.built.flatMap { b in releases.firstIndex { $0.hash.hasPrefix(b) } }
+        let isRunning = i == running, isNew = running.map { i < $0 } ?? false
+        let lineX = f.x - 34 * s + 12 * s, dotY = f.y + pad + 9 * s
+        // The line down the left, to the next card's dot.
+        if i + 1 < releases.count { sol_canvas_fill_rect(c, lineX - 1 * s, dotY, 2 * s, f.height + 10 * s, fg, 0.14) }
+        // The card.
+        let hover = isHovered(f)
+        sol_canvas_fill_rounded(c, f.x, f.y, f.width, f.height, 10 * s, fg, hover ? 0.09 : isRunning ? 0.07 : 0.04)
+        sol_canvas_stroke_rounded(c, f.x + 0.5, f.y + 0.5, f.width - 1, f.height - 1, 10 * s, isRunning ? accent : fg, isRunning ? 0.6 : 0.10, isRunning ? 1.5 * s : 1)
+        // Its dot.
+        sol_canvas_fill_ellipse(c, lineX, dotY, 8 * s, 8 * s, TerminalPalette.background, 1)
+        if isRunning {
+            sol_canvas_fill_ellipse(c, lineX, dotY, 6 * s, 6 * s, accent, 1)
+        } else {
+            sol_canvas_fill_ellipse(c, lineX, dotY, 5 * s, 5 * s, isNew ? accent : fg, isNew ? 1 : 0.35)
+            sol_canvas_fill_ellipse(c, lineX, dotY, 3 * s, 3 * s, TerminalPalette.background, 1)
+        }
+        // Version, hash and badge; the date at the right.
+        var x = f.x + pad
+        let top = f.y + pad
+        let version = "0.1.\(r.version)"
+        label(target, version, UIRect(x: x, y: top, width: 200 * s, height: 18 * s), pixels: 12.5 * s, semibold: true, color: accent)
+        x += measure(target, version, pixels: 12.5 * s, semibold: true) + 10 * s
+        let hash = String(r.hash.prefix(7))
+        label(target, hash, UIRect(x: x, y: top, width: 100 * s, height: 18 * s), pixels: 11.5 * s, alpha: 0.55)
+        x += measure(target, hash, pixels: 11.5 * s) + 10 * s
+        if isRunning || isNew {
+            let text = isRunning ? "Installed" : "New", tint = isRunning ? TerminalPalette.ansi[2] : accent
+            let bw = measure(target, text, pixels: 10.5 * s, semibold: true) + 14 * s
+            sol_canvas_fill_rounded(c, x, top, bw, 18 * s, 9 * s, tint, 0.18)
+            label(target, text, UIRect(x: x + 7 * s, y: top, width: bw, height: 18 * s), pixels: 10.5 * s, semibold: true, color: tint)
+        }
+        let date = Self.releaseDates.string(from: r.date)
+        let dw = measure(target, date, pixels: 11.5 * s)
+        label(target, date, UIRect(x: f.maxX - pad - dw, y: top, width: dw + 2, height: 18 * s), pixels: 11.5 * s, alpha: 0.55)
+        // Subject and summary, each cut to its lines.
+        let textW = f.width - pad * 2
+        var y = top + 24 * s
+        let subjectH = clampedHeight(target, r.subject, width: textW, pixels: 13.5 * s, lines: 2)
+        sol_canvas_push_clip(c, f.x, y, f.width, subjectH)
+        let su = Array(r.subject.utf16)
+        _ = sol_canvas_paragraph(c, f.x + pad, y, textW, su, Int32(su.count), 13.5 * s, 1, fg, 1, 0)
+        sol_canvas_pop_clip(c)
+        y += subjectH
+        if !r.summary.isEmpty {
+            y += 4 * s
+            let bodyH = clampedHeight(target, r.summary, width: textW, pixels: 12.5 * s, lines: 3)
+            sol_canvas_push_clip(c, f.x, y, f.width, bodyH)
+            let bu = Array(r.summary.utf16)
+            _ = sol_canvas_paragraph(c, f.x + pad, y, textW, bu, Int32(bu.count), 12.5 * s, 0, fg, 0.7, 0)
+            sol_canvas_pop_clip(c)
+            y += bodyH
+        }
+        label(target, "by \(r.author)", UIRect(x: f.x + pad, y: y + 6 * s, width: textW, height: 17 * s), pixels: 11.5 * s, alpha: 0.55)
+    }
+
     private func controlWidth(_ control: Control, _ target: Canvas) -> Float {
         let s = scale
         switch control {
@@ -754,7 +1075,7 @@ final class SettingsWindow {
         let s = scale
         let left = sidebarWidth + 32 * s, contentWidth = min(Float(w) - left - 32 * s, 760 * s)
         var y = 28 * s - scroll
-        let title = page == .appearance && draft != nil ? "Edit Theme" : page.title
+        let title = page == .appearance && draft != nil ? "Edit Theme" : page == .system && showingReleases ? "Release History" : page.title
         var out: [Piece] = [.title(title, UIRect(x: left, y: y, width: contentWidth, height: 34 * s))]
         y += 34 * s + 22 * s
         for block in blocks(page) {
@@ -838,6 +1159,17 @@ final class SettingsWindow {
                     self.invalidate()
                 }))
                 y += 20 * s + 28 * s
+            case .releases:
+                // Each card: the version line, the subject (up to 2 lines), the summary (up to 3), the byline.
+                let gutter = 34 * s, pad = 14 * s, textW = max(100 * s, contentWidth - gutter - pad * 2)
+                for (i, r) in releases.enumerated() {
+                    let subjectH = clampedHeight(target, r.subject, width: textW, pixels: 13.5 * s, lines: 2)
+                    let summaryH = r.summary.isEmpty ? 0 : 4 * s + clampedHeight(target, r.summary, width: textW, pixels: 12.5 * s, lines: 3)
+                    let h = (pad + 18 * s + 6 * s + subjectH + summaryH + 8 * s + 15 * s + pad).rounded()
+                    out.append(.release(i, UIRect(x: left + gutter, y: y, width: contentWidth - gutter, height: h)))
+                    y += h + 10 * s
+                }
+                y += 16 * s
             case .themePreview:
                 if let draft {
                     out.append(.preview(draft, UIRect(x: left, y: y, width: min((300 * s).rounded(), contentWidth), height: (128 * s).rounded())))
@@ -907,7 +1239,8 @@ final class SettingsWindow {
         let s = scale, fg = TerminalPalette.foreground
         let w = Float(width), h = Float(height)
         sol_canvas_fill_gradient(target.raw, 0, 0, w, h, TerminalPalette.background, TerminalPalette.backgroundBottom)
-        let laid = pieces(target, width: width, height: height)
+        var laid = pieces(target, width: width, height: height)
+        if scrollToRevealed(laid) { laid = pieces(target, width: width, height: height) }
         sol_canvas_push_clip(target.raw, sidebarWidth, 0, w - sidebarWidth, h)
         for piece in laid { draw(piece, on: target) }
         drawFooter(on: target)
@@ -993,6 +1326,8 @@ final class SettingsWindow {
         case .divider(let r):
             sol_canvas_fill_rect(target.raw, r.x, r.y, r.width, 1, fg, 0.07)
         case .row(let row, let r, let detailHeight):
+            let lit = flashAlpha(row.title)
+            if lit > 0 { sol_canvas_fill_rounded(target.raw, r.x + 2 * s, r.y + 2 * s, r.width - 4 * s, r.height - 4 * s, 8 * s, TerminalPalette.accent, lit) }
             var textLeft = r.x + 18 * s
             if let glyph = row.glyph {
                 let tile = UIRect(x: r.x + 16 * s, y: (r.midY - 15 * s).rounded(), width: 30 * s, height: 30 * s)
@@ -1022,6 +1357,8 @@ final class SettingsWindow {
             drawThemeCard(spec, r, on: target, interactive: false)
         case .palette(let r):
             drawPalette(r, on: target)
+        case .release(let i, let r):
+            drawRelease(i, r, on: target)
         case .note(let text, let r):
             let units = Array(text.utf16)
             _ = sol_canvas_paragraph(target.raw, r.x, r.y, r.width, units, Int32(units.count), 12.5 * s, 0, fg, 0.55, 0)
@@ -1484,6 +1821,10 @@ final class SettingsWindow {
             case .newTheme(let r) where r.contains(x, y):
                 newTheme()
                 return
+            case .release(let i, let r) where r.contains(x, y):
+                // Its commit on the repository's site.
+                if let web = releaseWeb, releases.indices.contains(i) { Updater.open("\(web)/commit/\(releases[i].hash)") }
+                return
             case .link(_, let r, let action) where r.contains(x, y):
                 commitEditing()
                 pressedLink = r
@@ -1908,6 +2249,22 @@ final class SettingsWindow {
     }
 
     /// A page drawn into a PNG at a size, with no window: for checking it by eye (--draw-settings).
+    /// Release History, read from the repository this build came from, drawn offscreen (--draw-settings releases).
+    func drawReleasesForTesting(to path: String) -> Bool {
+        guard let repo = Updater.shared.repo else { return false }
+        let done = DispatchSemaphore(value: 0)
+        var out = Data()
+        GitPlace(dir: repo, remote: nil).run(ReleaseEntry.script(limit: 12), timeout: 120) { _, o, _ in out = o; done.signal() }
+        done.wait()
+        (releases, releaseWeb) = ReleaseEntry.parse(out)
+        page = .system
+        showingReleases = true
+        releaseStatus = "\(releases.count) releases on main"
+        width = 900
+        height = 1500
+        return saveSnapshot(to: path)
+    }
+
     func drawPage(_ p: Page, width w: Int, height h: Int, to path: String) -> Bool {
         page = p
         width = w

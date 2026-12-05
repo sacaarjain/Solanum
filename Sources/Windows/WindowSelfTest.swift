@@ -858,8 +858,6 @@ enum WindowSelfTest {
                 pane.type("1..60 | % { 'line ' + $_ }")
                 pane.pressEnter()
             }, done: { hasLine("line 60") && pane.terminal.currentBlock?.state == .prompt }),
-            // A terminal's output redraws just that terminal, not the window around it.
-            Step(name: "window: output redraws only its terminal", action: {}, done: { window.partialPaints > 0 }),
             Step(name: "window: shrinks", action: { window.resizeWindow(toCols: 90, rows: 12) },
                  done: { pane.terminal.rows == 12 && !pane.isSettlingResize }),
             Step(name: "window: grows again", action: { window.resizeWindow(toCols: 90, rows: 30) },
@@ -1616,6 +1614,133 @@ enum WindowSelfTest {
             (window.activePanel as? GitChangesPanel)?.fileRows.isEmpty == true && window.activeGit?.changes.isEmpty == true
         }))
         steps.append(Step(name: "git: Esc closes it", action: { pane.pressEscape() }, done: { window.activePanel == nil }))
+        // Worktrees, as on the Mac: listed in Git Changes once there's more than one, each one shown there on a click.
+        let changes = { window.activePanel as? GitChangesPanel }
+        steps.append(Step(name: "worktrees: one checkout, none listed", action: { _ = window.keyDown(0x53, shift: true, ctrl: true, alt: false) }, done: {
+            guard let p = changes(), p.info != nil else { return false }
+            return p.worktrees.isEmpty && !p.rows.contains { if case .header(.worktrees, _) = $0 { return true }; return false }
+        }))
+        steps.append(Step(name: "worktrees: a new one beside the repository", action: { changes()?.addWorktreeForTesting("feature/x") }, done: {
+            guard let p = changes(), p.worktrees.count == 2 else { return false }
+            return p.worktrees[0].isMain && p.worktrees[1].name == "feature-x" && p.worktrees[1].branch == "feature/x"
+                && p.worktrees[1].path.hasSuffix("repo.worktrees\\feature-x") && p.rows.contains(.header(.worktrees, count: 2))
+        }))
+        if let dir = snapshotDirectory {
+            steps.append(Step(name: "worktrees: snapshot", action: {}, done: { window.saveSnapshot(to: dir + "\\worktrees.png") }))
+        }
+        steps.append(Step(name: "worktrees: clicking one shows its changes, the sub-tab named for it", action: {
+            if let p = changes(), let w = p.worktrees.first(where: { !$0.isMain }) { p.showWorktree(w) }
+        }, done: {
+            guard let p = changes(), p.info?.branch == "feature/x", p.worktrees.count == 2 else { return false }
+            return pane.editors[pane.activeEditor].title == "Git Changes \u{00B7} feature-x"
+        }))
+        steps.append(Step(name: "worktrees: back to the main one", action: {
+            if let p = changes(), let w = p.worktrees.first(where: \.isMain) { p.showWorktree(w) }
+        }, done: {
+            guard let p = changes(), p.info?.branch == "main", p.worktrees.count == 2 else { return false }
+            return pane.editors[pane.activeEditor].title == "Git Changes"
+        }))
+        steps.append(Step(name: "worktrees: removed, the list goes", action: { changes()?.removeWorktreeForTesting("feature-x") }, done: {
+            guard let p = changes() else { return false }
+            return p.worktrees.isEmpty && p.note == nil && !FileManager.default.fileExists(atPath: alphaFolder + "\\repo.worktrees\\feature-x")
+        }))
+        steps.append(Step(name: "git changes: a long line's diff", action: {
+            try? String(repeating: "x", count: 300).write(toFile: alphaFolder + "\\repo\\long.txt", atomically: true, encoding: .utf8)
+            changes()?.reload()
+        }, done: {
+            guard let p = changes() else { return false }
+            if p.fileRows.contains(where: { $0.path == "long.txt" }), !p.diff.contains(where: { $0.text.count > 250 }) { p.select(path: "long.txt", staged: false) }
+            return p.diff.contains { $0.text.count > 250 }
+        }))
+        steps.append(Step(name: "git changes: scrolls sideways, and no further than its end", action: {
+            changes()?.scrollSideways(columns: 40)
+        }, done: {
+            guard changes()?.diffColumnForTesting == 40 else { return false }
+            changes()?.scrollSideways(columns: 10_000)
+            let end = changes()?.diffColumnForTesting ?? 0
+            return end > 40 && end < 300
+        }))
+        steps.append(Step(name: "git changes: and back", action: {
+            changes()?.scrollSideways(columns: -10_000)
+            try? FileManager.default.removeItem(atPath: alphaFolder + "\\repo\\long.txt")
+            changes()?.reload()
+        }, done: { changes()?.diffColumnForTesting == 0 && changes()?.fileRows.isEmpty == true }))
+        steps.append(Step(name: "worktrees: closes", action: { pane.pressEscape() }, done: { window.activePanel == nil }))
+        // Outside a repository, as on the Mac: one inside is followed by the bar; with two, the bar lists them, and Git
+        // Changes on the folder lists them to pick from; the sidebar badges their folders.
+        steps.append(Step(name: "repos: the folder above, the one inside followed", action: {
+            pane.type("cd ..; Remove-Item -Recurse -Force repo.worktrees -ErrorAction SilentlyContinue")
+            pane.pressEnter()
+        }, done: {
+            if pane.atPrompt, window.activeGitBadge?.folder == nil { window.rescanReposForTest() }
+            return window.activeGitBadge?.title == "repo \u{00B7} main" && window.gitSpot(.branch) != nil
+        }))
+        steps.append(Step(name: "repos: a second, and the bar lists two", action: {
+            pane.type("git init -q other")
+            pane.pressEnter()
+        }, done: {
+            if pane.atPrompt, window.activeGitBadge?.repos != 2 { window.rescanReposForTest() }
+            return window.activeGitBadge?.repos == 2 && window.activeGitBadge?.branch == "2 repos" && window.gitSpot(.repos) != nil
+        }))
+        steps.append(Step(name: "repos: the sidebar has no pills on their folders (off for now)", action: { window.rescanReposForTest() }, done: {
+            window.leftEntry(named: "other") != nil && window.leftRepoBadge(named: "repo") == nil && window.leftRepoBadge(named: "other") == nil
+        }))
+        if let dir = snapshotDirectory {
+            steps.append(Step(name: "repos: snapshot", action: {}, done: { window.saveSnapshot(to: dir + "\\repos.png") }))
+        }
+        steps.append(Step(name: "repos: the bar's button lists them", action: { window.click(window.gitSpot(.repos)!) }, done: {
+            window.menuTitles.contains("repo") && window.menuTitles.contains("other")
+        }))
+        steps.append(Step(name: "repos: and closes", action: { pane.pressEscape() }, done: { !window.isMenuOpen }))
+        steps.append(Step(name: "repos: Git Changes on the folder lists them", action: { _ = window.keyDown(0x53, shift: true, ctrl: true, alt: false) }, done: {
+            changes()?.repos?.map(\.name).sorted() == ["other", "repo"] && changes()?.rows.contains(.header(.repos, count: 2)) == true
+        }))
+        steps.append(Step(name: "repos: picking one shows its changes, with a way back", action: {
+            if let p = changes(), let r = p.repos?.first(where: { $0.name == "repo" }) { p.showRepo(r) }
+        }, done: {
+            guard let p = changes(), p.info?.branch == "main" else { return false }
+            return p.rows.first.map { if case .back = $0 { return true }; return false } == true
+                && pane.editors[pane.activeEditor].title == "Git Changes \u{00B7} repo"
+        }))
+        steps.append(Step(name: "repos: and back to the list", action: { changes()?.back() }, done: {
+            changes()?.repos?.count == 2 && changes()?.parent == nil
+        }))
+        steps.append(Step(name: "repos: closes", action: { pane.pressEscape() }, done: { window.activePanel == nil }))
+        // A CSV as a spreadsheet, as on the Mac: a cell changed is saved, the file written as it was read.
+        steps.append(Step(name: "sheets: a CSV opens as a grid", action: {
+            try? "name;age\r\nAda;36\r\nGrace;45\r\n".write(toFile: alphaFolder + "\\people.csv", atomically: true, encoding: .utf8)
+            window.refreshSidebarGitForTest()
+        }, done: {
+            if let row = window.leftRow(named: "people.csv") { window.click(row) }
+            guard let s = (pane.panel as? FileEditorPanel)?.sheetViewer else { return false }
+            return s.rows == [["name", "age"], ["Ada", "36"], ["Grace", "45"]] && s.headed && s.editable
+        }))
+        steps.append(Step(name: "sheets: a cell typed over is saved on Enter, as it was written", action: {
+            guard let s = (pane.panel as? FileEditorPanel)?.sheetViewer else { return }
+            s.beginEdit(1, 1, typed: "3")
+            s.typed("7")
+            _ = s.key(Win.VK_RETURN, shift: false, ctrl: false)
+        }, done: {
+            (try? String(contentsOfFile: alphaFolder + "\\people.csv", encoding: .utf8)) == "name;age\r\nAda;37\r\nGrace;45\r\n"
+                && (pane.panel as? FileEditorPanel)?.sheetViewer?.selectedCell?.ref == "B3"
+        }))
+        steps.append(Step(name: "sheets: sorted, the headings stay first", action: {
+            (pane.panel as? FileEditorPanel)?.sheetViewer?.sort(by: 1, ascending: false)
+        }, done: { (pane.panel as? FileEditorPanel)?.sheetViewer?.shownFirstColumnForTesting == ["name", "Grace", "Ada"] }))
+        if let dir = snapshotDirectory {
+            steps.append(Step(name: "sheets: snapshot", action: {}, done: { window.saveSnapshot(to: dir + "\\sheet.png") }))
+        }
+        steps.append(Step(name: "sheets: and as text", action: { (pane.panel as? FileEditorPanel)?.toggleSheetText() }, done: {
+            (pane.panel as? FileEditorPanel)?.textLines?.first == "name;age"
+        }))
+        steps.append(Step(name: "sheets: close, and back into the repository", action: {
+            while let panel = pane.panel { window.closeEditor(panel, in: pane) }
+            pane.type("Remove-Item -Recurse -Force other, people.csv; cd repo")
+            pane.pressEnter()
+        }, done: {
+            if pane.atPrompt { window.refreshGitForTest() }
+            return pane.editors.isEmpty && pane.atPrompt && window.activeGitBadge?.folder == nil && window.activeGit?.branch == "main"
+        }))
         steps.append(Step(name: "git: Ctrl+Shift+G shows Git Graph", action: { _ = window.keyDown(0x47, shift: true, ctrl: true, alt: false) },
                           done: { (window.activePanel as? GitGraphPanel)?.rows.count == 2 }))
         steps.append(Step(name: "git: a commit's card", action: { (window.activePanel as? GitGraphPanel)?.selectRow(0) }, done: {
@@ -1896,6 +2021,20 @@ enum WindowSelfTest {
             window.restoreForTest(session)
         }, done: { window.panes.count == 3 && window.activePane.customTitle == "restored" && window.leftPinned == pinnedRoot && window.leftTree.root == pinnedRoot }))
         steps.append(Step(name: "per tab: and it closes", action: { press(0x57) }, done: { window.panes.count == 2 }))
+        // Several restored, the pinned one not in front (the restart after a crash): it's pinned when gone back to, and
+        // the one after it isn't.
+        steps.append(Step(name: "per tab: a pinned tab restored behind another", action: {
+            var session = window.sessionForTest
+            session.tabs = [SavedSession.Tab(folder: pane.terminal.cwd, title: "pinned behind", column: 0, text: "", pinned: pinnedRoot),
+                            SavedSession.Tab(folder: pane.terminal.cwd, title: "in front", column: 0, text: "")]
+            session.groups = []
+            session.active = window.panes.count + 1
+            window.restoreForTest(session)
+        }, done: { window.panes.count == 4 && window.activePane.customTitle == "in front" && window.leftPinned == nil }))
+        steps.append(Step(name: "per tab: going back to it, it's pinned", action: { window.selectTab(2) },
+                          done: { window.activePane.customTitle == "pinned behind" && window.leftPinned == pinnedRoot && window.leftTree.root == pinnedRoot }))
+        steps.append(Step(name: "per tab: and both close", action: { window.selectTab(3); press(0x57) }, done: { window.panes.count == 3 }))
+        steps.append(Step(name: "per tab: the other too", action: { window.selectTab(2); press(0x57) }, done: { window.panes.count == 2 }))
         steps.append(Step(name: "per tab: unpinned", action: { window.click(window.leftButton(.pin)) }, done: { window.leftPinned == nil }))
         // Dragging tabs.
         steps.append(Step(name: "drag: a third tab to move", action: { window.newTab() }, done: { window.panes.count == 3 && pane.atPrompt }))
@@ -2147,6 +2286,34 @@ enum WindowSelfTest {
                           done: { window.isNaming && !window.keyDown(0x41, shift: false, ctrl: false, alt: false) && window.isNaming }))
         steps.append(Step(name: "groups: Enter keeps the suggested name", action: { pane.pressEnter() },
                           done: { !window.isNaming && window.groupNames == ["Project 1"] }))
+        // Dragged as a hand drags (small steps), a tab leaves its group past a tab with none, and only it does: the tab it
+        // passed once took its place in the group, the group's tabs being gathered before the dragged one had left.
+        let strip = { window.stripForTest }
+        steps.append(Step(name: "groups: named for the drags", action: {
+            for (i, p) in window.panes.enumerated() { p.customTitle = ["a", "b", "c", "d"][i] }
+        }, done: { strip() == "a [Project 1: b c d]" }))
+        steps.append(Step(name: "groups: its first tab dragged left past one with none leaves it, alone", action: {
+            window.dragTabSmoothly(1, toX: window.currentLayout.tab(0).x + 5)
+        }, done: { strip() == "b a [Project 1: c d]" }))
+        steps.append(Step(name: "groups: and dropped on its chip, joins it again at its end", action: {
+            let chip = window.chipRect(2)!
+            window.dragTabSmoothly(0, toX: chip.x + chip.width / 2)
+        }, done: { strip() == "a [Project 1: c d b]" }))
+        steps.append(Step(name: "groups: a middle tab dragged right past one with none leaves it, the other staying out", action: {
+            window.newTab()
+            window.panes.last?.customTitle = "e"
+            window.dragTabSmoothly(2, toX: window.currentLayout.tab(4).maxX - 10)
+        }, done: { strip() == "a [Project 1: c b] e d" }))
+        steps.append(Step(name: "groups: the tab with none closes", action: { window.closeTab(3) }, done: {
+            window.panes.count == 4 && strip() == "a [Project 1: c b] d"
+        }))
+        steps.append(Step(name: "groups: three in the group again, for what follows", action: {
+            window.panes[3].group = window.panes[1].group
+        }, done: {
+            guard strip() == "a [Project 1: c b d]" else { return false }
+            window.panes.forEach { $0.customTitle = nil }
+            return true
+        }))
         steps.append(Step(name: "rename: double-clicking a tab names it", action: { window.doubleClick(window.currentLayout.tab(window.activeIndex)) },
                           done: { window.isNaming }))
         steps.append(Step(name: "rename: typing, then clicking elsewhere keeps the name", action: {

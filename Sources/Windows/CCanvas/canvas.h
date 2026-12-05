@@ -46,10 +46,6 @@ void sol_canvas_resize(SolCanvas *canvas, int32_t width, int32_t height);
 /// Returns a negative HRESULT when nothing can be drawn right now; don't draw or call `end` then.
 int32_t sol_canvas_begin(SolCanvas *canvas, uint32_t background);
 int32_t sol_canvas_end(SolCanvas *canvas);
-/// A frame drawn only inside the rectangle, the rest of the window kept as the last frame left it (a terminal's output
-/// redrawn without the window around it). 0 when it began; anything else (no target yet: a first frame, or one after a
-/// lost device) means the whole frame needs drawing, with `begin`.
-int32_t sol_canvas_begin_region(SolCanvas *canvas, uint32_t background, float x, float y, float width, float height);
 
 void sol_canvas_fill_rect(SolCanvas *canvas, float x, float y, float width, float height, uint32_t color, float alpha);
 void sol_canvas_stroke_rect(SolCanvas *canvas, float x, float y, float width, float height, uint32_t color, float thickness);
@@ -195,6 +191,23 @@ int32_t sol_canvas_save_png(SolCanvas *canvas, const uint16_t *path);
 /// Encrypts (or, with `reveal`, decrypts) memory in place so only this process can read it: Windows' CryptProtectMemory.
 /// `length` must be a multiple of 16. Returns false if it failed.
 int32_t sol_protect_memory(void *bytes, uint32_t length, int32_t reveal);
+
+// Media (media.cpp), each on a background thread: PDFs through Windows' renderer, Explorer's thumbnails and details.
+
+/// Memory these hand back.
+void sol_free(void *p);
+/// A PDF from its bytes, and its page count; null when Windows can't read it (or it has a password).
+void *sol_pdf_open(const uint8_t *bytes, int32_t length, int32_t *pages);
+/// A page's size in points.
+void sol_pdf_page_size(void *pdf, int32_t page, float *width, float *height);
+/// A page as a PNG `width` pixels wide (free with sol_free); null if it couldn't be drawn.
+uint8_t *sol_pdf_render(void *pdf, int32_t page, uint32_t width, int32_t *length);
+void sol_pdf_close(void *pdf);
+/// Explorer's thumbnail of a file (a video's frame, an album's cover) as a PNG about `size` pixels (free with sol_free);
+/// null when there's none but the file type's icon.
+uint8_t *sol_shell_thumbnail(const uint16_t *path, int32_t size, int32_t *length);
+/// A video's or a song's length in seconds, as Explorer has it; 0 when unknown.
+double sol_media_duration(const uint16_t *path);
 
 #ifdef __cplusplus
 }

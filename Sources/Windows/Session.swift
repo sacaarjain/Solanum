@@ -145,12 +145,34 @@ enum AppRestart {
         return WindowsPath.join(WindowsPath.parent(me) ?? ".", "Solanum.exe")
     }
 
-    /// Starts Solanum again. False if it couldn't.
-    static func launch() -> Bool {
+    /// Starts Solanum again. False if it couldn't. `restarting`: it brings back everything this one had, whatever
+    /// Settings say about reopening at launch (as the Mac's ⇧⌘R).
+    static func launch(restarting: Bool = true) -> Bool {
         let ok = wide(appPath).withUnsafeBufferPointer { path in
-            wide("open").withUnsafeBufferPointer { verb in ShellExecuteW(nil, verb.baseAddress, path.baseAddress, nil, nil, 1) }
+            wide("open").withUnsafeBufferPointer { verb in
+                wide(restarting ? restartFlag : "").withUnsafeBufferPointer { args in
+                    ShellExecuteW(nil, verb.baseAddress, path.baseAddress, restarting ? args.baseAddress : nil, nil, 1)
+                }
+            }
         }
         return Int(bitPattern: ok) > 32
+    }
+
+    /// Given to the Solanum started by a restart.
+    static let restartFlag = "--restarted"
+    static var isRestart: Bool { CommandLine.arguments.contains(restartFlag) }
+
+    /// What a launch brings back, as Settings › Sessions ask: nothing, unless "Reopen windows and tabs"; their output
+    /// only with "Include recent output". A restart brings back everything.
+    static func sessionToRestore() -> SavedSession? {
+        guard var session = SavedSession.load() else { return nil }
+        if isRestart { return session }
+        let settings = AppSettings.shared
+        guard settings.file.bool("restore-session", true) else { return nil }
+        if !settings.file.bool("restore-scrollback", true) {
+            for i in session.tabs.indices { session.tabs[i].text = "" }
+        }
+        return session
     }
 
     /// `Solanum.exe --restart-running` (what `build.ps1 -Restart` runs): asks the Solanum already running to restart into
@@ -159,7 +181,7 @@ enum AppRestart {
         let found = wide("SolanumTerminalWindow").withUnsafeBufferPointer { FindWindowW($0.baseAddress, nil) }
         guard let hwnd = found else {
             // Nothing running: just start it.
-            return launch() ? 0 : 1
+            return launch(restarting: false) ? 0 : 1
         }
         PostMessageW(hwnd, Win.WM_RESTART, 0, 0)
         return 0

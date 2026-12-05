@@ -14,6 +14,10 @@ struct PaletteItem {
     var run: () -> Void = {}
     /// What Ctrl+Enter runs instead (Go to Folder: a new tab).
     var alternate: (() -> Void)?
+    /// More it's found by, as words in it (not fuzzily, as the title is): a setting's description and config key.
+    var keywords: String?
+    /// Listed only once something's typed (the settings), so the list with nothing typed stays the commands.
+    var searchOnly = false
 
     // Written out, so a trailing closure is always `run`: the memberwise one would give it to `alternate`.
     init(title: String, category: String = "", shortcut: String = "", isHeader: Bool = false, run: @escaping () -> Void = {}) {
@@ -207,13 +211,19 @@ final class PaletteModel {
         let needle = Array(query.lowercased().filter { $0 != " " })
         if needle.isEmpty {
             // The last few run go on top, then everything.
-            let known = recents.compactMap { key in items.first { $0.recentKey == key } }
-            rows = known.isEmpty ? items : [.header("Recently used")] + known + [.header("All commands")] + items
+            let listed = items.filter { !$0.searchOnly }
+            let known = recents.compactMap { key in listed.first { $0.recentKey == key } }
+            rows = known.isEmpty ? listed : [.header("Recently used")] + known + [.header("All commands")] + listed
         } else {
+            let words = query.lowercased().split(separator: " ").map(String.init)
             let scored = items.enumerated().compactMap { index, item -> (item: PaletteItem, score: Int, index: Int)? in
                 let inTitle = Self.score(needle, item.title)
                 let inBoth = Self.score(needle, item.category + " " + item.title)
-                guard let best = [inTitle.map { $0 + 8 }, inBoth].compactMap({ $0 }).max() else { return nil }
+                guard let best = [inTitle.map { $0 + 8 }, inBoth].compactMap({ $0 }).max() else {
+                    // Every word typed in its description: listed below what matched by name.
+                    if let k = item.keywords?.lowercased(), !words.isEmpty, words.allSatisfy({ k.contains($0) }) { return (item, Int.min / 2, index) }
+                    return nil
+                }
                 return (item, best, index)
             }
             rows = scored.sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }.map(\.item)

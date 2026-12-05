@@ -58,6 +58,18 @@ struct GitBadge: Equatable {
     var changes = 0
     /// What git's doing ("Pulling…"), in place of the sync counts.
     var busy: String?
+    /// Outside a repository: the one inside the folder that the bar follows (its folder's name, shown with the branch).
+    var folder: String?
+    /// Outside a repository with two or more inside: how many (a button listing them, in place of the rest).
+    var repos = 0
+
+    /// The branch, with the folder of the repository followed before it.
+    var title: String { folder.map { "\($0) \u{00B7} \(branch)" } ?? branch }
+
+    init(repos: Int) {
+        branch = "\(repos) repos"
+        self.repos = repos
+    }
 
     init(_ info: GitInfo, busy: String?) {
         branch = info.branch
@@ -70,7 +82,7 @@ struct GitBadge: Equatable {
     }
 }
 
-enum GitPart: Equatable { case branch, sync, changes }
+enum GitPart: Equatable { case branch, sync, changes, repos }
 
 /// The tab bar and status bar. One function for the window and for snapshots.
 struct WindowChrome {
@@ -233,6 +245,14 @@ struct WindowChrome {
             canvas.drawPlanet(.quantumMoon, UIRect(x: corner.x + 2 * scale, y: corner.y + 2 * scale, width: corner.width - 4 * scale, height: corner.height - 4 * scale))
         } else {
             canvas.drawArt("flower", corner, scale: scale)
+        }
+        // An update waiting (its card dismissed), as on the Mac: a "1" on the flower; clicking it opens it in Settings.
+        if Updater.shared.needsAttention {
+            let b = (13 * scale).rounded(), bx = corner.maxX - 9 * scale, by = corner.y - 2 * scale
+            sol_canvas_fill_ellipse(canvas.raw, bx + b / 2, by + b / 2, b / 2, b / 2, TerminalPalette.accent, 1)
+            let units = Array("1".utf16)
+            let w = sol_canvas_measure_label(canvas.raw, units, Int32(units.count), 9 * scale, 1)
+            sol_canvas_draw_label(canvas.raw, bx + (b - w) / 2, by, w + 1, b, units, Int32(units.count), 9 * scale, 1, 0xFFFFFF, 1)
         }
         drawCaptionButtons()
     }
@@ -548,7 +568,8 @@ struct WindowChrome {
     private func gitWidths(_ g: GitBadge?) -> [(GitPart, Float)] {
         guard let g else { return [] }
         let pixels = 12 * scale
-        var out: [(GitPart, Float)] = [(.branch, 22 * scale + min(width(of: g.branch, pixels: pixels, semibold: true), 200 * scale) + 8 * scale)]
+        if g.repos > 0 { return [(.repos, 22 * scale + width(of: g.branch, pixels: pixels, semibold: true) + 4 * scale)] }
+        var out: [(GitPart, Float)] = [(.branch, 22 * scale + min(width(of: g.title, pixels: pixels, semibold: true), (g.folder == nil ? 200 : 280) * scale) + 4 * scale)]
         if let busy = g.busy { out.append((.sync, 22 * scale + width(of: busy, pixels: pixels, semibold: true) + 6 * scale)) }
         else if g.upstream { out.append((.sync, 22 * scale + (syncCounts(g).isEmpty ? 0 : width(of: syncCounts(g), pixels: pixels, semibold: true) + 6 * scale))) }
         else if !g.detached { out.append((.sync, 22 * scale)) }
@@ -570,6 +591,8 @@ struct WindowChrome {
             var x = layout.keepAwakeButton.maxX + 6 * scale
             var h = Half(folderX: 0, limit: !layout.isSplit ? extensionsSpot().x - 8 * scale : layout.divider - 10 * scale)
             if host != nil { h.hostX = x + 4 * scale; x += 4 * scale + hostW }
+            // The branch's mark as far from the cup as the bar's icons are from each other (no host between them).
+            if host == nil, g != nil { x -= 4 * scale }
             for (part, w) in parts { h.git.append((part, spot(x, w))); x += w + 2 * scale }
             if g != nil { h.dividerX = x + 3 * scale; x += 9 * scale }
             h.folderX = x
@@ -598,6 +621,10 @@ struct WindowChrome {
             switch part {
             case .branch:
                 // The branch's mark two pixels higher than the others and its name one, where they sit best on the bar.
+                GitIcons.draw(.branch, in: UIRect(x: iconRect.x, y: iconRect.y - 2, width: iconRect.width, height: iconRect.height),
+                              on: canvas, scale: scale, color: TerminalPalette.accent, alpha: 1)
+                label(g.title, UIRect(x: text.x, y: text.y - 1, width: text.width, height: text.height), pixels: pixels, semibold: true, alpha: 0.85)
+            case .repos:
                 GitIcons.draw(.branch, in: UIRect(x: iconRect.x, y: iconRect.y - 2, width: iconRect.width, height: iconRect.height),
                               on: canvas, scale: scale, color: TerminalPalette.accent, alpha: 1)
                 label(g.branch, UIRect(x: text.x, y: text.y - 1, width: text.width, height: text.height), pixels: pixels, semibold: true, alpha: 0.85)

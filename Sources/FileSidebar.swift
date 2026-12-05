@@ -729,7 +729,12 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     /// A folder's repository badge: its branch and state if it's a repository; how many are inside if it's a collapsed
     /// folder holding some.
+    static let showsRepoBadges = true
+
     private func repoBadge(_ n: FileNode) -> SidebarRowView.RepoBadge? {
+        // Not shown yet: the badges (and a repository's outline) draw over long folder names. The bottom bar and Git
+        // Changes still list the repositories.
+        guard Self.showsRepoBadges else { return nil }
         guard n.item.isDirectory, !repos.isEmpty else { return nil }
         if let r = repos[n.item.path] {
             return .init(branch: r.branch, changes: r.changes ?? 0, ahead: r.ahead ?? 0, behind: r.behind ?? 0, inside: 0)
