@@ -4088,6 +4088,7 @@ final class TerminalWindow {
         let folder: String
         let place: GitPlace
         var query = ""
+        var options = SearchOptions()
         var results: [WorkspaceMatch] = []
         var running = false
         /// It hit the time limit.
@@ -4098,7 +4099,7 @@ final class TerminalWindow {
 
     /// Ctrl+Shift+F: the text of the files under the folder the sidebar is on (or the terminal's), as on the Mac.
     /// `from`: the sidebar whose magnifying glass was pressed, which searches its own folder.
-    func showSearch(from pressed: FileSidebar? = nil) {
+    func showSearch(from pressed: FileSidebar? = nil, query: String = "", options: SearchOptions? = nil, replacement: String? = nil) {
         let pane = pressed.map { self.pane(for: $0) } ?? activePane
         let sidebar = pressed ?? (pane.column == 1 && rightIsShowing ? right : left)
         let onHost = pane.sshArguments != nil
@@ -4108,10 +4109,64 @@ final class TerminalWindow {
         let place = GitPlace(dir: folder, remote: onHost ? pane.remote : nil)
         guard !onHost || place.remote?.state == .ready else { return fileProblem() }
         search = Search(folder: folder, place: place)
-        palette = PaletteModel(query: "", placeholder: "Search in \(AnyPath.name(folder))…", icon: 0xE721,
-                               emptyMessage: "Type to search the files in \(AnyPath.name(folder))") { [weak self] typed in self?.searchRows(typed) ?? [] }
+        // VS Code's find bar: toggles, and a replace field (shown again as it was after replacing).
+        let find = PaletteModel.Find()
+        if let options { find.options = options }
+        let model = PaletteModel(query: "", placeholder: "Search in \(AnyPath.name(folder))…", icon: 0xE721,
+                                 emptyMessage: "Type to search the files in \(AnyPath.name(folder))") { [weak self] typed in self?.searchRows(typed) ?? [] }
+        model.find = find
+        find.onChange = { [weak self] in
+            self?.palette?.refresh()
+            self?.invalidate()
+        }
+        find.onReplaceAll = { [weak self] replacement in self?.replaceInFiles(nil, lines: nil, with: replacement, confirm: true) }
+        palette = model
+        if let replacement {
+            model.toggleReplace()
+            model.setReplacement(replacement)
+            model.switchField()
+        }
+        if !query.isEmpty { model.setQuery(query) }
         activePane.setFocused(false)
         invalidate()
+    }
+
+    /// Replaces the search's occurrences: in every file found (`paths` nil), or some, all of each file's or only on
+    /// `lines`. Files on this PC; then the search again, saying what was done.
+    private func replaceInFiles(_ paths: [String]?, lines: [String: Set<Int>]?, with replacement: String, confirm: Bool) {
+        guard let s = search, let palette, !s.query.isEmpty, !s.results.isEmpty else { return }
+        guard s.place.remote == nil else {
+            palette.setNote("Replacing on an ssh host isn't available on Windows yet")
+            return invalidate()
+        }
+        let files = paths ?? Array(Set(s.results.map(\.path))).sorted()
+        let query = s.query, options = s.options, folder = s.folder
+        let n = s.results.filter { files.contains($0.path) && (lines?[$0.path]?.contains($0.line) ?? true) }
+            .reduce(0) { $0 + WorkspaceMatch.occurrences(of: query, in: $1.text, options: options) }
+        let go = { [weak self] in
+            var count = 0, changed = 0
+            var failed: [String] = []
+            for rel in files {
+                let path = WindowsPath.join(folder, rel.replacingOccurrences(of: "/", with: "\\"))
+                guard let data = FileManager.default.contents(atPath: path), let text = String(data: data, encoding: .utf8) else { failed.append(rel); continue }
+                let r = WorkspaceMatch.replacing(query, with: replacement, in: text, options: options, lines: lines?[rel])
+                guard r.count > 0 else { continue }
+                if (try? Data(r.text.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)) != nil { count += r.count; changed += 1 } else { failed.append(rel) }
+            }
+            guard let self else { return }
+            var note = "Replaced \(count) in \(changed) file\(changed == 1 ? "" : "s")"
+            if !failed.isEmpty { note += " \u{00B7} couldn't write \(failed.joined(separator: ", "))" }
+            // The search again, as it was, with what was done.
+            if self.palette == nil { self.showSearch(query: query, options: options, replacement: replacement) }
+            self.search?.query = ""
+            self.palette?.setNote(note)
+            self.palette?.refresh()
+            self.invalidate()
+        }
+        guard confirm else { return go() }
+        ask(DialogModel(title: "Replace \(n) occurrence\(n == 1 ? "" : "s") in \(files.count) file\(files.count == 1 ? "" : "s")?",
+                        message: "With \u{201C}\(replacement)\u{201D}." + (s.results.count >= WorkspaceMatch.limit ? " Only the files listed (the first \(WorkspaceMatch.limit) results) are changed." : ""),
+                        primary: "Replace", run: go))
     }
 
     /// As the Mac's: a header for each file and its matching lines under it, the query highlighted by being selected
@@ -4119,55 +4174,80 @@ final class TerminalWindow {
     private func searchRows(_ typed: String) -> [PaletteItem] {
         guard var s = search else { return [] }
         let query = typed.trimmingCharacters(in: .whitespaces)
-        if query != s.query {
+        let options = palette?.find?.options ?? SearchOptions()
+        if query != s.query || options != s.options {
+            // A note of what was replaced lasts until the search is changed by hand.
+            if !s.query.isEmpty { palette?.setNote(nil) }
             s.query = query
+            s.options = options
             s.results = []
             s.generation += 1
-            s.running = query.count >= 2
+            let enough = query.count >= 2 || (options.regex && !query.isEmpty)
+            let valid = !options.regex || WorkspaceMatch.expression(query, options: options) != nil
+            s.running = enough && valid
             s.stopped = false
             search = s
-            if query.count >= 2 { startSearch(query, generation: s.generation) }
+            if enough && valid { startSearch(query, options: options, generation: s.generation) }
         }
         let shown = AnyPath.name(s.folder)
         guard !query.isEmpty else { return [] }
-        guard query.count >= 2 else { return [.header("Keep typing\u{2026}")] }
+        guard query.count >= 2 || options.regex else { return [.header("Keep typing\u{2026}")] }
+        if options.regex, WorkspaceMatch.expression(query, options: options) == nil { return [.header("Not a valid regular expression")] }
         let folder = s.folder, remote = s.place.remote
         let matches = Array(s.results.prefix(WorkspaceMatch.limit))
+        // Occurrences, per line and per file (a line can hold several).
+        let perLine = matches.map { WorkspaceMatch.occurrences(of: query, in: $0.text, options: options) }
+        var perFile: [String: Int] = [:]
+        for (i, m) in matches.enumerated() { perFile[m.path, default: 0] += perLine[i] }
         var rows: [PaletteItem] = []
         var last: String?
-        for m in matches {
+        for (i, m) in matches.enumerated() {
             if m.path != last {
-                var header = PaletteItem.header(m.path)
+                let k = perFile[m.path] ?? 0
+                var header = PaletteItem.header("\(m.path)  \u{00B7}  \(k) match\(k == 1 ? "" : "es")")
                 header.keepsCase = true
                 rows.append(header)
                 last = m.path
             }
-            rows.append(PaletteItem(title: WorkspaceMatch.excerpt(m.text, query: query), category: "line \(m.line)") { [weak self] in
+            let path = remote != nil ? AnyPath.join(folder, m.path) : WindowsPath.join(folder, m.path.replacingOccurrences(of: "/", with: "\\"))
+            var item = PaletteItem(title: WorkspaceMatch.excerpt(m.text, query: query, options: options),
+                                   category: perLine[i] > 1 ? "line \(m.line) \u{00B7} \(perLine[i])\u{00D7}" : "line \(m.line)") { [weak self] in
                 guard let self else { return }
-                let path = remote != nil ? AnyPath.join(folder, m.path) : WindowsPath.join(folder, m.path.replacingOccurrences(of: "/", with: "\\"))
                 self.showFile(path, in: self.activePane, remote: remote, line: m.line, text: query)
-            })
+            }
+            // With Replace open: Ctrl+Enter in its file, Alt+Enter on its line.
+            item.alternate = { [weak self] in
+                guard let self, let p = self.palette else { return }
+                self.replaceInFiles([m.path], lines: nil, with: p.replacement, confirm: false)
+            }
+            item.optionAlternate = { [weak self] in
+                guard let self, let p = self.palette else { return }
+                self.replaceInFiles([m.path], lines: [m.path: [m.line]], with: p.replacement, confirm: false)
+            }
+            rows.append(item)
         }
-        let files = Set(matches.map(\.path)).count
-        let count = s.results.count > matches.count ? "The first \(matches.count) results"
-            : s.running ? "Searching\u{2026} \(matches.count) so far"
-            : s.stopped ? "\(matches.count), stopped after 20 seconds"
-            : "\(matches.count) result\(matches.count == 1 ? "" : "s")"
+        let files = perFile.count, total = perLine.reduce(0, +)
+        let count = s.results.count > matches.count ? "\(total)+ results (the first \(matches.count) lines)"
+            : s.running ? "Searching\u{2026} \(total) so far"
+            : s.stopped ? "\(total), stopped after 20 seconds"
+            : "\(total) result\(total == 1 ? "" : "s")"
         if rows.isEmpty {
             return [.header(s.running ? "Searching\u{2026}" : s.stopped ? "Nothing found before the 20 second limit"
                             : "Nothing in \(shown) has \u{201C}\(query)\u{201D}")]
         }
-        rows.insert(.header("\(count) in \(files) file\(files == 1 ? "" : "s") \u{00B7} \(shown)"), at: 0)
+        let note = palette?.note.map { $0 + " \u{00B7} " } ?? ""
+        rows.insert(.header(note + "\(count) in \(files) file\(files == 1 ? "" : "s") \u{00B7} \(shown)"), at: 0)
         return rows
     }
 
     /// After a moment without typing, so each key doesn't start a search of its own. Stopped after 20 seconds, as on the Mac.
-    private func startSearch(_ query: String, generation: Int) {
+    private func startSearch(_ query: String, options: SearchOptions, generation: Int) {
         startThread { [weak self] in
             Thread.sleep(forTimeInterval: 0.18)
             self?.runOnWindowThread {
                 guard let self, let s = self.search, s.generation == generation else { return }
-                let script = s.place.onHost ? WorkspaceMatch.remoteScript(query: query) : WorkspaceMatch.localScript(query: query, dir: GitPlace.shPath(s.folder))
+                let script = s.place.onHost ? WorkspaceMatch.remoteScript(query: query, options: options)
+                    : WorkspaceMatch.localScript(query: query, dir: GitPlace.shPath(s.folder), options: options)
                 // The local script goes to its folder itself.
                 let place = s.place.onHost ? s.place : GitPlace(dir: s.folder, remote: nil)
                 let started = Date()
@@ -6264,7 +6344,8 @@ final class TerminalWindow {
     var paletteQuery: String? { palette?.query }
 
     private var paletteLayout: PaletteLayout {
-        PaletteLayout(windowWidth: Float(clientWidth), windowHeight: Float(clientHeight), scale: scale, rowCount: palette?.visibleRowCount ?? 0)
+        PaletteLayout(windowWidth: Float(clientWidth), windowHeight: Float(clientHeight), scale: scale, rowCount: palette?.visibleRowCount ?? 0,
+                      find: palette?.find != nil, replaceShown: palette?.find?.replaceShown == true)
     }
 
     private func drawPalette(on target: Canvas) {
@@ -6450,8 +6531,30 @@ final class TerminalWindow {
     }
 
     /// A key while the palette is open. Everything stays with it, so nothing typed lands in the shell behind.
-    private func paletteKey(_ key: Int32, ctrl: Bool, shift: Bool = false) -> Bool {
+    private func paletteKey(_ key: Int32, ctrl: Bool, shift: Bool = false, alt: Bool = false) -> Bool {
         guard let palette else { return false }
+        if let find = palette.find {
+            // Search in Project Folder's find bar, VS Code's keys: Alt+C, Alt+W, Alt+R for its toggles, Ctrl+Shift+H for
+            // the replace field, Ctrl+Shift+Enter (or Enter in that field) to replace all; Ctrl+Enter and Alt+Enter on a
+            // result replace in its file and on its line; Tab goes between the fields.
+            var used = true
+            switch key {
+            case 0x43 where alt && !ctrl: palette.toggleOption(\.matchCase)
+            case 0x57 where alt && !ctrl: palette.toggleOption(\.wholeWord)
+            case 0x52 where alt && !ctrl: palette.toggleOption(\.regex)
+            case 0x48 where ctrl && shift: palette.toggleReplace()
+            case Win.VK_RETURN where find.replaceShown && ctrl && shift: find.onReplaceAll?(palette.replacement)
+            case Win.VK_RETURN where find.replaceShown && palette.editingReplace && !ctrl && !alt: find.onReplaceAll?(palette.replacement)
+            case Win.VK_RETURN where find.replaceShown && ctrl: palette.selectedItem?.alternate?()
+            case Win.VK_RETURN where find.replaceShown && alt: palette.selectedItem?.optionAlternate?()
+            case Win.VK_TAB where find.replaceShown: palette.switchField()
+            default: used = false
+            }
+            if used {
+                invalidate()
+                return true
+            }
+        }
         switch key {
         case Win.VK_ESCAPE: closePalette()
         case Win.VK_RETURN:
@@ -6474,7 +6577,7 @@ final class TerminalWindow {
         case Win.VK_LEFT: palette.moveCaret(by: -1, extend: shift)
         case Win.VK_RIGHT: palette.moveCaret(by: 1, extend: shift)
         case Win.VK_HOME: palette.moveCaret(to: 0, extend: shift)
-        case Win.VK_END: palette.moveCaret(to: palette.query.count, extend: shift)
+        case Win.VK_END: palette.moveCaret(to: palette.fieldText.count, extend: shift)
         case 0x41 where ctrl: palette.selectAll()
         case 0x43 where ctrl: paletteCopy(cut: false)
         case 0x58 where ctrl: paletteCopy(cut: true)
@@ -6511,7 +6614,8 @@ final class TerminalWindow {
     /// The character in the palette's field nearest a point: where a click puts the caret.
     private func paletteIndex(atX x: Float) -> Int {
         guard let palette else { return 0 }
-        let f = paletteLayout.field, pixels = 15 * scale, chars = Array(palette.query)
+        let f = palette.find?.replaceShown == true && palette.editingReplace ? paletteLayout.replaceField : paletteLayout.field
+        let pixels = 15 * scale, chars = Array(palette.fieldText)
         func width(_ n: Int) -> Float {
             let units = Array(String(chars[..<n]).utf16)
             return sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels, 0)
@@ -6541,16 +6645,33 @@ final class TerminalWindow {
             },
             MenuItem(title: "Delete", isEnabled: has, shortcut: "Del") { [weak self] in self?.palette?.deleteSelection(); self?.invalidate() },
             .separator,
-            MenuItem(title: "Select All", isEnabled: !palette.query.isEmpty, shortcut: "Ctrl+A") { [weak self] in self?.palette?.selectAll(); self?.invalidate() },
+            MenuItem(title: "Select All", isEnabled: !palette.fieldText.isEmpty, shortcut: "Ctrl+A") { [weak self] in self?.palette?.selectAll(); self?.invalidate() },
         ], x: x, y: y, above: false)
     }
 
     private func paletteMouse(_ message: UINT, x: Float, y: Float) {
         guard let palette else { return }
         let l = paletteLayout
+        // Search in Project Folder's find bar: the chevron, the toggles, Replace All, and a click into the other field.
+        if let find = palette.find, message == Win.WM_LBUTTONDOWN {
+            var used = true
+            if l.icon.contains(x, y) { palette.toggleReplace() }
+            else if l.toggle(0).contains(x, y) { palette.toggleOption(\.matchCase) }
+            else if l.toggle(1).contains(x, y) { palette.toggleOption(\.wholeWord) }
+            else if l.toggle(2).contains(x, y) { palette.toggleOption(\.regex) }
+            else if find.replaceShown, l.replaceAllButton.contains(x, y) { find.onReplaceAll?(palette.replacement) }
+            else if find.replaceShown, l.replaceField.contains(x, y) != palette.editingReplace,
+                    l.replaceField.contains(x, y) || l.field.contains(x, y) { palette.switchField(); used = false }
+            else { used = false }
+            if used {
+                invalidate()
+                return
+            }
+        }
         let row = l.visibleRow(atX: x, y: y).map { $0 + palette.scrollTop }
         // In the field: click to place the caret, drag or Shift+click to select, double-click for a word.
-        let inField = UIRect(x: l.field.x - 4 * scale, y: l.field.y, width: l.field.width + 8 * scale, height: l.field.height).contains(x, y)
+        let typed = palette.find?.replaceShown == true && palette.editingReplace ? l.replaceField : l.field
+        let inField = UIRect(x: typed.x - 4 * scale, y: typed.y, width: typed.width + 8 * scale, height: typed.height).contains(x, y)
         switch message {
         case Win.WM_LBUTTONDOWN where inField:
             palette.moveCaret(to: paletteIndex(atX: x), extend: isDown(Win.VK_SHIFT))
@@ -6559,7 +6680,7 @@ final class TerminalWindow {
             invalidate()
             return
         case Win.WM_LBUTTONDBLCLK where inField:
-            palette.selectWord(at: max(paletteIndex(atX: x) - (paletteIndex(atX: x) == palette.query.count ? 1 : 0), 0))
+            palette.selectWord(at: max(paletteIndex(atX: x) - (paletteIndex(atX: x) == palette.fieldText.count ? 1 : 0), 0))
             paletteSelecting = false
             invalidate()
             return
@@ -6773,7 +6894,7 @@ final class TerminalWindow {
             if activePane.editorFocused, let panel = activePane.panel, panel is ExtensionsPanel { closeEditor(panel, in: activePane) } else { showExtensions() }
             return true
         }
-        if palette != nil { return paletteKey(key, ctrl: ctrl, shift: shift) }
+        if palette != nil { return paletteKey(key, ctrl: ctrl, shift: shift, alt: alt) }
         // Ctrl+B and Ctrl+Alt+B show and hide the sidebars, and Ctrl+Shift+B pins the left one to its folder.
         if ctrl && key == 0x42 {
             if alt {
