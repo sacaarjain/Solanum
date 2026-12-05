@@ -1803,10 +1803,14 @@ final class TerminalWindow {
         invalidate()
     }
 
+    /// As Windows' own caption buttons do: the system command, not ShowWindow. `ShowWindow(SW_MINIMIZE)` shrank the window
+    /// without the taskbar learning it had been minimized, so it went on taking Solanum for the window in front: the next
+    /// click on its button "minimized" it (the button lit up, the window stayed down) and only a second one, with a
+    /// chime, brought it back.
     private func pressCaptionButton(_ part: WindowPart) {
         switch part {
-        case .minimize: ShowWindow(hwnd, Win.SW_MINIMIZE)
-        case .maximize: ShowWindow(hwnd, IsZoomed(hwnd) ? Win.SW_RESTORE : Win.SW_MAXIMIZE)
+        case .minimize: PostMessageW(hwnd, Win.WM_SYSCOMMAND, Win.SC_MINIMIZE, 0)
+        case .maximize: PostMessageW(hwnd, Win.WM_SYSCOMMAND, IsZoomed(hwnd) ? Win.SC_RESTORE : Win.SC_MAXIMIZE, 0)
         case .close: PostMessageW(hwnd, Win.WM_CLOSE, 0, 0)
         default: break
         }
@@ -5828,6 +5832,13 @@ final class TerminalWindow {
         for k in 1...steps { _ = SendMessageW(hwnd, Win.WM_MOUSEMOVE, 1, at(from + (x - from) * Float(k) / Float(steps))) }
         _ = SendMessageW(hwnd, Win.WM_LBUTTONUP, 0, at(x))
     }
+
+    /// For tests: a click on one of the caption buttons (minimize, maximize).
+    func pressCaptionButtonForTest(_ part: WindowPart) { pressCaptionButton(part) }
+    var isMinimizedForTest: Bool { IsIconic(hwnd) }
+    var isMaximizedForTest: Bool { IsZoomed(hwnd) }
+    /// Shown again as it was, without taking the keyboard.
+    func showWithoutActivatingForTest() { ShowWindow(hwnd, Win.SW_SHOWNOACTIVATE) }
 
     /// For tests: asks for a redraw of the status bar alone, as a GIF's frame or the steam does, and draws it now.
     func repaintStatusBarForTest() {

@@ -50,6 +50,8 @@ enum Win {
     static let HTTOP: LRESULT = 12, HTCLOSE: LRESULT = 20
     static let SM_CYSIZEFRAME: Int32 = 33, SM_CXPADDEDBORDER: Int32 = 92
     static let SW_MINIMIZE: Int32 = 6, SW_MAXIMIZE: Int32 = 3, SW_RESTORE: Int32 = 9
+    static let WM_SYSCOMMAND: UINT = 0x0112
+    static let SC_MINIMIZE: WPARAM = 0xF020, SC_MAXIMIZE: WPARAM = 0xF030, SC_RESTORE: WPARAM = 0xF120
     static let TME_LEAVE: DWORD = 0x02, TME_NONCLIENT: DWORD = 0x10
     static let arrowCursor = UnsafePointer<WCHAR>(bitPattern: 32512)
     static let resizeCursor = UnsafePointer<WCHAR>(bitPattern: 32644)

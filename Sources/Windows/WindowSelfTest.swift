@@ -2830,6 +2830,17 @@ enum WindowSelfTest {
         }))
         steps.append(Step(name: "painting: (detail)", action: {}, done: { print("    \(barFrameDetail)"); return true }))
 
+        // The caption buttons go through the system's commands, as Windows' own do, so the taskbar knows the window
+        // went down (with ShowWindow it took it for the window in front, and the next click on its button did nothing).
+        steps.append(Step(name: "caption: minimize minimizes", action: { window.pressCaptionButtonForTest(.minimize) },
+                          done: { window.isMinimizedForTest }))
+        steps.append(Step(name: "caption: shown again", action: { window.showWithoutActivatingForTest() },
+                          done: { !window.isMinimizedForTest }))
+        steps.append(Step(name: "caption: maximize maximizes", action: { window.pressCaptionButtonForTest(.maximize) },
+                          done: { window.isMaximizedForTest }))
+        steps.append(Step(name: "caption: and restores", action: { window.pressCaptionButtonForTest(.maximize) },
+                          done: { !window.isMaximizedForTest && !window.isMinimizedForTest }))
+
         boxRun("replace on one row", from: "gamma", through: "gamma", act: { pane.type("X") },
                leaves: sampleText.replacingOccurrences(of: "gamma", with: "X"))
         boxRun("replace across two rows", from: "gamma", through: "iota", act: { pane.type("X") },
