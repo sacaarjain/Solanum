@@ -79,6 +79,49 @@ enum ImageTokens {
         var maxY: Double { y + height }
     }
 
+    // MARK: Room for bigger thumbnails
+
+    /// How tall a strip of thumbnails grows: about three times what fits in the blank rows it's given (at least eight
+    /// rows' worth), but no taller than its tallest image or 45% of the terminal. Never less than it's given.
+    static func grownHeight(available: Double, cell: Double, tallest: Double, view: Double) -> Double {
+        let want = max(available * 3, cell * 8 - 6)
+        return max(available, min(want, tallest, view * 0.45))
+    }
+
+    /// A strip that grows: the text above `top` (its first row's top, as the terminal lays rows out) is drawn `by` higher.
+    struct Lift: Equatable {
+        var top: Double
+        var by: Double
+    }
+
+    /// The parts of the terminal to draw, top to bottom of the screen read from the bottom up: each `from` (inclusive)
+    /// to `to` (exclusive) in the terminal's own layout, drawn `shift` higher. The first part is below every lift and
+    /// doesn't move; each lift moves everything above it by its own amount and the ones below's.
+    static func segments(_ lifts: [Lift]) -> [(from: Double, to: Double, shift: Double)] {
+        let sorted = lifts.filter { $0.by > 0 }.sorted { $0.top > $1.top }
+        var out: [(Double, Double, Double)] = []
+        var upper = Double.infinity, shift = 0.0
+        for l in sorted {
+            out.append((l.top, upper, shift))
+            upper = l.top
+            shift += l.by
+        }
+        out.append((-Double.infinity, upper, shift))
+        return out
+    }
+
+    /// How far up a strip's own space moves (by the lifts below it), its top then grown upward by its own `by`.
+    static func stripShift(top: Double, _ lifts: [Lift]) -> Double {
+        lifts.filter { $0.by > 0 && $0.top > top }.reduce(0) { $0 + $1.by }
+    }
+
+    /// Where a point drawn at `y` is in the terminal's own layout (for clicks and selection), or nil in a strip's added
+    /// room, where there's no text.
+    static func unlift(_ y: Double, _ lifts: [Lift]) -> Double? {
+        for s in segments(lifts) where y + s.shift >= s.from && y + s.shift < s.to { return y + s.shift }
+        return nil
+    }
+
     /// Thumbnails in rows across `area`, for images of these pixel sizes: all one height, as tall as fits (wrapping onto
     /// more rows when there are many) but no taller than the largest image, each keeping its shape within limits. At the
     /// top of the area, or the bottom. Each rectangle is for the image at the same index.

@@ -909,14 +909,35 @@ final class TerminalPane: TerminalDelegate, Groupable {
         // Claude's code boxes count rows up from the bottom of the screen, which holds below any output collapsed in view;
         // with some in view they wait until it's expanded or scrolled away, rather than be drawn on the wrong rows.
         let screenTop = overlayTop
-        drawCodeBoxes(top: screenTop)
-        if agent != nil && !terminal.usingAlt { drawPromptBands(top: screenTop, renderer: &renderer) }
         promptChips = []
-        renderer.drawContents()
-        drawCopyButtons(top: screenTop)
-        drawCollapsedChips()
-        drawPromptChangeChips(top: screenTop)
-        drawBlockButtons()
+        func content() {
+            drawCodeBoxes(top: screenTop)
+            if agent != nil && !terminal.usingAlt { drawPromptBands(top: screenTop, renderer: &renderer) }
+            renderer.drawContents()
+            drawCopyButtons(top: screenTop)
+            drawCollapsedChips()
+            drawPromptChangeChips(top: screenTop)
+            drawBlockButtons()
+        }
+        let lifts = imageChips.lifts
+        if lifts.isEmpty {
+            content()
+        } else {
+            // Thumbnails grown taller than their blank rows: the text above each is drawn that much higher (the
+            // terminal's area moved up for that part, clipped to it).
+            let m = canvas.metrics, saved = canvas.terminalArea
+            let base = saved ?? UIRect(x: 0, y: 0, width: canvas.padding * 2 + Float(terminal.cols) * m.cellWidth,
+                                       height: canvas.padding * 2 + Float(terminal.rows) * m.cellHeight)
+            for seg in ImageTokens.segments(lifts) {
+                let shift = Float(seg.shift)
+                let top = seg.from.isFinite ? Float(seg.from) : -100_000, bottom = seg.to.isFinite ? Float(seg.to) : 100_000
+                sol_canvas_push_clip(canvas.raw, -100_000, top - shift, 200_000, bottom - top)
+                canvas.terminalArea = UIRect(x: base.x, y: base.y - shift, width: base.width, height: base.height)
+                content()
+                canvas.terminalArea = saved
+                sol_canvas_pop_clip(canvas.raw)
+            }
+        }
         imageChips.draw(on: canvas, scale: dpiScale)
         // The link under the pointer, while Ctrl's held.
         if let h = hoveredLink {
@@ -1497,7 +1518,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
     private func cell(at lParam: LPARAM) -> (col: Int, row: Int) {
         let m = canvas.metrics
         let x = Float(Int16(truncatingIfNeeded: lParam & 0xFFFF)) - canvas.contentX
-        let y = Float(Int16(truncatingIfNeeded: (lParam >> 16) & 0xFFFF)) - canvas.contentY
+        let y = imageChips.unlifted(Float(Int16(truncatingIfNeeded: (lParam >> 16) & 0xFFFF))) - canvas.contentY
         return (min(max(Int(x / m.cellWidth + 0.5), 0), terminal.cols), min(max(Int(y / m.cellHeight), 0), terminal.rows - 1))
     }
 
