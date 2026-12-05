@@ -534,6 +534,16 @@ final class TabSession: NSObject {
             guard let self, let ed else { return }
             self.runInTerminal(command, in: dir, remote: ed.fs as? RemoteSession)
         }
+        ed.onOpenTab = { [weak self, weak ed] dir in
+            guard let self, let ed, let column = self.owner as? TabColumn else { return NSSound.beep() }
+            guard let remote = ed.fs as? RemoteSession else {
+                _ = column.addTab(cwd: dir)
+                return
+            }
+            // On an ssh host: a tab that logs in there, in that folder.
+            guard let ssh = remote.newTerminalCommand(in: dir, then: "exec \"$SHELL\" -l") else { return NSSound.beep() }
+            column.addTab(cwd: nil).focusedPane.pendingCommand = ssh
+        }
         ed.onReconnect = { [weak self, weak ed] session in
             guard let self, let ed else { return }
             self.reconnect(session, in: FilePaths.parent(ed.path))
@@ -884,6 +894,12 @@ final class StatusBarView: NSView {
     var git: GitInfo? { didSet { needsDisplay = true } }
     /// "Pulling…" etc. while a git command runs.
     var gitBusy: String? { didSet { needsDisplay = true } }
+    /// Outside a repository: the one inside the folder that the bar follows (its folder's name, shown with its branch),
+    /// or, with two or more inside, those (a git button listing them).
+    var gitFolder: String? { didSet { if gitFolder != oldValue { needsDisplay = true } } }
+    var gitRepos: [GitRepoSummary] = [] { didSet { if gitRepos != oldValue { needsDisplay = true } } }
+    var onRepos: ((NSRect) -> Void)?
+    private var reposHoverTimer: Timer?
     /// Each sidebar's file transfer in progress ("Copying a.txt to host:~/dir"), shown at the right.
     private var transfers: [ObjectIdentifier: String] = [:]
     private var transferRect: CGRect = .null
@@ -982,7 +998,7 @@ final class StatusBarView: NSView {
     var onSync: ((NSRect) -> Void)?
     var onChanges: ((NSRect) -> Void)?
 
-    private enum Button { case sidebar, hosts, keepAwake, branch, sync, changes, rightSidebar, theme, moon, extensions }
+    private enum Button { case sidebar, hosts, keepAwake, branch, sync, changes, rightSidebar, theme, moon, extensions, repos }
 
     /// The cup's rect, for its menu to open from.
     var keepAwakeRect: NSRect? { buttons.first { $0.kind == .keepAwake }?.rect }
@@ -1265,7 +1281,8 @@ final class StatusBarView: NSView {
         if !mirrored { drawHost() }
         if let git {
             let bright: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: th.foreground.withAlphaComponent(0.85)]
-            x = drawButton(.branch, at: x - 4, icon: "arrow.triangle.branch", color: th.accent, text: git.branch, textAttrs: bright, maxTextWidth: 200)
+            x = drawButton(.branch, at: x - 4, icon: "arrow.triangle.branch", color: th.accent, text: gitFolder.map { "\($0) · \(git.branch)" } ?? git.branch,
+                           textAttrs: bright, maxTextWidth: gitFolder == nil ? 200 : 280)
             if let busy = gitBusy {
                 x = drawButton(.sync, at: x, icon: "arrow.triangle.2.circlepath", color: dimIcon, text: busy, textAttrs: dim)
             } else if git.upstream != nil {
@@ -1280,6 +1297,11 @@ final class StatusBarView: NSView {
             if !git.changes.isEmpty {
                 x = drawButton(.changes, at: x, icon: "square.and.pencil", color: dimIcon, text: "\(git.changes.count)", textAttrs: dim)
             }
+            if !mirrored { divider() }
+        } else if gitRepos.count > 1 {
+            // Repositories inside this folder: a button listing them (on hover too).
+            let bright: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: th.foreground.withAlphaComponent(0.85)]
+            x = drawButton(.repos, at: x - 4, icon: "arrow.triangle.branch", color: th.accent, text: "\(gitRepos.count) repos", textAttrs: bright)
             if !mirrored { divider() }
         }
         if mirrored { drawHost() }
@@ -1373,6 +1395,7 @@ final class StatusBarView: NSView {
         case .changes:
             let n = git?.changes.count ?? 0
             return "\(n) changed file\(n == 1 ? "" : "s")"
+        case .repos: return ""
         }
     }
 
@@ -1390,8 +1413,17 @@ final class StatusBarView: NSView {
             hover = h
             hoverButton = hb
             // The theme's name has its card instead of a tip.
-            toolTip = hb == .theme ? nil : hb.map(tip) ?? h.map { "Folders in \(crumbs[$0].path)" } ?? path
+            toolTip = hb == .theme || hb == .repos ? nil : hb.map(tip) ?? h.map { "Folders in \(crumbs[$0].path)" } ?? path
             if hb == .theme { scheduleThemeCard() } else { hideThemeCard() }
+            // The repositories' list opens on hover, after a moment.
+            reposHoverTimer?.invalidate()
+            reposHoverTimer = nil
+            if hb == .repos, let r = buttons.first(where: { $0.kind == .repos })?.rect {
+                reposHoverTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+                    guard let self, self.hoverButton == .repos else { return }
+                    self.onRepos?(r)
+                }
+            }
             needsDisplay = true
         }
         (h != nil || hb != nil ? NSCursor.pointingHand : NSCursor.arrow).set()
@@ -1399,6 +1431,8 @@ final class StatusBarView: NSView {
 
     override func mouseExited(with e: NSEvent) {
         hideThemeCard()
+        reposHoverTimer?.invalidate()
+        reposHoverTimer = nil
         hover = nil
         hoverButton = nil
         NSCursor.arrow.set()
@@ -1429,6 +1463,9 @@ final class StatusBarView: NSView {
             case .branch: onBranch?()
             case .sync: if gitBusy == nil { onSync?(b.rect) }
             case .changes: onChanges?(b.rect)
+            case .repos:
+                reposHoverTimer?.invalidate()
+                onRepos?(b.rect)
             case .moon: QuantumMoon.toggleReading(from: self, moon: b.rect)
             }
             return
@@ -2295,6 +2332,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
             sidebar.onOpenFile = { fs, path in column()?.activeTab?.openFile(fs, path) }
             sidebar.onShowFile = { fs, path in column()?.activeTab?.openFile(fs, path, focus: false) }
             sidebar.onOpenDiff = { fs, path in column()?.activeTab?.openFile(fs, path, mode: .diff) }
+            sidebar.onOpenGitChanges = { fs, path in column()?.activeTab?.openFile(fs, path, mode: .status) }
             sidebar.onOpenPreview = { fs, path in column()?.activeTab?.openFile(fs, path, mode: .preview) }
             sidebar.onSearchFolder = { [weak self] fs, path in self?.searchFolder(fs: fs, path, in: column()) }
             sidebar.sudoShell = {
@@ -2358,6 +2396,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
         bar.onBranch = { [weak git] in git?.showBranches() }
         bar.onSync = { [weak git, weak bar] at in if let bar { git?.showSyncMenu(at: at, in: bar) } }
         bar.onChanges = { [weak git, weak bar] at in if let bar { git?.showChangesMenu(at: at, in: bar) } }
+        bar.onRepos = { [weak git, weak bar] at in if let bar { git?.showRepos(at: at, in: bar) } }
         return git
     }
 

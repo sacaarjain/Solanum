@@ -797,9 +797,65 @@ enum CoreSelfTest {
             let diff = GitPageLine.parse(Data("diff --git a/x b/x\n@@ -4,2 +4,3 @@ func\r\n same\n-gone\n+new\n+more\n\\ No newline at end of file\n".utf8))
             check("commit: a file's lines, numbered", diff.map(\.kind) == [.hunk, .context, .removed, .added, .added] && diff[1].old == 4 && diff[1].new == 4
                   && diff[2].old == 5 && diff[3].new == 5 && diff[4].new == 6 && diff[0].text == "@@ -4,2 +4,3 @@ func", diff.description)
+            // Worktrees: the list as git 2.36+ writes it (NULs) and as older gits do (lines), then each one's details.
+            let wtList = "worktree /r/app\0HEAD aaa111\0branch refs/heads/main\0\0worktree /r/app.worktrees/fix\0HEAD bbb222\0branch refs/heads/solanum/fix\0\0"
+                + "worktree /r/old\0HEAD ccc333\0detached\0prunable gitdir file points to non-existent location\0\0"
+            let wtDetails = "/r/app\u{1f}0\t0\u{1f}3\u{1f}2 hours ago\u{1f}1700000000\u{1e}/r/app.worktrees/fix\u{1f}1\t4\u{1f}0\u{1f}12 days ago\u{1f}1699000000\n\u{1e}"
+            let wts = GitWorktree.parse(Data((wtList + "\u{1d}" + wtDetails).utf8))
+            check("worktrees: listed, the main one first", wts.map(\.name) == ["app", "fix", "old"] && wts.map(\.isMain) == [true, false, false]
+                  && wts[1].branch == "solanum/fix" && wts[2].branch == nil && wts[2].shownBranch == "ccc333" && wts[2].prunable, String(describing: wts))
+            check("worktrees: against the main one", wts[0].ahead == nil && wts[0].changes == 3 && wts[1].behind == 1 && wts[1].ahead == 4
+                  && wts[1].changes == 0 && wts[1].lastCommit == "12 days ago" && wts[1].lastCommitTime == 1699000000 && wts[2].changes == nil, String(describing: wts))
+            check("worktrees: a forgotten one", wts[1].isStale(now: 1699000000 + 8 * 86400) && !wts[1].isStale(now: 1699000000 + 86400) && !wts[0].isStale(now: 1800000000))
+            let oldGit = GitWorktree.parse(Data("worktree /r/app\nHEAD aaa\nbranch refs/heads/main\n\nworktree /r/b\nHEAD bbb\nbranch refs/heads/b\nlocked\n\n\u{1d}".utf8))
+            check("worktrees: an older git's lines", oldGit.map(\.path) == ["/r/app", "/r/b"] && oldGit[1].locked && oldGit[1].branch == "b", String(describing: oldGit))
+            check("worktrees: where a new one goes", GitWorktree.suggestedPath(repository: "/r/app/", branch: "solanum/fix") == "/r/app.worktrees/solanum-fix")
+            // Repositories inside a folder: a dirty one ahead of its upstream, a detached one, a worktree; the folder itself isn't listed.
+            let repoOut = "./b/api\u{1f}\u{1f}develop\u{1f}3\u{1f}1\t2\u{1f}2 days ago\u{1f}1700000000\u{1e}./a\u{1f}\u{1f}@abc1234\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}"
+                + "./a-feature\u{1f}L\u{1f}feature\u{1f}0\u{1f}0\t0\u{1f}now\u{1f}1700000001\u{1e}"
+            let inRepos = GitRepoScan.parse(Data(repoOut.utf8), root: "/p/")
+            check("repositories inside: parsed", inRepos.map(\.path) == ["/p/a", "/p/a-feature", "/p/b/api"] && inRepos[0].detached && inRepos[0].branch == "abc1234"
+                  && inRepos[0].ahead == nil && inRepos[1].linked && inRepos[2].changes == 3 && inRepos[2].behind == 1 && inRepos[2].ahead == 2
+                  && inRepos[2].relativePath(from: "/p") == "b/api" && GitRepoScan.inside("/p/b", inRepos) == 1, String(describing: inRepos))
+            // A worktree of a repository found too is folded into it; one of a repository elsewhere stays.
+            let wtOut = "./a\u{1f}\u{1f}main\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}./a.worktrees/x\u{1f}L/p/a/.git\u{1f}x\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}"
+                + "./other/y\u{1f}L/q/z/.git\u{1f}y\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}./sub\u{1f}L/p/a/.git/modules/sub\u{1f}main\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}"
+            let withWorktrees = GitRepoScan.parse(Data(wtOut.utf8), root: "/p")
+            let folded = GitRepoScan.folded(withWorktrees)
+            check("repositories inside: worktrees counted with their repository", withWorktrees[1].mainRepo == "/p/a" && withWorktrees[3].mainRepo == nil
+                  && folded.map(\.path) == ["/p/a", "/p/other/y", "/p/sub"] && folded[0].worktrees == 1, String(describing: folded.map { ($0.path, $0.worktrees) }))
+            check("repositories inside: not the whole disk", !GitRepoScan.shouldScan("/") && !GitRepoScan.shouldScan("/Volumes/") && GitRepoScan.shouldScan("/private/tmp/x") && !GitRepoScan.shouldScan("C:/")
+                  && GitRepoScan.shouldScan("/Users/me/Projects") && GitRepoScan.shouldScan("C:/Users/me"))
+            let homeScript = GitRepoScan.script(root: "/Users/me", home: "/Users/me")
+            check("repositories inside: a home folder's guarded folders are left out", homeScript.contains("-path './Documents'")
+                  && !GitRepoScan.script(root: "/Users/me/Documents", home: "/Users/me").contains("-path './Documents'")
+                  && GitRepoScan.script(root: "/Users", home: "/Users/me").contains("-path './me/Library'"))
             atlassian(results)
             promptChanges(results)
+            spreadsheets(results)
         }
+    }
+
+    /// CSV and .xlsx files read as spreadsheets (Spreadsheet.swift).
+    static func spreadsheets(_ results: Results) {
+        func check(_ name: String, _ cond: Bool, _ detail: @autoclosure () -> String = "") { results.check(name, cond, detail()) }
+        check("sheets: CSV", Spreadsheet.csv("a,b\n\"x, y\",\"say \"\"hi\"\"\"\n\"two\nlines\",3\n", delimiter: ",") == [["a", "b"], ["x, y", "say \"hi\""], ["two\nlines", "3"]]
+              && Spreadsheet.csv("\u{FEFF}h1;h2\r\n1;2", delimiter: ";") == [["h1", "h2"], ["1", "2"]])
+        let fmt = Spreadsheet.TextFormat(delimiter: ",", newline: "\n", endsWithNewline: true, bom: false)
+        let original = "a,b\n\"x, y\",\"say \"\"hi\"\"\"\n\"two\nlines\",3\n"
+        check("sheets: CSV written back", Spreadsheet.csvText(Spreadsheet.csv(original, delimiter: ","), format: fmt) == original
+              && Spreadsheet.csvText([["1", " pad"]], format: .init(delimiter: ";", newline: "\r\n", endsWithNewline: false, bom: true)) == "\u{FEFF}1;\" pad\"")
+        check("sheets: the separator", Spreadsheet.delimiter(path: "a.csv", sample: "a;b;c\n1;2;3") == ";" && Spreadsheet.delimiter(path: "a.tsv", sample: "a,b") == "\t"
+              && Spreadsheet.delimiter(path: "a.csv", sample: "a,b\n1,2") == ",")
+        check("sheets: columns and cells", Spreadsheet.columnName(0) == "A" && Spreadsheet.columnName(26) == "AA" && Spreadsheet.columnName(701) == "ZZ"
+              && Spreadsheet.cellRef("C12").map { "\($0.col),\($0.row)" } == "2,11" && Spreadsheet.number("3.0") == "3" && Spreadsheet.number("0.1000000000000001") == "0.1")
+        let wbXML = Data(#"<workbook xmlns:r="x"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#.utf8)
+        let relsXML = Data(#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#.utf8)
+        let sharedXML = Data(#"<sst><si><t>Name</t></si><si><r><t>Ada </t></r><r><t>L</t></r></si></sst>"#.utf8)
+        let sheetXML = Data(#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1"><v>2.50</v></c></row><row r="3"><c r="B3" t="s"><v>1</v></c><c r="C3" t="b"><v>1</v></c></row></sheetData></worksheet>"#.utf8)
+        let parts = Spreadsheet.sheets(workbook: wbXML, rels: relsXML)
+        check("sheets: an xlsx workbook", parts.map { "\($0.name)|\($0.part)" } == ["Data|xl/worksheets/sheet1.xml"]
+              && Spreadsheet.rows(sheet: sheetXML, shared: Spreadsheet.sharedStrings(sharedXML)) == [["Name", "", "2.5"], [], ["", "Ada L", "TRUE"]])
     }
 
     /// Jira and Bitbucket records, rich text, branch names and pull request diffs (Atlassian.swift).

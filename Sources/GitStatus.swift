@@ -145,7 +145,13 @@ final class GitController {
     private let openStatus: (FileSystem, String) -> Void
     /// Opens a tab (in a local folder, if given) and returns its pane, for commands the focused pane can't take.
     private let newTab: (String?) -> TerminalView?
+    /// Where git commands run: the folder's repository, or outside one, the only repository inside the folder.
     private var runner: GitRunner?
+    /// The focused pane's folder.
+    private var folderRunner: GitRunner?
+    /// The repositories inside the folder (when it isn't in one), and when they were looked for.
+    private var inside: (key: String, at: Date, repos: [GitRepoSummary])?
+    private var scanning = false
     private var refreshing = false
     private var refreshAgain = false
     /// The refresh that counts: one for a folder no longer shown, or stuck, is let go rather than waited on.
@@ -179,9 +185,12 @@ final class GitController {
         if let p = pane(), let dir = p.browseDirectory, p.remote?.isReady ?? true {
             next = GitRunner(dir: dir, remote: p.remote)
         }
-        if next?.key != runner?.key {
+        if next?.key != folderRunner?.key {
+            folderRunner = next
             runner = next
             bar?.git = nil
+            bar?.gitFolder = nil
+            bar?.gitRepos = []
             bar?.gitBusy = nil
             lastRefresh = .distantPast
             // Another folder: don't wait behind a refresh of the last one (a slow ssh host's, say).
@@ -224,12 +233,76 @@ final class GitController {
             if self.runner?.key == key {
                 let info = status == 0 ? GitInfo(statusOutput: out) : nil
                 if info != self.bar?.git { self.bar?.git = info }
+                if info == nil {
+                    // Following a repository inside that's gone: back to the folder. Not in one: look inside it.
+                    if self.runner?.key != self.folderRunner?.key {
+                        self.runner = self.folderRunner
+                        self.bar?.gitFolder = nil
+                        self.refresh(now: true)
+                    } else {
+                        self.lookInside()
+                    }
+                } else if self.runner?.key == self.folderRunner?.key {
+                    self.bar?.gitRepos = []
+                }
             }
             if self.refreshAgain {
                 self.refreshAgain = false
                 self.refresh()
             }
         }
+    }
+
+    // MARK: Repositories inside the folder
+
+    /// Outside a repository: the repositories inside the folder (looked for again every half a minute). One: the bar
+    /// follows it as if the folder were it. More: the bar lists them.
+    private func lookInside() {
+        guard let folder = folderRunner, !scanning, GitRepoScan.shouldScan(folder.dir) else { return }
+        if let i = inside, i.key == folder.key, Date().timeIntervalSince(i.at) < 30 { return apply(i.repos, for: folder) }
+        scanning = true
+        let script = GitRepoScan.script(root: folder.dir, home: folder.remote == nil ? NSHomeDirectory() : nil)
+        folder.run(script, timeout: 20) { [weak self] _, out, _ in
+            guard let self else { return }
+            self.scanning = false
+            guard self.folderRunner?.key == folder.key else { return }
+            let repos = GitRepoScan.folded(GitRepoScan.parse(out, root: folder.dir)).filter { !$0.linked }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            self.inside = (folder.key, Date(), repos)
+            self.apply(repos, for: folder)
+        }
+    }
+
+    private func apply(_ repos: [GitRepoSummary], for folder: GitRunner) {
+        if repos.count == 1, let r = repos.first {
+            bar?.gitRepos = []
+            bar?.gitFolder = r.name
+            runner = GitRunner(dir: r.path, remote: folder.remote)
+            refresh(now: true)
+        } else {
+            bar?.gitFolder = nil
+            bar?.gitRepos = repos
+        }
+    }
+
+    /// The repositories inside the folder, each with its branch: picking one opens its Git Changes.
+    func showRepos(at r: NSRect, in bar: StatusBarView) {
+        guard let folder = folderRunner, !bar.gitRepos.isEmpty else { return }
+        let menu = NSMenu()
+        let header = NSMenuItem(title: "Repositories in \((folder.dir as NSString).lastPathComponent)", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        for repo in bar.gitRepos {
+            var detail = repo.branch.isEmpty ? "" : repo.branch
+            if let c = repo.changes, c > 0 { detail += " · \(c) changed" }
+            let item = ActionMenuItem(repo.relativePath(from: folder.dir) + (detail.isEmpty ? "" : "  —  " + detail)) { [weak self] in
+                self?.openStatus(folder.fileSystem, repo.path)
+            }
+            item.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)
+            menu.addItem(item)
+        }
+        menu.autoenablesItems = false
+        menu.popUpAbove(r, in: bar)
     }
 
     // MARK: Branches
@@ -288,11 +361,12 @@ final class GitController {
         return true
     }
 
-    /// Opens the repository's status page; false outside a repository.
+    /// Opens the repository's status page; outside a repository, the page for the folder, which lists the
+    /// repositories inside it.
     @discardableResult
     func showStatus() -> Bool {
-        guard let runner, let info = bar?.git else { return false }
-        openStatus(runner.fileSystem, info.root)
+        guard let runner else { return false }
+        openStatus(runner.fileSystem, bar?.git?.root ?? runner.dir)
         return true
     }
 

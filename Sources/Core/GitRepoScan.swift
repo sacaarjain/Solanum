@@ -1,0 +1,148 @@
+import Foundation
+
+// The repositories inside a folder that isn't one itself (~/Projects, say), a few folders down: for the file sidebar's
+// badges on their folders, and for Git Changes, which lists them when it's opened on such a folder. One script reads them
+// all, each with its branch, changed files, how it stands against its upstream and its last commit, so an ssh host is
+// asked once. Foundation only: Windows reads it too.
+
+struct GitRepoSummary: Equatable {
+    /// Its top folder.
+    var path: String
+    /// Its branch, or the commit it's on.
+    var branch = ""
+    var detached = false
+    /// Its `.git` is a file: a worktree of another repository, or a submodule.
+    var linked = false
+    /// For a worktree: the top folder of the repository it belongs to (nil for a submodule).
+    var mainRepo: String?
+    /// For a repository: how many of its worktrees were found too (folded into it, see `GitRepoScan.folded`).
+    var worktrees = 0
+    /// Files with uncommitted changes (untracked ones too).
+    var changes: Int?
+    /// Against its upstream; nil without one.
+    var ahead: Int?
+    var behind: Int?
+    var lastCommit: String?
+    var lastCommitTime: Int?
+
+    var name: String {
+        path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path
+    }
+
+    /// Where it is under `root`: "Archive/legacy-api".
+    func relativePath(from root: String) -> String {
+        let r = root.hasSuffix("/") ? root : root + "/"
+        return path.hasPrefix(r) ? String(path.dropFirst(r.count)) : path
+    }
+}
+
+enum GitRepoScan {
+    /// How many folders down it looks: ~/Projects/work/team/app is found from ~/Projects.
+    static let depth = 3
+    /// At most this many repositories are read.
+    static let limit = 100
+    /// Folders never looked in: installed packages and build output, which can hold thousands of folders (and checkouts
+    /// of their own). Hidden folders are skipped too.
+    static let skipped = ["node_modules", "build", ".build", "DerivedData", "Pods", "Carthage", "vendor", "target", "dist",
+                          "__pycache__", "venv", "site-packages", "bower_components"]
+    /// In a Mac's home folder, macOS asks the user before an app reads these, so they're looked in only when the scan
+    /// starts inside them (the sidebar showing ~/Documents has been let in already).
+    static let protectedInHome = ["Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music", "Library", "Applications", "Public"]
+
+    /// Whether `root` is worth looking in: not the whole disk, nor the system's own top folders (/Volumes would reach
+    /// every mounted drive, network ones too).
+    static func shouldScan(_ root: String) -> Bool {
+        var r = root.replacingOccurrences(of: "\\", with: "/")
+        while r.count > 1, r.hasSuffix("/") { r.removeLast() }
+        if r.isEmpty || ["/", "/System", "/Volumes", "/private", "/private/var", "/dev", "/usr", "/bin", "/sbin", "/etc", "/var", "/Library", "/cores"].contains(r) { return false }
+        // A Windows drive's top (C:/).
+        if r.count <= 3, r.dropFirst().hasPrefix(":") { return false }
+        return true
+    }
+
+    /// The script, run in `root`. `home` (this Mac's, for a local scan; nil over ssh) keeps out the folders macOS guards.
+    /// Each repository found is a record: its folder relative to `root`, "L" when its .git is a file, its branch ("@"
+    /// and a commit when detached), changed files, behind and ahead of its upstream, and its last commit, as
+    /// unit-separated fields ending in a record separator. `root` itself, if it's a repository, isn't listed.
+    static func script(root: String, home: String?) -> String {
+        var prune = ["\\( -name '.?*' ! -name .git \\)"] + skipped.map { "-name \(quote($0))" }
+        if let home {
+            let r = root.hasSuffix("/") ? String(root.dropLast()) : root
+            for name in protectedInHome {
+                let p = home + "/" + name
+                if p.hasPrefix(r + "/") { prune.append("-path \(quote("." + p.dropFirst(r.count)))") }
+            }
+        }
+        return """
+        find . -maxdepth \(depth + 1) \\( \(prune.joined(separator: " -o ")) \\) -prune -o -name .git -print -prune 2>/dev/null \
+        | head -n \(limit + 1) | while IFS= read -r g; do
+          d=${g%/.git}
+          [ "$d" = . ] && continue
+          printf '%s\\037' "$d"
+          [ -f "$g" ] && { printf L; git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | tr -d '\\n'; }
+          printf '\\037'
+          { git -C "$d" symbolic-ref -q --short HEAD 2>/dev/null || { printf @; git -C "$d" rev-parse -q --short HEAD 2>/dev/null; }; } | tr -d '\\n'
+          printf '\\037'
+          git -C "$d" status --porcelain 2>/dev/null | wc -l | tr -d ' \\n'
+          printf '\\037'
+          git -C "$d" rev-list --left-right --count '@{u}...HEAD' 2>/dev/null | tr -d '\\n'
+          printf '\\037'
+          git -C "$d" log -1 --format='%cr%x1f%ct' 2>/dev/null | tr -d '\\n'
+          printf '\\036'
+        done
+        """
+    }
+
+    /// The script's output, as repositories under `root`, in the order of their paths.
+    static func parse(_ output: Data, root: String) -> [GitRepoSummary] {
+        let r = root.hasSuffix("/") ? String(root.dropLast()) : root
+        var out: [GitRepoSummary] = []
+        for record in String(decoding: output, as: UTF8.self).components(separatedBy: "\u{1E}") {
+            let f = record.components(separatedBy: "\u{1F}")
+            guard f.count >= 4, f[0].hasPrefix("./") else { continue }
+            var s = GitRepoSummary(path: r + "/" + f[0].dropFirst(2))
+            s.linked = f[1].hasPrefix("L")
+            // A worktree's common folder is its repository's .git; a submodule's is inside another's .git/modules.
+            let common = String(f[1].dropFirst())
+            if common.hasSuffix("/.git") { s.mainRepo = String(common.dropLast(5)) }
+            if f[2].hasPrefix("@") {
+                s.detached = true
+                s.branch = String(f[2].dropFirst())
+            } else {
+                s.branch = f[2]
+            }
+            s.changes = Int(f[3])
+            if f.count > 4 {
+                let counts = f[4].split(whereSeparator: { $0 == "\t" || $0 == " " }).compactMap { Int($0) }
+                if counts.count == 2 { (s.behind, s.ahead) = (counts[0], counts[1]) }
+            }
+            if f.count > 6, !f[5].isEmpty {
+                s.lastCommit = f[5]
+                s.lastCommitTime = Int(f[6].trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            out.append(s)
+        }
+        return out.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    /// Worktrees folded into their repository when it's among them too (counted on it), so a repository with three
+    /// worktrees is one repository; those whose repository is elsewhere stay.
+    static func folded(_ repos: [GitRepoSummary]) -> [GitRepoSummary] {
+        let paths = Set(repos.filter { !$0.linked }.map(\.path))
+        var counts: [String: Int] = [:]
+        for r in repos where r.linked { if let m = r.mainRepo, paths.contains(m) { counts[m, default: 0] += 1 } }
+        return repos.filter { r in !(r.linked && r.mainRepo.map(paths.contains) == true) }.map { r in
+            var r = r
+            r.worktrees = counts[r.path] ?? 0
+            return r
+        }
+    }
+
+    /// For a folder: the repositories somewhere inside it (not counting one it is itself).
+    static func inside(_ folder: String, _ repos: [GitRepoSummary]) -> Int {
+        let f = folder.hasSuffix("/") ? folder : folder + "/"
+        return repos.filter { $0.path.hasPrefix(f) }.count
+    }
+
+    private static func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+}

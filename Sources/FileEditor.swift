@@ -15,7 +15,9 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         case .file: return (path as NSString).lastPathComponent
         case .diff: return (path as NSString).lastPathComponent + " (Working Tree)"
         case .stagedDiff: return (path as NSString).lastPathComponent + " (Staged)"
-        case .status: return "Git Changes"
+        case .status:
+            let name = worktreeName ?? (reposParent != nil ? (path as NSString).lastPathComponent : nil)
+            return name.map { "Git Changes · \($0)" } ?? "Git Changes"
         case .commit(let hash): return "Commit \(hash.prefix(8))"
         case .commitDiff(let hash): return (path as NSString).lastPathComponent + " (\(hash.prefix(8)))"
         case .graph: return "Git Graph"
@@ -36,6 +38,8 @@ final class FileEditorView: NSView, NSTextViewDelegate {
     var onRunInTerminal: ((_ command: String, _ dir: String) -> Void)?
     /// Git Status: another file, in a sub-tab of its own.
     var onOpenOther: ((String, EditorMode) -> Void)?
+    /// Git Changes: a new terminal tab in a folder (a worktree's).
+    var onOpenTab: ((String) -> Void)?
 
     private let header = EditorHeaderView()
     private let scroll = NSScrollView()
@@ -180,10 +184,21 @@ final class FileEditorView: NSView, NSTextViewDelegate {
     private var logPainted = IndexSet()
     private var observers: [NSObjectProtocol] = []
     private var media: MediaPreviewView?
+    /// A CSV, TSV or .xlsx file shown as a grid (SpreadsheetView.swift); a CSV can be shown as text instead.
+    private var sheet: SpreadsheetView?
+    private var sheetAsText = false
     private var diffView: DiffView?
     private var graphView: GitGraphView?
     private var statusView: GitStatusView?
     private var statusLoading = false
+    private var worktreesLoading = false
+    /// Git Changes on a worktree other than the repository's own checkout: its name, for the sub-tab.
+    private var worktreeName: String?
+    /// Git Changes on a folder that isn't a repository: the repositories inside it (GitRepos.swift).
+    private var reposView: GitReposView?
+    private var reposLoading = false
+    /// Git Changes on a repository picked from a folder's list: that folder, to go back to.
+    private var reposParent: String?
     private var previewView: MarkdownPreviewView?
     /// The marketplace, or an extension's page.
     private(set) var pageView: (NSView & ExtensionPage)?
@@ -430,9 +445,11 @@ final class FileEditorView: NSView, NSTextViewDelegate {
                              height: scroll.frame.height - (scroll.hasHorizontalScroller ? 12 : 0))
         }
         media?.frame = scroll.frame
+        sheet?.frame = scroll.frame
         diffView?.frame = scroll.frame
         graphView?.frame = scroll.frame
         statusView?.frame = scroll.frame
+        reposView?.frame = scroll.frame
         pageView?.frame = scroll.frame
         if let bar = findBar {
             let w = min(420, bounds.width - 24)
@@ -551,7 +568,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
 
     func focus() {
         if !loaded { focusWhenLoaded = true }
-        window?.makeFirstResponder(media?.focusView ?? diffView ?? graphView ?? statusView ?? previewView ?? pageView?.focusView ?? textView)
+        window?.makeFirstResponder(media?.focusView ?? sheet?.focusView ?? diffView ?? graphView ?? statusView ?? reposView ?? previewView ?? pageView?.focusView ?? textView)
     }
 
     private func applyTheme() {
@@ -585,9 +602,11 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         ruler.font = NSFont.monospacedDigitSystemFont(ofSize: max(9, font.pointSize - 2), weight: .regular)
         ruler.needsDisplay = true
         media?.applyTheme()
+        sheet?.applyTheme()
         diffView?.applyTheme()
         graphView?.applyTheme()
         statusView?.applyTheme()
+        reposView?.applyTheme()
         pageView?.applyTheme()
         if mode == .preview, previewView != nil { loadPreview() }
         header.needsDisplay = true
@@ -616,6 +635,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         if let remote = fs as? RemoteSession, remote.awaitingLogin {
             return showMessage("Waiting for a connection to \(remote.hostLabel ?? "the ssh host").\nIt opens here once a tab is logged in there again, or press Reconnect.")
         }
+        if !sheetAsText, Spreadsheet.isSheet(path: path) { return loadSheet() }
         if let kind = MediaKind(path: path) { return loadMedia(kind) }
         showMessage("Loading…")
         loadText(keepPlace: false)
@@ -625,6 +645,8 @@ final class FileEditorView: NSView, NSTextViewDelegate {
     /// (a big log, over ssh too) and past that its last `fileTailSize`. `keepPlace` (a reload) keeps the caret and
     /// scroll position.
     private func loadText(keepPlace: Bool) {
+        // Shown as a grid: read again as one.
+        if sheet != nil { return loadSheet() }
         if keepPlace, ProcessInfo.processInfo.environment["SOLANUM_RELOAD_DEBUG"] != nil {
             FileHandle.standardError.write("reload: whole text read again (\((path as NSString).lastPathComponent))\n".data(using: .utf8)!)
         }
@@ -1284,6 +1306,8 @@ final class FileEditorView: NSView, NSTextViewDelegate {
 
     /// The repository's state as a page (GitStatusView.swift).
     private func loadStatus() {
+        // A folder already found not to be a repository: its list is what's refreshed.
+        if reposView != nil { return loadRepoList() }
         guard !statusLoading else { return }
         statusLoading = true
         header.editable = false
@@ -1293,9 +1317,11 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         var hash: String?
         if case .commit(let h) = mode { hash = h }
         git.run(hash.map(GitStatusReport.script(commit:)) ?? GitStatusReport.script, timeout: 30) { [weak self] status, out, err in
-            guard let self else { return }
+            // Switched to another worktree meanwhile: that one's load is what counts.
+            guard let self, git.dir == self.path else { return }
             self.statusLoading = false
             guard status == 0, let report = hash == nil ? GitStatusReport(output: out) : GitStatusReport(commitOutput: out) else {
+                if hash == nil, err.contains("not a git repository") { return self.loadRepoList() }
                 return self.showMessage(err.isEmpty ? "Couldn't read the repository's status." : err)
             }
             let view = self.statusView ?? GitStatusView(runner: git)
@@ -1304,6 +1330,11 @@ final class FileEditorView: NSView, NSTextViewDelegate {
                 // A commit doesn't change.
                 if hash == nil { view.onRefresh = { [weak self] in self?.load() } }
                 view.onOpen = { [weak self] path, mode in self?.onOpenOther?(path, mode) }
+                view.onShowWorktree = { [weak self] dir in self?.showWorktree(dir) }
+                if let parent = self.reposParent {
+                    view.back = ("All repositories in \(FilePaths.abbreviate(parent, home: self.fs.home))", { [weak self] in self?.showRepoList(parent) })
+                }
+                view.onOpenTab = { [weak self] dir in self?.onOpenTab?(dir) }
                 view.onRunInTerminal = { [weak self] command in
                     guard let self else { return }
                     self.onRunInTerminal?(command, self.path)
@@ -1313,6 +1344,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
                 self.layoutSubtreeIfNeeded()
             }
             view.show(report)
+            if hash == nil { self.loadWorktrees(git, view) }
             self.header.subtitle = self.location
             self.message.isHidden = true
             self.scroll.isHidden = true
@@ -1320,8 +1352,189 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         }
     }
 
+    /// The repository's worktrees, for Git Changes to list (and to name its sub-tab after the one it shows).
+    private func loadWorktrees(_ git: GitRunner, _ view: GitStatusView) {
+        guard !worktreesLoading else { return }
+        worktreesLoading = true
+        git.run(GitWorktree.script, timeout: 30) { [weak self, weak view] status, out, _ in
+            guard let self else { return }
+            self.worktreesLoading = false
+            guard let view, view === self.statusView else { return }
+            let list = status == 0 ? GitWorktree.parse(out) : []
+            view.showWorktrees(list)
+            let shown = list.count > 1 ? list.first { $0.path == view.root } : nil
+            let name = shown.flatMap { $0.isMain ? nil : $0.name }
+            if name != self.worktreeName {
+                self.worktreeName = name
+                self.onPathChanged?()
+            }
+        }
+    }
+
+    /// The repositories inside this folder, as a list to pick from.
+    private func loadRepoList() {
+        guard !reposLoading else { return }
+        guard GitRepoScan.shouldScan(path) else {
+            return showMessage("This folder isn't a repository. Solanum doesn't look for repositories inside \(path).")
+        }
+        reposLoading = true
+        let dir = path
+        let view = reposView ?? GitReposView(root: path, shownRoot: location, local: !fs.isRemote)
+        if reposView == nil {
+            reposView = view
+            view.onRefresh = { [weak self] in self?.loadRepoList() }
+            view.onShowRepo = { [weak self] repo in self?.showRepo(repo) }
+            view.onOpenTab = { [weak self] repo in self?.onOpenTab?(repo) }
+            addSubview(view)
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+            message.isHidden = true
+            scroll.isHidden = true
+            if window?.firstResponder === window { focus() }
+        }
+        header.editable = false
+        header.textTools = false
+        let script = GitRepoScan.script(root: path, home: fs.isRemote ? nil : NSHomeDirectory())
+        GitRunner(dir: path, remote: fs as? RemoteSession).run(script, timeout: 30) { [weak self, weak view] _, out, _ in
+            guard let self, dir == self.path else { return }
+            self.reposLoading = false
+            view?.show(GitRepoScan.parse(out, root: dir))
+        }
+    }
+
+    /// Git Changes: a repository picked from the folder's list, shown here, with a way back.
+    private func showRepo(_ dir: String) {
+        guard mode == .status, reposView != nil else { return }
+        reposParent = path
+        reposView?.removeFromSuperview()
+        reposView = nil
+        reposLoading = false
+        retargetStatus(dir)
+    }
+
+    /// Back from a repository to the list of those in `folder`.
+    private func showRepoList(_ folder: String) {
+        reposParent = nil
+        retargetStatus(folder)
+    }
+
+    /// Git Changes: shows `dir` here instead (another worktree, or a repository from a folder's list, or back).
+    private func retargetStatus(_ dir: String) {
+        path = dir
+        statusView?.removeFromSuperview()
+        statusView = nil
+        statusLoading = false
+        worktreesLoading = false
+        worktreeName = nil
+        header.subtitle = location
+        header.toolTip = path
+        onPathChanged?()
+        loadStatus()
+    }
+
+    var devReposView: GitReposView? { reposView }
+    func devShowRepo(_ name: String) {
+        if let r = reposView?.devRepos.first(where: { $0.name == name }) { showRepo(r.path) }
+    }
+    func devBack() {
+        if let parent = reposParent { showRepoList(parent) }
+    }
+
+    /// Git Changes: another worktree of the same repository, shown here instead.
+    private func showWorktree(_ dir: String) {
+        guard mode == .status, dir != path else { return }
+        retargetStatus(dir)
+    }
+
     var devStatusView: GitStatusView? { statusView }
     var devGraphView: GitGraphView? { graphView }
+
+    /// The file as a spreadsheet: read off the main thread, shown as a grid (refreshed when it changes on disk).
+    private func loadSheet() {
+        header.editable = false
+        header.textTools = false
+        let workbook = Spreadsheet.isWorkbook(path: path)
+        header.onToggleSheet = workbook ? nil : { [weak self] in self?.toggleSheet() }
+        header.sheetShown = true
+        if sheet == nil { showMessage("Loading…") }
+        let path = self.path
+        fs.read(path) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let e):
+                self.showMessage(e.localizedDescription)
+            case .success(let data):
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let read = workbook ? SpreadsheetFiles.workbook(data) : SpreadsheetFiles.text(data, path: path)
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        // What it just saved, read back: the grid's already showing it.
+                        if self.sheet != nil, data == self.sheetSaved { return }
+                        self.showSheet(read.sheets, note: read.note, format: read.format)
+                    }
+                }
+            }
+        }
+    }
+
+    private func showSheet(_ sheets: [Spreadsheet.Sheet], note: String?, format: Spreadsheet.TextFormat?) {
+        guard !sheetAsText else { return }
+        guard !sheets.isEmpty else { return showMessage(note ?? "No sheets could be read from this file.") }
+        let keep = sheet?.current ?? 0
+        let widths = sheet?.grid.custom ?? [:]
+        sheet?.removeFromSuperview()
+        let view = SpreadsheetView(sheets: sheets)
+        view.note = note
+        // A CSV read whole, on a file it can write: its cells can be changed, each change saved.
+        if let format {
+            view.format = format
+            view.onEdit = { [weak self] rows in self?.saveSheet(rows, format: format) }
+        }
+        if keep > 0 { view.show(keep) }
+        // Columns resized by hand stay so when the file's read again.
+        if !widths.isEmpty { view.grid.custom = widths; view.grid.rows = view.grid.rows }
+        sheet = view
+        message.isHidden = true
+        scroll.isHidden = true
+        addSubview(view)
+        needsLayout = true
+        loaded = true
+        if window?.firstResponder === textView || window?.firstResponder === window { focus() }
+    }
+
+    var devSheet: SpreadsheetView? { sheet }
+
+    /// The data last saved from the grid, so reading it back doesn't rebuild the grid.
+    private var sheetSaved: Data?
+
+    private func saveSheet(_ rows: [[String]], format: Spreadsheet.TextFormat) {
+        let data = Data(Spreadsheet.csvText(rows, format: format).utf8)
+        sheetSaved = data
+        fs.write(data, to: path) { [weak self] error in
+            guard let self else { return }
+            if let error {
+                self.presentAlert("Couldn't save “\((self.path as NSString).lastPathComponent)”", error.localizedDescription)
+            } else {
+                self.header.status = "Saved"
+                self.clearStatus(after: 1.5)
+            }
+        }
+    }
+
+    /// A CSV between its grid and its text.
+    private func toggleSheet() {
+        sheetAsText.toggle()
+        sheet?.removeFromSuperview()
+        sheet = nil
+        header.sheetShown = !sheetAsText
+        if sheetAsText {
+            header.textTools = true
+            showMessage("Loading…")
+            loadText(keepPlace: false)
+        } else {
+            load()
+        }
+    }
 
     private func showMedia(_ kind: MediaKind, _ url: URL) {
         let view = MediaPreviewView(kind: kind, url: url)
@@ -2378,6 +2591,9 @@ final class EditorHeaderView: NSView {
     var canFormat = false { didSet { needsDisplay = true } }
     /// A Markdown file: the preview button shows.
     var canPreview = false { didSet { needsDisplay = true } }
+    /// A spreadsheet file: switches between its grid and its text (nil for a workbook, which has no text).
+    var onToggleSheet: (() -> Void)? { didSet { needsDisplay = true } }
+    var sheetShown = false { didSet { needsDisplay = true } }
     /// A log: its coloring's palette button shows, with this format's name.
     var logFormatName: String? { didSet { needsDisplay = true } }
     var onLogFormat: (() -> Void)?
@@ -2457,6 +2673,7 @@ final class EditorHeaderView: NSView {
         var b: [(symbol: String, tip: String, active: Bool, action: (() -> Void)?)] = [("xmark", "Close (⌘W)", false, onClose)]
         // A tab of just this file has no sub-tab strip, whose button this is otherwise.
         if let onShowTerminal { b.append(("terminal", "Show Terminal", false, onShowTerminal)) }
+        if let onToggleSheet { b.append(("tablecells", sheetShown ? "Show as Text" : "Show as Spreadsheet", sheetShown, onToggleSheet)) }
         guard textTools else { return b }
         if editable {
             b.append(dirty || deleted ? (Self.saveIcon, deleted ? "Save (⌘S), Putting the Deleted File Back" : "Save (⌘S)", true, onSave)

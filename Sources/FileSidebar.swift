@@ -34,6 +34,8 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     var sudoShell: (() -> TerminalView?)?
     /// "Open Working Tree": the file's uncommitted changes side by side.
     var onOpenDiff: ((FileSystem, String) -> Void)?
+    /// Git Changes for a folder: a repository's, or (for a folder with repositories inside) the list of them.
+    var onOpenGitChanges: ((FileSystem, String) -> Void)?
     /// "Open Preview": a Markdown file rendered as on the web.
     var onOpenPreview: ((FileSystem, String) -> Void)?
     /// The magnifying glass: search the text of the files in this folder.
@@ -83,6 +85,11 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     private var gitStatus: GitTreeStatus?
     private var gitRunning = false
     private var gitAgain = false
+    /// Repositories a few folders down from the root (GitRepoScan): badges on their folders, and on collapsed
+    /// folders holding some.
+    private var repos: [String: GitRepoSummary] = [:]
+    private var repoScanRunning = false
+    private var lastRepoScan = Date.distantPast
     /// Folders being listed again (by file system and path), and whether another listing was asked for meanwhile:
     /// it runs once this one is back, so a slow or stalled connection doesn't pile up requests.
     private var listing: [String: Bool] = [:]
@@ -94,6 +101,8 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     /// The root as FSEvents reports it: realpath(3), e.g. /tmp → /private/tmp (URL's symlink resolving goes the
     /// other way, dropping /private).
     private var watchedRealRoot = ""
+    /// Where git keeps the root's repository, when that's outside the root (see `gitDirs(outside:)`): watched too.
+    private var watchedGitDirs: [String] = []
 
     /// Transfers in progress ("Copying a.txt to host:~/dir"); the latest is shown in the status bar.
     private var activities: [(id: Int, text: String)] = []
@@ -113,6 +122,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     private var pinButton: SidebarHeaderButton { buttons[0] }
     let outline = FileOutlineView()
     private let scroll = NSScrollView()
+    private var lastScrollX: CGFloat = 0
     private let placeholder = NSTextField(wrappingLabelWithString: "")
     static let headerHeight: CGFloat = 76
 
@@ -177,6 +187,13 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         outline.setDraggingSourceOperationMask([.copy, .move], forLocal: false)
         outline.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
         scroll.documentView = outline
+        // Rows keep their marks at the edge in view as the tree scrolls sideways.
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self] _ in
+            guard let self, self.lastScrollX != self.scroll.contentView.bounds.minX else { return }
+            self.lastScrollX = self.scroll.contentView.bounds.minX
+            self.outline.enumerateAvailableRowViews { row, _ in row.needsDisplay = true }
+        }
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
@@ -319,6 +336,8 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         rootPath = path
         onPlaceChanged?(fs, path, followed)
         gitStatus = nil
+        repos = [:]
+        lastRepoScan = .distantPast
         updateHeader()
         reload(expanding: openFolders[openFoldersKey] ?? [], revealTargets: true)
         refreshGit()
@@ -612,6 +631,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     /// and adds or drops the rows of deleted files.
     private func refreshGit() {
         guard let root = rootPath else { return }
+        refreshRepos()
         if gitRunning { gitAgain = true; return }
         gitRunning = true
         let fs = self.fs
@@ -640,6 +660,59 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         }
     }
 
+    /// Looks for repositories under the root again: at once for a new root, then at most every 20 seconds (a minute
+    /// over ssh) as git status is refreshed.
+    private func refreshRepos() {
+        guard let root = rootPath, !repoScanRunning, GitRepoScan.shouldScan(root),
+              Date().timeIntervalSince(lastRepoScan) > (fs.isRemote ? 60 : 20) else { return }
+        repoScanRunning = true
+        lastRepoScan = Date()
+        let fs = self.fs
+        let script = GitRepoScan.script(root: root, home: fs.isRemote ? nil : NSHomeDirectory())
+        GitRunner(dir: root, remote: fs as? RemoteSession).run(script, timeout: 30) { [weak self] _, out, _ in
+            guard let self else { return }
+            self.repoScanRunning = false
+            guard fs === self.fs, root == self.rootPath else { return }
+            let found = Dictionary(GitRepoScan.parse(out, root: root).map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+            guard found != self.repos else { return }
+            self.repos = found
+            self.refreshMarks()
+        }
+    }
+
+    /// A folder's repository badge: its branch and state if it's a repository; how many are inside if it's a collapsed
+    /// folder holding some.
+    private func repoBadge(_ n: FileNode) -> SidebarRowView.RepoBadge? {
+        guard n.item.isDirectory, !repos.isEmpty else { return nil }
+        if let r = repos[n.item.path] {
+            return .init(branch: r.branch, changes: r.changes ?? 0, ahead: r.ahead ?? 0, behind: r.behind ?? 0, inside: 0)
+        }
+        guard !outline.isItemExpanded(n) else { return nil }
+        // Worktrees count with their repository; a folder holding only worktrees (Solanum.worktrees) says so.
+        let all = Array(repos.values)
+        let k = GitRepoScan.inside(n.item.path, GitRepoScan.folded(all))
+        if k > 0, GitRepoScan.inside(n.item.path, all.filter { !$0.linked }) == 0 {
+            return .init(branch: "", changes: 0, ahead: 0, behind: 0, inside: k, worktrees: true)
+        }
+        return k > 0 ? .init(branch: "", changes: 0, ahead: 0, behind: 0, inside: k) : nil
+    }
+
+    /// A row's repository badge was clicked: Git Changes for it.
+    func repoBadgeClicked(row: Int) {
+        guard let n = node(at: row) else { return }
+        onOpenGitChanges?(fs, n.item.path)
+    }
+
+    @objc private func gitChangesFromMenu(_ sender: Any?) {
+        if let n = targets.first { onOpenGitChanges?(fs, n.item.path) }
+    }
+
+    var devRepos: String {
+        repos.values.sorted { $0.path < $1.path }.map { r in
+            "\(r.relativePath(from: rootPath ?? "")):\(r.branch)\(r.linked ? "(linked)" : "") ±\(r.changes ?? -1) ↑\(r.ahead ?? 0)↓\(r.behind ?? 0)"
+        }.joined(separator: " ")
+    }
+
     // MARK: Keeping up with changes on disk
 
     private var isOnScreen: Bool { window?.isVisible == true && !isHidden && frame.maxX > 0 }
@@ -661,6 +734,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         }
         guard !fs.isRemote, let root = rootPath else { return }
         watchedRealRoot = realpath(root, nil).map { p in defer { free(p) }; return String(cString: p) } ?? root
+        watchedGitDirs = Self.gitDirs(outside: watchedRealRoot)
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                            retain: nil, release: nil, copyDescription: nil)
         let callback: FSEventStreamCallback = { _, info, _, paths, _, _ in
@@ -668,12 +742,45 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
             let sidebar = Unmanaged<FileSidebarView>.fromOpaque(info).takeUnretainedValue()
             sidebar.changedOnDisk(unsafeBitCast(paths, to: NSArray.self) as? [String] ?? [])
         }
-        guard let stream = FSEventStreamCreate(nil, callback, &context, [root] as CFArray,
+        guard let stream = FSEventStreamCreate(nil, callback, &context, ([root] + watchedGitDirs) as CFArray,
                                                FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.4,
                                                FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes)) else { return }
         FSEventStreamSetDispatchQueue(stream, .main)
         FSEventStreamStart(stream)
         watcher = stream
+    }
+
+    /// The folders git keeps `root`'s repository in, when they're outside it, so commits and staging there are seen:
+    /// a worktree's (its `.git` is a file naming <repository>/.git/worktrees/<name>, and its branches are in
+    /// <repository>/.git), or the repository's when `root` is a folder inside it. Empty outside a repository.
+    static func gitDirs(outside root: String) -> [String] {
+        let fm = FileManager.default
+        func real(_ p: String) -> String { realpath(p, nil).map { r in defer { free(r) }; return String(cString: r) } ?? p }
+        func outside(_ p: String) -> Bool { !(p == root || p.hasPrefix(root + "/")) }
+        var dir = root
+        while !dir.isEmpty {
+            let dotGit = (dir == "/" ? "" : dir) + "/.git"
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: dotGit, isDirectory: &isDir) {
+                if isDir.boolValue { return outside(dotGit) ? [real(dotGit)] : [] }
+                guard let text = try? String(contentsOfFile: dotGit, encoding: .utf8), text.hasPrefix("gitdir: ") else { return [] }
+                var g = text.dropFirst(8).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !g.hasPrefix("/") { g = dir + "/" + g }
+                let gitDir = real(g)
+                var dirs = [gitDir]
+                if let c = try? String(contentsOfFile: gitDir + "/commondir", encoding: .utf8) {
+                    var common = c.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !common.hasPrefix("/") { common = gitDir + "/" + common }
+                    common = real(common)
+                    // The worktree's own folder is inside the repository's: watching that covers both.
+                    dirs = gitDir.hasPrefix(common + "/") ? [common] : [gitDir, common]
+                }
+                return dirs.filter(outside)
+            }
+            if dir == "/" { break }
+            dir = (dir as NSString).deletingLastPathComponent
+        }
+        return []
     }
 
     /// Folders that changed on disk (reported by FSEvents): those listed in the tree are re-listed in place.
@@ -685,6 +792,10 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         for p in realPaths {
             var real = p
             while real.count > 1 && real.hasSuffix("/") { real.removeLast() }
+            if watchedGitDirs.contains(where: { real == $0 || real.hasPrefix($0 + "/") }) {
+                gitChanged = true
+                continue
+            }
             guard real == watchedRealRoot || real.hasPrefix(watchedRealRoot + "/") else { continue }
             let dir = root + real.dropFirst(watchedRealRoot.count)
             if dir.contains("/.git/") || dir.hasSuffix("/.git") { gitChanged = true }
@@ -807,6 +918,22 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         if let down = event(.leftMouseDown) { w.sendEvent(down) }
     }
 
+    /// Dev aid (DevTools sidebar-repo): a real click on the repository badge of the top-level row `name`.
+    func devClickRepo(_ name: String) {
+        guard let w = window, let n = shownRoot.first(where: { $0.item.name == name }) else { return }
+        let row = outline.row(forItem: n)
+        guard let rv = outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView, rv.repoRect != .zero else {
+            return FileHandle.standardError.write("sidebar-repo: no badge on \(name)\n".data(using: .utf8)!)
+        }
+        let p = rv.convert(NSPoint(x: rv.repoRect.midX, y: rv.repoRect.midY), to: nil)
+        func event(_ t: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        if let up = event(.leftMouseUp) { NSApp.postEvent(up, atStart: false) }
+        if let down = event(.leftMouseDown) { w.sendEvent(down) }
+    }
+
     /// Dev aids (DevTools sidebar-rename / sidebar-rename-to): starts renaming the top-level row `name`, and
     /// finishes it with `name` typed in, as Return does.
     func devBeginRename(_ name: String) {
@@ -905,6 +1032,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     private func applyMarks(_ rv: SidebarRowView, _ n: FileNode) {
         (rv.terminalMark, rv.fileMark) = marks(n)
+        rv.repo = repoBadge(n)
         let code = n.item.isDeleted ? "D" : gitStatus?.code(for: n.item.path, isDirectory: n.item.isDirectory)
         rv.git = code.map { c in
             let b = GitTreeStatus.badge(c)
@@ -923,7 +1051,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
             let name = ceil((n.item.name as NSString).size(withAttributes: [.font: font]).width)
             // Room on the right for the git letter, plus the terminal glyph and open-file dot when shown.
             let m = marks(n)
-            let trailing: CGFloat = 26 + (m.terminal == .none ? 0 : 18) + (m.file == .inside ? 11 : 0)
+            let trailing: CGFloat = 26 + (m.terminal == .none ? 0 : 18) + (m.file == .inside ? 11 : 0) + (repoBadge(n).map { $0.width + 8 } ?? 0)
             // The cell's indent, then the icon (2 + 16 + 5) before the name.
             widest = max(widest, outline.frameOfCell(atColumn: 0, row: row).minX + 23 + name + trailing)
         }
@@ -1133,6 +1261,9 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         if let n = single, n.item.isDirectory {
             add("Open in Solanum", #selector(cdFromMenu(_:)))
             add("Pin as Sidebar Root", #selector(pinFromMenu(_:)))
+            if repos[n.item.path] != nil || GitRepoScan.inside(n.item.path, Array(repos.values)) > 0 {
+                add("Show Git Changes", #selector(gitChangesFromMenu(_:)))
+            }
         }
         if single != nil { menu.addItem(.separator()) }
         add("New File…", #selector(newFile(_:)))
@@ -1656,6 +1787,17 @@ final class FileOutlineView: NSOutlineView {
     /// Solanum's dropdown, acting on what's picked.
     override func rightMouseDown(with e: NSEvent) { _ = menu(for: e) }
 
+    /// A click on a folder's repository badge opens Git Changes for it rather than picking the row.
+    override func mouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        let r = row(at: p)
+        if r >= 0, let rv = rowView(atRow: r, makeIfNecessary: false) as? SidebarRowView, rv.repoRect.contains(convert(p, to: rv)) {
+            sidebar?.repoBadgeClicked(row: r)
+            return
+        }
+        super.mouseDown(with: e)
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let sidebar else { return nil }
         let p = convert(event.locationInWindow, from: nil)
@@ -1714,6 +1856,48 @@ final class SidebarRowView: NSTableRowView {
         let tinted: Bool
     }
     var git: GitBadge? { didSet { if git != oldValue { needsDisplay = true } } }
+
+    /// On a repository's folder: its branch, changed files and how it stands against its upstream. On a collapsed
+    /// folder with repositories inside: how many.
+    struct RepoBadge: Equatable {
+        var branch: String
+        var changes: Int
+        var ahead: Int
+        var behind: Int
+        var inside: Int
+        /// What's inside is worktrees (of a repository elsewhere), not repositories.
+        var worktrees = false
+
+        static let font = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
+        static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+
+        /// What it says, in pieces with their colors.
+        func parts(_ th: Theme) -> [(String, NSFont, NSColor)] {
+            if inside > 0 { return [("\(inside) \(worktrees ? "worktree" : "repo")\(inside == 1 ? "" : "s")", Self.font, th.dimText)] }
+            let name = branch.count > 18 ? String(branch.prefix(8)) + "…" + String(branch.suffix(8)) : branch
+            var out: [(String, NSFont, NSColor)] = [(name, Self.font, th.dimText)]
+            if changes > 0 { out.append(("●\(changes)", Self.countFont, GitTreeStatus.badge("M").color)) }
+            if ahead > 0 { out.append(("↑\(ahead)", Self.countFont, th.accent)) }
+            if behind > 0 { out.append(("↓\(behind)", Self.countFont, GitTreeStatus.badge("M").color)) }
+            return out
+        }
+
+        var width: CGFloat {
+            parts(Config.shared.theme).reduce(CGFloat(10)) { $0 + ceil(($1.0 as NSString).size(withAttributes: [.font: $1.1]).width) + 4 } - 4
+        }
+
+        var tip: String {
+            if inside > 0 { return worktrees ? "\(inside) worktree\(inside == 1 ? "" : "s") inside · click for Git Changes" : "\(inside) repositor\(inside == 1 ? "y" : "ies") inside · click for Git Changes" }
+            var t = "Repository on \(branch)"
+            if changes > 0 { t += " · \(changes) changed file\(changes == 1 ? "" : "s")" }
+            if ahead > 0 { t += " · \(ahead) to push" }
+            if behind > 0 { t += " · \(behind) to pull" }
+            return t + " · click for Git Changes"
+        }
+    }
+    var repo: RepoBadge? { didSet { if repo != oldValue { needsDisplay = true; updateTip() } } }
+    /// Where the repository badge was drawn, for clicks on it.
+    private(set) var repoRect = NSRect.zero
     /// Made once rather than on every row redraw.
     private static let letterFont = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .semibold)
 
@@ -1723,6 +1907,7 @@ final class SidebarRowView: NSTableRowView {
         if terminalMark == .inside { parts.append("Solanum is in a folder inside") }
         if fileMark == .here { parts.append("Open in the editor") }
         if fileMark == .inside { parts.append("The open file is inside") }
+        if let repo { parts.append(repo.tip) }
         toolTip = parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -1739,9 +1924,19 @@ final class SidebarRowView: NSTableRowView {
             th.accent.withAlphaComponent(0.16).setFill()
             NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
         }
+        // A repository's folder: outlined, so it stands out among the folders around it.
+        if let repo, repo.inside == 0 {
+            let box = NSBezierPath(roundedRect: pill.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
+            th.accent.withAlphaComponent(0.06).setFill()
+            box.fill()
+            th.accent.withAlphaComponent(th.isDark ? 0.55 : 0.6).setStroke()
+            box.lineWidth = 1
+            box.stroke()
+        }
         // Right edge: a terminal glyph where the shell is (faded on a collapsed folder it's inside), and a dot
-        // on a collapsed folder holding the open file.
-        var x = pill.maxX - 7
+        // on a collapsed folder holding the open file. The edge that's in view: the column can be wider than the
+        // sidebar (a long name somewhere), and these would sit past it, cut off.
+        var x = min(pill.maxX, visibleRect.maxX - 6) - 7
         if let git {
             let attrs: [NSAttributedString.Key: Any] = [.font: Self.letterFont, .foregroundColor: git.color.withAlphaComponent(0.9)]
             let size = (git.letter as NSString).size(withAttributes: attrs)
@@ -1759,6 +1954,22 @@ final class SidebarRowView: NSTableRowView {
         if fileMark == .inside {
             th.accent.withAlphaComponent(0.7).setFill()
             NSBezierPath(ovalIn: NSRect(x: x - 6, y: bounds.midY - 3, width: 6, height: 6)).fill()
+            x -= 11
+        }
+        repoRect = .zero
+        if let repo {
+            let w = repo.width
+            let box = NSRect(x: x - w - 2, y: bounds.midY - 8, width: w, height: 16)
+            th.foreground.withAlphaComponent(th.isDark ? 0.08 : 0.07).setFill()
+            NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).fill()
+            var tx = box.minX + 5
+            for (s, font, color) in repo.parts(th) {
+                let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+                let size = (s as NSString).size(withAttributes: attrs)
+                (s as NSString).draw(at: NSPoint(x: tx, y: bounds.midY - size.height / 2), withAttributes: attrs)
+                tx += ceil(size.width) + 4
+            }
+            repoRect = box
         }
     }
 
