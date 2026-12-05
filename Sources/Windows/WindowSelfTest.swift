@@ -2840,6 +2840,13 @@ enum WindowSelfTest {
                           done: { window.isMaximizedForTest }))
         steps.append(Step(name: "caption: and restores", action: { window.pressCaptionButtonForTest(.maximize) },
                           done: { !window.isMaximizedForTest && !window.isMinimizedForTest }))
+        // A click on the taskbar button that brings the window to the front but leaves it minimized (no restore comes):
+        // it comes up by itself.
+        steps.append(Step(name: "caption: minimized again", action: { window.pressCaptionButtonForTest(.minimize) },
+                          done: { window.isMinimizedForTest }))
+        steps.append(Step(name: "caption: brought to the front while minimized, it comes up", action: { window.activatedWhileMinimizedForTest() },
+                          done: { !window.isMinimizedForTest }))
+        steps.append(Step(name: "caption: (done)", action: { window.inFrontForTest = false }, done: { true }))
 
         boxRun("replace on one row", from: "gamma", through: "gamma", act: { pane.type("X") },
                leaves: sampleText.replacingOccurrences(of: "gamma", with: "X"))

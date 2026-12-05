@@ -152,13 +152,36 @@ final class TerminalWindow {
 
     // MARK: - Starting
 
+    /// What diagnostics logs of the window's comings and goings.
+    private static let windowStateMessages: [UINT: String] = [
+        0x0005: "WM_SIZE", 0x0006: "WM_ACTIVATE", 0x0013: "WM_QUERYOPEN", 0x0018: "WM_SHOWWINDOW", 0x001C: "WM_ACTIVATEAPP",
+        0x0086: "WM_NCACTIVATE", 0x0112: "WM_SYSCOMMAND", 0x0007: "WM_SETFOCUS", 0x0008: "WM_KILLFOCUS",
+        0x0046: "WM_WINDOWPOSCHANGING", 0x0047: "WM_WINDOWPOSCHANGED",
+    ]
+
     private static func registerClass() -> Bool {
         var info = WNDCLASSEXW()
         info.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
         info.style = Win.CS_DBLCLKS
         info.lpfnWndProc = { hwnd, message, wParam, lParam in
             if let hwnd, let window = TerminalWindow.windows[hwnd] {
-                return window.handle(message, wParam, lParam)
+                guard Diagnostics.enabled else { return window.handle(message, wParam, lParam) }
+                // With diagnostics on: the window going to and from the taskbar, step by step, and any message slow
+                // to answer (a click on the taskbar button that lit it without bringing the window up).
+                let watched = TerminalWindow.windowStateMessages[message]
+                let start = Date()
+                let result = window.handle(message, wParam, lParam)
+                let took = Date().timeIntervalSince(start)
+                if let watched {
+                    var extra = ""
+                    if message == 0x0046 || message == 0x0047, let pos = UnsafePointer<WINDOWPOS>(bitPattern: Int(lParam))?.pointee {
+                        extra = " flags=0x\(String(pos.flags, radix: 16)) at \(pos.x),\(pos.y) \(pos.cx)x\(pos.cy)"
+                    }
+                    Diagnostics.log("window: \(watched) w=0x\(String(wParam, radix: 16))\(extra) -> \(result); minimized=\(IsIconic(hwnd)) "
+                                    + "front=\(GetForegroundWindow() == hwnd) active=\(GetActiveWindow() == hwnd)")
+                }
+                if took > 0.1 { Diagnostics.log("window: message 0x\(String(message, radix: 16)) took \(Int(took * 1000)) ms") }
+                return result
             }
             return DefWindowProcW(hwnd, message, wParam, lParam)
         }
@@ -619,6 +642,8 @@ final class TerminalWindow {
     /// Saves what's open every half minute, as the Mac does, so a crash or the PC going down (not just closing the
     /// window) still brings back the tabs, their folders and pins.
     private static let autosaveTimer: UINT_PTR = 20
+    /// Brought to the front while still minimized: restored if the taskbar hasn't, shortly after (see WM_ACTIVATE).
+    private static let restoreTimer: UINT_PTR = 21
     private var lastAutosave: Data?
 
     /// Writes the session when it's changed since it was last written. One window's session is the file's, so with
@@ -1421,6 +1446,15 @@ final class TerminalWindow {
             work.forEach { $0() }
             return 0
         case Win.WM_TIMER:
+            if wParam == WPARAM(Self.restoreTimer) {
+                KillTimer(hwnd, Self.restoreTimer)
+                if IsIconic(hwnd), GetForegroundWindow() == hwnd || inFrontForTest {
+                    Diagnostics.log("window: in front but still minimized; restoring it")
+                    // A test's window comes up without taking the keyboard from whoever's at it.
+                    ShowWindow(hwnd, inFrontForTest ? Win.SW_SHOWNOACTIVATE : Win.SW_RESTORE)
+                }
+                return 0
+            }
             if panes.isEmpty { return 0 }
             if wParam == WPARAM(TerminalPane.clickTimer) {
                 activePane.runPendingClick()
@@ -1533,6 +1567,13 @@ final class TerminalWindow {
         case Win.WM_SYSCHAR:
             if palette == nil && !panes.isEmpty { activePane.typed(UInt16(truncatingIfNeeded: wParam), meta: true) }
             return 0
+        case 0x0006 /* WM_ACTIVATE */:
+            // Made the window in front while minimized, as a click on the taskbar button sometimes does without the
+            // restore that should come with it: the button lit, the window stayed down, and only a second click (with a
+            // chime) brought it up. If it's still down and in front a moment later, it comes up itself; by then the
+            // taskbar's own restore, when it sends one, has come (so a maximized window isn't restored to its smaller size).
+            if wParam & 0xFFFF != 0, (wParam >> 16) & 0xFFFF != 0 { _ = SetTimer(hwnd, Self.restoreTimer, 150, nil) }
+            return DefWindowProcW(hwnd, message, wParam, lParam)
         case Win.WM_ACTIVATEAPP:
             // Solanum came back to the front: the Quantum Moon may have moved while nobody was looking.
             if wParam != 0, QuantumMoon.cameToFront() { Self.windows.values.forEach { $0.invalidate() } }
@@ -5831,6 +5872,14 @@ final class TerminalWindow {
         _ = SendMessageW(hwnd, Win.WM_LBUTTONDOWN, 1, at(from))
         for k in 1...steps { _ = SendMessageW(hwnd, Win.WM_MOUSEMOVE, 1, at(from + (x - from) * Float(k) / Float(steps))) }
         _ = SendMessageW(hwnd, Win.WM_LBUTTONUP, 0, at(x))
+    }
+
+    /// For tests: taken for the window in front (as the taskbar's click makes it), without taking the keyboard.
+    var inFrontForTest = false
+    /// For tests: what Windows tells the window as a taskbar click brings it to the front while minimized.
+    func activatedWhileMinimizedForTest() {
+        inFrontForTest = true
+        _ = SendMessageW(hwnd, 0x0006, WPARAM(1 | (1 << 16)), 0)
     }
 
     /// For tests: a click on one of the caption buttons (minimize, maximize).
