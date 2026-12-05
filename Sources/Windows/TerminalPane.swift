@@ -944,6 +944,10 @@ final class TerminalPane: TerminalDelegate, Groupable {
         } else {
             // Thumbnails grown taller than their blank rows: the text above each is drawn that much higher (the
             // terminal's area moved up for that part, clipped to it).
+            // Text moved up past the terminal's top goes out of sight there, not over the tab bar above it.
+            let area = canvas.terminalArea ?? UIRect(x: -100_000, y: -100_000, width: 200_000, height: 200_000)
+            sol_canvas_push_clip(canvas.raw, area.x, area.y, area.width, area.height)
+            defer { sol_canvas_pop_clip(canvas.raw) }
             for seg in ImageTokens.segments(lifts) {
                 let shift = Float(seg.shift)
                 let top = seg.from.isFinite ? Float(seg.from) : -100_000, bottom = seg.to.isFinite ? Float(seg.to) : 100_000
