@@ -29,6 +29,8 @@ final class TerminalPane: TerminalDelegate, Groupable {
     var agentForTest: AgentInfo?
     private(set) var textTopsForTest: [Float] = []
     var imageLiftsForTest: [ImageTokens.Lift] { imageChips.lifts }
+    /// A picture strip is growing, the text above it moving up (see ImageChips.growing).
+    var picturesGrowing: Bool { imageChips.growing }
     /// For tests: text straight into the terminal, as if the program had written it.
     func feedForTest(_ text: String) {
         Array(text.utf8).withUnsafeBufferPointer { terminal.feed($0) }

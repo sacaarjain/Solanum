@@ -642,6 +642,9 @@ final class TerminalWindow {
     /// Saves what's open every half minute, as the Mac does, so a crash or the PC going down (not just closing the
     /// window) still brings back the tabs, their folders and pins.
     private static let autosaveTimer: UINT_PTR = 20
+    /// While a picture strip in Claude Code grows: drawn sixty times a second.
+    private static let picturesTimer: UINT_PTR = 22
+
     /// When the window last came up by itself, brought to the front while minimized (see WM_RESTORE_SELF).
     private var selfRestoredAt: Date?
     private var lastAutosave: Data?
@@ -1190,7 +1193,10 @@ final class TerminalWindow {
             DrawnFields.clear(canvas)
             ScrollBars.clear(canvas)
         }
-        defer { updateScrollBarTimer() }
+        defer {
+            updateScrollBarTimer()
+            if visiblePanes.contains(where: { $0.picturesGrowing }) { _ = SetTimer(hwnd, Self.picturesTimer, 16, nil) }
+        }
         chrome(on: canvas, layout: layout).draw()
         if !part { for pane in visiblePanes { drawColumn(pane, on: canvas, snapshot: false) } }
         drawPromptPanel(on: canvas)
@@ -1471,6 +1477,9 @@ final class TerminalWindow {
                 invalidate()
             } else if wParam == WPARAM(Self.readingTimer) {
                 readingTick()
+            } else if wParam == WPARAM(Self.picturesTimer) {
+                KillTimer(hwnd, Self.picturesTimer)
+                invalidate()
             } else if wParam == WPARAM(Self.steamTimer) {
                 updateSteam()
                 // The steam is in the status bar's cup.

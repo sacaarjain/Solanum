@@ -294,7 +294,12 @@ final class ImageChips {
             return (strip.images, UIRect(x: a.x, y: a.y - by - shift, width: a.width, height: a.height + by), strip.bottom)
         }
         if moving { wantsRetry = true }
+        growing = moving
     }
+
+    /// A strip is still growing: the window draws again in a sixtieth of a second, as the Mac does, rather than on its
+    /// tenth-of-a-second tick (which made the text above take its time and move in steps).
+    private(set) var growing = false
 
     /// Where a point drawn at `y` is among the terminal's rows, the text above a grown strip having moved up.
     func unlifted(_ y: Float) -> Float {
