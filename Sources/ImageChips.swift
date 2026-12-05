@@ -110,6 +110,11 @@ final class ImageChipState {
     var seen: Set<Int> = []
     /// A redraw is coming to look again for images not found yet.
     var retryScheduled = false
+    /// The room each strip's been given above it so far (it grows into it, the text above moving up), by strip, and
+    /// this frame's lifts (ImageTokens.Lift) for drawing the text.
+    var grown: [String: CGFloat] = [:]
+    var lifts: [ImageTokens.Lift] = []
+    var growing: Timer?
 }
 
 extension TerminalView {
@@ -260,6 +265,51 @@ extension TerminalView {
             }
         }
         st.seen.formUnion(onScreen)
+        growStrips()
+    }
+
+    /// Each strip grows to about three times the room the blank rows give it (ImageTokens.grownHeight), the text above
+    /// it moving up to make room, easing there over a few frames.
+    private func growStrips() {
+        let st = imageChipState
+        var lifts: [ImageTokens.Lift] = []
+        var keys = Set<String>()
+        var moving = false
+        for strip in st.strips {
+            guard let first = strip.images.first else { lifts.append(.init(top: Double(strip.area.minY), by: 0)); continue }
+            let key = (strip.bottom ? "box." : "sent.") + String(first.n)
+            keys.insert(key)
+            let tallest = strip.images.map { $0.found.image.size.height }.max() ?? strip.area.height
+            let target = CGFloat(ImageTokens.grownHeight(available: Double(strip.area.height), cell: Double(fonts.cellH),
+                                                         tallest: Double(tallest), view: Double(bounds.height))) - strip.area.height
+            var shown = st.grown[key] ?? 0
+            if abs(target - shown) < 1 { shown = target } else { shown += (target - shown) * 0.3; moving = true }
+            st.grown[key] = shown
+            lifts.append(.init(top: Double(strip.area.minY), by: Double(shown)))
+        }
+        st.grown = st.grown.filter { keys.contains($0.key) }
+        st.lifts = lifts.filter { $0.by > 0.5 }
+        // Each strip moved up by the strips below it, and taller by its own growth.
+        st.strips = st.strips.enumerated().map { i, strip in
+            let by = CGFloat(lifts[i].by), shift = CGFloat(ImageTokens.stripShift(top: lifts[i].top, st.lifts))
+            var a = strip.area
+            a.origin.y -= by + shift
+            a.size.height += by
+            return (strip.images, a, strip.bottom)
+        }
+        if moving, st.growing == nil {
+            st.growing = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: false) { [weak self] _ in
+                self?.imageChipState.growing = nil
+                self?.needsDisplay = true
+            }
+        }
+    }
+
+    /// Where a point drawn at `y` is among the terminal's rows, the text above a grown strip having moved up.
+    func unliftedY(_ y: CGFloat) -> CGFloat {
+        let st = imageChipState
+        guard !st.lifts.isEmpty else { return y }
+        return ImageTokens.unlift(Double(y), st.lifts).map { CGFloat($0) } ?? y
     }
 
     /// The thumbnails laid out by `layoutImageChips`, drawn over the text.

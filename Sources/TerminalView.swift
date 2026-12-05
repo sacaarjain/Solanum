@@ -1481,19 +1481,35 @@ final class TerminalView: NSView, TerminalDelegate {
         // Mid-glide the content sits part of a line up; the scrollbar and buttons in drawOverlays don't move.
         ctx.saveGState()
         if scrollPixelShift != 0 { ctx.translateBy(x: 0, y: -scrollPixelShift) }
-        drawBlockBackgrounds(ctx, spans)
-        drawTurnBackground(ctx)
-        drawCodeBoxes(ctx)
-        drawPromptBands(ctx)
         layoutImageChips()
-        drawCells(ctx)
+        func content() {
+            drawBlockBackgrounds(ctx, spans)
+            drawTurnBackground(ctx)
+            drawCodeBoxes(ctx)
+            drawPromptBands(ctx)
+            drawCells(ctx)
+            drawCursor(ctx)
+            drawMarkedText(ctx)
+            drawBlockChrome(ctx, spans)
+            drawCopyButtons(ctx)
+            drawTurnChrome(ctx)
+            drawPromptChangeChips(ctx)
+        }
+        let lifts = imageChipState.lifts
+        if lifts.isEmpty {
+            content()
+        } else {
+            // Thumbnails grown taller than their blank rows: the text above each is drawn that much higher.
+            for seg in ImageTokens.segments(lifts) {
+                ctx.saveGState()
+                ctx.translateBy(x: 0, y: -CGFloat(seg.shift))
+                let top = seg.from.isFinite ? CGFloat(seg.from) : -10_000, bottom = seg.to.isFinite ? CGFloat(seg.to) : 10_000
+                ctx.clip(to: CGRect(x: -10_000, y: top, width: 20_000, height: bottom - top))
+                content()
+                ctx.restoreGState()
+            }
+        }
         drawImageChips(ctx)
-        drawCursor(ctx)
-        drawMarkedText(ctx)
-        drawBlockChrome(ctx, spans)
-        drawCopyButtons(ctx)
-        drawTurnChrome(ctx)
-        drawPromptChangeChips(ctx)
         ctx.restoreGState()
         drawLinkCard(ctx)
         drawOverlays(ctx)

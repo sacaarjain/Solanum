@@ -129,8 +129,12 @@ final class ImageChips {
     /// The image shown larger (clicked), and where that card was drawn.
     var popup: Int?
     private var popupRect: UIRect?
-    /// A lookup missed and should be tried again shortly.
+    /// A lookup missed and should be tried again shortly (or a strip is still growing).
     private(set) var wantsRetry = false
+    /// The room each strip's been given above it so far (it grows into it, the text above moving up), by strip, and
+    /// this frame's lifts (ImageTokens.Lift) for drawing the text, as on the Mac.
+    private var grown: [String: Float] = [:]
+    private(set) var lifts: [ImageTokens.Lift] = []
 
     /// Before the text is drawn: which images show where, and which "[Image #N]" they cover. An attachment line's
     /// images, and those of the lines right after it (Claude Code lists each on its own "⎿" line), share the run's rows
@@ -200,6 +204,7 @@ final class ImageChips {
             }
         }
         wantsRetry = retry
+        grow(cell: m.cellHeight, view: Float(rows) * m.cellHeight)
         // Thumbnails' places, for clicks before the next frame.
         chips = []
         for strip in strips {
@@ -210,6 +215,40 @@ final class ImageChips {
             }
         }
         if let n = popup, !chips.contains(where: { $0.n == n }) { popup = nil }
+    }
+
+    /// Each strip grows to about three times the room the blank rows give it (ImageTokens.grownHeight), the text above
+    /// it moving up to make room, easing there over a few frames.
+    private func grow(cell: Float, view: Float) {
+        var all: [ImageTokens.Lift] = []
+        var keys = Set<String>()
+        var moving = false
+        for strip in strips {
+            guard let first = strip.images.first else { all.append(.init(top: Double(strip.area.y), by: 0)); continue }
+            let key = (strip.bottom ? "box." : "sent.") + String(first.n)
+            keys.insert(key)
+            let tallest = Float(strip.images.map { $0.found.height }.max() ?? 0)
+            let target = Float(ImageTokens.grownHeight(available: Double(strip.area.height), cell: Double(cell), tallest: Double(tallest), view: Double(view))) - strip.area.height
+            var shown = grown[key] ?? 0
+            if abs(target - shown) < 1 { shown = target } else { shown += (target - shown) * 0.3; moving = true }
+            grown[key] = shown
+            all.append(.init(top: Double(strip.area.y), by: Double(shown)))
+        }
+        grown = grown.filter { keys.contains($0.key) }
+        lifts = all.filter { $0.by > 0.5 }
+        // Each strip moved up by the strips below it, and taller by its own growth.
+        strips = strips.enumerated().map { i, strip in
+            let by = Float(all[i].by), shift = Float(ImageTokens.stripShift(top: all[i].top, lifts))
+            let a = strip.area
+            return (strip.images, UIRect(x: a.x, y: a.y - by - shift, width: a.width, height: a.height + by), strip.bottom)
+        }
+        if moving { wantsRetry = true }
+    }
+
+    /// Where a point drawn at `y` is among the terminal's rows, the text above a grown strip having moved up.
+    func unlifted(_ y: Float) -> Float {
+        guard !lifts.isEmpty else { return y }
+        return ImageTokens.unlift(Double(y), lifts).map { Float($0) } ?? y
     }
 
     /// The thumbnails, over the text.
@@ -286,6 +325,7 @@ final class ImageChips {
         strips = []
         popup = nil
         wantsRetry = false
+        lifts = []
     }
 
     /// A move: which thumbnail is under the pointer. True if that changed.
