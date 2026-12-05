@@ -1656,9 +1656,22 @@ final class TerminalPane: TerminalDelegate, Groupable {
         }
     }
 
+    /// Pictures' row scrolled along by `notches` of a wheel (or a swipe's share of one), at a point in the window. True if
+    /// a row was there.
+    func scrollThumbnails(by notches: Float, atX x: Float, y: Float) -> Bool {
+        let s = Float(GetDpiForWindow(hwnd)) / 96
+        guard imageChips.scrollSideways(by: notches * 120 * s, atX: x, y: y) else { return false }
+        invalidate()
+        return true
+    }
+
     func wheel(_ wParam: WPARAM, _ lParam: LPARAM) {
         let delta = Int(Int16(truncatingIfNeeded: (wParam >> 16) & 0xFFFF))
         guard delta != 0 else { return }
+        // Over a row of pictures wider than its strip, the wheel moves it along (it can't scroll up or down).
+        var at = POINT(x: LONG(Int16(truncatingIfNeeded: lParam & 0xFFFF)), y: LONG(Int16(truncatingIfNeeded: (lParam >> 16) & 0xFFFF)))
+        ScreenToClient(hwnd, &at)
+        if scrollThumbnails(by: -Float(delta) / Float(Win.WHEEL_DELTA), atX: Float(at.x), y: Float(at.y)) { return }
         // Turning back starts afresh, so a little left over one way doesn't swallow the first step the other.
         if wheelRemainder != 0 && (wheelRemainder > 0) != (delta > 0) { wheelRemainder = 0 }
         // In lines, at the speed set (3 a notch unless it's changed); a touchpad's small steps add up.

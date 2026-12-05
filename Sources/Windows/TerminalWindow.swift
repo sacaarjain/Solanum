@@ -1537,6 +1537,8 @@ final class TerminalWindow {
             // Over a tab's file sub-tabs, it moves those along, as it does the tabs; over the sidebar or a file, they
             // scroll sideways.
             if point.y >= layout.tabBarHeight {
+                // Over a row of pictures in Claude Code that's wider than its strip: along it.
+                if pane(atX: point.x).scrollThumbnails(by: swiped, atX: point.x, y: point.y) { return 1 }
                 let part = layout.part(atX: point.x, y: point.y)
                 if part == .leftSidebar || part == .rightSidebar {
                     if (part == .leftSidebar ? left : right).scrollSideways(by: swiped * 40 * scale) { invalidate() }

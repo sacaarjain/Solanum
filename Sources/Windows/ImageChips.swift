@@ -135,6 +135,30 @@ final class ImageChips {
     /// this frame's lifts (ImageTokens.Lift) for drawing the text, as on the Mac.
     private var grown: [String: Float] = [:]
     private(set) var lifts: [ImageTokens.Lift] = []
+    /// Each thumbnail's strip, which it's drawn and clicked within (part of one may be scrolled out of it).
+    private var chipClips: [UIRect] = []
+    /// How far each strip's row is scrolled sideways, by strip; and this frame's rows wider than their strip.
+    private var scrolled: [String: Float] = [:]
+    private var wideRows: [(key: String, area: UIRect, total: Float, offset: Float)] = []
+
+    /// The part of a thumbnail showing, in its strip.
+    private func visible(_ i: Int) -> UIRect {
+        let r = chips[i].rect, c = chipClips[i]
+        let x0 = max(r.x, c.x), x1 = min(r.maxX, c.maxX)
+        return UIRect(x: x0, y: r.y, width: max(x1 - x0, 0), height: r.height)
+    }
+
+    private func chipIndex(atX x: Float, y: Float) -> Int? { chips.indices.first { visible($0).contains(x, y) } }
+
+    /// The wheel or a sideways swipe over a row of thumbnails wider than its strip: it scrolls along. True if used.
+    func scrollSideways(by pixels: Float, atX x: Float, y: Float) -> Bool {
+        guard let row = wideRows.first(where: { $0.area.contains(x, y) }) else { return false }
+        scrolled[row.key] = min(max(row.offset + pixels, 0), row.total - row.area.width)
+        return true
+    }
+
+    /// Whether a point is over a row of thumbnails that scrolls sideways.
+    func scrollsSideways(atX x: Float, y: Float) -> Bool { wideRows.contains { $0.area.contains(x, y) } }
 
     /// Before the text is drawn: which images show where, and which "[Image #N]" they cover. An attachment line's
     /// images, and those of the lines right after it (Claude Code lists each on its own "⎿" line), share the run's rows
@@ -205,15 +229,42 @@ final class ImageChips {
         }
         wantsRetry = retry
         grow(cell: m.cellHeight, view: Float(rows) * m.cellHeight)
-        // Thumbnails' places, for clicks before the next frame.
+        // Thumbnails' places, for clicks before the next frame: each strip's in one row, all as tall as the strip lets
+        // them be (no taller than the largest picture), each keeping its shape within limits. More than fit across
+        // stay that size and the row scrolls sideways (the wheel or a swipe over it, or its bar), rather than wrapping
+        // onto rows too small to see.
         chips = []
+        chipClips = []
+        wideRows = []
+        let gap = 6 * scale
+        var keys = Set<String>()
         for strip in strips {
-            let area = ImageTokens.Rect(x: Double(strip.area.x), y: Double(strip.area.y), width: Double(strip.area.width), height: Double(strip.area.height))
-            let sizes = strip.images.map { (width: Double($0.found.width), height: Double($0.found.height)) }
-            for (i, r) in ImageTokens.wrap(sizes, in: area, bottom: strip.bottom, minHeight: Double(m.cellHeight - 6 * scale), gap: Double(6 * scale)).enumerated() {
-                chips.append((UIRect(x: Float(r.x), y: Float(r.y), width: Float(r.width), height: Float(r.height)), strip.images[i].n, strip.images[i].found))
+            guard let first = strip.images.first else { continue }
+            let key = (strip.bottom ? "box." : "sent.") + String(first.n)
+            keys.insert(key)
+            let tallest = Float(strip.images.map { $0.found.height }.max() ?? 0)
+            let h = max(min(strip.area.height, max(tallest, m.cellHeight - 6 * scale)), 1)
+            let widths = strip.images.map { image -> Float in
+                let aspect = image.found.width > 0 && image.found.height > 0 ? Float(image.found.width) / Float(image.found.height) : 1.5
+                return (h * min(max(aspect, 0.75), 2.5)).rounded()
+            }
+            let total = widths.reduce(0, +) + gap * Float(max(widths.count - 1, 0))
+            let most = max(total - strip.area.width, 0)
+            let offset = min(max(scrolled[key] ?? 0, 0), most)
+            scrolled[key] = offset
+            if most > 0 { wideRows.append((key, strip.area, total, offset)) }
+            var x = strip.area.x - offset
+            let y = strip.bottom ? strip.area.maxY - h : strip.area.y
+            for (i, w) in widths.enumerated() {
+                let r = UIRect(x: x, y: y, width: w, height: h)
+                x += w + gap
+                // Out of the strip altogether: nothing to draw or click.
+                guard r.maxX > strip.area.x, r.x < strip.area.maxX else { continue }
+                chips.append((r, strip.images[i].n, strip.images[i].found))
+                chipClips.append(strip.area)
             }
         }
+        scrolled = scrolled.filter { keys.contains($0.key) }
         if let n = popup, !chips.contains(where: { $0.n == n }) { popup = nil }
     }
 
@@ -253,7 +304,20 @@ final class ImageChips {
 
     /// The thumbnails, over the text.
     func draw(on canvas: Canvas, scale s: Float) {
-        for chip in chips { drawThumb(chip.rect, n: chip.n, found: chip.found, on: canvas, scale: s) }
+        for (i, chip) in chips.enumerated() {
+            let clip = chipClips[i]
+            sol_canvas_push_clip(canvas.raw, clip.x, clip.y - 2 * s, clip.width, clip.height + 4 * s)
+            drawThumb(chip.rect, n: chip.n, found: chip.found, on: canvas, scale: s)
+            sol_canvas_pop_clip(canvas.raw)
+        }
+        // A row wider than its strip: a bar along its bottom, as every scrolling thing has.
+        for row in wideRows {
+            let track = UIRect(x: row.area.x, y: row.area.y, width: row.area.width, height: row.area.height + 9 * s)
+            ScrollBars.draw(id: "thumbs:" + row.key, on: canvas, track: track, axis: .horizontal, total: Double(row.total),
+                            visible: Double(row.area.width), offset: Double(row.offset), scale: s) { [weak self] left in
+                self?.scrolled[row.key] = Float(left)
+            }
+        }
         drawPopup(on: canvas, scale: s)
     }
 
@@ -321,6 +385,8 @@ final class ImageChips {
     /// Nothing to show (no agent running).
     func clear() {
         chips = []
+        chipClips = []
+        wideRows = []
         hidden = [:]
         strips = []
         popup = nil
@@ -330,7 +396,7 @@ final class ImageChips {
 
     /// A move: which thumbnail is under the pointer. True if that changed.
     func hovered(atX x: Float, y: Float) -> Bool {
-        let now = chips.first { $0.rect.contains(x, y) }?.n
+        let now = chipIndex(atX: x, y: y).map { chips[$0].n }
         guard now != hover else { return false }
         hover = now
         return true
@@ -343,7 +409,8 @@ final class ImageChips {
             _ = wide(chip.found.path).withUnsafeBufferPointer { ShellExecuteW(nil, nil, $0.baseAddress, nil, nil, 1) }
             return (true, false)
         }
-        if let chip = chips.first(where: { $0.rect.contains(x, y) }) {
+        if let i = chipIndex(atX: x, y: y) {
+            let chip = chips[i]
             popup = popup == chip.n ? nil : chip.n
             return (true, true)
         }
@@ -356,6 +423,6 @@ final class ImageChips {
 
     /// Whether a point is on a thumbnail or the open card: the pointer becomes a hand there.
     func isOver(x: Float, y: Float) -> Bool {
-        chips.contains { $0.rect.contains(x, y) } || (popupRect?.contains(x, y) ?? false)
+        chipIndex(atX: x, y: y) != nil || (popupRect?.contains(x, y) ?? false)
     }
 }

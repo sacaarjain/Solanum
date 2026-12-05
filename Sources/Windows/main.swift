@@ -35,15 +35,32 @@ if let flag = CommandLine.arguments.firstIndex(of: "--draw-image-chips"), Comman
         + "\r\n\u{276F} what's wrong with these tabs? [Image #1] [Image #2]\r\n  \u{23BF}  [Image #1]\r\n  \u{23BF}  [Image #2]\r\n\r\n\r\n\r\n"
         + "\u{25CF} The second tab's close button overlaps its title.\r\n\r\n\r\n\r\n\r\n"
         + rule + "\u{276F} and this one [Image #3]\r\n" + rule + "\r\n  ? for shortcuts"
-    Array(screen.utf8).withUnsafeBufferPointer { terminal.feed($0) }
+    let typing = ProcessInfo.processInfo.environment["SOLANUM_CHIPS_TYPING"] != nil
+    let lines = (1...10).map { "  line \($0) of what came before" }.joined(separator: "\r\n")
+    let busy = "\u{1b}]133;A\u{07}PS> \u{1b}]133;B\u{07}claude\r\n\u{1b}]133;C\u{07}" + lines + "\r\n\r\n  PowerShell(build)\r\n  \u{23BF}  Running\u{2026}\r\n\r\n\u{273B} Jitterbugging\u{2026}\r\n\r\n"
+        + rule + "\u{276F} look [Image #1] [Image #2] [Image #3] [Image #4] [Image #5] [Image #6]\r\n" + rule + "\r\n  ? for shortcuts"
+    Array((typing ? busy : screen).utf8).withUnsafeBufferPointer { terminal.feed($0) }
     let chips = ImageChips()
-    chips.layout(terminal: terminal, top: terminal.screenTopAbs, canvas: canvas, shell: 1, scale: 1)
-    chips.popup = 2
+    // SOLANUM_CHIPS_TYPING: Claude working, one blank row above the box, a picture in the prompt being written; the
+    // strips grown fully (as over a few frames), the text above them moved up as a tab draws it.
+    for _ in 0..<(typing ? 40 : 1) { chips.layout(terminal: terminal, top: terminal.screenTopAbs, canvas: canvas, shell: 1, scale: 1) }
+    if !typing { chips.popup = 2 }
     guard sol_canvas_begin(canvas.raw, TerminalPalette.background) >= 0 else { exit(1) }
     var renderer = TerminalRenderer(canvas: canvas, terminal: terminal)
     renderer.hiddenText = chips.hidden
-    renderer.drawContents()
+    if chips.lifts.isEmpty { renderer.drawContents() } else {
+        let base = canvas.terminalArea!
+        for seg in ImageTokens.segments(chips.lifts) {
+            let shift = Float(seg.shift), top = seg.from.isFinite ? Float(seg.from) : -100_000, bottom = seg.to.isFinite ? Float(seg.to) : 100_000
+            sol_canvas_push_clip(canvas.raw, -100_000, top - shift, 200_000, bottom - top)
+            canvas.terminalArea = UIRect(x: base.x, y: base.y - shift, width: base.width, height: base.height)
+            renderer.drawContents()
+            canvas.terminalArea = base
+            sol_canvas_pop_clip(canvas.raw)
+        }
+    }
     chips.draw(on: canvas, scale: 1)
+    print("lifts: \(chips.lifts)")
     guard sol_canvas_end(canvas.raw) >= 0 else { exit(1) }
     print("thumbnails: \(chips.chips.map(\.n))")
     exit(canvas.savePNG(to: args[flag + 1]) ? 0 : 1)
