@@ -1097,6 +1097,23 @@ enum CoreSelfTest {
                   && swapped == ("b at a\nd at c", 2), "\(swapped)")
             check("search: the tools' flags", WorkspaceMatch.localScript(query: "x", dir: "/d", options: .init(matchCase: true, wholeWord: true, regex: true)).contains("rg --null -n -s -w")
                   && WorkspaceMatch.localScript(query: "x", dir: "/d").contains("rg --null -n -i -F"))
+            let indexJSON = ##"{"version":1,"themes":[{"id":"hyper-light","name":"Hyper Light","author":"a","dark":true,"background":"#101010","foreground":"#EEEEEE","ansi":["#000000"],"image":"background.jpg","files":["hyper-light/background.jpg","hyper-light/theme.json"]},{"id":"broken","name":"x","background":"#000000","foreground":"#FFFFFF","files":[]}]}"##
+            let market = ThemeMarketplace.parseIndex(Data(indexJSON.utf8))
+            check("themes: the marketplace's index", market.map(\.id) == ["hyper-light"] && market.first?.image == "background.jpg")
+            if let e = market.first {
+                let names = ThemeMarketplace.installNames(e).map { "\($0.remote)>\($0.local)" }
+                let installed = ThemeMarketplace.installedJSON(Data(#"{"name":"Hyper Light","background-image":"background.jpg","icon":"planet:ash-twin"}"#.utf8), entry: e)
+                let j = installed.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                check("themes: installing one", names == ["hyper-light/background.jpg>hyper-light-background.jpg", "hyper-light/theme.json>hyper-light.json"]
+                      && j?["background-image"] as? String == "hyper-light-background.jpg" && j?["icon"] as? String == "planet:ash-twin"
+                      && installed.flatMap(ThemeMarketplace.marketplaceID) == "hyper-light", "\(names) \(String(describing: j))")
+            }
+            let packed = ThemeMarketplace.package(Data(#"{"name":"Quantum Moon 2!","background-image":"quantum-moon-2-background.JPG","icon":"flower","marketplace":"x"}"#.utf8), author: "sacaarjain")
+            let pj = packed.flatMap { try? JSONSerialization.jsonObject(with: $0.json) as? [String: Any] }
+            check("themes: sharing one", packed?.id == "quantum-moon-2" && packed?.files.map { "\($0.from)>\($0.as)" } == ["quantum-moon-2-background.JPG>background.jpg"]
+                  && pj?["background-image"] as? String == "background.jpg" && pj?["icon"] as? String == "flower" && pj?["marketplace"] == nil && pj?["author"] as? String == "sacaarjain"
+                  && ThemeMarketplace.shareScript(packed: "/t/p", id: "quantum-moon-2", name: "Quantum Moon 2").contains("gh pr create --repo sacaarjain/solanum-themes")
+                  && ThemeMarketplace.rgb("#0F2336") == 0x0F2336 && ThemeMarketplace.rgb("#8ED8FF4D") == 0x8ED8FF && ThemeMarketplace.rgb("x") == nil)
             atlassian(results)
             promptChanges(results)
             markdownDocs(results)

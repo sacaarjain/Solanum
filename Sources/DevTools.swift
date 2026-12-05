@@ -943,6 +943,10 @@ enum SnapshotHelper {
                 case "newtab-host": c.newTabOnSameHost(nil)
                 case "hosts-dropdown": c.devShowHosts()
                 case "extensions": c.showExtensions(nil)
+                case "themes-market": Extensions.showMarketplace(in: c, themes: true)
+                case let a where a.hasPrefix("themes-install:"):
+                    // As a theme card's Install & Apply does.
+                    if let e = ThemeMarket.shared.entries.first(where: { $0.id == String(a.dropFirst(15)) }) { ThemeMarket.shared.install(e, apply: true) }
                 case "extensions-menu": c.devClickExtensions()
                 case let a where a.hasPrefix("prompt-changes:"):
                     c.activeTab?.focusedPane.devFollowPromptChanges(String(a.dropFirst(15)))

@@ -3252,6 +3252,7 @@ final class TerminalWindow {
         if focusEditor(key, in: pane) { return }
         let panel = ExtensionsPanel()
         panel.invalidate = { [weak self] in self?.invalidate() }
+        panel.post = { [weak self] work in self?.runOnWindowThread(work) }
         openEditor(EditorItem(key: key, title: "Extensions", glyph: 0xEA86, panel: panel), in: pane)
     }
 

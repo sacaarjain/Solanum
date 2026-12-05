@@ -112,8 +112,9 @@ enum Extensions {
     // MARK: Opening pages
 
     /// The marketplace, above the focused tab's terminal.
-    static func showMarketplace(in wc: TerminalWindowController?) {
+    static func showMarketplace(in wc: TerminalWindowController?, themes: Bool = false) {
         guard let tab = wc?.activeTab else { return NSSound.beep() }
+        MarketplaceCanvas.showThemes = themes
         tab.openFile(LocalFileSystem.shared, NSHomeDirectory(), mode: .extensions)
     }
 
@@ -938,6 +939,9 @@ final class ExtensionsPageView: NSView, ExtensionPage {
 final class MarketplaceCanvas: PageCanvas {
     var onChange: (() -> Void)?
     private var selected = Extensions.catalog.first?.id ?? ""
+    /// Extensions, or the themes people share (ThemeMarket.swift).
+    static var showThemes = false
+    private var themesShown = MarketplaceCanvas.showThemes
     private var mcp: [String: ClaudeMCP.Status] = [:]
     private var busy: Set<String> = []
     private var messages: [String: (String, Bool)] = [:]
@@ -997,9 +1001,32 @@ final class MarketplaceCanvas: PageCanvas {
         let pad: CGFloat = 24
         let w = bounds.width
         var y: CGFloat = 22
-        // Title
-        text("Extensions", .systemFont(ofSize: 22, weight: .bold), th.foreground, x: pad, y: y, width: w - pad * 2)
+        // Title, and the switch between extensions and themes.
+        if MarketplaceCanvas.showThemes != themesShown, MarketplaceCanvas.showThemes { themesShown = true }
+        MarketplaceCanvas.showThemes = false
+        text(themesShown ? "Themes" : "Extensions", .systemFont(ofSize: 22, weight: .bold), th.foreground, x: pad, y: y, width: w - pad * 2 - 220)
+        var sx = w - pad
+        for (title, themes) in [("Themes", true), ("Extensions", false)] {
+            let on = themesShown == themes
+            sx -= button(title, id: "tab." + title, x: sx, y: y, height: 28, style: on ? .primary : .secondary, rightAligned: true) { [weak self] in
+                guard let self else { return }
+                self.themesShown = themes
+                if themes {
+                    ThemeMarket.shared.onChange = { [weak self] in self?.onChange?(); self?.needsDisplay = true }
+                    ThemeMarket.shared.load()
+                }
+                self.onChange?()
+            } + 8
+        }
         y += 32
+        if themesShown {
+            ThemeMarket.shared.onChange = { [weak self] in self?.onChange?(); self?.needsDisplay = true }
+            if ThemeMarket.shared.state == .idle { DispatchQueue.main.async { ThemeMarket.shared.load() } }
+            y += paragraph("Themes people have shared. Install one and it's with your others, on the Mac and on Windows alike. To share one of yours, open Settings › Themes and choose Share Theme…",
+                           .systemFont(ofSize: 12.5), th.dimText, x: pad, y: y, width: min(720, w - pad * 2))
+            y += 20
+            return renderThemes(x: pad, y: y, width: w - pad * 2) + 30
+        }
         y += paragraph("Add features to Solanum. An extension can bring its own page (beside your terminal, like Git Graph) and give Claude Code new tools through an MCP server that Solanum runs itself.",
                        .systemFont(ofSize: 12.5), th.dimText, x: pad, y: y, width: min(720, w - pad * 2))
         y += 22

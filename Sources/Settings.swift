@@ -1628,6 +1628,22 @@ enum SettingsPages {
                 NSWorkspace.shared.open(Config.shared.themesDir)
             },
             linkButton("Open Config File") { (NSApp.delegate as? AppDelegate)?.openConfigFile(nil) },
+            // The themes people share, and sharing the theme in use (a custom one) with them.
+            linkButton("Browse Themes…") {
+                let wc = NSApp.windows.lazy.compactMap { $0.windowController as? TerminalWindowController }.first
+                Extensions.showMarketplace(in: wc, themes: true)
+                wc?.window?.makeKeyAndOrderFront(nil)
+            },
+            linkButton("Share Theme…") { [weak v] in
+                guard Config.shared.theme.isCustom else {
+                    let a = NSAlert()
+                    a.messageText = "Pick one of your own themes to share"
+                    a.informativeText = "Share Theme… proposes the theme in use to the marketplace. Make one with Customize (or a JSON file in the themes folder), switch to it, and share it from here."
+                    if let w = v?.window { a.beginSheetModal(for: w) } else { a.runModal() }
+                    return
+                }
+                ThemeMarket.share(Config.shared.theme, from: v?.window)
+            },
         ])
         // One row: .leading (a vertical-stack alignment) stacked them in a 20pt slot, and the top button lost its clicks.
         buttons.orientation = .horizontal
