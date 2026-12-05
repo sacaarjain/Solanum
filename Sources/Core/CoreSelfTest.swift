@@ -1086,6 +1086,17 @@ enum CoreSelfTest {
             check("reports: line counts", ProjectReports.lineCounts(" 3 files changed, 40 insertions(+), 2 deletions(-)") == (3, 40, 2)
                   && ProjectReports.lineCounts(" 1 file changed, 1 deletion(-)") == (1, 0, 1) && ProjectReports.lineCounts("") == (0, 0, 0))
             check("reports: token counts", ProjectReports.tokens(950) == "950" && ProjectReports.tokens(12_400) == "12k" && ProjectReports.tokens(1_250_000) == "1.2M")
+            let wordOpts = SearchOptions(matchCase: true, wholeWord: true, regex: false)
+            check("search: occurrences with the options", WorkspaceMatch.occurrences(of: "cat", in: "cat Cat concat cat", options: .init()) == 4
+                  && WorkspaceMatch.occurrences(of: "cat", in: "cat Cat concat cat", options: wordOpts) == 2
+                  && WorkspaceMatch.occurrences(of: "c.t", in: "cat cut c.t", options: .init(regex: true)) == 3
+                  && WorkspaceMatch.occurrences(of: "c.t", in: "cat cut c.t", options: .init()) == 1)
+            let swapped = WorkspaceMatch.replacing("(\\w+)@(\\w+)", with: "$2 at $1", in: "a@b\nc@d", options: .init(regex: true))
+            check("search: replacing", WorkspaceMatch.replacing("cat", with: "dog", in: "cat Cat\nconcat cat", options: .init(wholeWord: true)) == ("dog dog\nconcat dog", 3)
+                  && WorkspaceMatch.replacing("cat", with: "$1", in: "cat\ncat\ncat", options: .init(), lines: [2]) == ("cat\n$1\ncat", 1)
+                  && swapped == ("b at a\nd at c", 2), "\(swapped)")
+            check("search: the tools' flags", WorkspaceMatch.localScript(query: "x", dir: "/d", options: .init(matchCase: true, wholeWord: true, regex: true)).contains("rg --null -n -s -w")
+                  && WorkspaceMatch.localScript(query: "x", dir: "/d").contains("rg --null -n -i -F"))
             atlassian(results)
             promptChanges(results)
             markdownDocs(results)
