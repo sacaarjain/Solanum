@@ -7,6 +7,11 @@ struct PaletteView {
     let model: PaletteModel
     let layout: PaletteLayout
     var hoveredRow: Int?
+    /// In Search in Project Folder's find bar: the button under the pointer (see `PaletteFindPart`).
+    var hoveredPart: PaletteFindPart? = nil
+
+    /// Both fields' text at one size, typed in or not, so neither grows or shrinks as the caret goes between them.
+    static func fieldPixels(_ model: PaletteModel, scale: Float) -> Float { (model.find != nil ? 14 : 15) * scale }
 
     private var scale: Float { layout.scale }
     private var fg: UInt32 { TerminalPalette.foreground }
@@ -49,24 +54,28 @@ struct PaletteView {
     }
 
     private func drawField() {
-        let pixels = 15 * scale
+        let pixels = Self.fieldPixels(model, scale: scale)
         if let find = model.find {
             // Search in Project Folder: a chevron for the replace row, VS Code's toggles, and the replace row itself.
+            let chevron = UIRect(x: layout.icon.x - 2 * scale, y: layout.icon.midY - 13 * scale, width: layout.icon.width + 4 * scale, height: 26 * scale)
+            if hoveredPart == .chevron { sol_canvas_fill_rounded(canvas.raw, chevron.x, chevron.y, chevron.width, chevron.height, 5 * scale, fg, 0.10) }
             sol_canvas_draw_icon(canvas.raw, layout.icon.x, layout.icon.y, layout.icon.width, layout.icon.height,
-                                 find.replaceShown ? 0xE70D : 0xE76C, 12 * scale, fg, 0.6)
+                                 find.replaceShown ? 0xE70D : 0xE76C, 12 * scale, fg, hoveredPart == .chevron ? 0.95 : 0.6)
             let toggles: [(String, Bool)] = [("Aa", find.options.matchCase), ("ab", find.options.wholeWord), (".*", find.options.regex)]
             for (i, t) in toggles.enumerated() {
                 let r = layout.toggle(i)
                 if t.1 {
                     sol_canvas_fill_rounded(canvas.raw, r.x, r.y, r.width, r.height, 5 * scale, TerminalPalette.accent, 0.3)
                     sol_canvas_stroke_rounded(canvas.raw, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, 5 * scale, TerminalPalette.accent, 0.8, 1)
+                } else if hoveredPart == .toggle(i) {
+                    sol_canvas_fill_rounded(canvas.raw, r.x, r.y, r.width, r.height, 5 * scale, fg, 0.10)
                 }
                 let w = width(of: t.0, pixels: 12.5 * scale, semibold: true)
-                label(t.0, UIRect(x: (r.x + (r.width - w) / 2).rounded(), y: r.y, width: w + 2, height: r.height), pixels: 12.5 * scale, semibold: true, alpha: t.1 ? 1 : 0.55)
+                label(t.0, UIRect(x: (r.x + (r.width - w) / 2).rounded(), y: r.y, width: w + 2, height: r.height), pixels: 12.5 * scale, semibold: true, alpha: t.1 || hoveredPart == .toggle(i) ? 1 : 0.55)
             }
             if find.replaceShown {
                 let b = layout.replaceAllButton
-                sol_canvas_fill_rounded(canvas.raw, b.x, b.y, b.width, b.height, 6 * scale, fg, 0.08)
+                sol_canvas_fill_rounded(canvas.raw, b.x, b.y, b.width, b.height, 6 * scale, fg, hoveredPart == .replaceAll ? 0.16 : 0.08)
                 sol_canvas_stroke_rounded(canvas.raw, b.x + 0.5, b.y + 0.5, b.width - 1, b.height - 1, 6 * scale, fg, 0.16, 1)
                 let w = width(of: "Replace All", pixels: 12 * scale, semibold: true)
                 label("Replace All", UIRect(x: (b.x + (b.width - w) / 2).rounded(), y: b.y, width: w + 2, height: b.height), pixels: 12 * scale, semibold: true)
@@ -75,9 +84,9 @@ struct PaletteView {
             if find.replaceShown {
                 let other = model.editingReplace ? layout.field : layout.replaceField
                 let text = model.editingReplace ? model.query : model.replacement
-                let hint = model.editingReplace ? model.placeholder : "Replace  (Enter: all · Ctrl+Enter: in this file · Alt+Enter: this line)"
+                let hint = model.editingReplace ? model.placeholder : "Replace  (Enter replaces all)"
                 sol_canvas_push_clip(canvas.raw, other.x, other.y, other.width, other.height)
-                label(text.isEmpty ? hint : text, other, pixels: model.editingReplace ? pixels : 14 * scale, alpha: text.isEmpty ? 0.45 : 1)
+                label(text.isEmpty ? hint : text, other, pixels: pixels, alpha: text.isEmpty ? 0.45 : 1)
                 sol_canvas_pop_clip(canvas.raw)
             }
         } else {
@@ -85,7 +94,7 @@ struct PaletteView {
         }
         let typingReplace = model.find?.replaceShown == true && model.editingReplace
         let f = typingReplace ? layout.replaceField : layout.field
-        let placeholder = typingReplace ? "Replace  (Enter: all · Ctrl+Enter: in this file · Alt+Enter: this line)" : model.placeholder
+        let placeholder = typingReplace ? "Replace  (Enter replaces all)" : model.placeholder
         // A long path slides left, so the caret stays in view.
         let beforeCaret = width(of: model.textBeforeCaret, pixels: pixels)
         let shift = max(beforeCaret - f.width + 4 * scale, 0).rounded()
@@ -146,3 +155,6 @@ struct PaletteView {
         label(item.title, UIRect(x: content.x, y: r.y, width: max(right - content.x, 0), height: r.height), pixels: 13 * scale)
     }
 }
+
+/// The find bar's buttons, for hovering: the chevron (the replace row), a toggle (Aa, ab, .*), Replace All.
+enum PaletteFindPart: Equatable { case chevron, toggle(Int), replaceAll }

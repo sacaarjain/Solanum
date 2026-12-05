@@ -128,6 +128,17 @@ final class TerminalWindow {
     private var palettePendingSurrogate: UInt16?
     private var palette: PaletteModel?
     private var hoveredPaletteRow: Int?
+    private var hoveredPalettePart: PaletteFindPart?
+
+    /// The find bar's button under a point, if any.
+    private func paletteFindPart(atX x: Float, y: Float) -> PaletteFindPart? {
+        guard let palette, let find = palette.find else { return nil }
+        let l = paletteLayout
+        if l.icon.contains(x, y) { return .chevron }
+        if let i = (0..<3).first(where: { l.toggle($0).contains(x, y) }) { return .toggle(i) }
+        if find.replaceShown, l.replaceAllButton.contains(x, y) { return .replaceAll }
+        return nil
+    }
     private var paletteRecents: [String] = TerminalWindow.loadPaletteRecents()
     private var lastDrawn = Date.distantPast
     private(set) var paints = 0
@@ -1698,7 +1709,10 @@ final class TerminalWindow {
         }
         if palette != nil {
             let l = paletteLayout
-            SetCursor(LoadCursorW(nil, l.field.contains(px, py) ? Win.ibeamCursor : Win.arrowCursor))
+            // Either of the find bar's fields takes the I-beam; its buttons, the arrow.
+            let replaceField = palette?.find?.replaceShown == true && l.replaceField.contains(px, py)
+            let onText = (l.field.contains(px, py) || replaceField) && paletteFindPart(atX: px, y: py) == nil
+            SetCursor(LoadCursorW(nil, onText ? Win.ibeamCursor : Win.arrowCursor))
             return 1
         }
         if reading?.contains(px, py) == true || (QuantumMoon.at(.folders) && moonRect?.contains(px, py) == true) {
@@ -6376,7 +6390,7 @@ final class TerminalWindow {
 
     private func drawPalette(on target: Canvas) {
         guard let palette else { return }
-        PaletteView(canvas: target, model: palette, layout: paletteLayout, hoveredRow: hoveredPaletteRow).draw()
+        PaletteView(canvas: target, model: palette, layout: paletteLayout, hoveredRow: hoveredPaletteRow, hoveredPart: hoveredPalettePart).draw()
     }
 
     /// Everything the app can do. On Windows this stands in for the Mac's menu bar, which is where its palette reads them.
@@ -6641,7 +6655,7 @@ final class TerminalWindow {
     private func paletteIndex(atX x: Float) -> Int {
         guard let palette else { return 0 }
         let f = palette.find?.replaceShown == true && palette.editingReplace ? paletteLayout.replaceField : paletteLayout.field
-        let pixels = 15 * scale, chars = Array(palette.fieldText)
+        let pixels = PaletteView.fieldPixels(palette, scale: scale), chars = Array(palette.fieldText)
         func width(_ n: Int) -> Float {
             let units = Array(String(chars[..<n]).utf16)
             return sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels, 0)
@@ -6728,9 +6742,10 @@ final class TerminalWindow {
         }
         switch message {
         case Win.WM_MOUSEMOVE:
-            let visible = l.visibleRow(atX: x, y: y)
-            if visible != hoveredPaletteRow {
+            let visible = l.visibleRow(atX: x, y: y), part = paletteFindPart(atX: x, y: y)
+            if visible != hoveredPaletteRow || part != hoveredPalettePart {
                 hoveredPaletteRow = visible
+                hoveredPalettePart = part
                 invalidate()
             }
         case Win.WM_LBUTTONDOWN, Win.WM_RBUTTONDOWN:
