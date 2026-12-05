@@ -591,6 +591,8 @@ struct WindowChrome {
             var x = layout.keepAwakeButton.maxX + 6 * scale
             var h = Half(folderX: 0, limit: !layout.isSplit ? extensionsSpot().x - 8 * scale : layout.divider - 10 * scale)
             if host != nil { h.hostX = x + 4 * scale; x += 4 * scale + hostW }
+            // The branch's mark as far from the cup as the bar's icons are from each other (no host between them).
+            if host == nil, g != nil { x -= 4 * scale }
             for (part, w) in parts { h.git.append((part, spot(x, w))); x += w + 2 * scale }
             if g != nil { h.dividerX = x + 3 * scale; x += 9 * scale }
             h.folderX = x
