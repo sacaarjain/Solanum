@@ -49,23 +49,58 @@ struct PaletteView {
     }
 
     private func drawField() {
-        let f = layout.field, pixels = 15 * scale
-        sol_canvas_draw_icon(canvas.raw, layout.icon.x, layout.icon.y, layout.icon.width, layout.icon.height, model.icon, 14 * scale, TerminalPalette.accent, 0.9)
+        let pixels = 15 * scale
+        if let find = model.find {
+            // Search in Project Folder: a chevron for the replace row, VS Code's toggles, and the replace row itself.
+            sol_canvas_draw_icon(canvas.raw, layout.icon.x, layout.icon.y, layout.icon.width, layout.icon.height,
+                                 find.replaceShown ? 0xE70D : 0xE76C, 12 * scale, fg, 0.6)
+            let toggles: [(String, Bool)] = [("Aa", find.options.matchCase), ("ab", find.options.wholeWord), (".*", find.options.regex)]
+            for (i, t) in toggles.enumerated() {
+                let r = layout.toggle(i)
+                if t.1 {
+                    sol_canvas_fill_rounded(canvas.raw, r.x, r.y, r.width, r.height, 5 * scale, TerminalPalette.accent, 0.3)
+                    sol_canvas_stroke_rounded(canvas.raw, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, 5 * scale, TerminalPalette.accent, 0.8, 1)
+                }
+                let w = width(of: t.0, pixels: 12.5 * scale, semibold: true)
+                label(t.0, UIRect(x: (r.x + (r.width - w) / 2).rounded(), y: r.y, width: w + 2, height: r.height), pixels: 12.5 * scale, semibold: true, alpha: t.1 ? 1 : 0.55)
+            }
+            if find.replaceShown {
+                let b = layout.replaceAllButton
+                sol_canvas_fill_rounded(canvas.raw, b.x, b.y, b.width, b.height, 6 * scale, fg, 0.08)
+                sol_canvas_stroke_rounded(canvas.raw, b.x + 0.5, b.y + 0.5, b.width - 1, b.height - 1, 6 * scale, fg, 0.16, 1)
+                let w = width(of: "Replace All", pixels: 12 * scale, semibold: true)
+                label("Replace All", UIRect(x: (b.x + (b.width - w) / 2).rounded(), y: b.y, width: w + 2, height: b.height), pixels: 12 * scale, semibold: true)
+            }
+            // The field not being typed in, as plain text (or its placeholder).
+            if find.replaceShown {
+                let other = model.editingReplace ? layout.field : layout.replaceField
+                let text = model.editingReplace ? model.query : model.replacement
+                let hint = model.editingReplace ? model.placeholder : "Replace  (Enter: all · Ctrl+Enter: in this file · Alt+Enter: this line)"
+                sol_canvas_push_clip(canvas.raw, other.x, other.y, other.width, other.height)
+                label(text.isEmpty ? hint : text, other, pixels: model.editingReplace ? pixels : 14 * scale, alpha: text.isEmpty ? 0.45 : 1)
+                sol_canvas_pop_clip(canvas.raw)
+            }
+        } else {
+            sol_canvas_draw_icon(canvas.raw, layout.icon.x, layout.icon.y, layout.icon.width, layout.icon.height, model.icon, 14 * scale, TerminalPalette.accent, 0.9)
+        }
+        let typingReplace = model.find?.replaceShown == true && model.editingReplace
+        let f = typingReplace ? layout.replaceField : layout.field
+        let placeholder = typingReplace ? "Replace  (Enter: all · Ctrl+Enter: in this file · Alt+Enter: this line)" : model.placeholder
         // A long path slides left, so the caret stays in view.
         let beforeCaret = width(of: model.textBeforeCaret, pixels: pixels)
         let shift = max(beforeCaret - f.width + 4 * scale, 0).rounded()
-        if model.query.isEmpty {
-            label(model.placeholder, f, pixels: pixels, alpha: 0.45)
+        if model.fieldText.isEmpty {
+            label(placeholder, f, pixels: pixels, alpha: 0.45)
         } else {
             sol_canvas_push_clip(canvas.raw, f.x, f.y, f.width, f.height)
             if let r = model.selection {
-                let chars = Array(model.query)
+                let chars = Array(model.fieldText)
                 let from = width(of: String(chars[..<r.lowerBound]), pixels: pixels), to = width(of: String(chars[..<r.upperBound]), pixels: pixels)
                 let h = 22 * scale
                 sol_canvas_fill_rounded(canvas.raw, f.x + from - shift, (f.midY - h / 2).rounded(), to - from, h, 3 * scale, TerminalPalette.accent, 0.35)
             }
-            let full = width(of: model.query, pixels: pixels).rounded(.up) + 8 * scale
-            label(model.query, UIRect(x: f.x - shift, y: f.y, width: max(full, f.width + shift), height: f.height), pixels: pixels)
+            let full = width(of: model.fieldText, pixels: pixels).rounded(.up) + 8 * scale
+            label(model.fieldText, UIRect(x: f.x - shift, y: f.y, width: max(full, f.width + shift), height: f.height), pixels: pixels)
             sol_canvas_pop_clip(canvas.raw)
         }
         // No caret while there's a selection, as in Windows' own fields; else it blinks, as every field's.
