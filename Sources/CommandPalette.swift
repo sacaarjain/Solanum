@@ -76,7 +76,7 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
     let replaceField = NSTextField()
     private let toggles = PaletteToggles()
     private let replaceAll = PaletteToggles()
-    private let chevron = NSButton()
+    private let chevron = HandButton()
 
     static func toggle(in window: NSWindow) {
         if let c = current, c.window === window {
@@ -967,6 +967,14 @@ final class PaletteList: NSView {
 /// Find's toggles beside the search field (Aa, ab, .*), or its Replace All button beside the replace field.
 final class PaletteToggles: PageCanvas {
     weak var palette: CommandPalette?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        // The hand over its buttons, set by cursor rects (the field beside it would show its I-beam otherwise).
+        usesCursorRects = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
     enum Kind { case options, replaceAll }
     var kind = Kind.options
     static let optionsWidth: CGFloat = 3 * 28 + 2 * 4
@@ -1004,15 +1012,19 @@ final class PaletteToggles: PageCanvas {
             let font = id == "regex" ? NSFont.monospacedSystemFont(ofSize: 12.5, weight: .bold) : NSFont.systemFont(ofSize: 12.5, weight: .semibold)
             text(label, font, on ? th.foreground : th.dimText, x: r.minX, y: r.minY + 4, width: r.width, align: .center)
             if id == "word", visible(r) {
-                // "ab" with the brackets VS Code puts under it, a word's edges.
-                let c = (on ? th.foreground : th.dimText).withAlphaComponent(0.8)
-                fill(NSRect(x: r.minX + 7, y: r.maxY - 5, width: r.width - 14, height: 1), c)
-                fill(NSRect(x: r.minX + 7, y: r.maxY - 8, width: 1, height: 3), c)
-                fill(NSRect(x: r.maxX - 8, y: r.maxY - 8, width: 1, height: 3), c)
+                // "ab" underlined, a whole word: just under the letters.
+                let c = (on ? th.foreground : th.dimText).withAlphaComponent(0.85)
+                let tw = PageCanvas.textWidth(label, font)
+                fill(NSRect(x: r.midX - tw / 2, y: r.minY + 19, width: tw, height: 1), c)
             }
             hit(r, id) { p.toggleOption(key) }
             x += 32
         }
         return bounds.height
     }
+}
+
+/// A button with the pointing hand over it, rather than whatever's under it (the field's I-beam).
+final class HandButton: NSButton {
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 }
