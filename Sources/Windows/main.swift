@@ -176,6 +176,29 @@ if let flag = CommandLine.arguments.firstIndex(of: "--draw-media"), CommandLine.
     exit(canvas.savePNG(to: CommandLine.arguments[flag + 2]) ? 0 : 1)
 }
 
+// Every icon Solanum draws from the system's icon font, numbered, at 200%: run with SOLANUM_ICON_FONT=mdl2 to see Windows
+// 10's. --draw-icon-grid <png>
+if let flag = CommandLine.arguments.firstIndex(of: "--draw-icon-grid"), CommandLine.arguments.indices.contains(flag + 1) {
+    let codes: [UInt16] = [0xE706, 0xE70D, 0xE70E, 0xE70F, 0xE710, 0xE711, 0xE712, 0xE713, 0xE714, 0xE718, 0xE719, 0xE721, 0xE727, 0xE72A, 0xE72B,
+                           0xE72C, 0xE72D, 0xE72E, 0xE738, 0xE73E, 0xE74A, 0xE74D, 0xE74E, 0xE751, 0xE756, 0xE75D, 0xE765, 0xE767, 0xE768, 0xE769,
+                           0xE76B, 0xE76C, 0xE771, 0xE774, 0xE77A, 0xE77B, 0xE790, 0xE793, 0xE7A7, 0xE7B3, 0xE7B8, 0xE7BA, 0xE7C3, 0xE7F4, 0xE7FD,
+                           0xE80F, 0xE81C, 0xE895, 0xE897, 0xE8A1, 0xE8A5, 0xE8A7, 0xE8AB, 0xE8AC, 0xE8B3, 0xE8B7, 0xE8BB, 0xE8C4, 0xE8C8, 0xE8D2,
+                           0xE8D6, 0xE8DD, 0xE8E4, 0xE8E9, 0xE8F1, 0xE8FD, 0xE90C, 0xE90D, 0xE91B, 0xE91F, 0xE921, 0xE922, 0xE923, 0xE943, 0xE946,
+                           0xE962, 0xE968, 0xE99A, 0xE9D2, 0xE9D5, 0xEA86, 0xEA8F, 0xEA90, 0xEB9F, 0xEC32, 0xECCD, 0xF003, 0xF0E2]
+    let columns = 10, cell: Float = 120
+    let rows = (codes.count + columns - 1) / columns
+    guard let canvas = Canvas(width: Int(cell) * columns, height: Int(cell) * rows, fontPixels: 26),
+          sol_canvas_begin(canvas.raw, TerminalPalette.background) >= 0 else { exit(1) }
+    for (i, code) in codes.enumerated() {
+        let x = Float(i % columns) * cell, y = Float(i / columns) * cell
+        sol_canvas_draw_icon(canvas.raw, x, y + 6, cell, cell - 36, code, 44, TerminalPalette.foreground, 1)
+        let label = Array(String(code, radix: 16, uppercase: true).utf16)
+        sol_canvas_draw_label(canvas.raw, x + 8, y + cell - 32, cell - 16, 24, label, Int32(label.count), 18, 0, TerminalPalette.foreground, 0.5)
+    }
+    guard sol_canvas_end(canvas.raw) >= 0 else { exit(1) }
+    exit(canvas.savePNG(to: CommandLine.arguments[flag + 1]) ? 0 : 1)
+}
+
 // Ctrl+F's two bars at 200%, for comparing with the Mac's by eye: a file's (Replace showing) above the terminal's.
 // --draw-find <png>
 if let flag = CommandLine.arguments.firstIndex(of: "--draw-find"), CommandLine.arguments.indices.contains(flag + 1) {
