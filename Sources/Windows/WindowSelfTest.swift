@@ -1794,7 +1794,9 @@ enum WindowSelfTest {
             let rows = window.paletteRows
             guard let i = rows.firstIndex(where: { $0.category == "line 1" && $0.title.contains("hello solanum") }) else { return false }
             // Under its file's header, as on the Mac, with the count above them.
-            return i > 0 && rows[i - 1].isHeader && rows[i - 1].title == "tracked.txt" && rows.first?.title.contains("in 1 file") == true
+            // Its header says how many matches it holds ("tracked.txt  ·  1 match").
+            return i > 0 && rows[i - 1].isHeader && rows[i - 1].title.hasPrefix("tracked.txt") && rows[i - 1].title.hasSuffix("1 match")
+                && rows.first?.title.contains("in 1 file") == true
         }))
         steps.append(Step(name: "search: a result opens its file, the query selected", action: { window.pressPaletteEnterForTest() }, done: {
             guard let file = window.activePanel as? FileEditorPanel else { return false }
