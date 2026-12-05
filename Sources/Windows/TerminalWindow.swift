@@ -2341,6 +2341,7 @@ final class TerminalWindow {
         for sidebar in [left, right] where sidebar.isVisible {
             sidebar.tree.refresh()
             refreshSidebarGit(sidebar)
+            // Repositories' pills on their folders are off for now, as on the Mac (see `sidebarRepoPills`).
             refreshSidebarRepos(sidebar)
         }
         visiblePanes.forEach { refreshGit($0) }
@@ -2377,10 +2378,12 @@ final class TerminalWindow {
         }
     }
 
+    static let sidebarRepoPills = false
+
     /// Looks for repositories under a sidebar's folder again, for the badges on their folders: at once for a new folder,
     /// then at most every 20 seconds (a minute over ssh), as the Mac's.
     private func refreshSidebarRepos(_ sidebar: FileSidebar) {
-        guard let root = sidebar.tree.root, !sidebar.reposRunning else { return }
+        guard Self.sidebarRepoPills, let root = sidebar.tree.root, !sidebar.reposRunning else { return }
         let moved = root != sidebar.reposRoot, onHost = AnyPath.isUnix(root)
         guard moved || Date().timeIntervalSince(sidebar.reposCheckedAt) > (onHost ? 60 : 20) else { return }
         let connection = onHost ? remote(for: sidebar) : nil

@@ -1661,8 +1661,8 @@ enum WindowSelfTest {
             if pane.atPrompt, window.activeGitBadge?.repos != 2 { window.rescanReposForTest() }
             return window.activeGitBadge?.repos == 2 && window.activeGitBadge?.branch == "2 repos" && window.gitSpot(.repos) != nil
         }))
-        steps.append(Step(name: "repos: the sidebar badges each one's folder", action: { window.rescanReposForTest() }, done: {
-            window.leftRepoBadge(named: "repo") == "main" && window.leftRepoBadge(named: "other") != nil
+        steps.append(Step(name: "repos: the sidebar has no pills on their folders (off for now)", action: { window.rescanReposForTest() }, done: {
+            window.leftEntry(named: "other") != nil && window.leftRepoBadge(named: "repo") == nil && window.leftRepoBadge(named: "other") == nil
         }))
         if let dir = snapshotDirectory {
             steps.append(Step(name: "repos: snapshot", action: {}, done: { window.saveSnapshot(to: dir + "\\repos.png") }))

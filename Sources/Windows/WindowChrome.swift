@@ -568,8 +568,8 @@ struct WindowChrome {
     private func gitWidths(_ g: GitBadge?) -> [(GitPart, Float)] {
         guard let g else { return [] }
         let pixels = 12 * scale
-        if g.repos > 0 { return [(.repos, 22 * scale + width(of: g.branch, pixels: pixels, semibold: true) + 8 * scale)] }
-        var out: [(GitPart, Float)] = [(.branch, 22 * scale + min(width(of: g.title, pixels: pixels, semibold: true), (g.folder == nil ? 200 : 280) * scale) + 8 * scale)]
+        if g.repos > 0 { return [(.repos, 22 * scale + width(of: g.branch, pixels: pixels, semibold: true) + 4 * scale)] }
+        var out: [(GitPart, Float)] = [(.branch, 22 * scale + min(width(of: g.title, pixels: pixels, semibold: true), (g.folder == nil ? 200 : 280) * scale) + 4 * scale)]
         if let busy = g.busy { out.append((.sync, 22 * scale + width(of: busy, pixels: pixels, semibold: true) + 6 * scale)) }
         else if g.upstream { out.append((.sync, 22 * scale + (syncCounts(g).isEmpty ? 0 : width(of: syncCounts(g), pixels: pixels, semibold: true) + 6 * scale))) }
         else if !g.detached { out.append((.sync, 22 * scale)) }

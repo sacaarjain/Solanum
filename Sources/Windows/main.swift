@@ -549,6 +549,16 @@ if let flag = CommandLine.arguments.firstIndex(of: "--draw-status-bar"), Command
     info.behind = 1
     info.changes = Array(repeating: GitChange(code: "M", path: "a"), count: 13)
     chrome.git = GitBadge(info, busy: nil)
+    // SOLANUM_GIT_FOLDER: as when following a repository inside the folder ("repo · main"), with nothing to sync.
+    if let followed = ProcessInfo.processInfo.environment["SOLANUM_GIT_FOLDER"] {
+        info.branch = "main"
+        info.ahead = 0
+        info.behind = 0
+        info.changes = []
+        info.upstream = nil
+        chrome.git = GitBadge(info, busy: nil)
+        chrome.git?.folder = followed
+    }
     chrome.folder = "C:/work"
     chrome.draw()
     // A line through the bar's middle, to see each icon against.
