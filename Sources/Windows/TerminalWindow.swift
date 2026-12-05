@@ -642,8 +642,8 @@ final class TerminalWindow {
     /// Saves what's open every half minute, as the Mac does, so a crash or the PC going down (not just closing the
     /// window) still brings back the tabs, their folders and pins.
     private static let autosaveTimer: UINT_PTR = 20
-    /// Brought to the front while still minimized: restored if the taskbar hasn't, shortly after (see WM_ACTIVATE).
-    private static let restoreTimer: UINT_PTR = 21
+    /// When the window last came up by itself, brought to the front while minimized (see WM_RESTORE_SELF).
+    private var selfRestoredAt: Date?
     private var lastAutosave: Data?
 
     /// Writes the session when it's changed since it was last written. One window's session is the file's, so with
@@ -1446,15 +1446,6 @@ final class TerminalWindow {
             work.forEach { $0() }
             return 0
         case Win.WM_TIMER:
-            if wParam == WPARAM(Self.restoreTimer) {
-                KillTimer(hwnd, Self.restoreTimer)
-                if IsIconic(hwnd), GetForegroundWindow() == hwnd || inFrontForTest {
-                    Diagnostics.log("window: in front but still minimized; restoring it")
-                    // A test's window comes up without taking the keyboard from whoever's at it.
-                    ShowWindow(hwnd, inFrontForTest ? Win.SW_SHOWNOACTIVATE : Win.SW_RESTORE)
-                }
-                return 0
-            }
             if panes.isEmpty { return 0 }
             if wParam == WPARAM(TerminalPane.clickTimer) {
                 activePane.runPendingClick()
@@ -1568,12 +1559,24 @@ final class TerminalWindow {
             if palette == nil && !panes.isEmpty { activePane.typed(UInt16(truncatingIfNeeded: wParam), meta: true) }
             return 0
         case 0x0006 /* WM_ACTIVATE */:
-            // Made the window in front while minimized, as a click on the taskbar button sometimes does without the
-            // restore that should come with it: the button lit, the window stayed down, and only a second click (with a
-            // chime) brought it up. If it's still down and in front a moment later, it comes up itself; by then the
-            // taskbar's own restore, when it sends one, has come (so a maximized window isn't restored to its smaller size).
-            if wParam & 0xFFFF != 0, (wParam >> 16) & 0xFFFF != 0 { _ = SetTimer(hwnd, Self.restoreTimer, 150, nil) }
+            // Made the window in front while minimized, as a click on the taskbar button does here without the restore
+            // that should come with it (the button lit, the window stayed down, and only a second click, with a chime,
+            // brought it up): it comes up itself, straight after, before the taskbar finds it still down and chimes.
+            if wParam & 0xFFFF != 0, (wParam >> 16) & 0xFFFF != 0 { PostMessageW(hwnd, Win.WM_RESTORE_SELF, 0, 0) }
             return DefWindowProcW(hwnd, message, wParam, lParam)
+        case Win.WM_RESTORE_SELF:
+            if IsIconic(hwnd), GetForegroundWindow() == hwnd || inFrontForTest {
+                Diagnostics.log("window: in front but still minimized; restoring it")
+                selfRestoredAt = Date()
+                // A test's window comes up without taking the keyboard from whoever's at it.
+                ShowWindow(hwnd, inFrontForTest ? Win.SW_SHOWNOACTIVATE : Win.SW_RESTORE)
+            }
+            return 0
+        case Win.WM_SYSCOMMAND where wParam & 0xFFF0 == Win.SC_RESTORE && !IsIconic(hwnd) && IsZoomed(hwnd)
+            && selfRestoredAt.map({ Date().timeIntervalSince($0) < 1 }) == true:
+            // The taskbar's own restore, arriving after the window came up by itself: a maximized window stays so.
+            selfRestoredAt = nil
+            return 0
         case Win.WM_ACTIVATEAPP:
             // Solanum came back to the front: the Quantum Moon may have moved while nobody was looking.
             if wParam != 0, QuantumMoon.cameToFront() { Self.windows.values.forEach { $0.invalidate() } }

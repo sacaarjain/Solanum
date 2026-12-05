@@ -24,6 +24,8 @@ enum Win {
     static let WM_RUN: UINT = 0x8003
     /// From `Solanum.exe --restart-running`: restart into the new build.
     static let WM_RESTART: UINT = 0x8004
+    /// Brought to the front while minimized: come up (see TerminalWindow's WM_ACTIVATE).
+    static let WM_RESTORE_SELF: UINT = 0x8005
 
     static let VK_BACK: Int32 = 0x08, VK_TAB: Int32 = 0x09, VK_RETURN: Int32 = 0x0D, VK_SHIFT: Int32 = 0x10
     static let VK_CONTROL: Int32 = 0x11, VK_MENU: Int32 = 0x12, VK_ESCAPE: Int32 = 0x1B, VK_SPACE: Int32 = 0x20
