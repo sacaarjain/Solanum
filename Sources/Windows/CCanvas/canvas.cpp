@@ -69,6 +69,10 @@ struct SolCanvas {
     float opacity = 1;
     /// Whether the window target keeps alpha, which a see-through window needs.
     bool transparent = false;
+    /// Drawing only part of the window this frame (see `sol_canvas_begin_part`): the clip to pop at the end.
+    bool clipped = false;
+    /// The window target was made new since the last frame: nothing of an earlier frame is there to keep.
+    bool fresh = true;
 
     /// The desktop wallpaper as it lies on the window's monitor, blurred, drawn under the window's own backgrounds so
     /// it shows through them in place of the windows behind (see `sol_canvas_set_wallpaper`). Its size in pixels is
@@ -151,10 +155,12 @@ struct SolCanvas {
         if (hwnd) {
             auto format = transparent ? D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED) : D2D1::PixelFormat();
             auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, format, 96, 96);
-            auto window = D2D1::HwndRenderTargetProperties(hwnd, D2D1::SizeU(width, height));
+            // Its contents stay between frames, so a frame can redraw only the part that changed (sol_canvas_begin_part).
+            auto window = D2D1::HwndRenderTargetProperties(hwnd, D2D1::SizeU(width, height), D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS);
             hr = d2d->CreateHwndRenderTarget(props, window, &windowTarget);
             if (FAILED(hr)) return hr;
             target = windowTarget;
+            fresh = true;
             context.Reset();
             windowTarget.As(&context);
             // ClearType needs something solid under the text to blend with.
@@ -409,15 +415,24 @@ void sol_canvas_resize(SolCanvas *canvas, int32_t width, int32_t height) {
     canvas->width = static_cast<UINT32>(width);
     canvas->height = static_cast<UINT32>(height);
     if (canvas->windowTarget) canvas->windowTarget->Resize(D2D1::SizeU(canvas->width, canvas->height));
+    canvas->fresh = true;
 }
 
 int32_t sol_canvas_begin(SolCanvas *canvas, uint32_t background) {
+    return sol_canvas_begin_part(canvas, background, 0, 0, -1, -1);
+}
+
+int32_t sol_canvas_begin_part(SolCanvas *canvas, uint32_t background, float x, float y, float width, float height) {
     // A lost graphics device (a driver update, a remote session) drops the target; `end` reports that.
     if (!canvas->target) {
         HRESULT hr = canvas->createTarget();
         if (FAILED(hr)) return hr;
     }
     canvas->target->BeginDraw();
+    // Only part: the rest of the last frame stays as it was. Not on a new target, which has no last frame.
+    canvas->clipped = width >= 0 && height >= 0 && canvas->windowTarget && !canvas->fresh;
+    if (canvas->clipped) canvas->target->PushAxisAlignedClip(D2D1::RectF(x, y, x + width, y + height), D2D1_ANTIALIAS_MODE_ALIASED);
+    const bool whole = !canvas->clipped && width >= 0 && height >= 0;
     // Over the wallpaper, the window is solid; it only looks see-through.
     canvas->target->Clear(color(background, canvas->wallpaper ? 1 : canvas->opacity));
     if (auto *wall = canvas->wallpaperPaint()) {
@@ -426,11 +441,15 @@ int32_t sol_canvas_begin(SolCanvas *canvas, uint32_t background) {
         canvas->brush->SetColor(color(background, canvas->opacity));
         canvas->target->FillRectangle(D2D1::RectF(0, 0, size.width, size.height), canvas->brush.Get());
     }
-    return S_OK;
+    // Asked for part and drawing the whole window: S_FALSE says so.
+    return whole ? S_FALSE : S_OK;
 }
 
 int32_t sol_canvas_end(SolCanvas *canvas) {
+    if (canvas->clipped) canvas->target->PopAxisAlignedClip();
+    canvas->clipped = false;
     HRESULT hr = canvas->target->EndDraw();
+    if (SUCCEEDED(hr)) canvas->fresh = false;
     if (hr == D2DERR_RECREATE_TARGET) {
         for (auto &image : canvas->deviceImages) image.Reset();
         canvas->target.Reset();

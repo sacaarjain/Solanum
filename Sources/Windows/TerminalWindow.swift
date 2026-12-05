@@ -142,6 +142,8 @@ final class TerminalWindow {
     private var paletteRecents: [String] = TerminalWindow.loadPaletteRecents()
     private var lastDrawn = Date.distantPast
     private(set) var paints = 0
+    /// Of those, the frames that drew only the status bar.
+    private(set) var statusBarPaints = 0
 
     var activePane: TerminalPane { panes[activeIndex] }
 
@@ -1146,14 +1148,28 @@ final class TerminalWindow {
         var ps = PAINTSTRUCT()
         _ = BeginPaint(hwnd, &ps)
         defer { EndPaint(hwnd, &ps) }
-        guard !panes.isEmpty, sol_canvas_begin(canvas.raw, TerminalPalette.background) >= 0 else { return }
-        DrawnFields.clear(canvas)
-        ScrollBars.clear(canvas)
+        guard !panes.isEmpty else { return }
+        // Only the status bar changed (a GIF's frame, the steam): only it is drawn again, over the last frame, rather than
+        // every terminal and sidebar 20 times a second.
+        let dirty = ps.rcPaint, bar = layout.statusBar
+        let barOnly = Float(dirty.top) >= bar.y && menu == nil && dialog == nil && palette == nil && dragGhost == nil
+            && tabPress?.dragging != true && !themeHovered && hovered != .keepAwake
+        let begun = barOnly
+            ? sol_canvas_begin_part(canvas.raw, TerminalPalette.background, 0, bar.y, Float(clientWidth), Float(clientHeight) - bar.y)
+            : sol_canvas_begin(canvas.raw, TerminalPalette.background)
+        guard begun >= 0 else { return }
+        let part = barOnly && begun == 0
+        if part { statusBarPaints += 1 }
+        // Fields and scrollbars drawn in the part not drawn keep where they were.
+        if !part {
+            DrawnFields.clear(canvas)
+            ScrollBars.clear(canvas)
+        }
         defer { updateScrollBarTimer() }
         chrome(on: canvas, layout: layout).draw()
-        for pane in visiblePanes { drawColumn(pane, on: canvas, snapshot: false) }
+        if !part { for pane in visiblePanes { drawColumn(pane, on: canvas, snapshot: false) } }
         drawPromptPanel(on: canvas)
-        drawSidebars(on: canvas, layout: layout)
+        if !part { drawSidebars(on: canvas, layout: layout) }
         drawCards(on: canvas)
         drawSplitDrop(on: canvas)
         notices.draw(on: canvas, windowWidth: Float(clientWidth), top: layout.tabBarHeight, scale: scale)
@@ -1432,7 +1448,9 @@ final class TerminalWindow {
                 readingTick()
             } else if wParam == WPARAM(Self.steamTimer) {
                 updateSteam()
-                invalidate()
+                // The steam is in the status bar's cup.
+                var rect = RECT(left: 0, top: LONG(max(currentLayout.statusBar.y, 0)), right: LONG(clientWidth), bottom: LONG(clientHeight))
+                InvalidateRect(hwnd, &rect, false)
             } else if wParam == WPARAM(Self.autosaveTimer) {
                 autosave()
             } else if wParam == WPARAM(Self.redrawTimer) {
@@ -5809,6 +5827,35 @@ final class TerminalWindow {
         _ = SendMessageW(hwnd, Win.WM_LBUTTONDOWN, 1, at(from))
         for k in 1...steps { _ = SendMessageW(hwnd, Win.WM_MOUSEMOVE, 1, at(from + (x - from) * Float(k) / Float(steps))) }
         _ = SendMessageW(hwnd, Win.WM_LBUTTONUP, 0, at(x))
+    }
+
+    /// For tests: asks for a redraw of the status bar alone, as a GIF's frame or the steam does, and draws it now.
+    func repaintStatusBarForTest() {
+        var rect = RECT(left: 0, top: LONG(max(currentLayout.statusBar.y, 0)), right: LONG(clientWidth), bottom: LONG(clientHeight))
+        InvalidateRect(hwnd, &rect, false)
+        UpdateWindow(hwnd)
+    }
+
+    /// For tests: the whole window drawn now, then the window's pixels as shown (32-bit, top row first), and its width.
+    func capturedForTest(full: Bool) -> (pixels: [UInt32], width: Int, height: Int) {
+        if full { invalidate(); UpdateWindow(hwnd) }
+        let w = clientWidth, h = clientHeight
+        guard w > 0, h > 0, let screen = GetDC(hwnd), let dc = CreateCompatibleDC(screen),
+              let bitmap = CreateCompatibleBitmap(screen, Int32(w), Int32(h)) else { return ([], 0, 0) }
+        defer { DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(hwnd, screen) }
+        let old = SelectObject(dc, bitmap)
+        // PW_CLIENTONLY (1) | PW_RENDERFULLCONTENT (2): what Direct2D drew, as shown.
+        _ = PrintWindow(hwnd, dc, 3)
+        SelectObject(dc, old)
+        var info = BITMAPINFO()
+        info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
+        info.bmiHeader.biWidth = LONG(w)
+        info.bmiHeader.biHeight = -LONG(h)
+        info.bmiHeader.biPlanes = 1
+        info.bmiHeader.biBitCount = 32
+        var pixels = [UInt32](repeating: 0, count: w * h)
+        _ = GetDIBits(dc, bitmap, 0, UINT(h), &pixels, &info, UINT(0))
+        return (pixels, w, h)
     }
 
     /// The strip as a line, for tests: each tab's title, with its group's name ("a [web: b c] d").

@@ -2809,6 +2809,27 @@ enum WindowSelfTest {
             window.click(window.currentLayout.tabClose(1))
         }, done: { window.panes.count == 1 }))
 
+        // A GIF in the status bar, or the steam, redraws only the status bar, 20 times a second; the rest of the window
+        // keeps the last frame, as it was (it once redrew every terminal and sidebar each time, the whole window).
+        var wholeFrame: (pixels: [UInt32], width: Int, height: Int) = ([], 0, 0)
+        var barPaintsBefore = 0, barFrameDetail = ""
+        steps.append(Step(name: "painting: a whole frame", action: {
+            wholeFrame = window.capturedForTest(full: true)
+        }, done: { wholeFrame.width > 0 && Set(wholeFrame.pixels.prefix(wholeFrame.width * wholeFrame.height / 2)).count > 8 }))
+        steps.append(Step(name: "painting: the status bar alone, over the last frame", action: {
+            barPaintsBefore = window.statusBarPaints
+            window.repaintStatusBarForTest()
+        }, done: {
+            guard window.statusBarPaints == barPaintsBefore + 1 else { barFrameDetail = "drew the whole window"; return false }
+            let after = window.capturedForTest(full: false), barTop = Int(window.currentLayout.statusBar.y)
+            guard after.width == wholeFrame.width, after.height == wholeFrame.height else { barFrameDetail = "size changed"; return false }
+            let above = barTop * after.width, changed = (0..<above).filter { after.pixels[$0] != wholeFrame.pixels[$0] }.count
+            let barArea = Set(after.pixels[above...]).count
+            barFrameDetail = "\(changed) pixels above the bar changed; \(barArea) colors in the bar"
+            return changed == 0 && barArea > 2
+        }))
+        steps.append(Step(name: "painting: (detail)", action: {}, done: { print("    \(barFrameDetail)"); return true }))
+
         boxRun("replace on one row", from: "gamma", through: "gamma", act: { pane.type("X") },
                leaves: sampleText.replacingOccurrences(of: "gamma", with: "X"))
         boxRun("replace across two rows", from: "gamma", through: "iota", act: { pane.type("X") },
