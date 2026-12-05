@@ -5894,6 +5894,21 @@ final class TerminalWindow {
         _ = SendMessageW(hwnd, 0x0006, WPARAM(1 | (1 << 16)), 0)
     }
 
+    /// For tests: the window as shown, saved as a BMP.
+    func saveCapturedForTest(to path: String) {
+        let shot = capturedForTest(full: false)
+        guard shot.width > 0 else { return }
+        var data = Data()
+        func put32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        func put16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        let size = UInt32(shot.width * shot.height * 4)
+        data.append(contentsOf: [0x42, 0x4D]); put32(54 + size); put32(0); put32(54)
+        put32(40); put32(UInt32(shot.width)); put32(UInt32(bitPattern: Int32(-shot.height))); put16(1); put16(32)
+        put32(0); put32(size); put32(2835); put32(2835); put32(0); put32(0)
+        shot.pixels.withUnsafeBytes { data.append(contentsOf: $0) }
+        try? data.write(to: URL(fileURLWithPath: path))
+    }
+
     /// For tests: the window drawn now.
     func redrawNowForTest() { invalidate(); UpdateWindow(hwnd) }
 

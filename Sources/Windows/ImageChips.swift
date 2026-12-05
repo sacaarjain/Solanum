@@ -168,7 +168,11 @@ final class ImageChips {
     /// Before the text is drawn: which images show where, and which "[Image #N]" they cover. An attachment line's
     /// images, and those of the lines right after it (Claude Code lists each on its own "⎿" line), share the run's rows
     /// and the blank rows below; the prompt being written shows its images in the blank rows above its input box.
-    func layout(terminal: Terminal, top: Int, canvas: Canvas, shell: DWORD, scale: Float) {
+    /// `lineAt` and `rowOf` map the screen's rows to the terminal's lines and back, as the text is drawn: rows Solanum
+    /// hides (Claude's edit diffs, collapsed output) are skipped, so a row isn't simply `top` plus its number.
+    func layout(terminal: Terminal, top: Int, canvas: Canvas, shell: DWORD, scale: Float,
+                lineAt: ((Int) -> Int?)? = nil, rowOf: ((Int) -> Int?)? = nil) {
+        let lineAt = lineAt ?? { top + $0 }, rowOf = rowOf ?? { $0 - top }
         strips = []
         hidden = [:]
         wantsRetry = false
@@ -182,7 +186,7 @@ final class ImageChips {
             while k < limit {
                 let i = down ? r + 1 + k : r - 1 - k
                 guard i >= 0, i < rows else { break }
-                if let l = terminal.line(abs: top + i), !ImageTokens.isBlank(l) { break }
+                if let a = lineAt(i), let l = terminal.line(abs: a), !ImageTokens.isBlank(l) { break }
                 k += 1
             }
             return k
@@ -201,7 +205,7 @@ final class ImageChips {
             strips.append((g.images, UIRect(x: g.x, y: y(g.row) + 2 * scale, width: right - g.x, height: Float(count) * m.cellHeight - 6 * scale), false))
         }
         for r in 0..<rows {
-            let abs = top + r
+            guard let abs = lineAt(r) else { endRun(); continue }
             guard let line = terminal.line(abs: abs) else { endRun(); continue }
             if let box = boxRows, box.contains(abs) {
                 endRun()
@@ -223,8 +227,7 @@ final class ImageChips {
             }
         }
         endRun()
-        if let boxTop, boxTop - top >= 0, boxTop - top < rows {
-            let r = boxTop - top
+        if let boxTop, let r = rowOf(boxTop), r >= 0, r < rows {
             let images = inBox.compactMap { n in image(n).map { (n, $0) } }
             if !images.isEmpty {
                 let count = max(1, blankRows(from: r, down: false, limit: 3))

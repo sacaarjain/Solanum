@@ -2834,6 +2834,26 @@ enum WindowSelfTest {
             guard let lift = lifts.first, lift.by > 20, tops.count == 2 else { return false }
             return abs((tops[0] - tops[1]) - Float(lift.by)) < 1.5
         }))
+        // A picture sent earlier, with Claude's answer below it, scrolled back to while another is in the prompt.
+        var settledFrames = 0
+        steps.append(Step(name: "pictures: a sent picture scrolled to", action: {
+            _ = try? FileManager.default.copyItem(atPath: picturesFolder + "\\1.png", toPath: picturesFolder + "\\2.png")
+            let rule = String(repeating: "\u{2500}", count: pane.terminal.cols)
+            let before = (1...40).map { "  line \($0) of what came before" }.joined(separator: "\r\n")
+            let after = (1...30).map { "  answer line \($0)" }.joined(separator: "\r\n")
+            pane.feedForTest("\u{1b}[2J\u{1b}[H\u{1b}]133;A\u{07}PS> \u{1b}]133;B\u{07}claude\r\n\u{1b}]133;C\u{07}" + before
+                             + "\r\n\r\n\u{276F} uh what [Image #1]\r\n  \u{23BF}  [Image #1]\r\n\r\n\u{25CF} Bash(cd somewhere)\r\n  \u{23BF}  pushed\r\n"
+                             + after + "\r\n\r\n" + rule + "\u{276F} next [Image #2]\r\n" + rule + "\r\n  ? for shortcuts")
+            pane.scrollForTest(lines: 12)
+            settledFrames = 0
+        }, done: {
+            window.redrawNowForTest()
+            settledFrames = pane.picturesGrowing ? 0 : settledFrames + 1
+            guard settledFrames > 3 else { return false }
+            print("    pictures at \(pane.pictureRectsForTest.map { "y \(Int($0.y))..\(Int($0.maxY))" }); text drawn from \(pane.textTopsForTest.map { Int($0) }); lifts \(pane.imageLiftsForTest.map { "\(Int($0.top))+\(Int($0.by))" })")
+            if let dir = snapshotDirectory { window.saveCapturedForTest(to: dir + "\\sent-picture.bmp") }
+            return true
+        }))
         steps.append(Step(name: "pictures: (detail)", action: {
             pane.agentForTest = nil
             ClaudeImages.testing = nil

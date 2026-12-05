@@ -31,6 +31,13 @@ final class TerminalPane: TerminalDelegate, Groupable {
     var imageLiftsForTest: [ImageTokens.Lift] { imageChips.lifts }
     /// A picture strip is growing, the text above it moving up (see ImageChips.growing).
     var picturesGrowing: Bool { imageChips.growing }
+    /// For tests: scrolled back this many lines.
+    func scrollForTest(lines: Int) {
+        scrollOffset = min(max(lines, 0), maxScroll)
+        invalidate()
+    }
+    /// For tests: the pictures' places this frame.
+    var pictureRectsForTest: [UIRect] { imageChips.chips.map(\.rect) }
     /// For tests: text straight into the terminal, as if the program had written it.
     func feedForTest(_ text: String) {
         Array(text.utf8).withUnsafeBufferPointer { terminal.feed($0) }
@@ -917,7 +924,8 @@ final class TerminalPane: TerminalDelegate, Groupable {
         renderer.cursorStyle = style
         let dpiScale = Float(GetDpiForWindow(hwnd)) / 96
         if (agent ?? agentForTest) != nil && !terminal.usingAlt {
-            imageChips.layout(terminal: terminal, top: overlayTop, canvas: canvas, shell: shellProcessID, scale: dpiScale)
+            imageChips.layout(terminal: terminal, top: overlayTop, canvas: canvas, shell: shellProcessID, scale: dpiScale,
+                              lineAt: { [unowned self] in self.line(atRow: $0) }, rowOf: { [unowned self] in self.row(ofLine: $0) })
             renderer.hiddenText = imageChips.hidden
         } else {
             imageChips.clear()
