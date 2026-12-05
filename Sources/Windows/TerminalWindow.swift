@@ -1030,8 +1030,8 @@ final class TerminalWindow {
                 chrome.rightSSHHost = r.sshHost
             }
             chrome.otherActiveTab = otherActivePane.flatMap { o in panes.firstIndex { $0 === o } }
-            chrome.git = l.git.map { GitBadge($0, busy: l.gitBusy) }
-            if let r = rightActivePane { chrome.rightGit = r.git.map { GitBadge($0, busy: r.gitBusy) } }
+            chrome.git = gitBadge(l)
+            if let r = rightActivePane { chrome.rightGit = gitBadge(r) }
             chrome.hoveredGit = hoveredGit
         }
         chrome.hoveredCrumb = hoveredCrumb
@@ -1732,6 +1732,11 @@ final class TerminalWindow {
                 return 1
             }
             if let page = editorSplit(for: under).page, page.contains(px, py), let file = under.panel as? FileEditorPanel,
+               file.wantsResizeCursor(x: px, y: py) {
+                SetCursor(LoadCursorW(nil, Win.resizeCursor))
+                return 1
+            }
+            if let page = editorSplit(for: under).page, page.contains(px, py), let file = under.panel as? FileEditorPanel,
                file.wantsIBeam(x: px, y: py, in: page, scale: scale) {
                 SetCursor(LoadCursorW(nil, Win.ibeamCursor))
                 return 1
@@ -2336,6 +2341,7 @@ final class TerminalWindow {
         for sidebar in [left, right] where sidebar.isVisible {
             sidebar.tree.refresh()
             refreshSidebarGit(sidebar)
+            refreshSidebarRepos(sidebar)
         }
         visiblePanes.forEach { refreshGit($0) }
         AppSettings.shared.reloadIfChanged()
@@ -2368,6 +2374,29 @@ final class TerminalWindow {
                     self.invalidate()
                 }
             }
+        }
+    }
+
+    /// Looks for repositories under a sidebar's folder again, for the badges on their folders: at once for a new folder,
+    /// then at most every 20 seconds (a minute over ssh), as the Mac's.
+    private func refreshSidebarRepos(_ sidebar: FileSidebar) {
+        guard let root = sidebar.tree.root, !sidebar.reposRunning else { return }
+        let moved = root != sidebar.reposRoot, onHost = AnyPath.isUnix(root)
+        guard moved || Date().timeIntervalSince(sidebar.reposCheckedAt) > (onHost ? 60 : 20) else { return }
+        let connection = onHost ? remote(for: sidebar) : nil
+        if onHost && connection == nil { return }
+        if moved { sidebar.repos = [:]; sidebar.reposRoot = nil }
+        sidebar.reposRunning = true
+        sidebar.reposCheckedAt = Date()
+        RepoScanner.scan(GitPlace(dir: root, remote: connection), maxAge: onHost ? 60 : 20, post: { [weak self] in self?.runOnWindowThread($0) }) { [weak self, weak sidebar] found in
+            guard let self, let sidebar else { return }
+            sidebar.reposRunning = false
+            guard sidebar.tree.root == root else { return self.refreshSidebarRepos(sidebar) }
+            let next = Dictionary(found.map { (FileSidebar.repoKey($0.path), $0) }, uniquingKeysWith: { a, _ in a })
+            guard next != sidebar.repos || sidebar.reposRoot != root else { return }
+            sidebar.repos = next
+            sidebar.reposRoot = root
+            self.invalidate()
         }
     }
 
@@ -2784,6 +2813,17 @@ final class TerminalWindow {
         let visible = l.visibleRow(atY: y)
         let index = visible.map { $0 + sidebar.tree.scrollTop }
         let row = index.flatMap { sidebar.tree.rows.indices.contains($0) ? sidebar.tree.rows[$0] : nil }
+        // A folder's repository badge: Git Changes for it (the repository's, or the list of those inside), not the row.
+        let badge = sidebar.repoBadges.first { $0.rect.contains(x, y) }?.path
+        if message == Win.WM_MOUSEMOVE, badge != sidebar.hoveredRepoBadge {
+            sidebar.hoveredRepoBadge = badge
+            invalidate()
+        }
+        if let badge, message == Win.WM_LBUTTONDOWN || message == Win.WM_LBUTTONDBLCLK { return true }
+        if let badge, message == Win.WM_LBUTTONUP {
+            showGitChanges(in: pane(for: sidebar), place: GitPlace(dir: badge, remote: remoteIfUnix(badge, sidebar)))
+            return true
+        }
         // A deleted file's row is just shown: a click selects it and nothing more (no opening, dragging or menu of its own).
         if let row, row.entry.isDeleted, [Win.WM_LBUTTONDOWN, Win.WM_LBUTTONDBLCLK, Win.WM_RBUTTONDOWN, Win.WM_RBUTTONUP].contains(message) {
             if message == Win.WM_LBUTTONDOWN || message == Win.WM_RBUTTONDOWN {
@@ -2882,38 +2922,113 @@ final class TerminalWindow {
     // MARK: - Git
 
     /// Where a tab's git commands run: its folder here, or over ssh the host's, once the sidebar's connection is up.
+    /// Outside a repository with only one inside, that one, which the status bar follows.
     private func gitPlace(for pane: TerminalPane, top: Bool = false) -> GitPlace? {
+        guard let folder = folderPlace(for: pane) else { return nil }
+        if let following = pane.gitFollowing { return GitPlace(dir: following, remote: folder.remote) }
+        guard top, let root = pane.git?.root else { return folder }
+        return GitPlace(dir: folder.localPath(root), remote: folder.remote)
+    }
+
+    /// The tab's own folder, as git's commands are given it.
+    private func folderPlace(for pane: TerminalPane) -> GitPlace? {
         if pane.sshArguments != nil {
             guard let r = pane.remote, r.state == .ready, let dir = pane.remoteTerminalFolder ?? r.home else { return nil }
-            return GitPlace(dir: top ? pane.git?.root ?? dir : dir, remote: r)
+            return GitPlace(dir: dir, remote: r)
         }
         guard let dir = pane.terminal.cwd else { return nil }
-        return GitPlace(dir: top ? pane.git.map { GitPlace(dir: "", remote: nil).localPath($0.root) } ?? dir : dir, remote: nil)
+        return GitPlace(dir: dir, remote: nil)
     }
 
     /// Reads the tab's repository state again, at most every few seconds unless `now`.
     private func refreshGit(_ pane: TerminalPane, now: Bool = false) {
-        guard let place = gitPlace(for: pane) else {
-            if pane.git != nil { pane.git = nil; invalidate() }
+        guard let folder = folderPlace(for: pane) else {
+            if pane.git != nil || !pane.gitRepos.isEmpty { pane.git = nil; pane.gitRepos = []; invalidate() }
             pane.gitKey = nil
+            pane.gitFollowing = nil
             return
         }
-        if place.key != pane.gitKey {
-            pane.gitKey = place.key
+        if folder.key != pane.gitKey {
+            pane.gitKey = folder.key
             pane.git = nil
+            pane.gitFollowing = nil
+            pane.gitRepos = []
             pane.gitCheckedAt = .distantPast
         }
         guard now || Date().timeIntervalSince(pane.gitCheckedAt) > 4 else { return }
         pane.gitCheckedAt = Date()
-        let key = place.key
+        let key = folder.key, following = pane.gitFollowing
+        let place = following.map { GitPlace(dir: $0, remote: folder.remote) } ?? folder
         place.run(GitInfo.statusScript, timeout: 15) { [weak self, weak pane] status, out, _ in
             let info = status == 0 ? GitInfo(statusOutput: out) : nil
             self?.runOnWindowThread {
-                guard let self, let pane, pane.gitKey == key, info != pane.git else { return }
+                guard let self, let pane, pane.gitKey == key, pane.gitFollowing == following else { return }
+                if info == nil {
+                    if following != nil {
+                        // The repository it followed is gone: back to the folder.
+                        pane.gitFollowing = nil
+                        pane.git = nil
+                        self.invalidate()
+                        return self.refreshGit(pane, now: true)
+                    }
+                    self.lookInside(pane, folder)
+                } else if following == nil, !pane.gitRepos.isEmpty {
+                    pane.gitRepos = []
+                    self.invalidate()
+                } else if following != nil {
+                    // Still the only one inside? (Looked at again at most every half a minute.)
+                    self.lookInside(pane, folder)
+                }
+                guard info != pane.git else { return }
                 pane.git = info
                 self.invalidate()
             }
         }
+    }
+
+    /// Outside a repository: the repositories inside the folder (looked for again every half a minute). One, the bar
+    /// follows as if the folder were it; more, the bar lists.
+    private func lookInside(_ pane: TerminalPane, _ folder: GitPlace) {
+        let following = pane.gitFollowing
+        RepoScanner.scan(folder, maxAge: 30, post: { [weak self] in self?.runOnWindowThread($0) }) { [weak self, weak pane] found in
+            guard let self, let pane, pane.gitKey == folder.key, pane.gitFollowing == following else { return }
+            let repos = found.filter { !$0.linked }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            if repos.count == 1 {
+                guard pane.gitFollowing != repos[0].path else { return }
+                pane.gitRepos = []
+                pane.gitFollowing = repos[0].path
+                pane.git = nil
+                self.refreshGit(pane, now: true)
+            } else {
+                // None, or more than one now: the bar lists them rather than following one.
+                guard pane.gitFollowing != nil || repos != pane.gitRepos else { return }
+                pane.gitFollowing = nil
+                pane.git = nil
+                pane.gitRepos = repos
+                self.invalidate()
+            }
+        }
+    }
+
+    /// The repositories inside the tab's folder, each with its branch and changes: picking one opens its Git Changes.
+    private func showRepos(for pane: TerminalPane, at spot: UIRect) {
+        guard let folder = folderPlace(for: pane), !pane.gitRepos.isEmpty else { return }
+        var items = [MenuItem.header("Repositories in " + AnyPath.name(folder.dir))]
+        let sep = folder.onHost ? "/" : "\\"
+        let prefix = folder.dir.hasSuffix(sep) ? folder.dir : folder.dir + sep
+        for repo in pane.gitRepos {
+            var detail = repo.branch
+            if let c = repo.changes, c > 0 { detail += " \u{00B7} \(c) changed" }
+            let shown = repo.path.hasPrefix(prefix) ? String(repo.path.dropFirst(prefix.count)) : repo.name
+            var item = MenuItem(title: shown, run: { [weak self, weak pane] in
+                guard let self, let pane else { return }
+                self.showGitChanges(in: pane, place: GitPlace(dir: repo.path, remote: folder.remote))
+            })
+            item.icon = 0xE8AB
+            item.detail = detail.isEmpty ? nil : detail
+            items.append(item)
+        }
+        openMenu(items, x: spot.x, y: spot.y - 2 * scale, above: true)
     }
 
     func paneCommandFinished(_ pane: TerminalPane) {
@@ -2960,11 +3075,24 @@ final class TerminalWindow {
         openMenu(items, x: a.x, y: a.y - 2 * scale, above: true)
     }
 
+    /// A tab's git state for the status bar: its repository's (with the folder's name when it's one inside the tab's
+    /// folder), or how many repositories are inside.
+    private func gitBadge(_ pane: TerminalPane) -> GitBadge? {
+        if let info = pane.git {
+            var b = GitBadge(info, busy: pane.gitBusy)
+            b.folder = pane.gitFollowing.map(AnyPath.name)
+            return b
+        }
+        return pane.gitRepos.count > 1 ? GitBadge(repos: pane.gitRepos.count) : nil
+    }
+
     private func gitClick(_ part: GitPart, at spot: UIRect) {
         gitMenuAnchor = spot
         let pane = activePane
+        if part == .repos { return showRepos(for: pane, at: spot) }
         guard let info = pane.git else { return }
         switch part {
+        case .repos: break
         case .branch: showBranches(for: pane)
         case .sync:
             var items: [MenuItem] = []
@@ -3086,6 +3214,11 @@ final class TerminalWindow {
     func showGitChanges() {
         let pane = activePane
         guard let place = gitPlace(for: pane, top: true) else { return fileProblem() }
+        showGitChanges(in: pane, place: place)
+    }
+
+    /// Git Changes for a folder: a repository's, or one that isn't, whose page lists the repositories inside it.
+    func showGitChanges(in pane: TerminalPane, place: GitPlace) {
         let key = "changes\n" + place.key
         if focusEditor(key, in: pane) { return }
         let panel = GitChangesPanel(place: place)
@@ -3160,6 +3293,44 @@ final class TerminalWindow {
         panel.confirm = { [weak self] question, button, run in
             self?.ask(DialogModel(title: button + "?", message: question, primary: button, run: run))
         }
+        // The sub-tab says which worktree, or which repository from a folder's list, it shows.
+        panel.retitle = { [weak self, weak panel] title in
+            guard let self, let panel, let pane = self.owner(of: panel),
+                  let item = pane.editors.first(where: { $0.panel === panel }), item.title != title else { return }
+            item.title = title
+            self.invalidate()
+        }
+        panel.openTab = { [weak self] dir in self?.addPane(cwd: dir) }
+        panel.askText = { [weak self] placeholder, action, done in
+            guard let self else { return }
+            self.palette = PaletteModel(query: "", placeholder: placeholder, icon: 0xE8AB, emptyMessage: "Type the branch's name") { typed in
+                let text = typed.trimmingCharacters(in: .whitespaces)
+                guard !text.isEmpty else { return [] }
+                let said = action(text)
+                return [PaletteItem(title: said.title, category: said.detail, shortcut: "Enter") { done(text) }]
+            }
+            self.activePane.setFocused(false)
+            self.invalidate()
+        }
+        panel.tabsIn = { [weak self] list in self?.tabsIn(list) ?? [:] }
+    }
+
+    /// The tabs whose folders are in each worktree (the deepest one holding theirs), by its path; a tab running an agent
+    /// marked ✳, as on the Mac.
+    private func tabsIn(_ list: [GitWorktree]) -> [String: [String]] {
+        guard list.count > 1 else { return [:] }
+        func norm(_ s: String) -> String { s.replacingOccurrences(of: "/", with: "\\").lowercased() }
+        var out: [String: [String]] = [:]
+        for window in Self.windows.values {
+            for pane in window.panes where pane.sshArguments == nil {
+                guard let dir = pane.terminal.cwd.map(norm),
+                      let w = list.filter({ dir == norm($0.path) || dir.hasPrefix(norm($0.path) + "\\") }).max(by: { $0.path.count < $1.path.count })
+                else { continue }
+                let name = (pane.agent != nil ? "\u{2733} " : "") + pane.tabTitle
+                if !(out[w.path] ?? []).contains(name) { out[w.path, default: []].append(name) }
+            }
+        }
+        return out
     }
 
     // MARK: - Session and restart
@@ -4289,6 +4460,12 @@ final class TerminalWindow {
                 item("Open in Solanum") { [weak self] in self?.openInTerminal(entry.path, sidebar) }
                 if !onHost { item("Open in New Tab") { [weak self] in self?.openInNewTab(entry.path, sidebar) } }
                 item("Pin as Sidebar Root") { [weak self] in self?.pin(sidebar, to: entry.path) }
+                if sidebar.hasRepos(entry.path) {
+                    item("Show Git Changes") { [weak self] in
+                        guard let self else { return }
+                        self.showGitChanges(in: self.pane(for: sidebar), place: GitPlace(dir: entry.path, remote: self.remoteIfUnix(entry.path, sidebar)))
+                    }
+                }
             } else {
                 item("Open", "Space") { [weak self] in self?.showFile(entry.path, in: self!.pane(for: sidebar), remote: self?.remoteIfUnix(entry.path, sidebar)) }
                 if MarkdownDoc.isMarkdown(path: entry.path) {
@@ -6717,6 +6894,20 @@ final class TerminalWindow {
     var activePanel: ColumnPanel? { activePane.panel }
     func gitSpot(_ part: GitPart) -> UIRect? { chrome(on: canvas, layout: layout).gitSpots().first { $0.part == part }?.rect }
     func refreshGitForTest() { refreshGit(activePane, now: true) }
+    /// For tests: the status bar's git part as drawn, and the repositories inside looked for again now.
+    var activeGitBadge: GitBadge? { gitBadge(activePane) }
+    func rescanReposForTest() {
+        if let place = folderPlace(for: activePane) { RepoScanner.forget(place) }
+        if let root = left.tree.root { RepoScanner.forget(GitPlace(dir: root, remote: nil)) }
+        left.reposCheckedAt = .distantPast
+        refreshSidebarRepos(left)
+        refreshGit(activePane, now: true)
+    }
+    /// The left sidebar's repository badge on a folder of that name.
+    func leftRepoBadge(named name: String) -> String? {
+        guard let e = leftEntry(named: name) else { return nil }
+        return left.repoBadge(e.path, expanded: left.tree.isExpanded(e.path))?.text
+    }
     var splitColumnCounts: [Int] { isSplit ? [panes.filter { $0.column == 0 }.count, panes.filter { $0.column == 1 }.count] : [panes.count] }
     var focusedColumn: Int { activePane.column }
     var shownPaneIDs: [UInt] { visiblePanes.map(\.id) }

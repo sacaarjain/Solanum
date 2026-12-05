@@ -90,6 +90,10 @@ final class TerminalPane: TerminalDelegate, Groupable {
     var gitBusy: String?
     var gitKey: String?
     var gitCheckedAt = Date.distantPast
+    /// Outside a repository, as on the Mac: the one repository inside the folder, which the bar follows as if the folder
+    /// were it (its top folder), or with two or more inside, those (the bar's "3 repos" lists them).
+    var gitFollowing: String?
+    var gitRepos: [GitRepoSummary] = []
     /// Pages open above the terminal (Git Graph, Git Changes, a commit, a file), as on the Mac; see EditorArea.swift.
     var editors: [EditorItem] = []
     var activeEditor = 0

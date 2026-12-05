@@ -163,11 +163,16 @@ if let flag = CommandLine.arguments.firstIndex(of: "--draw-media"), CommandLine.
         file.draw(on: canvas, in: UIRect(x: 0, y: 0, width: width, height: height), scale: 1)
         guard sol_canvas_end(canvas.raw) >= 0 else { exit(1) }
         let viewer = file.mediaViewer
-        let done = viewer.map { $0.kind == .pdf ? $0.firstPageDrawn : round > 10 } ?? false
+        let done = viewer.map { $0.kind == .pdf ? $0.firstPageDrawn : round > 10 } ?? (file.sheetViewer != nil)
+        // A spreadsheet: a cell selected, so the bar under it shows one, and (with a fourth argument) sorted by column B.
+        if file.sheetViewer?.selectedCell == nil, let sheet = file.sheetViewer {
+            sheet.selectForTesting(2, 1)
+            if CommandLine.arguments.indices.contains(flag + 3) { sheet.sort(by: 1, ascending: false) }
+        }
         if done && round > 3 { break }
         Sleep(100)
     }
-    print("pages: \(file.mediaViewer?.pageCount ?? -1)")
+    print("pages: \(file.mediaViewer?.pageCount ?? -1)" + (file.sheetViewer.map { " sheets: \($0.sheets.count) rows: \($0.rows.count)" } ?? ""))
     exit(canvas.savePNG(to: CommandLine.arguments[flag + 2]) ? 0 : 1)
 }
 

@@ -26,6 +26,8 @@ final class FileEditorPanel: ColumnPanel {
         case numpy
         /// A PDF, video or song, in its viewer (see MediaViewer).
         case media
+        /// A CSV, TSV or Excel workbook, as a grid (see SpreadsheetViewer).
+        case sheet
     }
 
     struct Pos: Equatable, Comparable {
@@ -33,7 +35,7 @@ final class FileEditorPanel: ColumnPanel {
         static func < (a: Pos, b: Pos) -> Bool { a.line < b.line || (a.line == b.line && a.col < b.col) }
     }
 
-    enum Button: String, CaseIterable { case preview, numpyText, logColors, tail, wrap, beautify, save, close }
+    enum Button: String, CaseIterable { case preview, numpyText, sheetText, logColors, tail, wrap, beautify, save, close }
 
     let path: String
     let name: String
@@ -358,6 +360,112 @@ final class FileEditorPanel: ColumnPanel {
     /// A PDF, video or song: shown as itself rather than as text, as on the Mac.
     var mediaKind: MediaViewer.Kind? { MediaViewer.kind(of: name) }
     private(set) var mediaViewer: MediaViewer?
+    /// A CSV, TSV or .xlsx file: a grid, as on the Mac; a CSV's text is a button away.
+    var isSheet: Bool { Spreadsheet.isSheet(path: name) }
+    private(set) var sheetViewer: SpreadsheetViewer?
+    private(set) var showingSheetText = false
+    /// What the grid last saved, so reading it back doesn't build the grid again.
+    private var sheetSaved: Data?
+
+    /// The file read (off the window's thread for a big one) and shown as a grid; read again, it keeps its sheet, sort,
+    /// place and the columns resized by hand.
+    private func openSheet() {
+        let workbook = Spreadsheet.isWorkbook(path: name), name = self.name
+        read(Self.numpyLimit) { [weak self] data, cut in
+            guard let data else {
+                self?.post {
+                    guard let self else { return }
+                    self.reading = false
+                    if case .loading = self.content { self.content = .failed("Couldn't read this file.") }
+                    self.invalidate()
+                }
+                return
+            }
+            let parsed = cut ? nil : (workbook ? SpreadsheetFiles.workbook(data) : SpreadsheetFiles.text(data, name: name))
+            self?.post {
+                guard let self else { return }
+                self.reading = false
+                self.changedOnDisk = false
+                self.deletedOnDisk = false
+                guard let parsed else {
+                    self.content = .failed("Too large to show here (over \(Self.numpyLimit / 1024 / 1024) MB).")
+                    return self.invalidate()
+                }
+                if self.sheetViewer != nil, data == self.sheetSaved || data == self.original { return }
+                self.original = data
+                self.showSheet(parsed)
+            }
+        }
+    }
+
+    private func showSheet(_ parsed: SpreadsheetFiles.Read) {
+        guard !showingSheetText else { return }
+        guard !parsed.sheets.isEmpty else {
+            content = .failed(parsed.note ?? "No sheets could be read from this file.")
+            return invalidate()
+        }
+        sheetViewer?.commitEdit()
+        let viewer = SpreadsheetViewer(parsed, keeping: sheetViewer)
+        viewer.invalidate = { [weak self] in self?.invalidate() }
+        viewer.showMenu = { [weak self] items, r in self?.showMenu(items, r) }
+        viewer.copy = { [weak self] in self?.copy($0) }
+        viewer.paste = { [weak self] in self?.paste() }
+        if let format = parsed.format { viewer.onEdit = { [weak self] rows in self?.saveSheet(rows, format: format) } }
+        sheetViewer = viewer
+        readOnly = true
+        content = .sheet
+        invalidate()
+    }
+
+    /// A cell changed: the file written at once, as the Mac's grid does, in the form it was read.
+    private func saveSheet(_ rows: [[String]], format: Spreadsheet.TextFormat) {
+        let data = Data(Spreadsheet.csvText(rows, format: format).utf8)
+        sheetSaved = data
+        saving = true
+        write(data) { [weak self] problem in
+            self?.post {
+                guard let self else { return }
+                if let problem {
+                    self.saving = false
+                    return self.say("Couldn't save: \(problem)", problem: true)
+                }
+                self.original = data
+                self.say("Saved", problem: false)
+                // Its own write: what's on disk now is known, so the watch doesn't read it back as someone else's change.
+                self.signature { [weak self] answered, sig in
+                    self?.post {
+                        guard let self else { return }
+                        if answered { self.diskSignature = sig }
+                        self.saving = false
+                    }
+                }
+            }
+        }
+    }
+
+    /// A CSV between its grid and its text (Ctrl+S saves the text as usual).
+    func toggleSheetText() {
+        guard isSheet, !Spreadsheet.isWorkbook(path: name) else { return }
+        sheetViewer?.commitEdit()
+        showingSheetText.toggle()
+        if showingSheetText {
+            readOnly = false
+            content = .loading
+            original = Data()
+            readWhole(false)
+        } else {
+            guard !hasUnsavedChanges else {
+                showingSheetText = true
+                return say("Save the text first (Ctrl+S)", problem: true)
+            }
+            sheetViewer = nil
+            content = .loading
+            original = Data()
+            openSheet()
+        }
+        invalidate()
+    }
+
 
     /// A PDF is read (here or from the host) and drawn page by page; a video or song on this PC is opened where it is,
     /// one on a host read and copied over first.
@@ -441,6 +549,7 @@ final class FileEditorPanel: ColumnPanel {
 
     private func readNow() {
         if let kind = mediaKind { return openMedia(kind) }
+        if isSheet && !showingSheetText { return openSheet() }
         let image = isImage || isNumpy
         if pager != nil { return pagerReload() }
         // Opened by its end where it can be, so a big file or log shows at once (see `pager`).
@@ -1155,7 +1264,10 @@ final class FileEditorPanel: ColumnPanel {
         if isNumpy {
             if numpyViewer != nil { out.append(.numpyText) }
             if case .text = content { out.append(.wrap) }
+        } else if isSheet, !Spreadsheet.isWorkbook(path: name), content == .sheet {
+            out.append(.sheetText)
         } else if case .text = content {
+            if isSheet, !Spreadsheet.isWorkbook(path: name) { out.append(.sheetText) }
             if isMarkdown { out.append(.preview) }
             if language == .log { out.append(.logColors) }
             out.append(.tail)
@@ -1188,6 +1300,7 @@ final class FileEditorPanel: ColumnPanel {
         case .save: return 0xE74E
         case .close: return 0xE8BB
         case .numpyText: return showingNumpyText ? 0xE9D2 : 0xE8A5  // a chart (the viewer), or a page of text
+        case .sheetText: return showingSheetText ? 0xF0E2 : 0xE8A5  // a grid, or a page of text
         }
     }
 
@@ -1201,6 +1314,7 @@ final class FileEditorPanel: ColumnPanel {
         case .save: return "Save   Ctrl+S"
         case .close: return "Close   Ctrl+W"
         case .numpyText: return showingNumpyText ? "Show in the Viewer" : "Show as Text"
+        case .sheetText: return showingSheetText ? "Show as a Spreadsheet" : "Show as Text"
         }
     }
 
@@ -1287,6 +1401,8 @@ final class FileEditorPanel: ColumnPanel {
             numpyViewer?.draw(on: canvas, in: b, p, s)
         case .media:
             mediaViewer?.draw(on: canvas, in: b, p, s)
+        case .sheet:
+            sheetViewer?.draw(on: canvas, in: b, p, s)
         case .text:
             if let rows = compareRows { drawCompare(rows, on: canvas, in: a, p, s) } else { drawText(on: canvas, in: a, p, s) }
         }
@@ -1411,6 +1527,8 @@ final class FileEditorPanel: ColumnPanel {
             } else if let kind = mediaKind {
                 let pages = mediaViewer?.pageCount ?? 0
                 detail = (kind == .pdf ? (pages > 0 ? "PDF, \(pages) page\(pages == 1 ? "" : "s")" : "PDF") : kind == .video ? "Video" : "Audio") + "  ·  " + folder
+            } else if content == .sheet, let v = sheetViewer {
+                detail = (Spreadsheet.isWorkbook(path: name) ? "Excel workbook, read-only" : v.editable ? "Spreadsheet" : "Spreadsheet, read-only") + "  ·  " + folder
             } else if isNumpy {
                 detail = "NumPy, read-only" + (original.count >= Self.numpyLimit ? ": only its first \(Self.numpyLimit / 1024 / 1024) MB" : "") + "  ·  " + folder
             } else if readOnly { detail = "read-only: only its first \(Self.textLimit / 1024 / 1024) MB  ·  " + folder }
@@ -1601,8 +1719,15 @@ final class FileEditorPanel: ColumnPanel {
         return Pos(line: l, col: col(l, atCell: cell))
     }
 
+    /// Over a spreadsheet column's edge, where the pointer shows it can be resized.
+    func wantsResizeCursor(x: Float, y: Float) -> Bool {
+        guard case .sheet = content, hovered == nil else { return false }
+        return sheetViewer?.wantsResizeCursor(x: x, y: y) ?? false
+    }
+
     /// Whether the pointer's over the text, where it shows the I-beam, as in any editor.
     func wantsIBeam(x: Float, y: Float, in a: UIRect, scale s: Float) -> Bool {
+        if case .sheet = content { return sheetViewer?.wantsIBeam(x: x, y: y) ?? false }
         guard case .text = content, compareRows == nil, body(a, s).contains(x, y) else { return false }
         // On the find bar, only over its fields: the arrow over its buttons.
         if find != nil, let box = findBox, box.contains(x, y) {
@@ -1634,6 +1759,13 @@ final class FileEditorPanel: ColumnPanel {
         }
         if case .media = content, let viewer = mediaViewer {
             if onButton == nil, inText, viewer.mouse(message, x: x, y: y) { return true }
+            if !inText || onButton != nil { viewer.mouseLeft() }
+        }
+        if case .sheet = content, let viewer = sheetViewer {
+            if onButton == nil, inText || message != Win.WM_MOUSEMOVE, viewer.mouse(message, x: x, y: y) {
+                if before != hovered { invalidate() }
+                return true
+            }
             if !inText || onButton != nil { viewer.mouseLeft() }
         }
         if case .text = content {
@@ -1683,6 +1815,7 @@ final class FileEditorPanel: ColumnPanel {
         case .save: save()
         case .close: close()
         case .numpyText: toggleNumpyText()
+        case .sheetText: toggleSheetText()
         }
     }
 
@@ -1696,6 +1829,7 @@ final class FileEditorPanel: ColumnPanel {
 
     func mouseLeft() {
         numpyViewer?.mouseLeft()
+        sheetViewer?.mouseLeft()
         guard hovered != nil else { return }
         hovered = nil
         invalidate()
@@ -1704,6 +1838,7 @@ final class FileEditorPanel: ColumnPanel {
     func scroll(lines: Int, x: Float, y: Float, in a: UIRect, scale s: Float) {
         if case .numpy = content { numpyViewer?.scroll(lines: lines, x: x, y: y); return }
         if case .media = content { mediaViewer?.scroll(lines: lines, scale: s); return }
+        if case .sheet = content { sheetViewer?.scroll(lines: lines); return }
         if compareRows != nil {
             compareScroll = max(compareScroll - lines, 0)
             return invalidate()
@@ -1721,6 +1856,10 @@ final class FileEditorPanel: ColumnPanel {
         guard case .text = content else {
             if case .numpy = content, let viewer = numpyViewer, viewer.key(key, shift: shift, ctrl: ctrl) { return true }
             if case .media = content, let viewer = mediaViewer, !ctrl, viewer.key(key) { return true }
+            if case .sheet = content, let viewer = sheetViewer {
+                if viewer.key(key, shift: shift, ctrl: ctrl) { return true }
+                if key == 0x74 { reload(); return true }  // F5
+            }
             if key == Win.VK_ESCAPE { close(); return true }
             return ctrl
         }
@@ -1787,6 +1926,7 @@ final class FileEditorPanel: ColumnPanel {
     }
 
     func typed(_ text: String) {
+        if case .sheet = content { sheetViewer?.typed(text); return }
         guard case .text = content else { return }
         if find != nil && findFocused { return findTyped(text) }
         guard !readOnly else { return }

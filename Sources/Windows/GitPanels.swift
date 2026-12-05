@@ -139,14 +139,39 @@ enum GitLook {
 /// The repository's changes, staged and not, with the selected file's diff beside them and a message to commit with.
 final class GitChangesPanel: ColumnPanel {
     /// As the Mac's (and VS Code's) Source Control: what's staged, changes to tracked files, and files git doesn't track.
-    enum Section: Equatable { case staged, changes, untracked }
+    /// Also as the Mac's: a repository's worktrees when it has more than one, and a folder that isn't a repository's
+    /// repositories inside it.
+    enum Section: Equatable { case staged, changes, untracked, worktrees, repos }
     enum Row: Equatable {
         case header(Section, count: Int)
         case file(GitChange, staged: Bool)
+        case worktree(GitWorktree)
+        case repo(GitRepoSummary)
+        /// Reached from a folder's list of repositories: back to it.
+        case back(String)
     }
-    enum Action: Equatable { case stage, unstage, discard, stageAll, unstageAll, stageTracked, stageUntracked, discardAll }
+    enum Action: Equatable {
+        case stage, unstage, discard, stageAll, unstageAll, stageTracked, stageUntracked, discardAll
+        case newWorktree, pruneWorktrees, removeWorktree, openTab
+    }
 
-    let place: GitPlace
+    /// Where it's showing: the repository (or worktree) it was opened on, or one picked since.
+    private(set) var place: GitPlace
+    /// The repository's worktrees, listed when there's more than one (see Core's GitWorktree), paths as this PC's.
+    private(set) var worktrees: [GitWorktree] = []
+    /// A folder that isn't a repository: the repositories inside it, to pick from. Nil while it's showing one.
+    private(set) var repos: [GitRepoSummary]?
+    /// A repository picked from a folder's list: that folder, to go back to.
+    private(set) var parent: String?
+    /// The sub-tab's title ("Git Changes · api"), when what it shows changes.
+    var retitle: (String) -> Void = { _ in }
+    /// A new terminal tab in a folder (a worktree's, or a repository's from the list).
+    var openTab: ((String) -> Void)?
+    /// Asks for a line of text (a new worktree's branch): what to say, and what to do with it.
+    var askText: (_ placeholder: String, _ action: @escaping (String) -> (title: String, detail: String), _ done: @escaping (String) -> Void) -> Void = { _, _, _ in }
+    /// The tabs whose folders are in each worktree, by its path: names, an agent's marked ✳.
+    var tabsIn: ([GitWorktree]) -> [String: [String]] = { _ in [:] }
+    private var owners: [String: [String]] = [:]
     private(set) var info: GitInfo?
     private(set) var rows: [Row] = []
     var message = TextFieldState("")
@@ -170,15 +195,115 @@ final class GitChangesPanel: ColumnPanel {
     init(place: GitPlace) { self.place = place }
 
     func reload() {
+        if repos != nil { return loadRepos() }
+        let at = place.key
         place.run(GitInfo.statusScript, timeout: 20) { [weak self] status, out, _ in
             self?.post {
-                guard let self else { return }
+                guard let self, self.place.key == at else { return }
                 self.info = status == 0 ? GitInfo(statusOutput: out) : nil
+                // Not a repository: the repositories inside it, to pick from.
+                if self.info == nil, GitRepoScan.shouldScan(self.place.dir) { return self.loadRepos() }
                 self.rebuild()
                 self.loadDiff()
+                self.loadWorktrees()
                 self.invalidate()
             }
         }
+    }
+
+    /// The repository's worktrees, and so the sub-tab's name when it's showing one other than the main checkout.
+    private func loadWorktrees() {
+        let at = place.key, place = self.place
+        place.run(GitWorktree.script, timeout: 30) { [weak self] status, out, _ in
+            let list = (status == 0 ? GitWorktree.parse(out) : []).map { w -> GitWorktree in
+                var w = w
+                w.path = place.localPath(w.path)
+                return w
+            }
+            self?.post {
+                guard let self, self.place.key == at else { return }
+                let next = list.count > 1 ? list : []
+                let owners = place.onHost ? [:] : self.tabsIn(next)
+                if next != self.worktrees || owners != self.owners {
+                    self.worktrees = next
+                    self.owners = owners
+                    self.rebuild()
+                    self.invalidate()
+                }
+                self.retitle(self.title)
+            }
+        }
+    }
+
+    /// The repositories inside the folder (again at most every 20 seconds), as a list.
+    private func loadRepos() {
+        let at = place.key
+        RepoScanner.scan(place, maxAge: 20, post: post) { [weak self] found in
+            guard let self, self.place.key == at else { return }
+            self.info = nil
+            self.repos = found
+            self.diff = []
+            self.rebuild()
+            self.retitle(self.title)
+            self.invalidate()
+        }
+    }
+
+    /// The same path however it was written (git's C:/a, Windows' C:\a, either case).
+    private static func same(_ a: String, _ b: String) -> Bool {
+        func norm(_ s: String) -> String {
+            var t = s.replacingOccurrences(of: "\\", with: "/").lowercased()
+            while t.count > 1, t.hasSuffix("/") { t.removeLast() }
+            return t
+        }
+        return norm(a) == norm(b)
+    }
+
+    /// The checkout this page shows.
+    private func isShowing(_ w: GitWorktree) -> Bool { Self.same(w.path, info?.root ?? place.dir) }
+
+    /// Solanum's own worktree, where updates are built (Updater.swift): listed, but not Solanum's to remove from here.
+    private func isUpdater(_ w: GitWorktree) -> Bool { !place.onHost && Self.same(w.path, Updater.worktree) }
+
+    /// "Git Changes", or with what it shows when that's a worktree or a repository picked from a folder's list.
+    var title: String {
+        if parent != nil || (repos != nil && !place.dir.isEmpty) { return "Git Changes \u{00B7} " + AnyPath.name(place.dir) }
+        if let shown = worktrees.first(where: isShowing), !shown.isMain { return "Git Changes \u{00B7} " + shown.name }
+        return "Git Changes"
+    }
+
+    /// Shows another folder here: a worktree, a repository from the list, or back to the list.
+    private func retarget(_ dir: String) {
+        place = GitPlace(dir: dir, remote: place.remote)
+        info = nil
+        worktrees = []
+        repos = nil
+        owners = [:]
+        rows = []
+        diff = []
+        selected = nil
+        listScroll = 0
+        note = nil
+        reload()
+        retitle(title)
+        invalidate()
+    }
+
+    func showWorktree(_ w: GitWorktree) {
+        guard !isShowing(w), !w.prunable, !w.bare else { return }
+        retarget(w.path)
+    }
+
+    func showRepo(_ r: GitRepoSummary) {
+        guard repos != nil else { return }
+        parent = place.dir
+        retarget(r.path)
+    }
+
+    func back() {
+        guard let p = parent else { return }
+        parent = nil
+        retarget(p)
     }
 
     private func rebuild() {
@@ -188,6 +313,13 @@ final class GitChangesPanel: ColumnPanel {
         let tracked = changes.filter { $0.unstaged != "." && $0.unstaged != "?" }
         let untracked = changes.filter { $0.unstaged == "?" }
         rows = []
+        if let parent { rows.append(.back("All repositories in " + AnyPath.name(parent))) }
+        if let repos {
+            if !repos.isEmpty { rows += [.header(.repos, count: repos.count)] + repos.map { .repo($0) } }
+            selected = nil
+            return
+        }
+        if worktrees.count > 1, info != nil { rows += [.header(.worktrees, count: worktrees.count)] + worktrees.map { .worktree($0) } }
         if !staged.isEmpty { rows += [.header(.staged, count: staged.count)] + staged.map { .file($0, staged: true) } }
         if !tracked.isEmpty || untracked.isEmpty { rows += [.header(.changes, count: tracked.count)] + tracked.map { .file($0, staged: false) } }
         if !untracked.isEmpty { rows += [.header(.untracked, count: untracked.count)] + untracked.map { .file($0, staged: false) } }
@@ -259,6 +391,10 @@ final class GitChangesPanel: ColumnPanel {
             confirm("Discard all \(n) change\(n == 1 ? "" : "s")? Untracked files stay. This can't be undone.", "Discard All") { [weak self] in
                 self?.perform("Discarding…", "git restore -- . 2>/dev/null || git checkout -- .")
             }
+        case .newWorktree: promptNewWorktree()
+        case .pruneWorktrees: perform("Pruning…", GitWorktree.pruneScript)
+        // A row's own (see `act(_:worktree:)`).
+        case .removeWorktree, .openTab: break
         case .discard:
             guard let change else { return }
             let untracked = change.unstaged == "?"
@@ -266,6 +402,35 @@ final class GitChangesPanel: ColumnPanel {
                     untracked ? "Delete File" : "Discard Changes") { [weak self] in
                 self?.perform("Discarding…", untracked ? "git clean -fdq -- \(p)" : "git restore -- \(p)")
             }
+        }
+    }
+
+    /// A worktree row's buttons: a tab there, or removing it (asking first, saying how many uncommitted changes go with it).
+    func act(_ action: Action, worktree w: GitWorktree) {
+        switch action {
+        case .openTab: openTab?(w.path)
+        case .pruneWorktrees: act(.pruneWorktrees, on: nil)
+        case .removeWorktree:
+            let n = w.changes ?? 0
+            let lost = n > 0 ? "Its \(n) uncommitted change\(n == 1 ? "" : "s") will be lost. " : ""
+            confirm("Remove the worktree “\(w.name)”? " + lost + "Its folder is deleted; the branch \(w.shownBranch) stays.", "Remove Worktree") { [weak self] in
+                self?.perform("Removing worktree…", GitWorktree.removeScript(path: GitPlace.shPath(w.path), force: n > 0))
+            }
+        default: break
+        }
+    }
+
+    /// Asks for a branch (an existing one, or a new one from the current commit) and adds a worktree for it beside the
+    /// repository: Projects\app.worktrees\<branch>.
+    private func promptNewWorktree() {
+        let main = worktrees.first(where: \.isMain)?.path ?? info.map { place.localPath($0.root) } ?? place.dir
+        let from = info?.branch ?? "HEAD"
+        let beside = AnyPath.name(main) + ".worktrees"
+        askText("New worktree's branch, e.g. fix-login", { branch in
+            ("Add Worktree “\(branch)”", "an existing branch, or a new one from \(from); in \(beside)")
+        }) { [weak self] branch in
+            let path = GitWorktree.suggestedPath(repository: GitPlace.shPath(main), branch: branch)
+            self?.perform("Adding worktree…", GitWorktree.addScript(path: path, branch: branch))
         }
     }
 
@@ -313,15 +478,27 @@ final class GitChangesPanel: ColumnPanel {
             case .staged: return [(.unstageAll, at(0))]
             case .changes: return [(.stageTracked, at(0)), (.discardAll, at(1))]
             case .untracked: return [(.stageUntracked, at(0))]
+            case .worktrees: return [(.newWorktree, at(0))] + (worktrees.contains(where: \.prunable) ? [(.pruneWorktrees, at(1))] : [])
+            case .repos: return []
             }
         case .file(_, let staged): return staged ? [(.unstage, at(0))] : [(.stage, at(0)), (.discard, at(1))]
+        case .worktree(let w):
+            if w.bare { return [] }
+            if w.prunable { return [(.pruneWorktrees, at(0))] }
+            var out: [(Action, UIRect)] = place.onHost ? [] : [(.openTab, at(0))]
+            if !w.isMain, !isShowing(w), !isUpdater(w) { out.append((.removeWorktree, at(out.count))) }
+            return out
+        case .repo: return place.onHost ? [] : [(.openTab, at(0))]
+        case .back: return []
         }
     }
     private func glyph(_ a: Action) -> UInt16 {
         switch a {
-        case .stage, .stageAll, .stageTracked, .stageUntracked: return 0xE710  // +
-        case .unstage, .unstageAll: return 0xE738                              // −
-        case .discard, .discardAll: return 0xE7A7                              // undo
+        case .stage, .stageAll, .stageTracked, .stageUntracked, .newWorktree: return 0xE710  // +
+        case .unstage, .unstageAll: return 0xE738                                           // −
+        case .discard, .discardAll: return 0xE7A7                                           // undo
+        case .pruneWorktrees, .removeWorktree: return 0xE74D                                // a bin
+        case .openTab: return 0xE756                                                        // a prompt
         }
     }
 
@@ -351,17 +528,27 @@ final class GitChangesPanel: ColumnPanel {
         // The list.
         let l = list(a, s)
         p.fill(UIRect(x: l.maxX, y: l.y, width: 1, height: l.height), fg, 0.10)
-        if info == nil {
-            p.label("Not a git repository, or git isn't installed.", UIRect(x: l.x + 14 * s, y: l.y + 10 * s, width: l.width - 28 * s, height: 22 * s), alpha: 0.55)
+        if info == nil && repos?.isEmpty != false {
+            let why = repos != nil ? "Not a git repository, and none are inside it." : "Not a git repository, or git isn't installed."
+            p.label(why, UIRect(x: l.x + 14 * s, y: l.y + 10 * s + (parent != nil ? rowHeight(s) : 0), width: l.width - 28 * s, height: 22 * s), alpha: 0.55)
         }
+        let now = Int(Date().timeIntervalSince1970)
         for i in rows.indices where i >= listScroll {
             let r = row(i, a, s)
             guard r.y < l.maxY else { break }
             switch rows[i] {
             case .header(let section, let count):
-                let title = section == .staged ? "STAGED CHANGES" : section == .changes ? "CHANGES" : "UNTRACKED"
-                p.label(title + "  \(count)", UIRect(x: r.x + 14 * s, y: r.y + 4 * s, width: r.width - 60 * s, height: r.height - 4 * s),
+                let titles: [Section: String] = [.staged: "STAGED CHANGES", .changes: "CHANGES", .untracked: "UNTRACKED", .worktrees: "WORKTREES", .repos: "REPOSITORIES"]
+                p.label((titles[section] ?? "") + "  \(count)", UIRect(x: r.x + 14 * s, y: r.y + 4 * s, width: r.width - 60 * s, height: r.height - 4 * s),
                         pixels: 11, semibold: true, alpha: 0.5)
+            case .back(let title):
+                if hoveredRow == i { p.fill(UIRect(x: r.x + 4 * s, y: r.y + 1, width: r.width - 8 * s, height: r.height - 2), fg, 0.06, radius: 5) }
+                p.icon(0xE76B, UIRect(x: r.x + 12 * s, y: r.y, width: 14 * s, height: r.height), pixels: 10, color: TerminalPalette.accent)
+                p.label(title, UIRect(x: r.x + 30 * s, y: r.y, width: r.width - 40 * s, height: r.height), pixels: 12, semibold: true, color: TerminalPalette.accent)
+            case .worktree(let w):
+                drawWorktree(w, r, hovered: hoveredRow == i, buttons: hoveredRow == i ? rowButtons(i, a, s).count : 0, now: now, p, s)
+            case .repo(let repo):
+                drawRepo(repo, r, hovered: hoveredRow == i, buttons: hoveredRow == i ? rowButtons(i, a, s).count : 0, p, s)
             case .file(let c, let staged):
                 if selected == i { p.fill(UIRect(x: r.x + 4 * s, y: r.y + 1, width: r.width - 8 * s, height: r.height - 2), TerminalPalette.accent, 0.22, radius: 5) }
                 else if hoveredRow == i { p.fill(UIRect(x: r.x + 4 * s, y: r.y + 1, width: r.width - 8 * s, height: r.height - 2), fg, 0.06, radius: 5) }
@@ -374,16 +561,21 @@ final class GitChangesPanel: ColumnPanel {
                     p.label(folder, UIRect(x: r.x + 40 * s + nameW, y: r.y, width: max(r.maxX - 70 * s - nameW - 40 * s, 0), height: r.height), pixels: 11.5, alpha: 0.45)
                 }
             }
-            // A header's Stage All or Unstage All always shows; a file's buttons, when it's hovered or selected.
-            var isHeader = false
+            // A header's Stage All or Unstage All always shows; a file's buttons, when it's hovered or selected; a
+            // worktree's or repository's, when it's hovered.
+            var isHeader = false, isFile = false
             if case .header = rows[i] { isHeader = true }
-            if isHeader || hoveredRow == i || (selected == i && rows.indices.contains(i)) {
+            if case .file = rows[i] { isFile = true }
+            if isHeader || hoveredRow == i || (isFile && selected == i) {
                 for (action, b) in rowButtons(i, a, s) { p.button(glyph(action), b, hovered: hoveredPart == "\(i):\(action)") }
             }
         }
 
         // The diff.
         let d = diffArea(a, s)
+        if let repos, !repos.isEmpty {
+            p.label("Pick a repository to see its changes.", UIRect(x: d.x + 16 * s, y: d.y + 12 * s, width: d.width - 32 * s, height: 22 * s), alpha: 0.5)
+        }
         sol_canvas_push_clip(canvas.raw, d.x, d.y, d.width, d.height)
         let cellsAcross = Int((d.width - 20 * s) / max(cellSize.width, 1))
         for (k, line) in diff.dropFirst(diffScroll).enumerated() {
@@ -417,6 +609,83 @@ final class GitChangesPanel: ColumnPanel {
         }
     }
 
+    /// A worktree: its folder's name, branch and the tabs in it on the left; against the main checkout, its changes and
+    /// its last commit on the right. The one showing is lit; one forgotten (a week without commits, nothing changed) or
+    /// gone from disk is faded.
+    private func drawWorktree(_ w: GitWorktree, _ r: UIRect, hovered: Bool, buttons: Int, now: Int, _ p: PanelPaint, _ s: Float) {
+        let showing = isShowing(w), faded = (w.prunable || w.isStale(now: now)) && !hovered
+        let box = UIRect(x: r.x + 4 * s, y: r.y + 1, width: r.width - 8 * s, height: r.height - 2)
+        if showing { p.fill(box, TerminalPalette.accent, 0.16, radius: 5) } else if hovered { p.fill(box, p.fg, 0.06, radius: 5) }
+        let alpha: Float = faded ? 0.5 : 1
+        p.icon(w.isMain ? 0xE80F : 0xE8AB, UIRect(x: r.x + 12 * s, y: r.y, width: 16 * s, height: r.height), pixels: 11,
+               color: showing ? TerminalPalette.accent : nil, alpha: (showing ? 1 : 0.6) * alpha)
+        // The right first, from the right end (past the buttons while hovered): last commit, changes, against main.
+        var right = r.maxX - 10 * s - Float(buttons) * 24 * s
+        func put(_ text: String, color: UInt32? = nil, a: Float = 0.5, semibold: Bool = false) {
+            let w = p.width(text, pixels: 11, semibold: semibold)
+            guard right - w > r.x + 120 * s else { return }
+            right -= w
+            p.label(text, UIRect(x: right, y: r.y, width: w + 2, height: r.height), pixels: 11, semibold: semibold, color: color, alpha: a * alpha)
+            right -= 10 * s
+        }
+        if w.prunable { put("folder gone", color: 0xE06B6B, a: 0.9, semibold: true) }
+        else if buttons == 0, let age = w.lastCommit { put(age) }
+        if let n = w.changes { if n == 0 { put("clean") } else { put("\(n) changed", color: GitLook.badge("M").color, a: 0.95, semibold: true) } }
+        if !w.isMain, let ahead = w.ahead, let behind = w.behind {
+            if ahead == 0 && behind == 0 { put("even") }
+            else {
+                if behind > 0 { put("\u{2193}\(behind)", color: GitLook.badge("M").color, a: 0.95, semibold: true) }
+                if ahead > 0 { put("\u{2191}\(ahead)", color: TerminalPalette.accent, a: 0.95, semibold: true) }
+            }
+        }
+        // Then the left: name, branch, and who's in it.
+        var x = r.x + 34 * s
+        let title = isUpdater(w) ? "Solanum's updates" : w.name
+        let nameW = min(p.width(title, pixels: 12.5, semibold: true), max(right - x, 30 * s))
+        p.label(title, UIRect(x: x, y: r.y, width: nameW + 2, height: r.height), pixels: 12.5, semibold: true, alpha: 0.95 * alpha)
+        x += nameW + 8 * s
+        if right - x > 30 * s, title != w.shownBranch {
+            let branch = w.shownBranch + (w.locked ? " \u{00B7} locked" : "")
+            let bw = min(p.width(branch, pixels: 11.5), right - x)
+            p.label(branch, UIRect(x: x, y: r.y, width: bw + 2, height: r.height), pixels: 11.5, alpha: 0.5 * alpha)
+            x += bw + 8 * s
+        }
+        var who = owners[w.path].map { $0.joined(separator: ", ") } ?? ""
+        if showing { who = who.isEmpty ? "showing" : "showing \u{00B7} " + who }
+        if !who.isEmpty, right - x > 30 * s {
+            p.label(who, UIRect(x: x, y: r.y, width: right - x, height: r.height), pixels: 11, color: showing ? TerminalPalette.accent : nil, alpha: (showing ? 0.9 : 0.5) * alpha)
+        }
+    }
+
+    /// A repository inside the folder: where it is, its branch; its changes and how it stands against its upstream.
+    private func drawRepo(_ repo: GitRepoSummary, _ r: UIRect, hovered: Bool, buttons: Int, _ p: PanelPaint, _ s: Float) {
+        if hovered { p.fill(UIRect(x: r.x + 4 * s, y: r.y + 1, width: r.width - 8 * s, height: r.height - 2), p.fg, 0.06, radius: 5) }
+        p.icon(0xE8AB, UIRect(x: r.x + 12 * s, y: r.y, width: 16 * s, height: r.height), pixels: 11, color: TerminalPalette.accent, alpha: 0.85)
+        var right = r.maxX - 10 * s - Float(buttons) * 24 * s
+        func put(_ text: String, color: UInt32? = nil, a: Float = 0.5, semibold: Bool = false) {
+            let w = p.width(text, pixels: 11, semibold: semibold)
+            guard right - w > r.x + 120 * s else { return }
+            right -= w
+            p.label(text, UIRect(x: right, y: r.y, width: w + 2, height: r.height), pixels: 11, semibold: semibold, color: color, alpha: a)
+            right -= 10 * s
+        }
+        if buttons == 0, let age = repo.lastCommit { put(age) }
+        if let n = repo.changes, n > 0 { put("\(n) changed", color: GitLook.badge("M").color, a: 0.95, semibold: true) }
+        if let behind = repo.behind, behind > 0 { put("\u{2193}\(behind)", color: GitLook.badge("M").color, a: 0.95, semibold: true) }
+        if let ahead = repo.ahead, ahead > 0 { put("\u{2191}\(ahead)", color: TerminalPalette.accent, a: 0.95, semibold: true) }
+        if repo.worktrees > 0 { put("\(repo.worktrees) worktree\(repo.worktrees == 1 ? "" : "s")") }
+        var x = r.x + 34 * s
+        let sep: Character = place.onHost ? "/" : "\\"
+        let base = place.dir.last == sep ? place.dir : place.dir + String(sep)
+        let name = repo.path.hasPrefix(base) ? String(repo.path.dropFirst(base.count)) : repo.name
+        let nameW = min(p.width(name, pixels: 12.5, semibold: true), max(right - x, 30 * s))
+        p.label(name, UIRect(x: x, y: r.y, width: nameW + 2, height: r.height), pixels: 12.5, semibold: true, alpha: 0.95)
+        x += nameW + 8 * s
+        if right - x > 30 * s, !repo.branch.isEmpty {
+            p.label(repo.detached ? "at " + repo.branch : repo.branch, UIRect(x: x, y: r.y, width: right - x, height: r.height), pixels: 11.5, alpha: 0.5)
+        }
+    }
+
     func mouse(_ message: UINT, x: Float, y: Float, in a: UIRect, scale s: Float) -> Bool {
         let hoverBefore = (hoveredRow, hoveredPart)
         hoveredPart = nil
@@ -436,10 +705,22 @@ final class GitChangesPanel: ColumnPanel {
             default:
                 if let i = hoveredRow {
                     if let hit = rowButtons(i, a, s).first(where: { $0.1.contains(x, y) }) {
-                        if case .file(let c, _) = rows[i] { act(hit.0, on: c) } else { act(hit.0, on: nil) }
-                    } else if case .file = rows[i] {
-                        selected = i
-                        loadDiff()
+                        switch rows[i] {
+                        case .file(let c, _): act(hit.0, on: c)
+                        case .worktree(let w): act(hit.0, worktree: w)
+                        case .repo(let r): if hit.0 == .openTab { openTab?(r.path) }
+                        default: act(hit.0, on: nil)
+                        }
+                    } else {
+                        switch rows[i] {
+                        case .file:
+                            selected = i
+                            loadDiff()
+                        case .worktree(let w): showWorktree(w)
+                        case .repo(let r): showRepo(r)
+                        case .back: back()
+                        case .header: break
+                        }
                     }
                 }
             }
@@ -487,6 +768,16 @@ final class GitChangesPanel: ColumnPanel {
     }
 
     // For tests
+    /// A worktree added for a branch, as New Worktree… would once it's typed.
+    func addWorktreeForTesting(_ branch: String) {
+        let main = worktrees.first(where: \.isMain)?.path ?? info.map { place.localPath($0.root) } ?? place.dir
+        perform("Adding worktree…", GitWorktree.addScript(path: GitWorktree.suggestedPath(repository: GitPlace.shPath(main), branch: branch), branch: branch))
+    }
+    /// A worktree removed without asking.
+    func removeWorktreeForTesting(_ name: String) {
+        guard let w = worktrees.first(where: { $0.name == name }) else { return }
+        perform("Removing worktree…", GitWorktree.removeScript(path: GitPlace.shPath(w.path), force: true))
+    }
     var fileRows: [(path: String, staged: Bool)] { rows.compactMap { if case .file(let c, let s) = $0 { return (c.path, s) }; return nil } }
     func select(path: String, staged: Bool) {
         selected = rows.firstIndex { if case .file(let c, let s) = $0 { return c.path == path && s == staged }; return false }

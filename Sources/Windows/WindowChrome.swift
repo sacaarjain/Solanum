@@ -58,6 +58,18 @@ struct GitBadge: Equatable {
     var changes = 0
     /// What git's doing ("Pulling…"), in place of the sync counts.
     var busy: String?
+    /// Outside a repository: the one inside the folder that the bar follows (its folder's name, shown with the branch).
+    var folder: String?
+    /// Outside a repository with two or more inside: how many (a button listing them, in place of the rest).
+    var repos = 0
+
+    /// The branch, with the folder of the repository followed before it.
+    var title: String { folder.map { "\($0) \u{00B7} \(branch)" } ?? branch }
+
+    init(repos: Int) {
+        branch = "\(repos) repos"
+        self.repos = repos
+    }
 
     init(_ info: GitInfo, busy: String?) {
         branch = info.branch
@@ -70,7 +82,7 @@ struct GitBadge: Equatable {
     }
 }
 
-enum GitPart: Equatable { case branch, sync, changes }
+enum GitPart: Equatable { case branch, sync, changes, repos }
 
 /// The tab bar and status bar. One function for the window and for snapshots.
 struct WindowChrome {
@@ -556,7 +568,8 @@ struct WindowChrome {
     private func gitWidths(_ g: GitBadge?) -> [(GitPart, Float)] {
         guard let g else { return [] }
         let pixels = 12 * scale
-        var out: [(GitPart, Float)] = [(.branch, 22 * scale + min(width(of: g.branch, pixels: pixels, semibold: true), 200 * scale) + 8 * scale)]
+        if g.repos > 0 { return [(.repos, 22 * scale + width(of: g.branch, pixels: pixels, semibold: true) + 8 * scale)] }
+        var out: [(GitPart, Float)] = [(.branch, 22 * scale + min(width(of: g.title, pixels: pixels, semibold: true), (g.folder == nil ? 200 : 280) * scale) + 8 * scale)]
         if let busy = g.busy { out.append((.sync, 22 * scale + width(of: busy, pixels: pixels, semibold: true) + 6 * scale)) }
         else if g.upstream { out.append((.sync, 22 * scale + (syncCounts(g).isEmpty ? 0 : width(of: syncCounts(g), pixels: pixels, semibold: true) + 6 * scale))) }
         else if !g.detached { out.append((.sync, 22 * scale)) }
@@ -606,6 +619,10 @@ struct WindowChrome {
             switch part {
             case .branch:
                 // The branch's mark two pixels higher than the others and its name one, where they sit best on the bar.
+                GitIcons.draw(.branch, in: UIRect(x: iconRect.x, y: iconRect.y - 2, width: iconRect.width, height: iconRect.height),
+                              on: canvas, scale: scale, color: TerminalPalette.accent, alpha: 1)
+                label(g.title, UIRect(x: text.x, y: text.y - 1, width: text.width, height: text.height), pixels: pixels, semibold: true, alpha: 0.85)
+            case .repos:
                 GitIcons.draw(.branch, in: UIRect(x: iconRect.x, y: iconRect.y - 2, width: iconRect.width, height: iconRect.height),
                               on: canvas, scale: scale, color: TerminalPalette.accent, alpha: 1)
                 label(g.branch, UIRect(x: text.x, y: text.y - 1, width: text.width, height: text.height), pixels: pixels, semibold: true, alpha: 0.85)

@@ -1614,6 +1614,112 @@ enum WindowSelfTest {
             (window.activePanel as? GitChangesPanel)?.fileRows.isEmpty == true && window.activeGit?.changes.isEmpty == true
         }))
         steps.append(Step(name: "git: Esc closes it", action: { pane.pressEscape() }, done: { window.activePanel == nil }))
+        // Worktrees, as on the Mac: listed in Git Changes once there's more than one, each one shown there on a click.
+        let changes = { window.activePanel as? GitChangesPanel }
+        steps.append(Step(name: "worktrees: one checkout, none listed", action: { _ = window.keyDown(0x53, shift: true, ctrl: true, alt: false) }, done: {
+            guard let p = changes(), p.info != nil else { return false }
+            return p.worktrees.isEmpty && !p.rows.contains { if case .header(.worktrees, _) = $0 { return true }; return false }
+        }))
+        steps.append(Step(name: "worktrees: a new one beside the repository", action: { changes()?.addWorktreeForTesting("feature/x") }, done: {
+            guard let p = changes(), p.worktrees.count == 2 else { return false }
+            return p.worktrees[0].isMain && p.worktrees[1].name == "feature-x" && p.worktrees[1].branch == "feature/x"
+                && p.worktrees[1].path.hasSuffix("repo.worktrees\\feature-x") && p.rows.contains(.header(.worktrees, count: 2))
+        }))
+        if let dir = snapshotDirectory {
+            steps.append(Step(name: "worktrees: snapshot", action: {}, done: { window.saveSnapshot(to: dir + "\\worktrees.png") }))
+        }
+        steps.append(Step(name: "worktrees: clicking one shows its changes, the sub-tab named for it", action: {
+            if let p = changes(), let w = p.worktrees.first(where: { !$0.isMain }) { p.showWorktree(w) }
+        }, done: {
+            guard let p = changes(), p.info?.branch == "feature/x", p.worktrees.count == 2 else { return false }
+            return pane.editors[pane.activeEditor].title == "Git Changes \u{00B7} feature-x"
+        }))
+        steps.append(Step(name: "worktrees: back to the main one", action: {
+            if let p = changes(), let w = p.worktrees.first(where: \.isMain) { p.showWorktree(w) }
+        }, done: {
+            guard let p = changes(), p.info?.branch == "main", p.worktrees.count == 2 else { return false }
+            return pane.editors[pane.activeEditor].title == "Git Changes"
+        }))
+        steps.append(Step(name: "worktrees: removed, the list goes", action: { changes()?.removeWorktreeForTesting("feature-x") }, done: {
+            guard let p = changes() else { return false }
+            return p.worktrees.isEmpty && p.note == nil && !FileManager.default.fileExists(atPath: alphaFolder + "\\repo.worktrees\\feature-x")
+        }))
+        steps.append(Step(name: "worktrees: closes", action: { pane.pressEscape() }, done: { window.activePanel == nil }))
+        // Outside a repository, as on the Mac: one inside is followed by the bar; with two, the bar lists them, and Git
+        // Changes on the folder lists them to pick from; the sidebar badges their folders.
+        steps.append(Step(name: "repos: the folder above, the one inside followed", action: {
+            pane.type("cd ..; Remove-Item -Recurse -Force repo.worktrees -ErrorAction SilentlyContinue")
+            pane.pressEnter()
+        }, done: {
+            if pane.atPrompt, window.activeGitBadge?.folder == nil { window.rescanReposForTest() }
+            return window.activeGitBadge?.title == "repo \u{00B7} main" && window.gitSpot(.branch) != nil
+        }))
+        steps.append(Step(name: "repos: a second, and the bar lists two", action: {
+            pane.type("git init -q other")
+            pane.pressEnter()
+        }, done: {
+            if pane.atPrompt, window.activeGitBadge?.repos != 2 { window.rescanReposForTest() }
+            return window.activeGitBadge?.repos == 2 && window.activeGitBadge?.branch == "2 repos" && window.gitSpot(.repos) != nil
+        }))
+        steps.append(Step(name: "repos: the sidebar badges each one's folder", action: { window.rescanReposForTest() }, done: {
+            window.leftRepoBadge(named: "repo") == "main" && window.leftRepoBadge(named: "other") != nil
+        }))
+        if let dir = snapshotDirectory {
+            steps.append(Step(name: "repos: snapshot", action: {}, done: { window.saveSnapshot(to: dir + "\\repos.png") }))
+        }
+        steps.append(Step(name: "repos: the bar's button lists them", action: { window.click(window.gitSpot(.repos)!) }, done: {
+            window.menuTitles.contains("repo") && window.menuTitles.contains("other")
+        }))
+        steps.append(Step(name: "repos: and closes", action: { pane.pressEscape() }, done: { !window.isMenuOpen }))
+        steps.append(Step(name: "repos: Git Changes on the folder lists them", action: { _ = window.keyDown(0x53, shift: true, ctrl: true, alt: false) }, done: {
+            changes()?.repos?.map(\.name).sorted() == ["other", "repo"] && changes()?.rows.contains(.header(.repos, count: 2)) == true
+        }))
+        steps.append(Step(name: "repos: picking one shows its changes, with a way back", action: {
+            if let p = changes(), let r = p.repos?.first(where: { $0.name == "repo" }) { p.showRepo(r) }
+        }, done: {
+            guard let p = changes(), p.info?.branch == "main" else { return false }
+            return p.rows.first.map { if case .back = $0 { return true }; return false } == true
+                && pane.editors[pane.activeEditor].title == "Git Changes \u{00B7} repo"
+        }))
+        steps.append(Step(name: "repos: and back to the list", action: { changes()?.back() }, done: {
+            changes()?.repos?.count == 2 && changes()?.parent == nil
+        }))
+        steps.append(Step(name: "repos: closes", action: { pane.pressEscape() }, done: { window.activePanel == nil }))
+        // A CSV as a spreadsheet, as on the Mac: a cell changed is saved, the file written as it was read.
+        steps.append(Step(name: "sheets: a CSV opens as a grid", action: {
+            try? "name;age\r\nAda;36\r\nGrace;45\r\n".write(toFile: alphaFolder + "\\people.csv", atomically: true, encoding: .utf8)
+            window.refreshSidebarGitForTest()
+        }, done: {
+            if let row = window.leftRow(named: "people.csv") { window.click(row) }
+            guard let s = (pane.panel as? FileEditorPanel)?.sheetViewer else { return false }
+            return s.rows == [["name", "age"], ["Ada", "36"], ["Grace", "45"]] && s.headed && s.editable
+        }))
+        steps.append(Step(name: "sheets: a cell typed over is saved on Enter, as it was written", action: {
+            guard let s = (pane.panel as? FileEditorPanel)?.sheetViewer else { return }
+            s.beginEdit(1, 1, typed: "3")
+            s.typed("7")
+            _ = s.key(Win.VK_RETURN, shift: false, ctrl: false)
+        }, done: {
+            (try? String(contentsOfFile: alphaFolder + "\\people.csv", encoding: .utf8)) == "name;age\r\nAda;37\r\nGrace;45\r\n"
+                && (pane.panel as? FileEditorPanel)?.sheetViewer?.selectedCell?.ref == "B3"
+        }))
+        steps.append(Step(name: "sheets: sorted, the headings stay first", action: {
+            (pane.panel as? FileEditorPanel)?.sheetViewer?.sort(by: 1, ascending: false)
+        }, done: { (pane.panel as? FileEditorPanel)?.sheetViewer?.shownFirstColumnForTesting == ["name", "Grace", "Ada"] }))
+        if let dir = snapshotDirectory {
+            steps.append(Step(name: "sheets: snapshot", action: {}, done: { window.saveSnapshot(to: dir + "\\sheet.png") }))
+        }
+        steps.append(Step(name: "sheets: and as text", action: { (pane.panel as? FileEditorPanel)?.toggleSheetText() }, done: {
+            (pane.panel as? FileEditorPanel)?.textLines?.first == "name;age"
+        }))
+        steps.append(Step(name: "sheets: close, and back into the repository", action: {
+            while let panel = pane.panel { window.closeEditor(panel, in: pane) }
+            pane.type("Remove-Item -Recurse -Force other, people.csv; cd repo")
+            pane.pressEnter()
+        }, done: {
+            if pane.atPrompt { window.refreshGitForTest() }
+            return pane.editors.isEmpty && pane.atPrompt && window.activeGitBadge?.folder == nil && window.activeGit?.branch == "main"
+        }))
         steps.append(Step(name: "git: Ctrl+Shift+G shows Git Graph", action: { _ = window.keyDown(0x47, shift: true, ctrl: true, alt: false) },
                           done: { (window.activePanel as? GitGraphPanel)?.rows.count == 2 }))
         steps.append(Step(name: "git: a commit's card", action: { (window.activePanel as? GitGraphPanel)?.selectRow(0) }, done: {
