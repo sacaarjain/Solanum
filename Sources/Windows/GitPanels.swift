@@ -177,6 +177,9 @@ final class GitChangesPanel: ColumnPanel {
     var message = TextFieldState("")
     private(set) var selected: Int?
     private var listScroll = 0, diffScroll = 0
+    /// How far the diff is scrolled sideways, in characters; its longest line's length (tabs as four spaces), and how
+    /// many characters fit across, as last drawn.
+    private var diffColumn = 0, diffWidest = 0, diffAcross = 80
     private(set) var diff: [(kind: GitDiffKind, text: String)] = []
     private var hoveredRow: Int?
     private var hoveredPart: String?
@@ -337,6 +340,7 @@ final class GitChangesPanel: ColumnPanel {
 
     private func loadDiff() {
         diffScroll = 0
+        diffColumn = 0
         guard let f = selectedFile else { diff = []; return }
         let p = RemoteConnection.quote(f.change.path)
         let script = f.staged ? "git diff --cached --no-color -- \(p)"
@@ -348,7 +352,8 @@ final class GitChangesPanel: ColumnPanel {
             let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).prefix(20000)
             self?.post {
                 guard let self, self.selectedFile?.change.path == f.change.path else { return }
-                self.diff = lines.map { (GitDiffKind.of($0), String($0)) }
+                self.diff = lines.map { (GitDiffKind.of($0), String($0).replacingOccurrences(of: "\t", with: "    ")) }
+                self.diffWidest = self.diff.map(\.text.count).max() ?? 0
                 if self.diff.allSatisfy({ $0.text.isEmpty }) { self.diff = [(.context, "No changes to show (a binary file, or only its mode changed).")] }
                 self.invalidate()
             }
@@ -578,13 +583,16 @@ final class GitChangesPanel: ColumnPanel {
         }
         sol_canvas_push_clip(canvas.raw, d.x, d.y, d.width, d.height)
         let cellsAcross = Int((d.width - 20 * s) / max(cellSize.width, 1))
+        diffAcross = max(cellsAcross, 1)
+        diffColumn = min(diffColumn, maxDiffColumn)
         for (k, line) in diff.dropFirst(diffScroll).enumerated() {
             let y = d.y + 6 * s + Float(k) * cellSize.height
             guard y < d.maxY else { break }
             if line.kind == .added || line.kind == .removed {
                 p.fill(UIRect(x: d.x, y: y, width: d.width, height: cellSize.height), GitLook.diffColor(line.kind), 0.10)
             }
-            p.mono(line.text, x: d.x + 10 * s, y: y, maxCells: cellsAcross, color: GitLook.diffColor(line.kind))
+            p.mono(diffColumn > 0 ? String(line.text.dropFirst(diffColumn)) : line.text, x: d.x + 10 * s, y: y, maxCells: cellsAcross,
+                   color: GitLook.diffColor(line.kind))
         }
         sol_canvas_pop_clip(canvas.raw)
         // The list's scrollbar and the diff's.
@@ -599,6 +607,13 @@ final class GitChangesPanel: ColumnPanel {
                         offset: Double(diffScroll), scale: s) { [weak self] top in
             self?.diffScroll = min(max(Int(top.rounded()), 0), max(diffCount - 5, 0))
             self?.invalidate()
+        }
+        // Lines longer than it's wide: a sideways bar along its bottom, as the prompt's changes have.
+        ScrollBars.draw(id: id + ":diffx", on: canvas, track: d, axis: .horizontal, total: Double(diffWidest + 4), visible: Double(cellsAcross),
+                        offset: Double(diffColumn), scale: s) { [weak self] left in
+            guard let self else { return }
+            self.diffColumn = min(max(Int(left.rounded()), 0), self.maxDiffColumn)
+            self.invalidate()
         }
         // What it's doing, or what went wrong.
         if let note {
@@ -729,7 +744,21 @@ final class GitChangesPanel: ColumnPanel {
         return true
     }
 
+    /// As far sideways as the diff goes: its longest line's end in view, with a little room after it.
+    private var maxDiffColumn: Int { max(diffWidest + 4 - diffAcross, 0) }
+
+    /// A touchpad's sideways swipe or a tilting wheel (or Shift with the wheel) over the diff: its long lines move along.
+    func scrollSideways(columns: Int) {
+        let next = min(max(diffColumn + columns, 0), maxDiffColumn)
+        guard next != diffColumn else { return }
+        diffColumn = next
+        invalidate()
+    }
+
     func scroll(lines: Int, x: Float, y: Float, in a: UIRect, scale s: Float) {
+        if diffArea(a, s).contains(x, y), GetKeyState(Win.VK_SHIFT) < 0 {
+            return scrollSideways(columns: -lines * 4)
+        }
         if diffArea(a, s).contains(x, y) {
             diffScroll = min(max(diffScroll - lines, 0), max(diff.count - 5, 0))
         } else {
@@ -778,6 +807,7 @@ final class GitChangesPanel: ColumnPanel {
         guard let w = worktrees.first(where: { $0.name == name }) else { return }
         perform("Removing worktree…", GitWorktree.removeScript(path: GitPlace.shPath(w.path), force: true))
     }
+    var diffColumnForTesting: Int { diffColumn }
     var fileRows: [(path: String, staged: Bool)] { rows.compactMap { if case .file(let c, let s) = $0 { return (c.path, s) }; return nil } }
     func select(path: String, staged: Bool) {
         selected = rows.firstIndex { if case .file(let c, let s) = $0 { return c.path == path && s == staged }; return false }

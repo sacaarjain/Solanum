@@ -1644,6 +1644,27 @@ enum WindowSelfTest {
             guard let p = changes() else { return false }
             return p.worktrees.isEmpty && p.note == nil && !FileManager.default.fileExists(atPath: alphaFolder + "\\repo.worktrees\\feature-x")
         }))
+        steps.append(Step(name: "git changes: a long line's diff", action: {
+            try? String(repeating: "x", count: 300).write(toFile: alphaFolder + "\\repo\\long.txt", atomically: true, encoding: .utf8)
+            changes()?.reload()
+        }, done: {
+            guard let p = changes() else { return false }
+            if p.fileRows.contains(where: { $0.path == "long.txt" }), !p.diff.contains(where: { $0.text.count > 250 }) { p.select(path: "long.txt", staged: false) }
+            return p.diff.contains { $0.text.count > 250 }
+        }))
+        steps.append(Step(name: "git changes: scrolls sideways, and no further than its end", action: {
+            changes()?.scrollSideways(columns: 40)
+        }, done: {
+            guard changes()?.diffColumnForTesting == 40 else { return false }
+            changes()?.scrollSideways(columns: 10_000)
+            let end = changes()?.diffColumnForTesting ?? 0
+            return end > 40 && end < 300
+        }))
+        steps.append(Step(name: "git changes: and back", action: {
+            changes()?.scrollSideways(columns: -10_000)
+            try? FileManager.default.removeItem(atPath: alphaFolder + "\\repo\\long.txt")
+            changes()?.reload()
+        }, done: { changes()?.diffColumnForTesting == 0 && changes()?.fileRows.isEmpty == true }))
         steps.append(Step(name: "worktrees: closes", action: { pane.pressEscape() }, done: { window.activePanel == nil }))
         // Outside a repository, as on the Mac: one inside is followed by the bar; with two, the bar lists them, and Git
         // Changes on the folder lists them to pick from; the sidebar badges their folders.
@@ -2265,6 +2286,34 @@ enum WindowSelfTest {
                           done: { window.isNaming && !window.keyDown(0x41, shift: false, ctrl: false, alt: false) && window.isNaming }))
         steps.append(Step(name: "groups: Enter keeps the suggested name", action: { pane.pressEnter() },
                           done: { !window.isNaming && window.groupNames == ["Project 1"] }))
+        // Dragged as a hand drags (small steps), a tab leaves its group past a tab with none, and only it does: the tab it
+        // passed once took its place in the group, the group's tabs being gathered before the dragged one had left.
+        let strip = { window.stripForTest }
+        steps.append(Step(name: "groups: named for the drags", action: {
+            for (i, p) in window.panes.enumerated() { p.customTitle = ["a", "b", "c", "d"][i] }
+        }, done: { strip() == "a [Project 1: b c d]" }))
+        steps.append(Step(name: "groups: its first tab dragged left past one with none leaves it, alone", action: {
+            window.dragTabSmoothly(1, toX: window.currentLayout.tab(0).x + 5)
+        }, done: { strip() == "b a [Project 1: c d]" }))
+        steps.append(Step(name: "groups: and dropped on its chip, joins it again at its end", action: {
+            let chip = window.chipRect(2)!
+            window.dragTabSmoothly(0, toX: chip.x + chip.width / 2)
+        }, done: { strip() == "a [Project 1: c d b]" }))
+        steps.append(Step(name: "groups: a middle tab dragged right past one with none leaves it, the other staying out", action: {
+            window.newTab()
+            window.panes.last?.customTitle = "e"
+            window.dragTabSmoothly(2, toX: window.currentLayout.tab(4).maxX - 10)
+        }, done: { strip() == "a [Project 1: c b] e d" }))
+        steps.append(Step(name: "groups: the tab with none closes", action: { window.closeTab(3) }, done: {
+            window.panes.count == 4 && strip() == "a [Project 1: c b] d"
+        }))
+        steps.append(Step(name: "groups: three in the group again, for what follows", action: {
+            window.panes[3].group = window.panes[1].group
+        }, done: {
+            guard strip() == "a [Project 1: c b d]" else { return false }
+            window.panes.forEach { $0.customTitle = nil }
+            return true
+        }))
         steps.append(Step(name: "rename: double-clicking a tab names it", action: { window.doubleClick(window.currentLayout.tab(window.activeIndex)) },
                           done: { window.isNaming }))
         steps.append(Step(name: "rename: typing, then clicking elsewhere keeps the name", action: {

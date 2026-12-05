@@ -1535,6 +1535,8 @@ final class TerminalWindow {
                 if let strip = editorStrip(for: under), strip.strip.contains(point.x, point.y) { scrollStrip(under, by: swiped * 80 * scale) }
                 else if let file = under.panel as? FileEditorPanel, editorSplit(for: under).page?.contains(point.x, point.y) == true {
                     file.scrollSideways(columns: Int((swiped * 4).rounded()))
+                } else if let changes = under.panel as? GitChangesPanel, editorSplit(for: under).page?.contains(point.x, point.y) == true {
+                    changes.scrollSideways(columns: Int((swiped * 4).rounded()))
                 }
                 return 1
             }
@@ -5379,12 +5381,14 @@ final class TerminalWindow {
     /// when it returns among them, so it never shows as a group of its own.
     private var tabHomeGroup: TabGroup?
 
-    /// After a dragged tab has moved: in its group while it's beside one of the group's tabs, otherwise in none.
-    private func regroupDragged(_ i: Int) {
-        guard let home = tabHomeGroup, panes.indices.contains(i) else { return }
-        let column = panes[i].column
-        func member(_ k: Int) -> Bool { panes.indices.contains(k) && k != i && panes[k].group === home && panes[k].column == column }
-        panes[i].group = member(i - 1) || member(i + 1) ? home : nil
+    /// After a dragged tab has moved: in its group while it's beside one of the group's tabs, otherwise in none. Done
+    /// to the tabs as they're being changed, before `reorder` gathers each group's tabs together: a tab still in its group
+    /// when it had moved away was pulled back to it, and the tab it had passed was put in the group in its place.
+    private static func regroupDragged(_ i: Int, home: TabGroup?, in tabs: [TerminalPane]) {
+        guard let home, tabs.indices.contains(i) else { return }
+        let column = tabs[i].column
+        func member(_ k: Int) -> Bool { tabs.indices.contains(k) && k != i && tabs[k].group === home && tabs[k].column == column }
+        tabs[i].group = member(i - 1) || member(i + 1) ? home : nil
     }
 
     /// A press, move or release while a tab is held. True if it dealt with the mouse.
@@ -5441,20 +5445,26 @@ final class TerminalWindow {
                     if press.index + 1 < range.upperBound {
                         let next = span(press.index + 1), e = stripExtent(next, l)
                         if floating.maxX > (e.x + e.maxX) / 2 {
-                            reorder { tabs in tabs.insert(tabs.remove(at: press.index), at: next.upperBound) }
-                            press.index = next.upperBound
+                            let home = tabHomeGroup
+                            reorder { tabs in
+                                tabs.insert(tabs.remove(at: press.index), at: next.upperBound)
+                                Self.regroupDragged(next.upperBound, home: home, in: tabs)
+                            }
+                            press.index = panes.firstIndex { $0 === pane } ?? next.upperBound
                             moved = true
-                            regroupDragged(press.index)
                             continue
                         }
                     }
                     if press.index > range.lowerBound {
                         let before = span(press.index - 1), e = stripExtent(before, l)
                         if floating.x < (e.x + e.maxX) / 2 {
-                            reorder { tabs in tabs.insert(tabs.remove(at: press.index), at: before.lowerBound) }
-                            press.index = before.lowerBound
+                            let home = tabHomeGroup
+                            reorder { tabs in
+                                tabs.insert(tabs.remove(at: press.index), at: before.lowerBound)
+                                Self.regroupDragged(before.lowerBound, home: home, in: tabs)
+                            }
+                            press.index = panes.firstIndex { $0 === pane } ?? before.lowerBound
                             moved = true
-                            regroupDragged(press.index)
                         }
                     }
                 }
@@ -5670,6 +5680,30 @@ final class TerminalWindow {
         _ = SendMessageW(hwnd, Win.WM_MOUSEMOVE, 1, at(x, y))
         check?()
         _ = SendMessageW(hwnd, Win.WM_LBUTTONUP, 0, at(x, y))
+    }
+
+    /// Presses a tab and drags it along the bar to `x` in small steps, as a hand on a mouse does. For tests.
+    func dragTabSmoothly(_ i: Int, toX x: Float, steps: Int = 30) {
+        let r = layout.tab(i), y = r.midY, from = r.x + 20
+        func at(_ px: Float) -> LPARAM { LPARAM(Int(px) & 0xFFFF) | (LPARAM(Int(y) & 0xFFFF) << 16) }
+        _ = SendMessageW(hwnd, Win.WM_LBUTTONDOWN, 1, at(from))
+        for k in 1...steps { _ = SendMessageW(hwnd, Win.WM_MOUSEMOVE, 1, at(from + (x - from) * Float(k) / Float(steps))) }
+        _ = SendMessageW(hwnd, Win.WM_LBUTTONUP, 0, at(x))
+    }
+
+    /// The strip as a line, for tests: each tab's title, with its group's name ("a [web: b c] d").
+    var stripForTest: String {
+        var out: [String] = [], open: TabGroup?
+        for p in panes {
+            if p.group !== open {
+                if open != nil { out[out.count - 1] += "]" }
+                if let g = p.group { out.append("[" + (g.name.isEmpty ? "g" : g.name) + ":") }
+                open = p.group
+            }
+            out.append(p.tabTitle)
+        }
+        if open != nil { out[out.count - 1] += "]" }
+        return out.joined(separator: " ")
     }
 
     /// What a drag shows while it's held: the overlay's column, a chip lit up, and the landing bar. For tests.
