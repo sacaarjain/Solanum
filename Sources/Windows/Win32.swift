@@ -63,3 +63,13 @@ enum Win {
 }
 
 func wide(_ s: String) -> [UInt16] { Array(s.utf16) + [0] }
+
+/// Asks for attention without taking it: the taskbar button flashes until the window comes to the front. Not
+/// `FlashWindow(hwnd, true)`, which flips the window to look active once and leaves it so: the taskbar then took the
+/// first click on its button for one on the window already in front, chimed, and only the second brought it up.
+func flashTaskbarButton(_ hwnd: HWND?) {
+    guard let hwnd else { return }
+    // FLASHW_TRAY (2) | FLASHW_TIMERNOFG (12): the button only, until the window is in front.
+    var info = FLASHWINFO(cbSize: UINT(MemoryLayout<FLASHWINFO>.size), hwnd: hwnd, dwFlags: 2 | 12, uCount: 0, dwTimeout: 0)
+    _ = FlashWindowEx(&info)
+}

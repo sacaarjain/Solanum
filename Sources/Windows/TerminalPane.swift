@@ -447,7 +447,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
         lostFolder = terminal.remoteCwd
         if let password = rememberedPassword { reconnectPassword = password }
         offerReconnect(host: name, title: "Lost connection to \(name)", card: !isOnScreen)
-        if !(host?.isFocused ?? false) { FlashWindow(hwnd, true) }
+        if !(host?.isFocused ?? false) { flashTaskbarButton(hwnd) }
         invalidate()
     }
 
@@ -2877,7 +2877,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
     }
 
     func terminalBell(_ t: Terminal) {
-        if !(host?.isFocused ?? false) { FlashWindow(hwnd, true) }
+        if !(host?.isFocused ?? false) { flashTaskbarButton(hwnd) }
         if AppSettings.shared.audibleBell { MessageBeep(0) }
     }
 

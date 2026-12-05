@@ -33,7 +33,7 @@ final class TerminalWindow {
         notice.onClick = { [weak pane] in pane?.host?.goTo(pane) }
         shown.notices.show(notice)
         shown.invalidate()
-        if foreground == nil { FlashWindow(own.hwnd, true) }
+        if foreground == nil { flashTaskbarButton(own.hwnd) }
         return notice
     }
 
@@ -46,7 +46,7 @@ final class TerminalWindow {
         let notice = CornerNotice(card, button: button, lifetime: lifetime)
         shown.notices.show(notice)
         shown.invalidate()
-        if foreground == nil { FlashWindow(shown.hwnd, true) }
+        if foreground == nil { flashTaskbarButton(shown.hwnd) }
         return notice
     }
 
