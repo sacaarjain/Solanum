@@ -141,11 +141,16 @@ final class ImageChips {
     private var scrolled: [String: Float] = [:]
     private var wideRows: [(key: String, area: UIRect, total: Float, offset: Float)] = []
 
-    /// The part of a thumbnail showing, in its strip.
+    /// The terminal's area when the thumbnails were laid out: none shows (or takes a click) outside it, scrolled up
+    /// past its top or moved there with the text above a growing strip.
+    private var terminalBounds: UIRect?
+
+    /// The part of a thumbnail showing, in its strip and the terminal.
     private func visible(_ i: Int) -> UIRect {
         let r = chips[i].rect, c = chipClips[i]
         let x0 = max(r.x, c.x), x1 = min(r.maxX, c.maxX)
-        return UIRect(x: x0, y: r.y, width: max(x1 - x0, 0), height: r.height)
+        let y0 = max(r.y, terminalBounds?.y ?? r.y), y1 = min(r.maxY, terminalBounds?.maxY ?? r.maxY)
+        return UIRect(x: x0, y: y0, width: max(x1 - x0, 0), height: max(y1 - y0, 0))
     }
 
     private func chipIndex(atX x: Float, y: Float) -> Int? { chips.indices.first { visible($0).contains(x, y) } }
@@ -167,6 +172,7 @@ final class ImageChips {
         strips = []
         hidden = [:]
         wantsRetry = false
+        terminalBounds = canvas.terminalArea
         guard let session = ClaudeImages.session(under: shell) else { chips = []; return }
         let m = canvas.metrics, rows = terminal.rows
         let right = (canvas.terminalArea.map { $0.maxX } ?? canvas.contentX + Float(terminal.cols) * m.cellWidth) - canvas.padding
@@ -309,6 +315,7 @@ final class ImageChips {
 
     /// The thumbnails, over the text.
     func draw(on canvas: Canvas, scale s: Float) {
+        if let b = terminalBounds { sol_canvas_push_clip(canvas.raw, b.x, b.y, b.width, b.height) }
         for (i, chip) in chips.enumerated() {
             let clip = chipClips[i]
             sol_canvas_push_clip(canvas.raw, clip.x, clip.y - 2 * s, clip.width, clip.height + 4 * s)
@@ -323,6 +330,8 @@ final class ImageChips {
                 self?.scrolled[row.key] = Float(left)
             }
         }
+        if terminalBounds != nil { sol_canvas_pop_clip(canvas.raw) }
+        // The larger picture isn't held to the terminal: it's a popup over the window.
         drawPopup(on: canvas, scale: s)
     }
 
