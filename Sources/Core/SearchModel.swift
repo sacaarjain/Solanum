@@ -25,16 +25,47 @@ struct WorkspaceMatch: Equatable {
     /// The tool to use. `lead` goes before it: "exec" here, so stopping the shell stops the search.
     private static func command(query: String, options o: SearchOptions, lead: String) -> String {
         let q = Self.quote(query)
+        // The carriage returns crlfTolerant puts in are made by the shell (its script is passed as an argument, where
+        // Windows drops one), between quoted pieces of the expression.
+        let qg = o.regex ? crlfTolerant(query).split(separator: "\r", omittingEmptySubsequences: false).map { Self.quote(String($0)) }.joined(separator: "\"$cr\"")
+            : Self.quote(query)
         let skip = ["node_modules", ".git", ".cache", ".npm", ".nvm", ".gradle", "Library"].map { "--exclude-dir=\($0)" }.joined(separator: " ")
         // Case, whole words and regular expressions, in each tool's flags (grep and git grep read extended ones).
-        let rg = [o.matchCase ? "-s" : "-i", o.regex ? "" : "-F", o.wholeWord ? "-w" : ""].filter { !$0.isEmpty }.joined(separator: " ")
+        // A regular expression's $ ends a line before its \r too, as in VS Code, so files with Windows line endings match:
+        // ripgrep's --crlf, and for git grep and grep, which read the \r as part of the line, an optional one before it.
+        let rg = [o.matchCase ? "-s" : "-i", o.regex ? "" : "-F", o.wholeWord ? "-w" : "", o.regex ? "--crlf" : ""].filter { !$0.isEmpty }.joined(separator: " ")
         let gg = [o.matchCase ? "" : "-i", o.regex ? "-E" : "-F", o.wholeWord ? "-w" : ""].filter { !$0.isEmpty }.joined(separator: " ")
         return """
+        cr=$(printf '\\r')
         if command -v rg >/dev/null 2>&1; then \(lead) rg --null -n \(rg) --no-heading --color=never -e \(q) .
-        elif git rev-parse --git-dir >/dev/null 2>&1; then \(lead) git grep -z -n -I \(gg) --untracked -e \(q)
-        else \(lead) grep -rnI \(gg) --null \(skip) -e \(q) .
+        elif git rev-parse --git-dir >/dev/null 2>&1; then \(lead) git grep -z -n -I \(gg) --untracked -e \(qg)
+        else \(lead) grep -rnI \(gg) --null \(skip) -e \(qg) .
         fi
         """
+    }
+
+    /// A regular expression whose end-of-line anchors ($) also match before a carriage return, for git grep and grep: an
+    /// optional \r (the character itself, which an extended expression has no escape for) goes before each. A $ escaped
+    /// or in a bracket expression is a dollar sign, and stays.
+    static func crlfTolerant(_ pattern: String) -> String {
+        var out = "", escaped = false, inBracket = false
+        var chars = Array(pattern)[...]
+        while let c = chars.popFirst() {
+            if escaped { out.append(c); escaped = false; continue }
+            switch c {
+            case "\\": escaped = true; out.append(c)
+            case "[" where !inBracket:
+                inBracket = true
+                out.append(c)
+                // A ] first in the brackets (after an optional ^) is one of its characters, not their end.
+                if chars.first == "^" { out.append(chars.removeFirst()) }
+                if chars.first == "]" { out.append(chars.removeFirst()) }
+            case "]" where inBracket: inBracket = false; out.append(c)
+            case "$" where !inBracket: out += "\r?$"
+            default: out.append(c)
+            }
+        }
+        return out
     }
 
     /// On an ssh host it can't be stopped from here, so it's given a time limit and a limit on what it prints.

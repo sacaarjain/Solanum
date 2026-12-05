@@ -850,6 +850,14 @@ enum CoreSelfTest {
                   && swapped == ("b at a\nd at c", 2), "\(swapped)")
             check("search: the tools' flags", WorkspaceMatch.localScript(query: "x", dir: "/d", options: .init(matchCase: true, wholeWord: true, regex: true)).contains("rg --null -n -s -w")
                   && WorkspaceMatch.localScript(query: "x", dir: "/d").contains("rg --null -n -i -F"))
+            // A regular expression's $ also before a \r (Windows line endings): ripgrep's --crlf; for git grep and grep an
+            // optional \r, made by the shell, before each $ that's an anchor (not an escaped one, nor one in brackets).
+            check("search: $ ends a line before a carriage return too", WorkspaceMatch.crlfTolerant("a$|b\\$[$]c$") == "a\r?$|b\\$[$]c\r?$"
+                  && WorkspaceMatch.crlfTolerant("[]$]x$") == "[]$]x\r?$" && WorkspaceMatch.crlfTolerant("plain") == "plain"
+                  && WorkspaceMatch.localScript(query: "x$", dir: "/d", options: .init(regex: true)).contains("--crlf")
+                  && WorkspaceMatch.localScript(query: "x$", dir: "/d", options: .init(regex: true)).contains("-e 'x'\"$cr\"'?$'")
+                  && !WorkspaceMatch.localScript(query: "x$", dir: "/d").contains("--crlf")
+                  && !WorkspaceMatch.localScript(query: "x$", dir: "/d", options: .init(regex: true)).contains("\r"))
             atlassian(results)
             promptChanges(results)
             spreadsheets(results)

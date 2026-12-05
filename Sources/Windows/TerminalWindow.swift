@@ -4254,11 +4254,12 @@ final class TerminalWindow {
             : s.running ? "Searching\u{2026} \(total) so far"
             : s.stopped ? "\(total), stopped after 20 seconds"
             : "\(total) result\(total == 1 ? "" : "s")"
-        if rows.isEmpty {
-            return [.header(s.running ? "Searching\u{2026}" : s.stopped ? "Nothing found before the 20 second limit"
-                            : "Nothing in \(shown) has \u{201C}\(query)\u{201D}")]
-        }
+        // What Replace just did, before the count (or, every occurrence replaced, before saying none are left).
         let note = palette?.note.map { $0 + " \u{00B7} " } ?? ""
+        if rows.isEmpty {
+            return [.header(note + (s.running ? "Searching\u{2026}" : s.stopped ? "Nothing found before the 20 second limit"
+                            : "Nothing in \(shown) has \u{201C}\(query)\u{201D}"))]
+        }
         rows.insert(.header(note + "\(count) in \(files) file\(files == 1 ? "" : "s") \u{00B7} \(shown)"), at: 0)
         return rows
     }
@@ -6365,6 +6366,8 @@ final class TerminalWindow {
     func pressPaletteEnterForTest() { _ = paletteKey(Win.VK_RETURN, ctrl: false) }
     var paletteSelection: PaletteItem? { palette?.selectedItem }
     var paletteQuery: String? { palette?.query }
+    var paletteReplacement: String? { palette?.find == nil ? nil : palette?.replacement }
+    var paletteFindOptions: SearchOptions? { palette?.find?.options }
 
     private var paletteLayout: PaletteLayout {
         PaletteLayout(windowWidth: Float(clientWidth), windowHeight: Float(clientHeight), scale: scale, rowCount: palette?.visibleRowCount ?? 0,
@@ -6878,7 +6881,8 @@ final class TerminalWindow {
             redrawTerminal()
             return true
         }
-        if ctrl && shift && !alt && key == 0x48 && !panes.isEmpty {
+        // In Search in Project Folder, Ctrl+Shift+H is VS Code's Replace (the palette's own), not Command History.
+        if ctrl && shift && !alt && key == 0x48 && !panes.isEmpty && palette?.find == nil {
             if palette?.isLive == false && paletteIsHistory { closePalette() } else { showCommandHistory() }
             return true
         }

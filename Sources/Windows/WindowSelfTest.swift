@@ -1807,8 +1807,38 @@ enum WindowSelfTest {
             let rows = window.paletteRows
             guard let i = rows.firstIndex(where: { $0.category == "line 1" && $0.title.contains("hello solanum") }) else { return false }
             // Under its file's header, as on the Mac, with the count above them.
-            return i > 0 && rows[i - 1].isHeader && rows[i - 1].title == "tracked.txt" && rows.first?.title.contains("in 1 file") == true
+            // Its header counts the file's matches, as VS Code's.
+            return i > 0 && rows[i - 1].isHeader && rows[i - 1].title == "tracked.txt  \u{00B7}  1 match" && rows.first?.title.contains("1 result in 1 file") == true
         }))
+        // VS Code's toggles: Alt+C, Alt+W and Alt+R (WM_SYSKEYDOWN, which comes the same way), each searching again.
+        let found = { window.paletteRows.contains { $0.category == "line 1" && $0.title.contains("hello solanum") } }
+        let options = { window.paletteFindOptions }
+        func retype(_ text: String) {
+            _ = window.keyDown(0x41, shift: false, ctrl: true, alt: false)
+            window.typeIntoWindow(text)
+        }
+        steps.append(Step(name: "search: SOLANUM finds it, case aside", action: { retype("SOLANUM") }, done: { window.paletteQuery == "SOLANUM" && found() }))
+        steps.append(Step(name: "search: Alt+C matches case, and it's gone", action: { _ = window.keyDown(0x43, shift: false, ctrl: false, alt: true) }, done: {
+            options()?.matchCase == true && !found() && window.paletteRows.first?.isHeader == true
+        }))
+        steps.append(Step(name: "search: Alt+C again, and it's back", action: { _ = window.keyDown(0x43, shift: false, ctrl: false, alt: true) },
+                          done: { options()?.matchCase == false && found() }))
+        steps.append(Step(name: "search: Alt+W, whole words: sol doesn't match solanum", action: {
+            retype("sol")
+            _ = window.keyDown(0x57, shift: false, ctrl: false, alt: true)
+        }, done: { options()?.wholeWord == true && window.paletteQuery == "sol" && !found() }))
+        steps.append(Step(name: "search: Alt+R, a regular expression", action: {
+            _ = window.keyDown(0x57, shift: false, ctrl: false, alt: true)
+            retype("s.l.num$")
+            _ = window.keyDown(0x52, shift: false, ctrl: false, alt: true)
+        }, done: { options()?.regex == true && options()?.wholeWord == false && found() }))
+        steps.append(Step(name: "search: one that isn't valid says so", action: { retype("sol[") }, done: {
+            window.paletteRows.first?.title == "Not a valid regular expression"
+        }))
+        steps.append(Step(name: "search: back to plain text", action: {
+            _ = window.keyDown(0x52, shift: false, ctrl: false, alt: true)
+            retype("solanum")
+        }, done: { options() == SearchOptions() && found() }))
         steps.append(Step(name: "search: a result opens its file, the query selected", action: { window.pressPaletteEnterForTest() }, done: {
             guard let file = window.activePanel as? FileEditorPanel else { return false }
             return file.path.hasSuffix("tracked.txt") && file.selectedText?.lowercased() == "solanum" && !window.isPaletteOpen
@@ -1838,6 +1868,28 @@ enum WindowSelfTest {
             _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
             _ = window.keyDown(0x57, shift: false, ctrl: true, alt: false)
         }, done: { window.activePanel == nil && !window.isPaletteOpen }))
+        // Replace, as VS Code's: Ctrl+Shift+H opens the field, Ctrl+Shift+Enter replaces in every file found, asking first.
+        let tracked = WindowsPath.join(WindowsPath.join(alphaFolder, "repo"), "tracked.txt")
+        steps.append(Step(name: "replace: the search again", action: {
+            _ = window.keyDown(0x46, shift: true, ctrl: true, alt: false)
+            window.typeIntoWindow("solanum")
+        }, done: { window.paletteQuery == "solanum" && found() }))
+        steps.append(Step(name: "replace: Ctrl+Shift+H, a field to replace with", action: {
+            // Not Command History, which it is elsewhere.
+            _ = window.keyDown(0x48, shift: true, ctrl: true, alt: false)
+            window.typeIntoWindow("windows")
+        }, done: { window.paletteReplacement == "windows" && window.paletteQuery == "solanum" && found() }))
+        steps.append(Step(name: "replace: Ctrl+Shift+Enter asks first", action: { _ = window.keyDown(Win.VK_RETURN, shift: true, ctrl: true, alt: false) },
+                          done: { window.dialogTitle == "Replace 1 occurrence in 1 file?" }))
+        steps.append(Step(name: "replace: and replaces, the search saying what was done", action: { pane.pressEnter() }, done: {
+            (try? String(contentsOfFile: tracked, encoding: .utf8))?.hasPrefix("hello windows") == true
+                && window.paletteRows.first?.title.hasPrefix("Replaced 1 in 1 file") == true
+        }))
+        steps.append(Step(name: "replace: closes, and the file goes back as committed", action: {
+            pane.pressEscape()
+            pane.type("git checkout -- tracked.txt")
+            pane.pressEnter()
+        }, done: { !window.isPaletteOpen && pane.atPrompt && (try? String(contentsOfFile: tracked, encoding: .utf8))?.hasPrefix("hello solanum") == true }))
         // Links in what's printed.
         func cell(_ text: String) -> (line: Int, col: Int)? {
             guard let row = pane.terminal.screen.firstIndex(where: { $0.text().contains(text) }), let r = pane.terminal.screen[row].text().range(of: text) else { return nil }
