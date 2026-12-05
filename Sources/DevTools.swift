@@ -1975,6 +1975,17 @@ enum SnapshotHelper {
                     if action == "print-icons" { FileHandle.standardError.write("icons: \(Config.shared.fileIcons) -> \(IconPacks.shownID) on \(Config.shared.theme.name)\n".data(using: .utf8)!) }
                     if action == "sidebar-search" { c.rootView.sidebar.devPressSearch() }
                     if action.hasPrefix("find-in-folder:") { c.findInFolder(query: String(action.dropFirst(15))) }
+                    if action.hasPrefix("find-opt:"), let p = CommandPalette.devCurrent {
+                        // find-opt:<case|word|regex|replace>, find-replace-with:<text>, find-replace-all: Search in Project Folder's find bar.
+                        switch action.dropFirst(9) {
+                        case "case": p.toggleOption(\.matchCase)
+                        case "word": p.toggleOption(\.wholeWord)
+                        case "regex": p.toggleOption(\.regex)
+                        default: p.toggleReplace()
+                        }
+                    }
+                    if action.hasPrefix("find-replace-with:"), let p = CommandPalette.devCurrent { p.replaceField.stringValue = String(action.dropFirst(18)) }
+                    if action == "find-replace-all", let p = CommandPalette.devCurrent { p.replaceAllNow() }
                     if action == "print-editor-place", let ed = c.activeTab?.editor {
                         FileHandle.standardError.write("place: \(ed.displayName) line \(ed.devCaretLine) selected '\(ed.devSelection)' focus \(c.window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-")\n".data(using: .utf8)!)
                     }

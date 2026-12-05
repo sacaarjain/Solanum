@@ -340,7 +340,7 @@ extension TerminalView {
 
     func gridPos(at p: NSPoint) -> GridPos {
         computeRowMap()
-        let row = Int(floor((p.y - padTop) / fonts.cellH))
+        let row = Int(floor((unliftedY(p.y) - padTop) / fonts.cellH))
         let col = Int(floor((p.x - padX) / fonts.cellW))
         let r = max(0, min(row, terminal.rows - 1))
         var line = rowMap.isEmpty ? 0 : rowMap[r]
@@ -351,7 +351,7 @@ extension TerminalView {
     }
 
     private func screenCell(at p: NSPoint) -> (col: Int, row: Int) {
-        let row = Int(floor((p.y - padTop) / fonts.cellH))
+        let row = Int(floor((unliftedY(p.y) - padTop) / fonts.cellH))
         let col = Int(floor((p.x - padX) / fonts.cellW))
         return (max(0, min(col, terminal.cols - 1)), max(0, min(row, terminal.rows - 1)))
     }

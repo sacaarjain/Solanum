@@ -548,6 +548,15 @@ enum CoreSelfTest {
             let unpacked = Inflate.inflate(packedBytes[...])
             check("numpy: deflate unpacks as zlib packed it",
                   unpacked == Array(String(repeating: "numpy numpy numpy! ", count: 40).utf8) + (0...255).map { UInt8($0) }, "\(unpacked.count) bytes")
+            let lifts = [ImageTokens.Lift(top: 300, by: 100), ImageTokens.Lift(top: 100, by: 50)]
+            let segs = ImageTokens.segments(lifts)
+            check("images: room made above a growing strip", segs.count == 3 && segs[0].from == 300 && segs[0].shift == 0 && segs[1].from == 100 && segs[1].to == 300
+                  && segs[1].shift == 100 && segs[2].shift == 150 && ImageTokens.stripShift(top: 100, lifts) == 100 && ImageTokens.stripShift(top: 300, lifts) == 0
+                  && ImageTokens.unlift(310, lifts) == 310 && ImageTokens.unlift(150, lifts) == 250 && ImageTokens.unlift(250, lifts) == nil
+                  && ImageTokens.unlift(0, lifts) == 100, "\(segs)")
+            check("images: how tall a strip grows", ImageTokens.grownHeight(available: 45, cell: 17, tallest: 900, view: 800) == 135
+                  && ImageTokens.grownHeight(available: 11, cell: 17, tallest: 900, view: 800) == 130 && ImageTokens.grownHeight(available: 45, cell: 17, tallest: 60, view: 800) == 60
+                  && ImageTokens.grownHeight(available: 45, cell: 17, tallest: 30, view: 800) == 45)
             let laid = ImageTokens.wrap([(1600, 900), (400, 400)], in: ImageTokens.Rect(x: 10, y: 0, width: 300, height: 40), bottom: false, minHeight: 12)
             check("images: thumbnails share a row, one height, in order", laid.count == 2 && laid[0].height == laid[1].height
                   && laid[0].x == 10 && laid[1].x > laid[0].maxX && laid[1].maxX <= 310, "\(laid)")
@@ -830,6 +839,17 @@ enum CoreSelfTest {
             check("repositories inside: a home folder's guarded folders are left out", homeScript.contains("-path './Documents'")
                   && !GitRepoScan.script(root: "/Users/me/Documents", home: "/Users/me").contains("-path './Documents'")
                   && GitRepoScan.script(root: "/Users", home: "/Users/me").contains("-path './me/Library'"))
+            let wordOpts = SearchOptions(matchCase: true, wholeWord: true, regex: false)
+            check("search: occurrences with the options", WorkspaceMatch.occurrences(of: "cat", in: "cat Cat concat cat", options: .init()) == 4
+                  && WorkspaceMatch.occurrences(of: "cat", in: "cat Cat concat cat", options: wordOpts) == 2
+                  && WorkspaceMatch.occurrences(of: "c.t", in: "cat cut c.t", options: .init(regex: true)) == 3
+                  && WorkspaceMatch.occurrences(of: "c.t", in: "cat cut c.t", options: .init()) == 1)
+            let swapped = WorkspaceMatch.replacing("(\\w+)@(\\w+)", with: "$2 at $1", in: "a@b\nc@d", options: .init(regex: true))
+            check("search: replacing", WorkspaceMatch.replacing("cat", with: "dog", in: "cat Cat\nconcat cat", options: .init(wholeWord: true)) == ("dog dog\nconcat dog", 3)
+                  && WorkspaceMatch.replacing("cat", with: "$1", in: "cat\ncat\ncat", options: .init(), lines: [2]) == ("cat\n$1\ncat", 1)
+                  && swapped == ("b at a\nd at c", 2), "\(swapped)")
+            check("search: the tools' flags", WorkspaceMatch.localScript(query: "x", dir: "/d", options: .init(matchCase: true, wholeWord: true, regex: true)).contains("rg --null -n -s -w")
+                  && WorkspaceMatch.localScript(query: "x", dir: "/d").contains("rg --null -n -i -F"))
             atlassian(results)
             promptChanges(results)
             spreadsheets(results)

@@ -12,8 +12,10 @@ struct PaletteItem {
     /// Go to Folder: what Tab puts in the field, to go into this folder rather than open it.
     var completion: String?
     var run: () -> Void = {}
-    /// What Ctrl+Enter runs instead (Go to Folder: a new tab).
+    /// What Ctrl+Enter runs instead (Go to Folder: a new tab; Search in Project Folder with Replace open: replace in its file).
     var alternate: (() -> Void)?
+    /// What Alt+Enter runs instead (Search in Project Folder with Replace open: replace on its line).
+    var optionAlternate: (() -> Void)?
     /// More it's found by, as words in it (not fuzzily, as the title is): a setting's description and config key.
     var keywords: String?
     /// Listed only once something's typed (the settings), so the list with nothing typed stays the commands.
@@ -51,7 +53,58 @@ final class PaletteModel {
     private(set) var recents: [String]
     /// The field, as every field in the app: selecting, by word, and its own undo.
     private(set) var field = TextFieldState("")
-    var query: String { field.text }
+    /// The search, also while the replace field's being typed in (then `field` is that one, and this the other).
+    var query: String { editingReplace ? other.text : field.text }
+    /// What's typed in the field being typed in: the search, or the replacement.
+    var fieldText: String { field.text }
+
+    /// Search in Project Folder's find bar, as on the Mac: VS Code's toggles and its replace field. Nil elsewhere.
+    final class Find {
+        var options = SearchOptions()
+        var replaceShown = false
+        /// The options changed: search again.
+        var onChange: (() -> Void)?
+        /// Replace All (Enter in the replace field, its button, or Ctrl+Shift+Enter), with the replacement.
+        var onReplaceAll: ((String) -> Void)?
+    }
+    var find: Find?
+    /// Typing goes to the replace field (Tab switches).
+    private(set) var editingReplace = false
+    /// The field not being typed in.
+    private var other = TextFieldState("")
+    var replacement: String { editingReplace ? field.text : other.text }
+
+    /// Tab: between the search and the replace field.
+    func switchField() {
+        guard find?.replaceShown == true || editingReplace else { return }
+        swap(&field, &other)
+        editingReplace.toggle()
+    }
+
+    /// Ctrl+Shift+H, or the chevron: the replace field shown (and typed in) or hidden.
+    func toggleReplace() {
+        guard let f = find else { return }
+        f.replaceShown.toggle()
+        if f.replaceShown != editingReplace {
+            swap(&field, &other)
+            editingReplace.toggle()
+        }
+    }
+
+    func toggleOption(_ key: WritableKeyPath<SearchOptions, Bool>) {
+        guard let f = find else { return }
+        f.options[keyPath: key].toggle()
+        f.onChange?()
+    }
+
+    /// What was just done ("Replaced 5 in 2 files"), shown with the count until the search changes.
+    private(set) var note: String?
+    func setNote(_ s: String?) { note = s }
+
+    /// Puts `text` in the replace field (opened again after replacing).
+    func setReplacement(_ text: String) {
+        if editingReplace { field.setText(text) } else { other.setText(text) }
+    }
     /// In characters.
     var caret: Int { field.caret }
     /// Where a selection in the field started; the caret is its other end. Nil when nothing's selected.
@@ -262,30 +315,52 @@ final class PaletteModel {
 /// field doesn't move.
 struct PaletteLayout {
     let windowWidth: Float, windowHeight: Float, scale: Float, rowCount: Int
+    /// Search in Project Folder: room for its toggles beside the field, and its replace row under it when shown.
+    var find = false
+    var replaceShown = false
 
     var rowHeight: Float { (34 * scale).rounded() }
     private var fieldHeight: Float { (52 * scale).rounded() }
+    private var replaceHeight: Float { replaceShown ? (40 * scale).rounded() : 0 }
+    private var head: Float { fieldHeight + replaceHeight }
     private var bottom: Float { (12 * scale).rounded() }
 
     var panel: UIRect {
-        let width = min((620 * scale).rounded(), windowWidth - 24 * scale)
-        let full = fieldHeight + Float(PaletteModel.maxRows) * rowHeight + bottom
+        let width = min(((find ? 700 : 620) * scale).rounded(), windowWidth - 24 * scale)
+        let full = head + Float(PaletteModel.maxRows) * rowHeight + bottom
         let top = max(12 * scale, ((windowHeight - full) / 2).rounded())
-        let height = fieldHeight + Float(min(max(rowCount, 1), PaletteModel.maxRows)) * rowHeight + bottom
+        let height = head + Float(min(max(rowCount, 1), PaletteModel.maxRows)) * rowHeight + bottom
         return UIRect(x: ((windowWidth - width) / 2).rounded(), y: top, width: width, height: height)
     }
 
     var field: UIRect {
         let p = panel, inset = (42 * scale).rounded()
-        return UIRect(x: p.x + inset, y: p.y, width: p.width - inset - 16 * scale, height: fieldHeight)
+        return UIRect(x: p.x + inset, y: p.y, width: p.width - inset - 16 * scale - (find ? togglesWidth + 10 * scale : 0), height: fieldHeight)
     }
     var icon: UIRect { UIRect(x: panel.x + 14 * scale, y: panel.y, width: 20 * scale, height: fieldHeight) }
-    var dividerY: Float { panel.y + fieldHeight - 1 }
+    var dividerY: Float { panel.y + head - 1 }
+
+    // Search in Project Folder's find bar.
+    private var togglesWidth: Float { (3 * 28 + 2 * 4) * scale }
+    /// Aa, ab and .*, at the right of the field.
+    func toggle(_ i: Int) -> UIRect {
+        let size = 28 * scale, h = 24 * scale
+        let x0 = panel.maxX - 16 * scale - togglesWidth
+        return UIRect(x: (x0 + Float(i) * (size + 4 * scale)).rounded(), y: (panel.y + (fieldHeight - h) / 2).rounded(), width: size, height: h)
+    }
+    var replaceAllButton: UIRect {
+        let w = 104 * scale, h = 28 * scale
+        return UIRect(x: panel.maxX - 16 * scale - w, y: (panel.y + fieldHeight + (replaceHeight - h) / 2 - 4 * scale).rounded(), width: w, height: h)
+    }
+    var replaceField: UIRect {
+        let inset = (42 * scale).rounded()
+        return UIRect(x: panel.x + inset, y: panel.y + fieldHeight - 8 * scale, width: replaceAllButton.x - panel.x - inset - 10 * scale, height: replaceHeight)
+    }
 
     /// A row on screen, counted from the first one showing.
     func row(_ visible: Int) -> UIRect {
         let inset = (6 * scale).rounded()
-        return UIRect(x: panel.x + inset, y: panel.y + fieldHeight + (4 * scale).rounded() + Float(visible) * rowHeight,
+        return UIRect(x: panel.x + inset, y: panel.y + head + (4 * scale).rounded() + Float(visible) * rowHeight,
                       width: panel.width - inset * 2, height: rowHeight)
     }
 
