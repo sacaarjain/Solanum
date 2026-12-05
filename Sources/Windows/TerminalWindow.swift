@@ -3064,6 +3064,27 @@ final class TerminalWindow {
         }
     }
 
+    /// Commands typed into a tab, each run only if the one before worked, as its shell writes that: `a && b` in
+    /// PowerShell 7, cmd and the shells of ssh hosts, WSL and Git Bash; `a; if ($?) { b }` in Windows PowerShell 5.1,
+    /// which has no `&&` ("The token '&&' is not a valid statement separator"). `shell` is nil over ssh.
+    static func chained(_ commands: [String], shell: ShellOption?) -> String {
+        guard shell?.id == "powershell", let first = commands.first else { return commands.joined(separator: " && ") }
+        return commands.dropFirst().reduce(first) { "\($0); if ($?) { \($1) }" }
+    }
+
+    /// Deleting a file (a lock git left behind) in the tab's shell, as `rm -f` does (no complaint if it's gone): PowerShell's
+    /// `rm -f` is ambiguous and cmd has no rm.
+    static func removeFile(_ path: String, shell: ShellOption?) -> String {
+        switch shell?.id {
+        case "powershell", "pwsh":
+            // Gone already is fine, as with rm -f (a failed Remove-Item would stop what comes after it).
+            let p = "'" + path.replacingOccurrences(of: "'", with: "''") + "'"
+            return "if (Test-Path -LiteralPath \(p)) { Remove-Item -Force -LiteralPath \(p) }"
+        case "cmd": return "del /f /q \"\(path.replacingOccurrences(of: "/", with: "\\"))\""
+        default: return "rm -f \(RemoteConnection.quote(path))"
+        }
+    }
+
     private func showGitProblem(_ title: String, _ output: String, typed: String?, for pane: TerminalPane) {
         var items = [MenuItem(title: title, isEnabled: false)]
         for line in output.split(whereSeparator: \.isNewline).suffix(8) { items.append(MenuItem(title: "    " + String(line.prefix(110)), isEnabled: false)) }
@@ -3072,7 +3093,9 @@ final class TerminalWindow {
             let lock = GitInfo.leftoverLock(in: output)
             items.append(MenuItem(title: lock == nil ? "Run in Terminal" : "Remove the Lock in Terminal") { [weak pane] in
                 // Removing a lock is only safe if no other git is running there, so that one waits for Enter.
-                if let lock { pane?.typeCommand("rm -f \(RemoteConnection.quote(lock)) && \(typed)") } else { pane?.typeCommand(typed) }
+                guard let pane else { return }
+                let shell = pane.sshArguments == nil ? pane.shell : nil, steps = typed.components(separatedBy: " && ")
+                _ = pane.typeCommand(Self.chained((lock.map { [Self.removeFile($0, shell: shell)] } ?? []) + steps, shell: shell))
             })
         }
         items.append(MenuItem(title: "OK") {})

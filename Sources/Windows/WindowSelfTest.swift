@@ -632,6 +632,19 @@ enum WindowSelfTest {
         results.check("hosts: known ones, skipping hashed entries", knownList.map(\.title) == ["itsacaarpi.local", "192.168.1.5", "box.local:2200"] && knownList[2].target == "-p 2200 box.local", "\(knownList)")
         results.check("ssh: finds the destination", SSHHostList.destination(fromArguments: ["-p", "22", "-o", "X=y", "pi@itsacaarpi.local", "ls"]) == "pi@itsacaarpi.local")
         results.check("ssh: past grouped flags", SSHHostList.destination(fromArguments: ["-tA", "host"]) == "host" && SSHHostList.destination(fromArguments: ["-vp2222", "h"]) == "h")
+        // git's commands typed into a tab, as its shell writes "this, then that if it worked".
+        func shell(_ id: String) -> ShellOption { ShellOption(id: id, name: id, executable: id + ".exe", arguments: []) }
+        let sync = ["git pull", "git push"]
+        results.check("git typed: Windows PowerShell 5.1 has no &&", TerminalWindow.chained(sync, shell: shell("powershell")) == "git pull; if ($?) { git push }",
+                      TerminalWindow.chained(sync, shell: shell("powershell")))
+        results.check("git typed: PowerShell 7, cmd, Git Bash and ssh hosts use &&",
+                      ["pwsh", "cmd", "git-bash"].allSatisfy { TerminalWindow.chained(sync, shell: shell($0)) == "git pull && git push" }
+                        && TerminalWindow.chained(sync, shell: nil) == "git pull && git push")
+        results.check("git typed: a leftover lock removed first, in each shell's way",
+                      TerminalWindow.chained([TerminalWindow.removeFile("C:/r/.git/index.lock", shell: shell("powershell")), "git pull"], shell: shell("powershell"))
+                        == "if (Test-Path -LiteralPath 'C:/r/.git/index.lock') { Remove-Item -Force -LiteralPath 'C:/r/.git/index.lock' }; if ($?) { git pull }"
+                        && TerminalWindow.removeFile("C:/r/.git/index.lock", shell: shell("cmd")) == #"del /f /q "C:\r\.git\index.lock""#
+                        && TerminalWindow.removeFile("/r/.git/index.lock", shell: nil) == "rm -f '/r/.git/index.lock'")
         results.check("ssh: the label drops the user", SSHHostList.hostLabel("pi@itsacaarpi.local") == "itsacaarpi.local")
         results.check("askpass: knows a password question", Askpass.isSecret("pi@itsacaarpi.local's password: ") && Askpass.isPassword("Password:") && !Askpass.isSecret("Are you sure you want to continue connecting (yes/no)?"))
         let secret = ProtectedSecret("hunter2 ✦")
