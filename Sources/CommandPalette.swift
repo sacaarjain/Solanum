@@ -33,6 +33,8 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
     private static let maxRecents = 5
 
     private static weak var current: CommandPalette?
+    /// Dev aid (DevTools find-*): the palette open now.
+    static var devCurrent: CommandPalette? { current }
 
     private let allItems: [Item]
     /// Only the main command palette remembers what was run; custom lists (jump to prompt) don't.
@@ -57,6 +59,24 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
     /// What a live list is over, at the right of the field.
     private let scopeLabel = NSTextField(labelWithString: "")
     private let rowH: CGFloat = 34
+
+    /// Search in Project Folder's find bar: VS Code's toggles (match case, whole word, regular expression) and its
+    /// replace field. Nil for every other palette.
+    final class Find {
+        var options = SearchOptions()
+        var replaceShown = false
+        var replacement: String { replaceText?() ?? "" }
+        fileprivate var replaceText: (() -> String)?
+        /// The options changed: search again.
+        var onChange: (() -> Void)?
+        /// Replace All (⏎ in the replace field, its button, or ⌘⇧⏎).
+        var onReplaceAll: ((String) -> Void)?
+    }
+    private(set) var find: Find?
+    let replaceField = NSTextField()
+    private let toggles = PaletteToggles()
+    private let replaceAll = PaletteToggles()
+    private let chevron = NSButton()
 
     static func toggle(in window: NSWindow) {
         if let c = current, c.window === window {
@@ -101,7 +121,7 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
 
     /// A palette whose list comes from `onQuery`, which answers through `setResults`. The same shortcut closes it.
     static func showLive(in window: NSWindow, placeholder: String, scope: String, message: String, query: String,
-                         onQuery: @escaping (CommandPalette, String) -> Void) {
+                         find: Find? = nil, onQuery: @escaping (CommandPalette, String) -> Void) {
         if let c = current, c.window === window, c.onQuery != nil {
             c.dismiss(restoreFocus: true)
             return
@@ -113,6 +133,7 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
         palette.frame = content.bounds
         palette.autoresizingMask = [.width, .height]
         palette.onQuery = onQuery
+        if let find { palette.setUpFind(find) }
         palette.emptyMessage = message
         palette.scopeLabel.stringValue = scope
         palette.scopeLabel.isHidden = false
@@ -127,9 +148,17 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
         }
     }
 
+    /// A note shown before the scope once the next results are in ("Replaced 12 in 3 files").
+    private var pendingNote: String?
+    private var note: String?
+    func noteAfterNextResults(_ s: String) { pendingNote = s; note = nil }
+
     /// A live list's new results.
     /// `keepSelection`: more of the same search arrived, so what's selected and scrolled to stays where it is.
     func setResults(_ items: [Item], scope: String, message: String, keepSelection: Bool = false) {
+        var scope = scope
+        if let n = pendingNote, scope != "Replacing…" { note = n; pendingNote = nil }
+        if let n = note { scope = n + " · " + scope }
         let keep = keepSelection && filtered.indices.contains(selected) && items.indices.contains(selected)
             && !items[selected].isHeader && items[selected].title == filtered[selected].title
         filtered = items
@@ -140,6 +169,69 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
             scrollTop = 0
         }
         layoutPanel()
+    }
+
+    /// The same query searched again (the options changed, or files were replaced in).
+    func requery() { filter(field.stringValue) }
+
+    private func setUpFind(_ f: Find) {
+        find = f
+        let th = Config.shared.theme
+        f.replaceText = { [weak self] in self?.replaceField.stringValue ?? "" }
+        replaceField.isBordered = false
+        replaceField.drawsBackground = false
+        replaceField.focusRingType = .none
+        replaceField.font = .systemFont(ofSize: 14)
+        replaceField.textColor = th.foreground
+        replaceField.placeholderAttributedString = NSAttributedString(string: "Replace  (⏎ all · ⌘⏎ in this file · ⌥⏎ this line)",
+                                                                      attributes: [.foregroundColor: th.dimText, .font: NSFont.systemFont(ofSize: 14)])
+        replaceField.delegate = self
+        replaceField.cell?.isScrollable = true
+        replaceField.isHidden = true
+        panel.addSubview(replaceField)
+        chevron.isBordered = false
+        chevron.imagePosition = .imageOnly
+        chevron.contentTintColor = th.dimText
+        chevron.target = self
+        chevron.action = #selector(toggleReplace)
+        chevron.toolTip = "Toggle Replace (⇧⌘H)"
+        panel.addSubview(chevron)
+        panel.viewWithTag(1)?.isHidden = true
+        toggles.palette = self
+        toggles.kind = .options
+        panel.addSubview(toggles)
+        replaceAll.palette = self
+        replaceAll.kind = .replaceAll
+        replaceAll.isHidden = true
+        panel.addSubview(replaceAll)
+        updateChevron()
+    }
+
+    private func updateChevron() {
+        chevron.image = NSImage(systemSymbolName: find?.replaceShown == true ? "chevron.down" : "chevron.right", accessibilityDescription: "Replace")?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+    }
+
+    @objc func toggleReplace() {
+        guard let f = find else { return }
+        f.replaceShown.toggle()
+        replaceField.isHidden = !f.replaceShown
+        replaceAll.isHidden = !f.replaceShown
+        updateChevron()
+        layoutPanel()
+        window?.makeFirstResponder(f.replaceShown ? replaceField : field)
+    }
+
+    func toggleOption(_ which: WritableKeyPath<SearchOptions, Bool>) {
+        guard let f = find else { return }
+        f.options[keyPath: which].toggle()
+        toggles.needsDisplay = true
+        f.onChange?()
+    }
+
+    func replaceAllNow() {
+        guard let f = find, f.replaceShown else { return }
+        f.onReplaceAll?(replaceField.stringValue)
     }
 
     /// A search has started: what's listed stays until its results come.
@@ -209,6 +301,19 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
     /// so it never reaches `control(_:textView:doCommandBy:)`; it's caught here, ahead of the menus.
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
         let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
+        if find != nil {
+            // VS Code's: ⌥⌘C match case, ⌥⌘W whole word, ⌥⌘R regular expression, ⇧⌘H replace, ⌘⇧⏎ replace all.
+            if mods == [.command, .option] {
+                switch e.keyCode {
+                case 8: toggleOption(\.matchCase); return true
+                case 13: toggleOption(\.wholeWord); return true
+                case 15: toggleOption(\.regex); return true
+                default: break
+                }
+            }
+            if mods == [.command, .shift], e.keyCode == 4 { toggleReplace(); return true }
+            if mods == [.command, .shift], e.keyCode == 36 || e.keyCode == 76 { replaceAllNow(); return true }
+        }
         if mods == .command, e.keyCode == 36 || e.keyCode == 76 {
             runSelected(alternate: true)
             return true
@@ -232,12 +337,15 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
     }
 
     func layoutPanel() {
-        let width = min(620, bounds.width - 40)
+        let width = min(find == nil ? 620 : 700, bounds.width - 40)
         let rows = min(maxRows, max(filtered.count, 1))
-        let height = 52 + CGFloat(rows) * rowH + 12
+        // Find's replace field, and its count on a line of its own, under the search field.
+        let replaceH: CGFloat = find?.replaceShown == true ? 36 : 0
+        let head: CGFloat = 52 + (find == nil ? 0 : replaceH + 20)
+        let height = head + CGFloat(rows) * rowH + 12
         // Centered in the window at its full height, and kept there as it shrinks while typing, so the field
         // doesn't move.
-        let fullHeight = 52 + CGFloat(maxRows) * rowH + 12
+        let fullHeight = head + CGFloat(maxRows) * rowH + 12
         let top = max(12, (bounds.height - fullHeight) / 2)
         panel.frame = NSRect(x: (bounds.width - width) / 2, y: top, width: width, height: height)
         panel.subviews.first?.frame = panel.bounds
@@ -249,6 +357,22 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
         let scopeFull = (scopeLabel.stringValue as NSString).size(withAttributes: [.font: scopeLabel.font ?? .systemFont(ofSize: 11.5)]).width
         let scopeW = scopeLabel.isHidden ? 0 : min(ceil(scopeFull) + 8, (width - 58) / 2)
         // Two points lower than the field's own placement, so its capitals center on the icon.
+        if find != nil {
+            // Find: chevron · field · Aa ab .*; under it, the replace field and Replace All; under that, the count.
+            chevron.frame = NSRect(x: 12, y: h - 38, width: 24, height: 22)
+            let tw = PaletteToggles.optionsWidth
+            toggles.frame = NSRect(x: width - 14 - tw, y: h - 40, width: tw, height: 26)
+            field.frame = NSRect(x: 42, y: h - 39, width: width - 42 - tw - 24, height: 22)
+            let aw = PaletteToggles.replaceAllWidth
+            replaceField.frame = NSRect(x: 42, y: h - 39 - replaceH, width: width - 42 - aw - 24, height: 22)
+            replaceAll.frame = NSRect(x: width - 14 - aw, y: h - 41 - replaceH, width: aw, height: 28)
+            scopeLabel.alignment = .left
+            scopeLabel.lineBreakMode = .byTruncatingTail
+            scopeLabel.frame = NSRect(x: 42, y: h - 52 - replaceH - 14, width: width - 58, height: 16)
+            list.frame = NSRect(x: 6, y: 6, width: width - 12, height: h - head - 6)
+            list.needsDisplay = true
+            return
+        }
         field.frame = NSRect(x: 42, y: h - 39, width: width - 58 - (scopeW > 0 ? scopeW + 10 : 0), height: 22)
         scopeLabel.frame = NSRect(x: width - 16 - scopeW, y: h - 34, width: scopeW, height: 16)
         list.frame = NSRect(x: 6, y: 6, width: width - 12, height: h - 58)
@@ -644,10 +768,30 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
     // MARK: NSTextFieldDelegate
 
     func controlTextDidChange(_ obj: Notification) {
+        // Typing a replacement doesn't search again.
+        if (obj.object as AnyObject?) === replaceField { return }
+        note = nil
         filter(field.stringValue)
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        // The replace field: ⏎ replaces everywhere (⌘⏎ and ⌥⏎ as from the list), ⇥ goes back to the search.
+        if control === replaceField {
+            let mods = NSApp.currentEvent?.modifierFlags ?? []
+            switch sel {
+            case #selector(NSResponder.insertNewline(_:)) where !mods.contains(.command) && !mods.contains(.option):
+                replaceAllNow()
+                return true
+            case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
+                window?.makeFirstResponder(field)
+                return true
+            default: break
+            }
+        }
+        if control === field, find?.replaceShown == true, sel == #selector(NSResponder.insertTab(_:)) {
+            window?.makeFirstResponder(replaceField)
+            return true
+        }
         switch sel {
         case #selector(NSResponder.moveUp(_:)): move(-1); return true
         case #selector(NSResponder.moveDown(_:)): move(1); return true
@@ -795,5 +939,58 @@ final class PaletteList: NSView {
     override func scrollWheel(with e: NSEvent) {
         let d = e.scrollingDeltaY
         if abs(d) > 2 { palette?.scrollList(by: d > 0 ? -1 : 1) }
+    }
+}
+
+/// Find's toggles beside the search field (Aa, ab, .*), or its Replace All button beside the replace field.
+final class PaletteToggles: PageCanvas {
+    weak var palette: CommandPalette?
+    enum Kind { case options, replaceAll }
+    var kind = Kind.options
+    static let optionsWidth: CGFloat = 3 * 28 + 2 * 4
+    static let replaceAllWidth: CGFloat = 104
+
+    override func tip(for id: String) -> String? {
+        switch id {
+        case "case": return "Match Case (⌥⌘C)"
+        case "word": return "Match Whole Word (⌥⌘W)"
+        case "regex": return "Use Regular Expression (⌥⌘R)"
+        case "all": return "Replace All (⌘⇧⏎)"
+        default: return nil
+        }
+    }
+
+    override func render() -> CGFloat {
+        guard let p = palette, let f = p.find else { return bounds.height }
+        if kind == .replaceAll {
+            button("Replace All", id: "all", x: bounds.width, y: 0, height: 28, symbol: "arrow.2.squarepath", style: .secondary, rightAligned: true) {
+                p.replaceAllNow()
+            }
+            return bounds.height
+        }
+        let items: [(String, String, WritableKeyPath<SearchOptions, Bool>)] = [("Aa", "case", \.matchCase), ("ab", "word", \.wholeWord), (".*", "regex", \.regex)]
+        var x: CGFloat = 0
+        for (label, id, key) in items {
+            let r = NSRect(x: x, y: 1, width: 28, height: 24)
+            let on = f.options[keyPath: key]
+            if on {
+                fill(r, th.accent.withAlphaComponent(th.isDark ? 0.3 : 0.2), radius: 5)
+                stroke(r, th.accent.withAlphaComponent(0.8), radius: 5)
+            } else if hover == id {
+                fill(r, th.foreground.withAlphaComponent(0.08), radius: 5)
+            }
+            let font = id == "regex" ? NSFont.monospacedSystemFont(ofSize: 12.5, weight: .bold) : NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+            text(label, font, on ? th.foreground : th.dimText, x: r.minX, y: r.minY + 4, width: r.width, align: .center)
+            if id == "word", visible(r) {
+                // "ab" with the brackets VS Code puts under it, a word's edges.
+                let c = (on ? th.foreground : th.dimText).withAlphaComponent(0.8)
+                fill(NSRect(x: r.minX + 7, y: r.maxY - 5, width: r.width - 14, height: 1), c)
+                fill(NSRect(x: r.minX + 7, y: r.maxY - 8, width: 1, height: 3), c)
+                fill(NSRect(x: r.maxX - 8, y: r.maxY - 8, width: 1, height: 3), c)
+            }
+            hit(r, id) { p.toggleOption(key) }
+            x += 32
+        }
+        return bounds.height
     }
 }
