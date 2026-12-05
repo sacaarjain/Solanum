@@ -942,6 +942,7 @@ final class MarketplaceCanvas: PageCanvas {
     /// Extensions, or the themes people share (ThemeMarket.swift).
     static var showThemes = false
     private var themesShown = MarketplaceCanvas.showThemes
+    private var themesLoaded = false
     private var mcp: [String: ClaudeMCP.Status] = [:]
     private var busy: Set<String> = []
     private var messages: [String: (String, Bool)] = [:]
@@ -1013,7 +1014,7 @@ final class MarketplaceCanvas: PageCanvas {
                 self.themesShown = themes
                 if themes {
                     ThemeMarket.shared.onChange = { [weak self] in self?.onChange?(); self?.needsDisplay = true }
-                    ThemeMarket.shared.load()
+                    ThemeMarket.shared.load(force: true)
                 }
                 self.onChange?()
             } + 8
@@ -1021,9 +1022,18 @@ final class MarketplaceCanvas: PageCanvas {
         y += 32
         if themesShown {
             ThemeMarket.shared.onChange = { [weak self] in self?.onChange?(); self?.needsDisplay = true }
-            if ThemeMarket.shared.state == .idle { DispatchQueue.main.async { ThemeMarket.shared.load() } }
+            // Read again each time the page opens on it (themes are added all the time).
+            if ThemeMarket.shared.state == .idle || !themesLoaded {
+                themesLoaded = true
+                DispatchQueue.main.async { ThemeMarket.shared.load(force: true) }
+            }
+            if ThemeMarket.shared.state != .loading {
+                button("Refresh", id: "themes.refresh", x: w - pad, y: y + 2, height: 24, symbol: "arrow.clockwise", style: .plain, rightAligned: true) {
+                    ThemeMarket.shared.load(force: true)
+                }
+            }
             y += paragraph("Themes people have shared. Install one and it's with your others, on the Mac and on Windows alike. To share one of yours, open Settings › Themes and choose Share Theme…",
-                           .systemFont(ofSize: 12.5), th.dimText, x: pad, y: y, width: min(720, w - pad * 2))
+                           .systemFont(ofSize: 12.5), th.dimText, x: pad, y: y, width: min(720, w - pad * 2 - 110))
             y += 20
             return renderThemes(x: pad, y: y, width: w - pad * 2) + 30
         }

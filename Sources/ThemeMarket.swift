@@ -21,8 +21,11 @@ final class ThemeMarket {
         guard force || state == .idle || { if case .failed = state { return true } else { return false } }() else { return }
         state = .loading
         onChange?()
-        guard let url = URL(string: ThemeMarketplace.indexURL + "?t=\(Int(Date().timeIntervalSince1970 / 60))") else { return }
-        URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
+        // Past GitHub's cache of a few minutes, so a theme just merged shows.
+        guard let url = URL(string: ThemeMarketplace.indexURL + "?t=\(Int(Date().timeIntervalSince1970))") else { return }
+        // Never from a cache: the list changes as themes are merged.
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 20)
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let data, (response as? HTTPURLResponse).map({ $0.statusCode == 200 }) ?? true {
