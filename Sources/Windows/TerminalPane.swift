@@ -13,13 +13,27 @@ final class TerminalPane: TerminalDelegate, Groupable {
     /// The window's canvas (or a snapshot's), with its terminal area set to this pane's: in a split window there are two.
     private var canvas: Canvas {
         let c = drawTarget ?? host!.canvas!
-        if let area = host?.area(for: self) { c.terminalArea = area }
+        // Moved up by the part of the text being drawn above a grown picture strip (see draw); set here, since this is
+        // read all through drawing and would put back an area moved any other way.
+        if let area = host?.area(for: self) { c.terminalArea = UIRect(x: area.x, y: area.y - liftShift, width: area.width, height: area.height) }
         return c
     }
     /// Which column of a split window the tab is in: 0, or 1 for the right one.
     var column = 0
     /// Where `drawOverlays(on:)` is drawing, when it isn't the window.
     private var drawTarget: Canvas?
+    /// How far up the text being drawn is moved, above a grown picture strip (see draw).
+    private var liftShift: Float = 0
+    /// For tests: taken for a coding agent running (Claude Code's pictures are drawn); and where the last frame drew the
+    /// terminal's text, its first row's top, once for each part drawn (a part above a grown picture strip higher).
+    var agentForTest: AgentInfo?
+    private(set) var textTopsForTest: [Float] = []
+    var imageLiftsForTest: [ImageTokens.Lift] { imageChips.lifts }
+    /// For tests: text straight into the terminal, as if the program had written it.
+    func feedForTest(_ text: String) {
+        Array(text.utf8).withUnsafeBufferPointer { terminal.feed($0) }
+        invalidate()
+    }
     private(set) var terminal: Terminal
     private var pty: ConPTY?
     private var selection: TerminalSelection?
@@ -900,7 +914,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
         renderer.cursorShown = cursorShown
         renderer.cursorStyle = style
         let dpiScale = Float(GetDpiForWindow(hwnd)) / 96
-        if agent != nil && !terminal.usingAlt {
+        if (agent ?? agentForTest) != nil && !terminal.usingAlt {
             imageChips.layout(terminal: terminal, top: overlayTop, canvas: canvas, shell: shellProcessID, scale: dpiScale)
             renderer.hiddenText = imageChips.hidden
         } else {
@@ -910,9 +924,12 @@ final class TerminalPane: TerminalDelegate, Groupable {
         // with some in view they wait until it's expanded or scrolled away, rather than be drawn on the wrong rows.
         let screenTop = overlayTop
         promptChips = []
+        textTopsForTest = []
         func content() {
             drawCodeBoxes(top: screenTop)
             if agent != nil && !terminal.usingAlt { drawPromptBands(top: screenTop, renderer: &renderer) }
+            // Where the text is drawn, as the renderer has it (for the window test).
+            textTopsForTest.append(renderer.canvas.contentY)
             renderer.drawContents()
             drawCopyButtons(top: screenTop)
             drawCollapsedChips()
@@ -925,18 +942,16 @@ final class TerminalPane: TerminalDelegate, Groupable {
         } else {
             // Thumbnails grown taller than their blank rows: the text above each is drawn that much higher (the
             // terminal's area moved up for that part, clipped to it).
-            let m = canvas.metrics, saved = canvas.terminalArea
-            let base = saved ?? UIRect(x: 0, y: 0, width: canvas.padding * 2 + Float(terminal.cols) * m.cellWidth,
-                                       height: canvas.padding * 2 + Float(terminal.rows) * m.cellHeight)
             for seg in ImageTokens.segments(lifts) {
                 let shift = Float(seg.shift)
                 let top = seg.from.isFinite ? Float(seg.from) : -100_000, bottom = seg.to.isFinite ? Float(seg.to) : 100_000
                 sol_canvas_push_clip(canvas.raw, -100_000, top - shift, 200_000, bottom - top)
-                canvas.terminalArea = UIRect(x: base.x, y: base.y - shift, width: base.width, height: base.height)
+                liftShift = shift
                 content()
-                canvas.terminalArea = saved
+                liftShift = 0
                 sol_canvas_pop_clip(canvas.raw)
             }
+            _ = canvas  // the area back where it was
         }
         imageChips.draw(on: canvas, scale: dpiScale)
         // The link under the pointer, while Ctrl's held.

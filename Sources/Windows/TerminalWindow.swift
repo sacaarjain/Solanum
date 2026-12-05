@@ -5885,6 +5885,9 @@ final class TerminalWindow {
         _ = SendMessageW(hwnd, 0x0006, WPARAM(1 | (1 << 16)), 0)
     }
 
+    /// For tests: the window drawn now.
+    func redrawNowForTest() { invalidate(); UpdateWindow(hwnd) }
+
     /// For tests: a click on one of the caption buttons (minimize, maximize).
     func pressCaptionButtonForTest(_ part: WindowPart) { pressCaptionButton(part) }
     var isMinimizedForTest: Bool { IsIconic(hwnd) }

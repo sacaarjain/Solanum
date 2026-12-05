@@ -2809,6 +2809,38 @@ enum WindowSelfTest {
             window.click(window.currentLayout.tabClose(1))
         }, done: { window.panes.count == 1 }))
 
+        // A picture in the prompt being written while Claude works: its strip grows into the rows above, and the text
+        // above it is drawn that much higher (it once stayed put, covered, while older pictures moved up without their text).
+        var picturesFolder = "", liftDetail = ""
+        steps.append(Step(name: "pictures: a picture in the prompt lifts the text above it", action: {
+            picturesFolder = NSTemporaryDirectory() + "solanum-pictures-\(GetCurrentProcessId())"
+            try? FileManager.default.createDirectory(atPath: picturesFolder, withIntermediateDirectories: true)
+            let exe = URL(fileURLWithPath: CommandLine.arguments[0])
+            let source = exe.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Support").appendingPathComponent("QuantumMoon.png").path
+            _ = try? FileManager.default.copyItem(atPath: source, toPath: picturesFolder + "\\1.png")
+            ClaudeImages.testing = ("window-test-session", picturesFolder)
+            pane.agentForTest = AgentInfo(kind: .claude, status: .working)
+            let rule = String(repeating: "\u{2500}", count: pane.terminal.cols)
+            let lines = (1...40).map { "  line \($0) of what came before" }.joined(separator: "\r\n")
+            pane.feedForTest("\u{1b}[2J\u{1b}[H\u{1b}]133;A\u{07}PS> \u{1b}]133;B\u{07}claude\r\n\u{1b}]133;C\u{07}" + lines + "\r\n\r\n\u{273B} Jitterbugging\u{2026}\r\n\r\n"
+                             + rule + "\u{276F} look [Image #1]\r\n" + rule + "\r\n  ? for shortcuts")
+        }, done: {
+            window.redrawNowForTest()
+            let lifts = pane.imageLiftsForTest, tops = pane.textTopsForTest
+            let detail = "picture \(FileManager.default.fileExists(atPath: picturesFolder + "\\1.png")); lifts \(lifts.map { Int($0.by) }); text drawn from \(tops.map { Int($0) })"
+            if detail != liftDetail { liftDetail = detail; print("    \(detail)") }
+            // Grown (as over a few frames), and the text drawn in two parts, the upper one higher by the lift.
+            guard let lift = lifts.first, lift.by > 20, tops.count == 2 else { return false }
+            return abs((tops[0] - tops[1]) - Float(lift.by)) < 1.5
+        }))
+        steps.append(Step(name: "pictures: (detail)", action: {
+            pane.agentForTest = nil
+            ClaudeImages.testing = nil
+            try? FileManager.default.removeItem(atPath: picturesFolder)
+            pane.feedForTest("\u{1b}[2J\u{1b}[H")
+        }, done: { true }))
+
         // A GIF in the status bar, or the steam, redraws only the status bar, 20 times a second; the rest of the window
         // keeps the last frame, as it was (it once redrew every terminal and sidebar each time, the whole window).
         var wholeFrame: (pixels: [UInt32], width: Int, height: Int) = ([], 0, 0)
@@ -2816,10 +2848,13 @@ enum WindowSelfTest {
         steps.append(Step(name: "painting: a whole frame", action: {
             wholeFrame = window.capturedForTest(full: true)
         }, done: { wholeFrame.width > 0 && Set(wholeFrame.pixels.prefix(wholeFrame.width * wholeFrame.height / 2)).count > 8 }))
-        steps.append(Step(name: "painting: the status bar alone, over the last frame", action: {
+        steps.append(Step(name: "painting: the status bar alone, over the last frame", action: {}, done: {
+            // All at once: a whole frame, then the status bar alone. (Something still moving from an earlier step, a
+            // scrollbar fading, say, asks for the whole window again, and a frame then has to draw all of it; that's
+            // tried again on the next tick.)
+            wholeFrame = window.capturedForTest(full: true)
             barPaintsBefore = window.statusBarPaints
             window.repaintStatusBarForTest()
-        }, done: {
             guard window.statusBarPaints == barPaintsBefore + 1 else { barFrameDetail = "drew the whole window"; return false }
             let after = window.capturedForTest(full: false), barTop = Int(window.currentLayout.statusBar.y)
             guard after.width == wholeFrame.width, after.height == wholeFrame.height else { barFrameDetail = "size changed"; return false }
