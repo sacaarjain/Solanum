@@ -441,7 +441,8 @@ final class SettingsWindow {
         "Insert spaces": "editor-insert-spaces indent",
         "Style": "cursor-style block bar underline",
         "Blink": "cursor-blink",
-        "Shell": "shell powershell cmd default",
+        "Default shell": "shell powershell pwsh cmd git bash wsl default terminal",
+        "Custom shell": "shell path program command line zsh fish nushell",
         "Scroll speed": "scroll-speed wheel touchpad",
         "Columns": "window-columns width size",
         "Rows": "window-rows height size",
@@ -528,6 +529,53 @@ final class SettingsWindow {
     // MARK: Pages
 
     /// `plain`: the page as it first opens (not a theme being edited), for the command palette's list of settings.
+    /// Custom… was picked from the shells, and its field shows (until a shell's picked again, or a command saved).
+    private var customShellPicked = false
+
+    /// The shell new tabs open in: those found on this PC (the status bar's shell button lists the same), or Custom…,
+    /// any program by its path or a command line, typed in a field that shows under it.
+    private func shellRows(_ s: AppSettings) -> [Row] {
+        let shells = Shells.available, configured = s.shell.trimmingCharacters(in: .whitespaces)
+        let known = shells.first { Shells.setting(for: $0) == configured }
+        let custom = customShellPicked || (known == nil && !configured.isEmpty)
+        var rows = [Row(glyph: 0xE756, title: "Default shell", detail: "New tabs open in it. Custom… runs any other, by its path or a command line.",
+                        control: .choice(options: shells.map(\.name) + ["Custom\u{2026}"],
+                                         get: { custom ? "Custom\u{2026}" : (known ?? Shells.defaultShell)?.name ?? "PowerShell" },
+                                         set: { [weak self] name in
+                                             guard let self else { return }
+                                             if let shell = shells.first(where: { $0.name == name }) {
+                                                 self.customShellPicked = false
+                                                 s.set("shell", Shells.setting(for: shell))
+                                             } else {
+                                                 self.customShellPicked = true
+                                             }
+                                             self.refresh()
+                                         }))]
+        guard custom else { return rows }
+        var detail = "Any program: its full path, or a command line with arguments. Empty goes back to PowerShell."
+        if known == nil, !configured.isEmpty, let missing = Self.missingProgram(configured) { detail = "Not found: \(missing). " + detail }
+        rows.append(Row(glyph: 0xE8B7, title: "Custom shell", detail: detail,
+                        control: .field(id: "shell", get: { known == nil ? s.shell : "" }, placeholder: "C:\\path\\to\\shell.exe", width: 260, commit: { [weak self] text in
+                            let line = text.trimmingCharacters(in: .whitespaces)
+                            if line.isEmpty { self?.customShellPicked = false }
+                            s.set("shell", line)
+                            self?.refresh()
+                        })))
+        return rows
+    }
+
+    /// The program a command line starts, when it's a path that isn't there (a bare name is looked for on the PATH).
+    static func missingProgram(_ line: String) -> String? {
+        let first = line.hasPrefix("\"") ? String(line.dropFirst().prefix { $0 != "\"" }) : String(line.prefix { $0 != " " })
+        guard !first.isEmpty else { return nil }
+        if first.contains("\\") || first.contains("/") || first.contains(":") {
+            return FileManager.default.fileExists(atPath: first) ? nil : first
+        }
+        var found = [UInt16](repeating: 0, count: Int(MAX_PATH))
+        let name = first.lowercased().hasSuffix(".exe") ? first : first + ".exe"
+        return SearchPathW(nil, wide(name), nil, DWORD(found.count), &found, nil) > 0 ? nil : first
+    }
+
     private func blocks(_ page: Page, plain: Bool = false) -> [Block] {
         let s = AppSettings.shared
         func toggle(_ key: String, _ value: @escaping () -> Bool) -> Control {
@@ -584,9 +632,7 @@ final class SettingsWindow {
                        Row(glyph: 0xE81C, title: "Lines kept per tab", detail: "Older output is dropped past this.",
                            control: number("scrollback-lines", { "\(s.scrollback)" }, placeholder: "10000", width: 90))]),
                 .header("Shell"),
-                .card([Row(glyph: 0xE756, title: "Shell", detail: "Empty for PowerShell. A command line works too, such as cmd.exe. New tabs use it.",
-                           control: .field(id: "shell", get: { s.shell }, placeholder: "PowerShell", width: 220, commit: { s.set("shell", $0.trimmingCharacters(in: .whitespaces)) })),
-                       Row(glyph: 0xE943, title: "Shell integration", detail: "Marks prompts and commands, and follows the current folder, in PowerShell.",
+                .card(shellRows(s) + [Row(glyph: 0xE943, title: "Shell integration", detail: "Marks prompts and commands, and follows the current folder, in PowerShell.",
                            control: toggle("shell-integration") { s.shellIntegration })]),
                 .header("ssh"),
                 .card([Row(glyph: 0xE72E, title: "Remember ssh passwords for the sidebar",
