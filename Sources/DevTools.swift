@@ -2280,6 +2280,14 @@ enum SnapshotHelper {
                         FileHandle.standardError.write("chat: plans=\(ctl.planState) workers=\(ctl.workerState) arming=\(ctl.arming ?? "-") input=\(ctl.view.input.string) model=\(ctl.modelLabel) mode=\(ctl.mode)\n".data(using: .utf8)!)
                     }
                     if action == "chat-send", let v = c.activeTab?.focusedPane.chat?.view { v.submit() }
+                    if action.hasPrefix("chat-select:"), let v = c.activeTab?.focusedPane.chat?.view {
+                        // chat-select:<x1>:<y1>:<x2>:<y2>, fractions of the conversation in view: a drag selecting text.
+                        let f = action.dropFirst(12).split(separator: ":").compactMap { Double($0) }
+                        if f.count == 4 {
+                            let t = v.canvas.devSelect(from: NSPoint(x: f[0], y: f[1]), to: NSPoint(x: f[2], y: f[3]))
+                            FileHandle.standardError.write("chat selected: \(t.map { "[" + $0.replacingOccurrences(of: "\n", with: "⏎") + "]" } ?? "nothing")\n".data(using: .utf8)!)
+                        }
+                    }
                     if action.hasPrefix("chat-cmd:"), let v = c.activeTab?.focusedPane.chat?.view, let w = c.window {
                         // ⌘<key> in the chat's box, as the window and the menu would take it.
                         w.makeFirstResponder(v.input)

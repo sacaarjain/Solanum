@@ -917,6 +917,14 @@ final class ChatInputView: NSTextView {
 
 /// The conversation, drawn.
 final class ChatCanvas: PageCanvas {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        // The I-beam over text (it can be selected), the hand over what can be clicked.
+        usesCursorRects = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
     weak var chat: ChatView?
     /// Claude's color (its mark here, as on the rail and the tabs).
     static let claude = NSColor(srgbRed: 0.91, green: 0.53, blue: 0.35, alpha: 1)
@@ -1034,11 +1042,153 @@ final class ChatCanvas: PageCanvas {
         if stickToBottom { scroll(NSPoint(x: 0, y: max(0, h - (enclosingScrollView?.contentSize.height ?? 0)))) }
     }
 
+    // MARK: Selecting text
+
+    /// The text drawn this pass, in order (each block drawAttributed draws: a paragraph, a code block, a tool's result,
+    /// a bubble), and where: for selecting and copying.
+    private var runs: [(rect: NSRect, text: NSAttributedString)] = []
+    /// A place in that text: a block, and a character in it.
+    private struct Spot: Comparable {
+        var run: Int, char: Int
+        static func < (a: Spot, b: Spot) -> Bool { a.run != b.run ? a.run < b.run : a.char < b.char }
+    }
+    private var anchor: Spot?
+    private var head: Spot?
+    private var selecting = false
+    /// Laid out once for a block being selected in (or under the pointer), as NSAttributedString.draw lays it out.
+    private var layouts: [Int: (storage: NSTextStorage, lm: NSLayoutManager, tc: NSTextContainer)] = [:]
+
+    private func layout(_ i: Int) -> (storage: NSTextStorage, lm: NSLayoutManager, tc: NSTextContainer)? {
+        guard runs.indices.contains(i) else { return nil }
+        if let l = layouts[i], l.storage.string == runs[i].text.string { return l }
+        let storage = NSTextStorage(attributedString: runs[i].text)
+        let lm = NSLayoutManager(), tc = NSTextContainer(size: NSSize(width: runs[i].rect.width, height: .greatestFiniteMagnitude))
+        tc.lineFragmentPadding = 0
+        lm.addTextContainer(tc)
+        storage.addLayoutManager(lm)
+        lm.ensureLayout(for: tc)
+        layouts[i] = (storage, lm, tc)
+        return layouts[i]
+    }
+
+    /// The character at a point: in the block under it, else the start of the next block (or the end of the last).
+    private func spot(at p: NSPoint) -> Spot? {
+        guard !runs.isEmpty else { return nil }
+        if let i = runs.firstIndex(where: { $0.rect.insetBy(dx: -4, dy: -2).contains(p) }) ?? runs.firstIndex(where: { p.y >= $0.rect.minY - 2 && p.y <= $0.rect.maxY + 2 }),
+           let l = layout(i) {
+            var frac: CGFloat = 0
+            let local = NSPoint(x: min(max(p.x - runs[i].rect.minX, 0), runs[i].rect.width), y: p.y - runs[i].rect.minY)
+            let c = l.lm.characterIndex(for: local, in: l.tc, fractionOfDistanceBetweenInsertionPoints: &frac)
+            return Spot(run: i, char: min(runs[i].text.length, c + (frac > 0.5 ? 1 : 0)))
+        }
+        if let next = runs.firstIndex(where: { $0.rect.minY > p.y }) { return Spot(run: next, char: 0) }
+        return Spot(run: runs.count - 1, char: runs[runs.count - 1].text.length)
+    }
+
+    /// The selected characters of block `i`.
+    private func selected(in i: Int) -> NSRange? {
+        guard let a = anchor, let h = head, a != h else { return nil }
+        let lo = min(a, h), hi = max(a, h)
+        guard i >= lo.run, i <= hi.run, runs.indices.contains(i) else { return nil }
+        let start = i == lo.run ? lo.char : 0, end = i == hi.run ? hi.char : runs[i].text.length
+        return end > start ? NSRange(location: start, length: end - start) : nil
+    }
+
+    var selectedText: String? {
+        guard let a = anchor, let h = head, a != h else { return nil }
+        let lo = min(a, h), hi = max(a, h)
+        let parts = (lo.run...hi.run).compactMap { i in selected(in: i).map { (runs[i].text.string as NSString).substring(with: $0) } }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+
+    /// Dev aid (DevTools chat-select): a drag from one point to another (fractions of what's in view); what it selected.
+    func devSelect(from a: NSPoint, to b: NSPoint) -> String? {
+        let v = visibleRect
+        func at(_ f: NSPoint) -> NSPoint { NSPoint(x: v.minX + f.x * v.width, y: v.minY + f.y * v.height) }
+        anchor = spot(at: at(a))
+        head = spot(at: at(b))
+        needsDisplay = true
+        return selectedText
+    }
+
+    func clearSelection() {
+        guard anchor != nil else { return }
+        anchor = nil
+        head = nil
+        needsDisplay = true
+    }
+
+    override func extraCursorRects() -> [(NSRect, NSCursor)] { runs.map { ($0.rect, NSCursor.iBeam) } }
+
     override func mouseDown(with e: NSEvent) {
-        super.mouseDown(with: e)
         if let i = chat?.preview.index { chat?.preview.toggle(i) }
-        // A click anywhere else goes back to typing.
-        if hover == nil { chat?.controller?.focusInput() }
+        // On a button, a link, a card's control: as before.
+        if hover != nil {
+            clearSelection()
+            return super.mouseDown(with: e)
+        }
+        // Text: select it (a double-click a word, a triple-click the whole block); anywhere else, back to typing.
+        let p = convert(e.locationInWindow, from: nil)
+        guard let s = spot(at: p), runs[s.run].rect.insetBy(dx: -4, dy: -2).contains(p) || e.modifierFlags.contains(.shift) else {
+            clearSelection()
+            chat?.controller?.focusInput()
+            return
+        }
+        window?.makeFirstResponder(self)
+        if e.modifierFlags.contains(.shift), anchor != nil {
+            head = s
+        } else if e.clickCount == 2 {
+            let r = runs[s.run].text.doubleClick(at: min(s.char, max(0, runs[s.run].text.length - 1)))
+            anchor = Spot(run: s.run, char: r.location)
+            head = Spot(run: s.run, char: r.location + r.length)
+        } else if e.clickCount >= 3 {
+            anchor = Spot(run: s.run, char: 0)
+            head = Spot(run: s.run, char: runs[s.run].text.length)
+        } else {
+            anchor = s
+            head = s
+        }
+        selecting = true
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with e: NSEvent) {
+        guard selecting else { return super.mouseDragged(with: e) }
+        autoscroll(with: e)
+        if let s = spot(at: convert(e.locationInWindow, from: nil)), s != head {
+            head = s
+            needsDisplay = true
+        }
+    }
+
+    override func mouseUp(with e: NSEvent) {
+        guard selecting else { return super.mouseUp(with: e) }
+        selecting = false
+        // A click that selected nothing goes back to typing.
+        if selectedText == nil {
+            clearSelection()
+            chat?.controller?.focusInput()
+        }
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard let t = selectedText else { return NSSound.beep() }
+        Self.copy(t)
+    }
+
+    @objc override func selectAll(_ sender: Any?) {
+        guard !runs.isEmpty else { return }
+        anchor = Spot(run: 0, char: 0)
+        head = Spot(run: runs.count - 1, char: runs[runs.count - 1].text.length)
+        needsDisplay = true
+    }
+
+    /// Typing while text is selected goes back to the box (Esc just lets go of the selection).
+    override func keyDown(with e: NSEvent) {
+        if e.keyCode == 53 { return clearSelection() }
+        clearSelection()
+        chat?.controller?.focusInput()
+        chat?.input.keyDown(with: e)
     }
 
     override func tip(for id: String) -> String? {
@@ -1062,6 +1212,7 @@ final class ChatCanvas: PageCanvas {
         let lift = measuring ? 0 : max(0, (enclosingScrollView?.contentSize.height ?? bounds.height) - measured)
         var y: CGFloat = contentTop + lift
         messageRects = []
+        if !measuring { runs = []; layouts = [:] }
         if items.isEmpty && question == nil && busy == nil {
             y += paragraph("Claude Code is running in this pane. Type below to talk to it; Terminal, at the top right, shows its screen.",
                            Self.smallFont, th.dimText, x: x0, y: y, width: w) + 16
@@ -1076,6 +1227,7 @@ final class ChatCanvas: PageCanvas {
             text(label, Self.smallFont, th.dimText, x: r.minX + 8, y: r.minY + 3, width: lw + 2)
             hit(r, "earlier") { [weak self] in
                 guard let self else { return }
+                self.clearSelection()
                 self.shownCount += 150
                 self.resize(stickToBottom: false)
             }
@@ -1365,6 +1517,7 @@ final class ChatCanvas: PageCanvas {
     override func rightMouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         let menu = NSMenu()
+        if let t = selectedText { menu.addItem(ActionMenuItem("Copy") { Self.copy(t) }) }
         if let m = messageRects.last(where: { $0.0.contains(p) }) {
             menu.addItem(ActionMenuItem("Copy Message") { Self.copy(m.1) })
         }
@@ -1698,7 +1851,20 @@ final class ChatCanvas: PageCanvas {
     func drawAttributed(_ a: NSAttributedString, x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
         let h = attributedHeight(a, width: width)
         let r = NSRect(x: x, y: y, width: width, height: h)
-        if visible(r) { a.draw(with: r, options: [.usesLineFragmentOrigin, .usesFontLeading]) }
+        guard !measuring else { return h }
+        // Kept for selecting; what's selected in it is lit behind the text.
+        let i = runs.count
+        runs.append((r, a))
+        if visible(r) {
+            if let range = selected(in: i), let l = layout(i) {
+                let glyphs = l.lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                th.accent.withAlphaComponent(th.isDark ? 0.38 : 0.28).setFill()
+                l.lm.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: l.tc) { rect, _ in
+                    NSRect(x: rect.minX + r.minX, y: rect.minY + r.minY, width: max(rect.width, 3), height: rect.height).fill()
+                }
+            }
+            a.draw(with: r, options: [.usesLineFragmentOrigin, .usesFontLeading])
+        }
         return h
     }
 }
