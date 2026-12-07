@@ -55,6 +55,12 @@ enum ProjectTools {
     how things are going. Check a worker's work before merging it; answer or redirect one with tell_worker; \
     discard_worker throws its work away, so only when the user agrees or it's been merged by hand. Keep the user told \
     what's done and what's left.
+
+    Tabs: something the user would want to watch, or that keeps running (a dev server, a watcher, a log tail, a long \
+    build or test run), goes in a tab of its own (open_tab) rather than hidden in your shell. It opens beside yours \
+    without taking focus, and shows in Solanum's Agents side under you. Name it for what it runs. read_tab reads what \
+    it printed and whether its command is still running or how it exited; run_in_tab runs more in it; rename_tab and \
+    close_tab tidy up. You can run, read and close only the tabs you opened.
     """
 
     /// What a Claude Code session is told when its tab is made a project (New Project Here).
@@ -131,6 +137,34 @@ enum ProjectTools {
         tool("list_agents", "Agents in Solanum",
              "Every coding agent running in Solanum, in any tab or window, with its state and folder.",
              readOnly: true),
+        tool("open_tab", "Open a tab",
+             "Opens a terminal tab beside yours, without taking focus, and runs a command in it (or leaves a shell), for something the user should see or that keeps running: a dev server, a watcher, a log tail, a long build. It shows under you in Solanum's Agents side. Returns its id.",
+             ["title": ["type": "string", "description": "Its name on the tab bar: what it runs (dev server, tests --watch)."],
+              "command": ["type": "string", "description": "The shell command to run once its shell is ready. Without it, the tab just opens a shell."],
+              "cwd": ["type": "string", "description": "The folder it starts in (absolute, or relative to yours). Default: your folder."],
+              "group": ["type": "string", "description": "Which tab group it goes in. Left out: yours (beside you, in your group if you're in one). \"none\": outside any group. Any other name: the group with that name in your window, made if there's none."],
+              "focus": ["type": "boolean", "description": "Switch to it (default false: it opens in the background). Only when the user asked to see it."]],
+             readOnly: false),
+        tool("run_in_tab", "Run in a tab",
+             "Runs a command in a tab you opened, typed at its prompt as if by the user. Refused while a command is still running there unless it's what that command is waiting for (input: true).",
+             ["tab": ["type": "string", "description": "The tab: its id from open_tab (tab-3), or its name."],
+              "command": ["type": "string", "description": "The command line (or, with input: true, the text to type)."],
+              "input": ["type": "boolean", "description": "Type it into whatever is running (answering a prompt) instead of running a new command."]],
+             required: ["tab", "command"], readOnly: false),
+        tool("read_tab", "Read a tab",
+             "What a tab you opened shows: its last lines of output, the command running or the last one's exit code, and how long it ran.",
+             ["tab": ["type": "string", "description": "The tab: its id from open_tab (tab-3), or its name."],
+              "lines": ["type": "integer", "description": "How many of its last lines (default 60, at most 400)."]],
+             required: ["tab"], readOnly: true),
+        tool("rename_tab", "Rename a tab",
+             "Renames a tab you opened, or your own tab (or, for a project's Lead, a worker's).",
+             ["tab": ["type": "string", "description": "The tab: its id from open_tab, or its name. Left out: your own tab."],
+              "title": ["type": "string", "description": "The new name (empty: back to the name it'd have by itself)."]],
+             required: ["title"], readOnly: false),
+        tool("close_tab", "Close a tab",
+             "Closes a tab you opened, stopping whatever runs in it.",
+             ["tab": ["type": "string", "description": "The tab: its id from open_tab (tab-3), or its name."]],
+             required: ["tab"], readOnly: false),
     ]
 
     /// A worker's name as given, made usable: lowercase letters, digits and dashes. nil when nothing's left.

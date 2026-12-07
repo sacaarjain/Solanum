@@ -855,7 +855,7 @@ enum CoreSelfTest {
                   && (req?.args["workers"] as? [[String: Any]])?.first?["name"] as? String == "a")
             let rep = ProjectTools.parseReply(ProjectTools.reply("No.", error: true))
             check("projects: its answer", rep?.text == "No." && rep?.error == true)
-            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["propose_plan", "start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "tell_worker", "claim_files", "list_agents"])
+            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["propose_plan", "start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "tell_worker", "claim_files", "list_agents", "open_tab", "run_in_tab", "read_tab", "rename_tab", "close_tab"])
             // Workers' worktrees.
             let wtBrief = ProjectTools.brief(name: "docs", task: "x", project: "S", worktree: .init(branch: "solanum/docs", folder: "/r/.claude/worktrees/docs", base: "abc1234"))
             check("projects: a worktree worker's brief", wtBrief.contains("on the branch solanum/docs, made from the Lead's commit abc1234") && wtBrief.contains("Commit your work on your branch")

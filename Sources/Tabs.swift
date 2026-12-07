@@ -219,6 +219,8 @@ final class TabSession: NSObject {
     var group: TabGroup?
     /// Set when the tab is a project's worker (Projects.swift).
     var worker: WorkerInfo?
+    /// Set when an agent opened the tab (open_tab, AgentTabs.swift).
+    var opener: TabOpener?
 
     convenience init(cwd: String?) {
         let pane = TerminalView(cwd: cwd)

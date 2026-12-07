@@ -29,8 +29,12 @@ final class AgentRailView: PageCanvas {
         case pane(TerminalView)
         case worker(TerminalView, WorkerInfo)
         case tab(TabSession)
+        /// A tab an agent opened (open_tab), listed under it.
+        case opened(TabSession)
     }
     private var targets: [String: Target] = [:]
+    /// Where the last row's dot was drawn (the tabs its agent opened hang from it).
+    private var lastDot: CGFloat = 0
     private var minuteTimer: Timer?
 
     override init(frame: NSRect) {
@@ -61,16 +65,20 @@ final class AgentRailView: PageCanvas {
         minuteTimer?.invalidate()
         minuteTimer = nil
         guard window != nil else { return }
-        // How long workers have been going moves on.
-        minuteTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+        // How long workers have been going moves on; so do the commands in tabs agents opened (every few seconds, while
+        // some are listed).
+        var ticks = 0
+        minuteTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            ticks += 1
             guard let self, !self.isHiddenOrHasHiddenAncestor else { return }
-            self.needsDisplay = true
+            if ticks % 6 == 0 || self.showsOpened { self.needsDisplay = true }
         }
     }
 
     override func tip(for id: String) -> String? {
         if id.hasPrefix("worker.") { return "Go to this worker's tab (right-click for its changes)" }
-        if id.hasPrefix("lead.") || id.hasPrefix("agent.") || id.hasPrefix("tab.") { return "Go to this tab" }
+        if id.hasPrefix("lead.") || id.hasPrefix("agent.") || id.hasPrefix("tab.") || id.hasPrefix("opener.") { return "Go to this tab" }
+        if id.hasPrefix("opened.") { return "Go to this tab, which its agent opened (right-click to close it)" }
         if id == "new" { return "Start Claude Code here, able to start workers" }
         return nil
     }
@@ -178,6 +186,18 @@ final class AgentRailView: PageCanvas {
 
         // Not a project's tab: its own agent, if one's running, and the offer to make it a project.
         let tab = activeTab
+        // Opened by an agent: that agent first, with the tabs it opened (this one lit).
+        if let tab, let by = Projects.opener(of: tab), let byTab = by.tab, byTab !== tab {
+            y = section("OPENED BY", y: y, pad: pad)
+            let id = "opener.\(by.paneID)"
+            targets[id] = .pane(by)
+            let a = Self.agent(by)
+            y = row(id: id, name: byTab.title, right: nil, status: a?.status.label.capitalizedFirst ?? "Its agent isn't running",
+                    dot: a?.status.color ?? th.dimText, tasks: tasks(of: by), y: y, pad: pad, width: w)
+            y = openedRows(by, y: y, pad: pad, width: w) + 6
+            // Not a place to start a project from: that's its agent's tab.
+            if !tab.panes.contains(where: { Self.agent($0) != nil }) { return y + 8 }
+        }
         let here = (tab?.panes ?? []).filter { Self.agent($0) != nil }
         if !here.isEmpty, let tab {
             y = section("THIS TAB", y: y, pad: pad)
@@ -187,7 +207,15 @@ final class AgentRailView: PageCanvas {
                 targets[id] = .pane(pane)
                 y = row(id: id, name: tab.title, right: nil, status: a.status.label.capitalizedFirst, dot: a.status.color,
                         tasks: tasks(of: pane), y: y, pad: pad, width: w, current: true)
+                y = openedRows(pane, y: y, pad: pad, width: w)
             }
+            y += 6
+        }
+        // Tabs opened from here by an agent that's since ended.
+        let orphans = (tab?.panes ?? []).filter { Self.agent($0) == nil }.flatMap { Projects.opened(by: $0) }
+        if !orphans.isEmpty {
+            y = section("TABS OPENED FROM HERE", y: y, pad: pad)
+            for t in orphans { y = openedRow(t, y: y, pad: pad, width: w, indent: 0) }
             y += 6
         }
         y += 8
@@ -230,6 +258,7 @@ final class AgentRailView: PageCanvas {
             targets[id] = .pane(lp)
             let (s, c) = leadStatus(p, lp)
             y = row(id: id, name: "Lead", right: nil, status: s, dot: c, tasks: tasks(of: lp), y: y, pad: pad, width: w, current: lp.tab === activeTab)
+            for pane in lp.tab?.panes ?? [lp] { y = openedRows(pane, y: y, pad: pad, width: w) }
         }
 
         if !workers.isEmpty {
@@ -246,10 +275,13 @@ final class AgentRailView: PageCanvas {
                     right = [(Self.elapsed(info.started), th.dimText)]
                 }
                 y = row(id: id, name: info.name, right: right, status: s, dot: c, tasks: tasks(of: pane), y: y, pad: pad, width: w, current: t === activeTab)
+                for p in t.panes { y = openedRows(p, y: y, pad: pad, width: w) }
             }
         }
 
-        let rest = tabs.filter { $0 !== p.info.lead && $0.worker == nil }
+        // The project's other tabs: not ones listed under the agent that opened them.
+        let listed = Set(([p.info.lead].compactMap { $0 } + workers.map(\.0)).flatMap(\.panes).map(\.paneID))
+        let rest = tabs.filter { t in t !== p.info.lead && t.worker == nil && !(t.opener.map { listed.contains($0.pane) } ?? false) }
         if !rest.isEmpty {
             y = section("TABS", y: y, pad: pad)
             for t in rest {
@@ -265,6 +297,46 @@ final class AgentRailView: PageCanvas {
             }
         }
         return y
+    }
+
+    /// Some tabs agents opened are listed (their commands' states move on, so it's redrawn every few seconds).
+    private var showsOpened: Bool { targets.values.contains { if case .opened = $0 { return true } else { return false } } }
+
+    /// The tabs `pane`'s agent opened, under its row. The y after them.
+    private func openedRows(_ pane: TerminalView, y y0: CGFloat, pad: CGFloat, width w: CGFloat) -> CGFloat {
+        var y = y0
+        let list = Projects.opened(by: pane)
+        guard !list.isEmpty else { return y }
+        // A line down from the agent's dot, joining what it opened to it.
+        let top = lastDot + 10, bottom = y + CGFloat(list.count - 1) * 24 + 12
+        fill(NSRect(x: pad + 5, y: top, width: 1, height: bottom - top), th.dimText.withAlphaComponent(0.35))
+        for t in list {
+            fill(NSRect(x: pad + 5, y: y + 12, width: 8, height: 1), th.dimText.withAlphaComponent(0.35))
+            y = openedRow(t, y: y, pad: pad, width: w, indent: 12)
+        }
+        return y + 2
+    }
+
+    /// A tab an agent opened: its name, and what's running there or how it ended, on the right.
+    private func openedRow(_ t: TabSession, y: CGFloat, pad: CGFloat, width w: CGFloat, indent: CGFloat) -> CGFloat {
+        let id = "opened.\(ObjectIdentifier(t).hashValue)"
+        targets[id] = .opened(t)
+        let r = NSRect(x: pad - 4 + indent, y: y, width: w - pad * 2 + 8 - indent, height: 22)
+        markCurrent(r, current: t === activeTab, hovered: hover == id)
+        let (said, state) = t.openedState()
+        let color: NSColor
+        switch state {
+        case .running, .starting: color = AgentStatus.working.color
+        case .ok: color = th.ansi[2]
+        case .failed: color = th.ansi[1]
+        case .idle, .ended: color = th.dimText
+        }
+        let sw = min(PageCanvas.textWidth(said, Self.countFont) + 1, (r.width - 30) / 2)
+        symbol("terminal", NSRect(x: r.minX + 6, y: y, width: 14, height: 22), th.dimText, size: 10)
+        text(t.title, Self.lineFont, th.foreground, x: r.minX + 24, y: y + 3, width: r.maxX - 8 - sw - 6 - (r.minX + 24))
+        text(said, Self.countFont, color, x: r.maxX - 6 - sw, y: y + 4, width: sw)
+        hit(r, id) { [weak self] in self?.go(id) }
+        return y + 24
     }
 
     /// The tab the window shows: its row lit, with a bar at its left, as a sidebar marks what's open.
@@ -289,6 +361,7 @@ final class AgentRailView: PageCanvas {
         let r = NSRect(x: pad - 4, y: y0, width: w - pad * 2 + 8, height: h)
         markCurrent(r, current: current, hovered: hover == id)
         fill(NSRect(x: pad + 2, y: y0 + 10, width: 7, height: 7), dot, radius: 3.5)
+        lastDot = y0 + 10
         var rightW: CGFloat = 0
         if let right {
             rightW = right.reduce(0) { $0 + PageCanvas.textWidth($1.0, Self.countFont) }
@@ -314,7 +387,7 @@ final class AgentRailView: PageCanvas {
     private func go(_ id: String) {
         switch targets[id] {
         case .pane(let p)?, .worker(let p, _)?: AgentsRunning.shared.go(to: p)
-        case .tab(let t)?:
+        case .tab(let t)?, .opened(let t)?:
             guard let c = t.owner as? TabColumn, let i = c.tabs.firstIndex(of: t) else { return }
             c.owner?.focus(c)
             c.select(index: i)
@@ -339,6 +412,10 @@ final class AgentRailView: PageCanvas {
                 menu.addItem(.separator())
                 item("Stop Worker") { Self.close(pane) }
             }
+        }
+        if case .opened(let t) = target, let c = t.owner as? TabColumn {
+            menu.addItem(.separator())
+            item("Close Tab") { c.closeTabs([t]) }
         }
         NSMenu.popUpContextMenu(menu, with: e, for: self)
     }

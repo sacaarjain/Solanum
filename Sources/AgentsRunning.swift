@@ -729,6 +729,10 @@ final class AgentsListCanvas: PageCanvas {
             let ran = s < 60 ? "under a minute" : s < 3600 ? "\(s / 60)m" : "\(s / 3600)h \(s % 3600 / 60)m"
             out.append(("▸ \(t.shown) · \(ran)", th.dimText, Self.taskFont))
         }
+        // The tabs it opened (open_tab), and what's running in each.
+        if let p = e.pane {
+            for t in Projects.opened(by: p) { out.append(("⧉ \(t.title) · \(t.openedState().text)", th.dimText, Self.taskFont)) }
+        }
         return out
     }
 

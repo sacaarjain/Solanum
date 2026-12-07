@@ -182,6 +182,11 @@ enum Projects {
         case "tell_worker": return tellWorker(req)
         case "check_claim": return checkClaim(req)
         case "claim_files": return claimFiles(req)
+        case "open_tab": return openTab(req)
+        case "run_in_tab": return runInTab(req)
+        case "read_tab": return readTab(req)
+        case "rename_tab": return renameTab(req)
+        case "close_tab": return closeTab(req)
         case "list_agents": return onMain { caller(req) == nil ? notInSolanum : ProjectTools.reply(listAgents()) }
         default: return ProjectTools.reply("Solanum has no tool named \(req.tool).", error: true)
         }
