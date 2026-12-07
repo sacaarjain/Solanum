@@ -12,6 +12,8 @@ final class ChatController {
     private weak var pane: TerminalView?
     let view = ChatView()
     let toggle = ChatModeSwitch()
+    /// The chat's header, over the terminal while that's the view: who this is, and the switch in it.
+    let termHeader = ChatHeader()
     private(set) var shown = false
     /// Chosen with the switch for the session running now (else the setting decides).
     private var chosen: Bool?
@@ -35,14 +37,23 @@ final class ChatController {
             self?.chosen = chat
             self?.show(chat)
         }
+        termHeader.chat = view
+        termHeader.isHidden = true
         pane.addSubview(view)
+        pane.addSubview(termHeader)
         pane.addSubview(toggle)
     }
+
+    /// The header's room at the top of the pane, while Claude Code runs (in either view, so switching doesn't resize
+    /// the terminal and make Claude Code redraw).
+    var headerInset: CGFloat { toggle.isHidden ? 0 : ChatView.headerHeight }
 
     /// Every second (with the agent's state): the switch while Claude Code runs here, and the chat when it's wanted.
     func update(claudeRunning: Bool) {
         guard let pane else { return }
+        if toggle.isHidden == claudeRunning { pane.needsLayout = true; pane.needsDisplay = true }
         toggle.isHidden = !claudeRunning
+        termHeader.isHidden = !claudeRunning || shown
         if !claudeRunning {
             if shown { show(false) }
             chosen = nil
@@ -51,8 +62,9 @@ final class ChatController {
         }
         let want = chosen ?? Config.shared.claudeChat
         if want != shown { show(want) }
+        readBranch(pane)
+        termHeader.needsDisplay = true
         if shown {
-            readBranch(pane)
             view.header.needsDisplay = true
             view.refreshQuestion(pane)
             if pane.agent?.status != .waiting { readMode(pane) }
@@ -64,6 +76,7 @@ final class ChatController {
         shown = on
         toggle.chat = on
         view.isHidden = !on
+        termHeader.isHidden = on || toggle.isHidden
         pane.needsLayout = true
         pane.needsDisplay = true
         timer?.invalidate()
@@ -142,12 +155,10 @@ final class ChatController {
     func layout(in bounds: NSRect) -> CGFloat {
         let w = ChatModeSwitch.width
         let h = ChatModeSwitch.height
-        toggle.frame = shown
-            ? NSRect(x: bounds.width - w - 14, y: ((ChatView.headerHeight - h) / 2).rounded(), width: w, height: h)
-            : NSRect(x: bounds.width - w - TerminalView.scrollbarStrip, y: 10, width: w, height: h)
+        toggle.frame = NSRect(x: bounds.width - w - 14, y: ((ChatView.headerHeight - h) / 2).rounded(), width: w, height: h)
+        termHeader.frame = NSRect(x: 0, y: 0, width: bounds.width, height: ChatView.headerHeight)
         view.frame = bounds
-        if shown { return ChatView.headerHeight }
-        return toggle.isHidden ? 0 : toggle.frame.maxY
+        return headerInset
     }
 
     /// What's typed in the chat, sent to Claude Code: pasted, then Return. A slash command is typed instead, as Claude
@@ -509,6 +520,7 @@ final class ChatController {
                 if v != self.branch {
                     self.branch = v
                     self.view.header.needsDisplay = true
+                    self.termHeader.needsDisplay = true
                 }
             }
         }

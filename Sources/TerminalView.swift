@@ -151,7 +151,8 @@ final class TerminalView: NSView, TerminalDelegate {
     var fonts = FontSet.current
     var palette = RenderPalette(theme: Config.shared.theme, boldIsBright: Config.shared.boldIsBright)
     var padX: CGFloat { Config.shared.padding }
-    let padTop: CGFloat = 10
+    /// Under Claude Code's header (its name and the Chat | Terminal switch), while that's showing.
+    var padTop: CGFloat { 10 + (chat?.headerInset ?? 0) }
     let padBottom: CGFloat = 6
 
     // View state
@@ -1651,6 +1652,8 @@ final class TerminalView: NSView, TerminalDelegate {
         devPretendingClaude = true
         agent = AgentInfo(kind: .claude, status: status)
         needsDisplay = true
+        // Its header and Chat | Terminal switch, as for Claude Code running.
+        updateChat()
     }
     private(set) var devPretendingClaude = false
 
