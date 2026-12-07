@@ -69,6 +69,10 @@ struct SolCanvas {
     float opacity = 1;
     /// Whether the window target keeps alpha, which a see-through window needs.
     bool transparent = false;
+    /// Drawing only part of the window this frame (see `sol_canvas_begin_part`): the clip to pop at the end.
+    bool clipped = false;
+    /// The window target was made new since the last frame: nothing of an earlier frame is there to keep.
+    bool fresh = true;
 
     /// The desktop wallpaper as it lies on the window's monitor, blurred, drawn under the window's own backgrounds so
     /// it shows through them in place of the windows behind (see `sol_canvas_set_wallpaper`). Its size in pixels is
@@ -151,10 +155,12 @@ struct SolCanvas {
         if (hwnd) {
             auto format = transparent ? D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED) : D2D1::PixelFormat();
             auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, format, 96, 96);
-            auto window = D2D1::HwndRenderTargetProperties(hwnd, D2D1::SizeU(width, height));
+            // Its contents stay between frames, so a frame can redraw only the part that changed (sol_canvas_begin_part).
+            auto window = D2D1::HwndRenderTargetProperties(hwnd, D2D1::SizeU(width, height), D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS);
             hr = d2d->CreateHwndRenderTarget(props, window, &windowTarget);
             if (FAILED(hr)) return hr;
             target = windowTarget;
+            fresh = true;
             context.Reset();
             windowTarget.As(&context);
             // ClearType needs something solid under the text to blend with.
@@ -277,6 +283,22 @@ struct SolCanvas {
         return format.Get();
     }
 
+    /// Segoe Fluent Icons is installed (Windows 11), and not set aside by SOLANUM_ICON_FONT=mdl2 (to see Windows 10's).
+    int fluentIcons = -1;
+    bool hasFluentIcons() {
+        if (fluentIcons < 0) {
+            fluentIcons = 0;
+            ComPtr<IDWriteFontCollection> fonts;
+            UINT32 index = 0;
+            BOOL exists = FALSE;
+            if (SUCCEEDED(dwrite->GetSystemFontCollection(&fonts))) fonts->FindFamilyName(L"Segoe Fluent Icons", &index, &exists);
+            wchar_t forced[16] = {};
+            if (GetEnvironmentVariableW(L"SOLANUM_ICON_FONT", forced, 16) > 0 && wcscmp(forced, L"mdl2") == 0) exists = FALSE;
+            fluentIcons = exists ? 1 : 0;
+        }
+        return fluentIcons == 1;
+    }
+
     IDWriteTextFormat *iconFormat(float pixels) {
         int key = static_cast<int>(pixels * 10);
         auto found = iconFormats.find(key);
@@ -286,6 +308,7 @@ struct SolCanvas {
         UINT32 index = 0;
         BOOL exists = FALSE;
         fonts->FindFamilyName(L"Segoe Fluent Icons", &index, &exists);
+        exists = exists && hasFluentIcons();
         ComPtr<IDWriteTextFormat> format;
         if (FAILED(dwrite->CreateTextFormat(exists ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                                             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, pixels, L"", &format))) return nullptr;
@@ -392,15 +415,24 @@ void sol_canvas_resize(SolCanvas *canvas, int32_t width, int32_t height) {
     canvas->width = static_cast<UINT32>(width);
     canvas->height = static_cast<UINT32>(height);
     if (canvas->windowTarget) canvas->windowTarget->Resize(D2D1::SizeU(canvas->width, canvas->height));
+    canvas->fresh = true;
 }
 
 int32_t sol_canvas_begin(SolCanvas *canvas, uint32_t background) {
+    return sol_canvas_begin_part(canvas, background, 0, 0, -1, -1);
+}
+
+int32_t sol_canvas_begin_part(SolCanvas *canvas, uint32_t background, float x, float y, float width, float height) {
     // A lost graphics device (a driver update, a remote session) drops the target; `end` reports that.
     if (!canvas->target) {
         HRESULT hr = canvas->createTarget();
         if (FAILED(hr)) return hr;
     }
     canvas->target->BeginDraw();
+    // Only part: the rest of the last frame stays as it was. Not on a new target, which has no last frame.
+    canvas->clipped = width >= 0 && height >= 0 && canvas->windowTarget && !canvas->fresh;
+    if (canvas->clipped) canvas->target->PushAxisAlignedClip(D2D1::RectF(x, y, x + width, y + height), D2D1_ANTIALIAS_MODE_ALIASED);
+    const bool whole = !canvas->clipped && width >= 0 && height >= 0;
     // Over the wallpaper, the window is solid; it only looks see-through.
     canvas->target->Clear(color(background, canvas->wallpaper ? 1 : canvas->opacity));
     if (auto *wall = canvas->wallpaperPaint()) {
@@ -409,11 +441,15 @@ int32_t sol_canvas_begin(SolCanvas *canvas, uint32_t background) {
         canvas->brush->SetColor(color(background, canvas->opacity));
         canvas->target->FillRectangle(D2D1::RectF(0, 0, size.width, size.height), canvas->brush.Get());
     }
-    return S_OK;
+    // Asked for part and drawing the whole window: S_FALSE says so.
+    return whole ? S_FALSE : S_OK;
 }
 
 int32_t sol_canvas_end(SolCanvas *canvas) {
+    if (canvas->clipped) canvas->target->PopAxisAlignedClip();
+    canvas->clipped = false;
     HRESULT hr = canvas->target->EndDraw();
+    if (SUCCEEDED(hr)) canvas->fresh = false;
     if (hr == D2DERR_RECREATE_TARGET) {
         for (auto &image : canvas->deviceImages) image.Reset();
         canvas->target.Reset();
@@ -1399,7 +1435,132 @@ float sol_canvas_paragraph(SolCanvas *canvas, float x, float y, float width, con
     return metrics.height;
 }
 
+
+// Windows 10 has no Segoe Fluent Icons, only the older Segoe MDL2 Assets, whose shapes for many of the same code points
+// differ (square corners, an older folder, page, pin, person…). So that Solanum looks the same on both, those are drawn
+// from Solanum's own outlines in the Fluent style when the Fluent font isn't there: paths on a 16-unit square (the
+// glyph's em, a little more), stroked 0.85 of a unit wide, round-ended, with a few filled shapes.
+namespace {
+
+struct VectorIcon {
+    uint16_t glyph;
+    std::vector<const char *> lines;
+    std::vector<const char *> fills;
+};
+
+const std::vector<VectorIcon> &vectorIcons() {
+    static const std::vector<VectorIcon> icons = {
+        // Dock left and right: a rounded window, a sidebar ruled off at one side.
+        {0xE90C, {"M3.5 3.5 H12.5 A2 2 0 0 1 14.5 5.5 V10.5 A2 2 0 0 1 12.5 12.5 H3.5 A2 2 0 0 1 1.5 10.5 V5.5 A2 2 0 0 1 3.5 3.5 Z", "M6 3.5 V12.5"}, {}},
+        {0xE90D, {"M3.5 3.5 H12.5 A2 2 0 0 1 14.5 5.5 V10.5 A2 2 0 0 1 12.5 12.5 H3.5 A2 2 0 0 1 1.5 10.5 V5.5 A2 2 0 0 1 3.5 3.5 Z", "M10 3.5 V12.5"}, {}},
+        // A folder, its tab at the top left.
+        {0xE8B7, {"M1.5 4 A1.5 1.5 0 0 1 3 2.5 H6 A1 1 0 0 1 6.7 2.8 L8 4 H13 A1.5 1.5 0 0 1 14.5 5.5 V12 A1.5 1.5 0 0 1 13 13.5 H3 A1.5 1.5 0 0 1 1.5 12 Z",
+                  "M1.5 6 H6.2 A1 1 0 0 0 6.9 5.7 L8 4"}, {}},
+        // A page, its top right corner folded.
+        {0xE8A5, {"M4.5 1.5 H9.5 L13 5 V13 A1.5 1.5 0 0 1 11.5 14.5 H4.5 A1.5 1.5 0 0 1 3 13 V3 A1.5 1.5 0 0 1 4.5 1.5 Z", "M9.5 1.5 V3.5 A1.5 1.5 0 0 0 11 5 H13"}, {}},
+        {0xE7C3, {"M4.5 1.5 H9.5 L13 5 V13 A1.5 1.5 0 0 1 11.5 14.5 H4.5 A1.5 1.5 0 0 1 3 13 V3 A1.5 1.5 0 0 1 4.5 1.5 Z", "M9.5 1.5 V3.5 A1.5 1.5 0 0 0 11 5 H13"}, {}},
+        // A magnifying glass.
+        {0xE721, {"M11 6.5 A4.5 4.5 0 1 1 2 6.5 A4.5 4.5 0 1 1 11 6.5 Z", "M9.9 9.9 L14 14"}, {}},
+        // A pushpin, and one struck through.
+        {0xE718, {"M9.6 2.2 L13.8 6.4 A0.8 0.8 0 0 1 13.5 7.7 L11.9 8.3 L9.8 10.4 L10 12.4 A0.8 0.8 0 0 1 8.7 13 L3 7.3 A0.8 0.8 0 0 1 3.6 6 L5.6 6.2 L7.7 4.1 L8.3 2.5 A0.8 0.8 0 0 1 9.6 2.2 Z", "M5.8 10.2 L2 14"}, {}},
+        {0xE77A, {"M9.6 2.2 L13.8 6.4 A0.8 0.8 0 0 1 13.5 7.7 L11.9 8.3 L9.8 10.4 L10 12.4 A0.8 0.8 0 0 1 8.7 13 L3 7.3 A0.8 0.8 0 0 1 3.6 6 L5.6 6.2 L7.7 4.1 L8.3 2.5 A0.8 0.8 0 0 1 9.6 2.2 Z", "M5.8 10.2 L2 14", "M1.5 1.5 L14.5 14.5"}, {}},
+        // Pause: two rounded bars.
+        {0xE769, {"M4.5 2.5 H5.5 A1 1 0 0 1 6.5 3.5 V12.5 A1 1 0 0 1 5.5 13.5 H4.5 A1 1 0 0 1 3.5 12.5 V3.5 A1 1 0 0 1 4.5 2.5 Z",
+                  "M10.5 2.5 H11.5 A1 1 0 0 1 12.5 3.5 V12.5 A1 1 0 0 1 11.5 13.5 H10.5 A1 1 0 0 1 9.5 12.5 V3.5 A1 1 0 0 1 10.5 2.5 Z"}, {}},
+        // A person: a head over the curve of the shoulders.
+        {0xE77B, {"M11 4.5 A3 3 0 1 1 5 4.5 A3 3 0 1 1 11 4.5 Z", "M4.5 9.5 H11.5 A2 2 0 0 1 13.5 11.5 C13.5 13.3 11.5 14.5 8 14.5 C4.5 14.5 2.5 13.3 2.5 11.5 A2 2 0 0 1 4.5 9.5 Z"}, {}},
+        // Copy: a page in front of another.
+        {0xE8C8, {"M6.5 4.5 H12.5 A1.5 1.5 0 0 1 14 6 V12.5 A1.5 1.5 0 0 1 12.5 14 H6.5 A1.5 1.5 0 0 1 5 12.5 V6 A1.5 1.5 0 0 1 6.5 4.5 Z",
+                  "M11 4.5 V3.5 A1.5 1.5 0 0 0 9.5 2 H3.5 A1.5 1.5 0 0 0 2 3.5 V9.5 A1.5 1.5 0 0 0 3.5 11 H5"}, {}},
+        // A picture: a frame, the sun, a hill.
+        {0xE91B, {"M4 2.5 H12 A1.5 1.5 0 0 1 13.5 4 V12 A1.5 1.5 0 0 1 12 13.5 H4 A1.5 1.5 0 0 1 2.5 12 V4 A1.5 1.5 0 0 1 4 2.5 Z", "M2.8 12.8 L7.3 8.3 A1 1 0 0 1 8.7 8.3 L13.2 12.8",
+                  "M11.5 5.5 A1 1 0 1 1 9.5 5.5 A1 1 0 1 1 11.5 5.5 Z"}, {}},
+        {0xEB9F, {"M4 2.5 H12 A1.5 1.5 0 0 1 13.5 4 V12 A1.5 1.5 0 0 1 12 13.5 H4 A1.5 1.5 0 0 1 2.5 12 V4 A1.5 1.5 0 0 1 4 2.5 Z", "M2.8 12.8 L7.3 8.3 A1 1 0 0 1 8.7 8.3 L13.2 12.8",
+                  "M11.5 5.5 A1 1 0 1 1 9.5 5.5 A1 1 0 1 1 11.5 5.5 Z"}, {}},
+        // Open in a new window: a box, an arrow out of its corner.
+        {0xE8A7, {"M7 2.5 H4.5 A2 2 0 0 0 2.5 4.5 V11.5 A2 2 0 0 0 4.5 13.5 H11.5 A2 2 0 0 0 13.5 11.5 V9", "M9.5 2.5 H13.5 V6.5", "M13.5 2.5 L7.5 8.5"}, {}},
+        // To the end: an arrow to a bar.
+        {0xE7FD, {"M1.5 8 H11", "M7.8 4.8 L11 8 L7.8 11.2", "M14 3 V13"}, {}},
+        // Rename: a field with a caret in it.
+        {0xE8AC, {"M9 4.5 H3.5 A2 2 0 0 0 1.5 6.5 V9.5 A2 2 0 0 0 3.5 11.5 H9", "M13 4.5 A1.5 1.5 0 0 1 14.5 6 V10 A1.5 1.5 0 0 1 13 11.5", "M11 2 V14", "M9.5 2 H12.5", "M9.5 14 H12.5"}, {}},
+        // Select all: four squares in a dashed box's corners.
+        {0xE8B3, {"M5 4 H6 A1 1 0 0 1 7 5 V6 A1 1 0 0 1 6 7 H5 A1 1 0 0 1 4 6 V5 A1 1 0 0 1 5 4 Z", "M10 4 H11 A1 1 0 0 1 12 5 V6 A1 1 0 0 1 11 7 H10 A1 1 0 0 1 9 6 V5 A1 1 0 0 1 10 4 Z",
+                  "M5 9 H6 A1 1 0 0 1 7 10 V11 A1 1 0 0 1 6 12 H5 A1 1 0 0 1 4 11 V10 A1 1 0 0 1 5 9 Z", "M10 9 H11 A1 1 0 0 1 12 10 V11 A1 1 0 0 1 11 12 H10 A1 1 0 0 1 9 11 V10 A1 1 0 0 1 10 9 Z",
+                  "M1.5 4 V3 A1.5 1.5 0 0 1 3 1.5 H4", "M12 1.5 H13 A1.5 1.5 0 0 1 14.5 3 V4", "M14.5 12 V13 A1.5 1.5 0 0 1 13 14.5 H12", "M4 14.5 H3 A1.5 1.5 0 0 1 1.5 13 V12"}, {}},
+        // A grid of four.
+        {0xF0E2, {"M3.5 2 H5.5 A1.5 1.5 0 0 1 7 3.5 V5.5 A1.5 1.5 0 0 1 5.5 7 H3.5 A1.5 1.5 0 0 1 2 5.5 V3.5 A1.5 1.5 0 0 1 3.5 2 Z", "M10.5 2 H12.5 A1.5 1.5 0 0 1 14 3.5 V5.5 A1.5 1.5 0 0 1 12.5 7 H10.5 A1.5 1.5 0 0 1 9 5.5 V3.5 A1.5 1.5 0 0 1 10.5 2 Z",
+                  "M3.5 9 H5.5 A1.5 1.5 0 0 1 7 10.5 V12.5 A1.5 1.5 0 0 1 5.5 14 H3.5 A1.5 1.5 0 0 1 2 12.5 V10.5 A1.5 1.5 0 0 1 3.5 9 Z", "M10.5 9 H12.5 A1.5 1.5 0 0 1 14 10.5 V12.5 A1.5 1.5 0 0 1 12.5 14 H10.5 A1.5 1.5 0 0 1 9 12.5 V10.5 A1.5 1.5 0 0 1 10.5 9 Z"}, {}},
+        // Music: two notes joined.
+        {0xE8D6, {"M6 12 V3.6 L13 2 V10.5", "M6 6 L13 4.4", "M6 12 A1.7 1.7 0 1 1 2.6 12 A1.7 1.7 0 1 1 6 12 Z", "M13 10.5 A1.7 1.7 0 1 1 9.6 10.5 A1.7 1.7 0 1 1 13 10.5 Z"}, {}},
+        // A robot's head, an agent's mark.
+        {0xE99A, {"M5 5.5 H11 A2.5 2.5 0 0 1 13.5 8 V9 A2.5 2.5 0 0 1 11 11.5 H5 A2.5 2.5 0 0 1 2.5 9 V8 A2.5 2.5 0 0 1 5 5.5 Z", "M8 5.5 V3", "M5 14.5 C5 13 6 12.5 8 12.5 C10 12.5 11 13 11 14.5"},
+                 {"M9 2.5 A1 1 0 1 1 7 2.5 A1 1 0 1 1 9 2.5 Z", "M6.6 8.5 A0.9 0.9 0 1 1 4.8 8.5 A0.9 0.9 0 1 1 6.6 8.5 Z", "M11.2 8.5 A0.9 0.9 0 1 1 9.4 8.5 A0.9 0.9 0 1 1 11.2 8.5 Z"}},
+        // Add: a square with a plus, another behind it.
+        {0xECCD, {"M3.5 2 H10.5 A1.5 1.5 0 0 1 12 3.5 V10.5 A1.5 1.5 0 0 1 10.5 12 H3.5 A1.5 1.5 0 0 1 2 10.5 V3.5 A1.5 1.5 0 0 1 3.5 2 Z", "M7 4.5 V9.5", "M4.5 7 H9.5",
+                  "M14 5 V12 A2 2 0 0 1 12 14 H5"}, {}},
+        // Save: a floppy disk.
+        {0xE74E, {"M4 2.5 H11 L13.5 5 V12 A1.5 1.5 0 0 1 12 13.5 H4 A1.5 1.5 0 0 1 2.5 12 V4 A1.5 1.5 0 0 1 4 2.5 Z", "M5 2.5 V5 A1 1 0 0 0 6 6 H9.5 A1 1 0 0 0 10.5 5 V2.5",
+                  "M4.5 13.5 V10 A1 1 0 0 1 5.5 9 H10.5 A1 1 0 0 1 11.5 10 V13.5"}, {}},
+        // A box with its lid.
+        {0xE7B8, {"M3 2.5 H13 A1 1 0 0 1 14 3.5 V4.5 A1 1 0 0 1 13 5.5 H3 A1 1 0 0 1 2 4.5 V3.5 A1 1 0 0 1 3 2.5 Z", "M3 5.5 V12 A2 2 0 0 0 5 14 H11 A2 2 0 0 0 13 12 V5.5", "M6.5 8.5 H9.5"}, {}},
+        // Books on a shelf.
+        {0xE8F1, {"M3 2.5 H4 A1 1 0 0 1 5 3.5 V12.5 A1 1 0 0 1 4 13.5 H3 A1 1 0 0 1 2 12.5 V3.5 A1 1 0 0 1 3 2.5 Z", "M7 2.5 H8 A1 1 0 0 1 9 3.5 V12.5 A1 1 0 0 1 8 13.5 H7 A1 1 0 0 1 6 12.5 V3.5 A1 1 0 0 1 7 2.5 Z",
+                  "M10.6 3.3 L11.5 3 A1 1 0 0 1 12.8 3.6 L14.9 12 A1 1 0 0 1 14.2 13.2 L13.3 13.4 A1 1 0 0 1 12.1 12.7 L10 4.5 A1 1 0 0 1 10.6 3.3 Z"}, {}},
+        // A house.
+        {0xE80F, {"M2.5 7 L7.3 2.9 A1 1 0 0 1 8.7 2.9 L13.5 7 V12.5 A1 1 0 0 1 12.5 13.5 H10 V10 A1 1 0 0 0 9 9 H7 A1 1 0 0 0 6 10 V13.5 H3.5 A1 1 0 0 1 2.5 12.5 Z"}, {}},
+        // A monitor on its stand.
+        {0xE7F4, {"M3 2.5 H13 A1.5 1.5 0 0 1 14.5 4 V10 A1.5 1.5 0 0 1 13 11.5 H3 A1.5 1.5 0 0 1 1.5 10 V4 A1.5 1.5 0 0 1 3 2.5 Z", "M8 11.5 V14", "M5 14 H11"}, {}},
+        // A video camera.
+        {0xE714, {"M3.5 4 H9.5 A1.5 1.5 0 0 1 11 5.5 V10.5 A1.5 1.5 0 0 1 9.5 12 H3.5 A1.5 1.5 0 0 1 2 10.5 V5.5 A1.5 1.5 0 0 1 3.5 4 Z", "M11 6.8 L14.5 5 V11 L11 9.2"}, {}},
+        // Lines aligned left, and a list.
+        {0xE8E4, {"M2 4 H14", "M2 8 H10", "M2 12 H12"}, {}},
+        {0xE8FD, {"M5.5 4 H14", "M5.5 8 H14", "M5.5 12 H14"},
+                 {"M3.4 4 A0.9 0.9 0 1 1 1.6 4 A0.9 0.9 0 1 1 3.4 4 Z", "M3.4 8 A0.9 0.9 0 1 1 1.6 8 A0.9 0.9 0 1 1 3.4 8 Z", "M3.4 12 A0.9 0.9 0 1 1 1.6 12 A0.9 0.9 0 1 1 3.4 12 Z"}},
+        // The window's maximize and restore: a rounded square, and one in front of another.
+        {0xE922, {"M4 2.5 H12 A1.5 1.5 0 0 1 13.5 4 V12 A1.5 1.5 0 0 1 12 13.5 H4 A1.5 1.5 0 0 1 2.5 12 V4 A1.5 1.5 0 0 1 4 2.5 Z"}, {}},
+        {0xE923, {"M3.5 5 H10.5 A1.5 1.5 0 0 1 12 6.5 V12.5 A1.5 1.5 0 0 1 10.5 14 H3.5 A1.5 1.5 0 0 1 2 12.5 V6.5 A1.5 1.5 0 0 1 3.5 5 Z",
+                  "M5 2.5 H12 A2 2 0 0 1 14 4.5 V11"}, {}},
+        // Refresh: a circle nearly closed, an arrow at its end.
+        {0xE72C, {"M13.5 8 A5.5 5.5 0 1 1 11.9 4.1", "M12.3 1.6 V4.5 H9.4"}, {}},
+        // A wastebasket.
+        {0xE74D, {"M2.5 4 H13.5", "M6 4 V3 A1 1 0 0 1 7 2 H9 A1 1 0 0 1 10 3 V4", "M3.5 4 L4.3 12.6 A1.5 1.5 0 0 0 5.8 14 H10.2 A1.5 1.5 0 0 0 11.7 12.6 L12.5 4",
+                  "M6.5 6.5 V11.5", "M9.5 6.5 V11.5"}, {}},
+        // A padlock.
+        {0xE72E, {"M5 7 V5 A3 3 0 0 1 11 5 V7", "M4.5 7 H11.5 A1.5 1.5 0 0 1 13 8.5 V13 A1.5 1.5 0 0 1 11.5 14.5 H4.5 A1.5 1.5 0 0 1 3 13 V8.5 A1.5 1.5 0 0 1 4.5 7 Z"},
+                 {"M9 10.7 A1 1 0 1 1 7 10.7 A1 1 0 1 1 9 10.7 Z"}},
+        // A warning: a rounded triangle with a mark.
+        {0xE7BA, {"M7.1 2.6 A1 1 0 0 1 8.9 2.6 L14.4 12.6 A1 1 0 0 1 13.5 14 H2.5 A1 1 0 0 1 1.6 12.6 Z", "M8 6 V9.5"},
+                 {"M8.8 11.7 A0.8 0.8 0 1 1 7.2 11.7 A0.8 0.8 0 1 1 8.8 11.7 Z"}},
+        // History: a clock turned back.
+        {0xE81C, {"M2.5 8 A5.5 5.5 0 1 0 4.1 4.1", "M1.8 2.4 V4.9 H4.3", "M8 5 V8 L10 9.5"}, {}},
+        // A paintbrush.
+        {0xE771, {"M14 2 L8 8", "M7.2 8.8 A2 2 0 0 0 4.4 9.5 C3.8 10.4 4 12.6 2 13.8 C4.5 14.6 7.3 14 7.9 12 A2 2 0 0 0 7.2 8.8 Z"}, {}},
+    };
+    return icons;
+}
+
+const VectorIcon *vectorIcon(uint16_t glyph) {
+    for (const auto &icon : vectorIcons()) if (icon.glyph == glyph) return &icon;
+    return nullptr;
+}
+
+}  // namespace
+
 void sol_canvas_draw_icon(SolCanvas *canvas, float x, float y, float width, float height, uint16_t glyph, float pixels, uint32_t rgb, float alpha) {
+    // No Fluent font (Windows 10): Solanum's own outline where the older font's shape differs.
+    if (!canvas->hasFluentIcons()) {
+        if (const auto *icon = vectorIcon(glyph)) {
+            // Fluent's icons run a little past their em: the 16-unit square is drawn 1.25 em wide, so the two match in size
+            // and weight.
+            const float side = pixels * 1.25f, k = side / 16;
+            const float ox = std::round(x + (width - side) / 2), oy = std::round(y + (height - side) / 2);
+            // At least a pixel wide, as Fluent's lines are at small sizes.
+            const float stroke = (std::max)(0.85f, 1.0f / k);
+            for (const char *d : icon->lines) sol_canvas_stroke_svg_path(canvas, d, ox, oy, k, rgb, alpha, stroke);
+            for (const char *d : icon->fills) sol_canvas_fill_svg_path(canvas, d, ox, oy, k, rgb, alpha);
+            return;
+        }
+    }
     auto *format = canvas->iconFormat(pixels);
     if (!format) return;
     canvas->brush->SetColor(color(rgb, alpha));

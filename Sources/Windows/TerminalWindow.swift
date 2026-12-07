@@ -33,7 +33,7 @@ final class TerminalWindow {
         notice.onClick = { [weak pane] in pane?.host?.goTo(pane) }
         shown.notices.show(notice)
         shown.invalidate()
-        if foreground == nil { FlashWindow(own.hwnd, true) }
+        if foreground == nil { flashTaskbarButton(own.hwnd) }
         return notice
     }
 
@@ -46,7 +46,7 @@ final class TerminalWindow {
         let notice = CornerNotice(card, button: button, lifetime: lifetime)
         shown.notices.show(notice)
         shown.invalidate()
-        if foreground == nil { FlashWindow(shown.hwnd, true) }
+        if foreground == nil { flashTaskbarButton(shown.hwnd) }
         return notice
     }
 
@@ -128,9 +128,22 @@ final class TerminalWindow {
     private var palettePendingSurrogate: UInt16?
     private var palette: PaletteModel?
     private var hoveredPaletteRow: Int?
+    private var hoveredPalettePart: PaletteFindPart?
+
+    /// The find bar's button under a point, if any.
+    private func paletteFindPart(atX x: Float, y: Float) -> PaletteFindPart? {
+        guard let palette, let find = palette.find else { return nil }
+        let l = paletteLayout
+        if l.icon.contains(x, y) { return .chevron }
+        if let i = (0..<3).first(where: { l.toggle($0).contains(x, y) }) { return .toggle(i) }
+        if find.replaceShown, l.replaceAllButton.contains(x, y) { return .replaceAll }
+        return nil
+    }
     private var paletteRecents: [String] = TerminalWindow.loadPaletteRecents()
     private var lastDrawn = Date.distantPast
     private(set) var paints = 0
+    /// Of those, the frames that drew only the status bar.
+    private(set) var statusBarPaints = 0
 
     var activePane: TerminalPane { panes[activeIndex] }
 
@@ -139,13 +152,36 @@ final class TerminalWindow {
 
     // MARK: - Starting
 
+    /// What diagnostics logs of the window's comings and goings.
+    private static let windowStateMessages: [UINT: String] = [
+        0x0005: "WM_SIZE", 0x0006: "WM_ACTIVATE", 0x0013: "WM_QUERYOPEN", 0x0018: "WM_SHOWWINDOW", 0x001C: "WM_ACTIVATEAPP",
+        0x0086: "WM_NCACTIVATE", 0x0112: "WM_SYSCOMMAND", 0x0007: "WM_SETFOCUS", 0x0008: "WM_KILLFOCUS",
+        0x0046: "WM_WINDOWPOSCHANGING", 0x0047: "WM_WINDOWPOSCHANGED",
+    ]
+
     private static func registerClass() -> Bool {
         var info = WNDCLASSEXW()
         info.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
         info.style = Win.CS_DBLCLKS
         info.lpfnWndProc = { hwnd, message, wParam, lParam in
             if let hwnd, let window = TerminalWindow.windows[hwnd] {
-                return window.handle(message, wParam, lParam)
+                guard Diagnostics.enabled else { return window.handle(message, wParam, lParam) }
+                // With diagnostics on: the window going to and from the taskbar, step by step, and any message slow
+                // to answer (a click on the taskbar button that lit it without bringing the window up).
+                let watched = TerminalWindow.windowStateMessages[message]
+                let start = Date()
+                let result = window.handle(message, wParam, lParam)
+                let took = Date().timeIntervalSince(start)
+                if let watched {
+                    var extra = ""
+                    if message == 0x0046 || message == 0x0047, let pos = UnsafePointer<WINDOWPOS>(bitPattern: Int(lParam))?.pointee {
+                        extra = " flags=0x\(String(pos.flags, radix: 16)) at \(pos.x),\(pos.y) \(pos.cx)x\(pos.cy)"
+                    }
+                    Diagnostics.log("window: \(watched) w=0x\(String(wParam, radix: 16))\(extra) -> \(result); minimized=\(IsIconic(hwnd)) "
+                                    + "front=\(GetForegroundWindow() == hwnd) active=\(GetActiveWindow() == hwnd)")
+                }
+                if took > 0.1 { Diagnostics.log("window: message 0x\(String(message, radix: 16)) took \(Int(took * 1000)) ms") }
+                return result
             }
             return DefWindowProcW(hwnd, message, wParam, lParam)
         }
@@ -606,6 +642,11 @@ final class TerminalWindow {
     /// Saves what's open every half minute, as the Mac does, so a crash or the PC going down (not just closing the
     /// window) still brings back the tabs, their folders and pins.
     private static let autosaveTimer: UINT_PTR = 20
+    /// While a picture strip in Claude Code grows: drawn sixty times a second.
+    private static let picturesTimer: UINT_PTR = 22
+
+    /// When the window last came up by itself, brought to the front while minimized (see WM_RESTORE_SELF).
+    private var selfRestoredAt: Date?
     private var lastAutosave: Data?
 
     /// Writes the session when it's changed since it was last written. One window's session is the file's, so with
@@ -1135,14 +1176,31 @@ final class TerminalWindow {
         var ps = PAINTSTRUCT()
         _ = BeginPaint(hwnd, &ps)
         defer { EndPaint(hwnd, &ps) }
-        guard !panes.isEmpty, sol_canvas_begin(canvas.raw, TerminalPalette.background) >= 0 else { return }
-        DrawnFields.clear(canvas)
-        ScrollBars.clear(canvas)
-        defer { updateScrollBarTimer() }
+        guard !panes.isEmpty else { return }
+        // Only the status bar changed (a GIF's frame, the steam): only it is drawn again, over the last frame, rather than
+        // every terminal and sidebar 20 times a second.
+        let dirty = ps.rcPaint, bar = layout.statusBar
+        let barOnly = Float(dirty.top) >= bar.y && menu == nil && dialog == nil && palette == nil && dragGhost == nil
+            && tabPress?.dragging != true && !themeHovered && hovered != .keepAwake
+        let begun = barOnly
+            ? sol_canvas_begin_part(canvas.raw, TerminalPalette.background, 0, bar.y, Float(clientWidth), Float(clientHeight) - bar.y)
+            : sol_canvas_begin(canvas.raw, TerminalPalette.background)
+        guard begun >= 0 else { return }
+        let part = barOnly && begun == 0
+        if part { statusBarPaints += 1 }
+        // Fields and scrollbars drawn in the part not drawn keep where they were.
+        if !part {
+            DrawnFields.clear(canvas)
+            ScrollBars.clear(canvas)
+        }
+        defer {
+            updateScrollBarTimer()
+            if visiblePanes.contains(where: { $0.picturesGrowing }) { _ = SetTimer(hwnd, Self.picturesTimer, 16, nil) }
+        }
         chrome(on: canvas, layout: layout).draw()
-        for pane in visiblePanes { drawColumn(pane, on: canvas, snapshot: false) }
+        if !part { for pane in visiblePanes { drawColumn(pane, on: canvas, snapshot: false) } }
         drawPromptPanel(on: canvas)
-        drawSidebars(on: canvas, layout: layout)
+        if !part { drawSidebars(on: canvas, layout: layout) }
         drawCards(on: canvas)
         drawSplitDrop(on: canvas)
         notices.draw(on: canvas, windowWidth: Float(clientWidth), top: layout.tabBarHeight, scale: scale)
@@ -1419,9 +1477,14 @@ final class TerminalWindow {
                 invalidate()
             } else if wParam == WPARAM(Self.readingTimer) {
                 readingTick()
+            } else if wParam == WPARAM(Self.picturesTimer) {
+                KillTimer(hwnd, Self.picturesTimer)
+                invalidate()
             } else if wParam == WPARAM(Self.steamTimer) {
                 updateSteam()
-                invalidate()
+                // The steam is in the status bar's cup.
+                var rect = RECT(left: 0, top: LONG(max(currentLayout.statusBar.y, 0)), right: LONG(clientWidth), bottom: LONG(clientHeight))
+                InvalidateRect(hwnd, &rect, false)
             } else if wParam == WPARAM(Self.autosaveTimer) {
                 autosave()
             } else if wParam == WPARAM(Self.redrawTimer) {
@@ -1504,6 +1567,25 @@ final class TerminalWindow {
         case Win.WM_SYSCHAR:
             if palette == nil && !panes.isEmpty { activePane.typed(UInt16(truncatingIfNeeded: wParam), meta: true) }
             return 0
+        case 0x0006 /* WM_ACTIVATE */:
+            // Made the window in front while minimized, as a click on the taskbar button does here without the restore
+            // that should come with it (the button lit, the window stayed down, and only a second click, with a chime,
+            // brought it up): it comes up itself, straight after, before the taskbar finds it still down and chimes.
+            if wParam & 0xFFFF != 0, (wParam >> 16) & 0xFFFF != 0 { PostMessageW(hwnd, Win.WM_RESTORE_SELF, 0, 0) }
+            return DefWindowProcW(hwnd, message, wParam, lParam)
+        case Win.WM_RESTORE_SELF:
+            if IsIconic(hwnd), GetForegroundWindow() == hwnd || inFrontForTest {
+                Diagnostics.log("window: in front but still minimized; restoring it")
+                selfRestoredAt = Date()
+                // A test's window comes up without taking the keyboard from whoever's at it.
+                ShowWindow(hwnd, inFrontForTest ? Win.SW_SHOWNOACTIVATE : Win.SW_RESTORE)
+            }
+            return 0
+        case Win.WM_SYSCOMMAND where wParam & 0xFFF0 == Win.SC_RESTORE && !IsIconic(hwnd) && IsZoomed(hwnd)
+            && selfRestoredAt.map({ Date().timeIntervalSince($0) < 1 }) == true:
+            // The taskbar's own restore, arriving after the window came up by itself: a maximized window stays so.
+            selfRestoredAt = nil
+            return 0
         case Win.WM_ACTIVATEAPP:
             // Solanum came back to the front: the Quantum Moon may have moved while nobody was looking.
             if wParam != 0, QuantumMoon.cameToFront() { Self.windows.values.forEach { $0.invalidate() } }
@@ -1526,6 +1608,8 @@ final class TerminalWindow {
             // Over a tab's file sub-tabs, it moves those along, as it does the tabs; over the sidebar or a file, they
             // scroll sideways.
             if point.y >= layout.tabBarHeight {
+                // Over a row of pictures in Claude Code that's wider than its strip: along it.
+                if pane(atX: point.x).scrollThumbnails(by: swiped, atX: point.x, y: point.y) { return 1 }
                 let part = layout.part(atX: point.x, y: point.y)
                 if part == .leftSidebar || part == .rightSidebar {
                     if (part == .leftSidebar ? left : right).scrollSideways(by: swiped * 40 * scale) { invalidate() }
@@ -1698,7 +1782,10 @@ final class TerminalWindow {
         }
         if palette != nil {
             let l = paletteLayout
-            SetCursor(LoadCursorW(nil, l.field.contains(px, py) ? Win.ibeamCursor : Win.arrowCursor))
+            // Either of the find bar's fields takes the I-beam; its buttons, the arrow.
+            let replaceField = palette?.find?.replaceShown == true && l.replaceField.contains(px, py)
+            let onText = (l.field.contains(px, py) || replaceField) && paletteFindPart(atX: px, y: py) == nil
+            SetCursor(LoadCursorW(nil, onText ? Win.ibeamCursor : Win.arrowCursor))
             return 1
         }
         if reading?.contains(px, py) == true || (QuantumMoon.at(.folders) && moonRect?.contains(px, py) == true) {
@@ -1769,10 +1856,14 @@ final class TerminalWindow {
         invalidate()
     }
 
+    /// As Windows' own caption buttons do: the system command, not ShowWindow. `ShowWindow(SW_MINIMIZE)` shrank the window
+    /// without the taskbar learning it had been minimized, so it went on taking Solanum for the window in front: the next
+    /// click on its button "minimized" it (the button lit up, the window stayed down) and only a second one, with a
+    /// chime, brought it back.
     private func pressCaptionButton(_ part: WindowPart) {
         switch part {
-        case .minimize: ShowWindow(hwnd, Win.SW_MINIMIZE)
-        case .maximize: ShowWindow(hwnd, IsZoomed(hwnd) ? Win.SW_RESTORE : Win.SW_MAXIMIZE)
+        case .minimize: PostMessageW(hwnd, Win.WM_SYSCOMMAND, Win.SC_MINIMIZE, 0)
+        case .maximize: PostMessageW(hwnd, Win.WM_SYSCOMMAND, IsZoomed(hwnd) ? Win.SC_RESTORE : Win.SC_MAXIMIZE, 0)
         case .close: PostMessageW(hwnd, Win.WM_CLOSE, 0, 0)
         default: break
         }
@@ -3064,6 +3155,27 @@ final class TerminalWindow {
         }
     }
 
+    /// Commands typed into a tab, each run only if the one before worked, as its shell writes that: `a && b` in
+    /// PowerShell 7, cmd and the shells of ssh hosts, WSL and Git Bash; `a; if ($?) { b }` in Windows PowerShell 5.1,
+    /// which has no `&&` ("The token '&&' is not a valid statement separator"). `shell` is nil over ssh.
+    static func chained(_ commands: [String], shell: ShellOption?) -> String {
+        guard shell?.id == "powershell", let first = commands.first else { return commands.joined(separator: " && ") }
+        return commands.dropFirst().reduce(first) { "\($0); if ($?) { \($1) }" }
+    }
+
+    /// Deleting a file (a lock git left behind) in the tab's shell, as `rm -f` does (no complaint if it's gone): PowerShell's
+    /// `rm -f` is ambiguous and cmd has no rm.
+    static func removeFile(_ path: String, shell: ShellOption?) -> String {
+        switch shell?.id {
+        case "powershell", "pwsh":
+            // Gone already is fine, as with rm -f (a failed Remove-Item would stop what comes after it).
+            let p = "'" + path.replacingOccurrences(of: "'", with: "''") + "'"
+            return "if (Test-Path -LiteralPath \(p)) { Remove-Item -Force -LiteralPath \(p) }"
+        case "cmd": return "del /f /q \"\(path.replacingOccurrences(of: "/", with: "\\"))\""
+        default: return "rm -f \(RemoteConnection.quote(path))"
+        }
+    }
+
     private func showGitProblem(_ title: String, _ output: String, typed: String?, for pane: TerminalPane) {
         var items = [MenuItem(title: title, isEnabled: false)]
         for line in output.split(whereSeparator: \.isNewline).suffix(8) { items.append(MenuItem(title: "    " + String(line.prefix(110)), isEnabled: false)) }
@@ -3072,7 +3184,9 @@ final class TerminalWindow {
             let lock = GitInfo.leftoverLock(in: output)
             items.append(MenuItem(title: lock == nil ? "Run in Terminal" : "Remove the Lock in Terminal") { [weak pane] in
                 // Removing a lock is only safe if no other git is running there, so that one waits for Enter.
-                if let lock { pane?.typeCommand("rm -f \(RemoteConnection.quote(lock)) && \(typed)") } else { pane?.typeCommand(typed) }
+                guard let pane else { return }
+                let shell = pane.sshArguments == nil ? pane.shell : nil, steps = typed.components(separatedBy: " && ")
+                _ = pane.typeCommand(Self.chained((lock.map { [Self.removeFile($0, shell: shell)] } ?? []) + steps, shell: shell))
             })
         }
         items.append(MenuItem(title: "OK") {})
@@ -4232,11 +4346,12 @@ final class TerminalWindow {
             : s.running ? "Searching\u{2026} \(total) so far"
             : s.stopped ? "\(total), stopped after 20 seconds"
             : "\(total) result\(total == 1 ? "" : "s")"
-        if rows.isEmpty {
-            return [.header(s.running ? "Searching\u{2026}" : s.stopped ? "Nothing found before the 20 second limit"
-                            : "Nothing in \(shown) has \u{201C}\(query)\u{201D}")]
-        }
+        // What Replace just did, before the count (or, every occurrence replaced, before saying none are left).
         let note = palette?.note.map { $0 + " \u{00B7} " } ?? ""
+        if rows.isEmpty {
+            return [.header(note + (s.running ? "Searching\u{2026}" : s.stopped ? "Nothing found before the 20 second limit"
+                            : "Nothing in \(shown) has \u{201C}\(query)\u{201D}"))]
+        }
         rows.insert(.header(note + "\(count) in \(files) file\(files == 1 ? "" : "s") \u{00B7} \(shown)"), at: 0)
         return rows
     }
@@ -5772,6 +5887,68 @@ final class TerminalWindow {
         _ = SendMessageW(hwnd, Win.WM_LBUTTONUP, 0, at(x))
     }
 
+    /// For tests: taken for the window in front (as the taskbar's click makes it), without taking the keyboard.
+    var inFrontForTest = false
+    /// For tests: what Windows tells the window as a taskbar click brings it to the front while minimized.
+    func activatedWhileMinimizedForTest() {
+        inFrontForTest = true
+        _ = SendMessageW(hwnd, 0x0006, WPARAM(1 | (1 << 16)), 0)
+    }
+
+    /// For tests: the window as shown, saved as a BMP.
+    func saveCapturedForTest(to path: String) {
+        let shot = capturedForTest(full: false)
+        guard shot.width > 0 else { return }
+        var data = Data()
+        func put32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        func put16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        let size = UInt32(shot.width * shot.height * 4)
+        data.append(contentsOf: [0x42, 0x4D]); put32(54 + size); put32(0); put32(54)
+        put32(40); put32(UInt32(shot.width)); put32(UInt32(bitPattern: Int32(-shot.height))); put16(1); put16(32)
+        put32(0); put32(size); put32(2835); put32(2835); put32(0); put32(0)
+        shot.pixels.withUnsafeBytes { data.append(contentsOf: $0) }
+        try? data.write(to: URL(fileURLWithPath: path))
+    }
+
+    /// For tests: the window drawn now.
+    func redrawNowForTest() { invalidate(); UpdateWindow(hwnd) }
+
+    /// For tests: a click on one of the caption buttons (minimize, maximize).
+    func pressCaptionButtonForTest(_ part: WindowPart) { pressCaptionButton(part) }
+    var isMinimizedForTest: Bool { IsIconic(hwnd) }
+    var isMaximizedForTest: Bool { IsZoomed(hwnd) }
+    /// Shown again as it was, without taking the keyboard.
+    func showWithoutActivatingForTest() { ShowWindow(hwnd, Win.SW_SHOWNOACTIVATE) }
+
+    /// For tests: asks for a redraw of the status bar alone, as a GIF's frame or the steam does, and draws it now.
+    func repaintStatusBarForTest() {
+        var rect = RECT(left: 0, top: LONG(max(currentLayout.statusBar.y, 0)), right: LONG(clientWidth), bottom: LONG(clientHeight))
+        InvalidateRect(hwnd, &rect, false)
+        UpdateWindow(hwnd)
+    }
+
+    /// For tests: the whole window drawn now, then the window's pixels as shown (32-bit, top row first), and its width.
+    func capturedForTest(full: Bool) -> (pixels: [UInt32], width: Int, height: Int) {
+        if full { invalidate(); UpdateWindow(hwnd) }
+        let w = clientWidth, h = clientHeight
+        guard w > 0, h > 0, let screen = GetDC(hwnd), let dc = CreateCompatibleDC(screen),
+              let bitmap = CreateCompatibleBitmap(screen, Int32(w), Int32(h)) else { return ([], 0, 0) }
+        defer { DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(hwnd, screen) }
+        let old = SelectObject(dc, bitmap)
+        // PW_CLIENTONLY (1) | PW_RENDERFULLCONTENT (2): what Direct2D drew, as shown.
+        _ = PrintWindow(hwnd, dc, 3)
+        SelectObject(dc, old)
+        var info = BITMAPINFO()
+        info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
+        info.bmiHeader.biWidth = LONG(w)
+        info.bmiHeader.biHeight = -LONG(h)
+        info.bmiHeader.biPlanes = 1
+        info.bmiHeader.biBitCount = 32
+        var pixels = [UInt32](repeating: 0, count: w * h)
+        _ = GetDIBits(dc, bitmap, 0, UINT(h), &pixels, &info, UINT(0))
+        return (pixels, w, h)
+    }
+
     /// The strip as a line, for tests: each tab's title, with its group's name ("a [web: b c] d").
     var stripForTest: String {
         var out: [String] = [], open: TabGroup?
@@ -6343,6 +6520,8 @@ final class TerminalWindow {
     func pressPaletteEnterForTest() { _ = paletteKey(Win.VK_RETURN, ctrl: false) }
     var paletteSelection: PaletteItem? { palette?.selectedItem }
     var paletteQuery: String? { palette?.query }
+    var paletteReplacement: String? { palette?.find == nil ? nil : palette?.replacement }
+    var paletteFindOptions: SearchOptions? { palette?.find?.options }
 
     private var paletteLayout: PaletteLayout {
         PaletteLayout(windowWidth: Float(clientWidth), windowHeight: Float(clientHeight), scale: scale, rowCount: palette?.visibleRowCount ?? 0,
@@ -6351,7 +6530,7 @@ final class TerminalWindow {
 
     private func drawPalette(on target: Canvas) {
         guard let palette else { return }
-        PaletteView(canvas: target, model: palette, layout: paletteLayout, hoveredRow: hoveredPaletteRow).draw()
+        PaletteView(canvas: target, model: palette, layout: paletteLayout, hoveredRow: hoveredPaletteRow, hoveredPart: hoveredPalettePart).draw()
     }
 
     /// Everything the app can do. On Windows this stands in for the Mac's menu bar, which is where its palette reads them.
@@ -6616,7 +6795,7 @@ final class TerminalWindow {
     private func paletteIndex(atX x: Float) -> Int {
         guard let palette else { return 0 }
         let f = palette.find?.replaceShown == true && palette.editingReplace ? paletteLayout.replaceField : paletteLayout.field
-        let pixels = 15 * scale, chars = Array(palette.fieldText)
+        let pixels = PaletteView.fieldPixels(palette, scale: scale), chars = Array(palette.fieldText)
         func width(_ n: Int) -> Float {
             let units = Array(String(chars[..<n]).utf16)
             return sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels, 0)
@@ -6703,9 +6882,10 @@ final class TerminalWindow {
         }
         switch message {
         case Win.WM_MOUSEMOVE:
-            let visible = l.visibleRow(atX: x, y: y)
-            if visible != hoveredPaletteRow {
+            let visible = l.visibleRow(atX: x, y: y), part = paletteFindPart(atX: x, y: y)
+            if visible != hoveredPaletteRow || part != hoveredPalettePart {
                 hoveredPaletteRow = visible
+                hoveredPalettePart = part
                 invalidate()
             }
         case Win.WM_LBUTTONDOWN, Win.WM_RBUTTONDOWN:
@@ -6856,7 +7036,8 @@ final class TerminalWindow {
             redrawTerminal()
             return true
         }
-        if ctrl && shift && !alt && key == 0x48 && !panes.isEmpty {
+        // In Search in Project Folder, Ctrl+Shift+H is VS Code's Replace (the palette's own), not Command History.
+        if ctrl && shift && !alt && key == 0x48 && !panes.isEmpty && palette?.find == nil {
             if palette?.isLive == false && paletteIsHistory { closePalette() } else { showCommandHistory() }
             return true
         }

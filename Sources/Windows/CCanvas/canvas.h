@@ -45,6 +45,9 @@ void sol_canvas_resize(SolCanvas *canvas, int32_t width, int32_t height);
 
 /// Returns a negative HRESULT when nothing can be drawn right now; don't draw or call `end` then.
 int32_t sol_canvas_begin(SolCanvas *canvas, uint32_t background);
+/// Begins a frame that redraws only the rectangle (in pixels); the rest of the window keeps the last frame. Returns
+/// S_FALSE (1) when there's no last frame to keep (a new or recreated target): the whole window must be drawn.
+int32_t sol_canvas_begin_part(SolCanvas *canvas, uint32_t background, float x, float y, float width, float height);
 int32_t sol_canvas_end(SolCanvas *canvas);
 
 void sol_canvas_fill_rect(SolCanvas *canvas, float x, float y, float width, float height, uint32_t color, float alpha);

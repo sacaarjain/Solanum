@@ -632,6 +632,19 @@ enum WindowSelfTest {
         results.check("hosts: known ones, skipping hashed entries", knownList.map(\.title) == ["itsacaarpi.local", "192.168.1.5", "box.local:2200"] && knownList[2].target == "-p 2200 box.local", "\(knownList)")
         results.check("ssh: finds the destination", SSHHostList.destination(fromArguments: ["-p", "22", "-o", "X=y", "pi@itsacaarpi.local", "ls"]) == "pi@itsacaarpi.local")
         results.check("ssh: past grouped flags", SSHHostList.destination(fromArguments: ["-tA", "host"]) == "host" && SSHHostList.destination(fromArguments: ["-vp2222", "h"]) == "h")
+        // git's commands typed into a tab, as its shell writes "this, then that if it worked".
+        func shell(_ id: String) -> ShellOption { ShellOption(id: id, name: id, executable: id + ".exe", arguments: []) }
+        let sync = ["git pull", "git push"]
+        results.check("git typed: Windows PowerShell 5.1 has no &&", TerminalWindow.chained(sync, shell: shell("powershell")) == "git pull; if ($?) { git push }",
+                      TerminalWindow.chained(sync, shell: shell("powershell")))
+        results.check("git typed: PowerShell 7, cmd, Git Bash and ssh hosts use &&",
+                      ["pwsh", "cmd", "git-bash"].allSatisfy { TerminalWindow.chained(sync, shell: shell($0)) == "git pull && git push" }
+                        && TerminalWindow.chained(sync, shell: nil) == "git pull && git push")
+        results.check("git typed: a leftover lock removed first, in each shell's way",
+                      TerminalWindow.chained([TerminalWindow.removeFile("C:/r/.git/index.lock", shell: shell("powershell")), "git pull"], shell: shell("powershell"))
+                        == "if (Test-Path -LiteralPath 'C:/r/.git/index.lock') { Remove-Item -Force -LiteralPath 'C:/r/.git/index.lock' }; if ($?) { git pull }"
+                        && TerminalWindow.removeFile("C:/r/.git/index.lock", shell: shell("cmd")) == #"del /f /q "C:\r\.git\index.lock""#
+                        && TerminalWindow.removeFile("/r/.git/index.lock", shell: nil) == "rm -f '/r/.git/index.lock'")
         results.check("ssh: the label drops the user", SSHHostList.hostLabel("pi@itsacaarpi.local") == "itsacaarpi.local")
         results.check("askpass: knows a password question", Askpass.isSecret("pi@itsacaarpi.local's password: ") && Askpass.isPassword("Password:") && !Askpass.isSecret("Are you sure you want to continue connecting (yes/no)?"))
         let secret = ProtectedSecret("hunter2 ✦")
@@ -1794,10 +1807,38 @@ enum WindowSelfTest {
             let rows = window.paletteRows
             guard let i = rows.firstIndex(where: { $0.category == "line 1" && $0.title.contains("hello solanum") }) else { return false }
             // Under its file's header, as on the Mac, with the count above them.
-            // Its header says how many matches it holds ("tracked.txt  ·  1 match").
-            return i > 0 && rows[i - 1].isHeader && rows[i - 1].title.hasPrefix("tracked.txt") && rows[i - 1].title.hasSuffix("1 match")
-                && rows.first?.title.contains("in 1 file") == true
+            // Its header counts the file's matches, as VS Code's.
+            return i > 0 && rows[i - 1].isHeader && rows[i - 1].title == "tracked.txt  \u{00B7}  1 match" && rows.first?.title.contains("1 result in 1 file") == true
         }))
+        // VS Code's toggles: Alt+C, Alt+W and Alt+R (WM_SYSKEYDOWN, which comes the same way), each searching again.
+        let found = { window.paletteRows.contains { $0.category == "line 1" && $0.title.contains("hello solanum") } }
+        let options = { window.paletteFindOptions }
+        func retype(_ text: String) {
+            _ = window.keyDown(0x41, shift: false, ctrl: true, alt: false)
+            window.typeIntoWindow(text)
+        }
+        steps.append(Step(name: "search: SOLANUM finds it, case aside", action: { retype("SOLANUM") }, done: { window.paletteQuery == "SOLANUM" && found() }))
+        steps.append(Step(name: "search: Alt+C matches case, and it's gone", action: { _ = window.keyDown(0x43, shift: false, ctrl: false, alt: true) }, done: {
+            options()?.matchCase == true && !found() && window.paletteRows.first?.isHeader == true
+        }))
+        steps.append(Step(name: "search: Alt+C again, and it's back", action: { _ = window.keyDown(0x43, shift: false, ctrl: false, alt: true) },
+                          done: { options()?.matchCase == false && found() }))
+        steps.append(Step(name: "search: Alt+W, whole words: sol doesn't match solanum", action: {
+            retype("sol")
+            _ = window.keyDown(0x57, shift: false, ctrl: false, alt: true)
+        }, done: { options()?.wholeWord == true && window.paletteQuery == "sol" && !found() }))
+        steps.append(Step(name: "search: Alt+R, a regular expression", action: {
+            _ = window.keyDown(0x57, shift: false, ctrl: false, alt: true)
+            retype("s.l.num$")
+            _ = window.keyDown(0x52, shift: false, ctrl: false, alt: true)
+        }, done: { options()?.regex == true && options()?.wholeWord == false && found() }))
+        steps.append(Step(name: "search: one that isn't valid says so", action: { retype("sol[") }, done: {
+            window.paletteRows.first?.title == "Not a valid regular expression"
+        }))
+        steps.append(Step(name: "search: back to plain text", action: {
+            _ = window.keyDown(0x52, shift: false, ctrl: false, alt: true)
+            retype("solanum")
+        }, done: { options() == SearchOptions() && found() }))
         steps.append(Step(name: "search: a result opens its file, the query selected", action: { window.pressPaletteEnterForTest() }, done: {
             guard let file = window.activePanel as? FileEditorPanel else { return false }
             return file.path.hasSuffix("tracked.txt") && file.selectedText?.lowercased() == "solanum" && !window.isPaletteOpen
@@ -1827,6 +1868,28 @@ enum WindowSelfTest {
             _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
             _ = window.keyDown(0x57, shift: false, ctrl: true, alt: false)
         }, done: { window.activePanel == nil && !window.isPaletteOpen }))
+        // Replace, as VS Code's: Ctrl+Shift+H opens the field, Ctrl+Shift+Enter replaces in every file found, asking first.
+        let tracked = WindowsPath.join(WindowsPath.join(alphaFolder, "repo"), "tracked.txt")
+        steps.append(Step(name: "replace: the search again", action: {
+            _ = window.keyDown(0x46, shift: true, ctrl: true, alt: false)
+            window.typeIntoWindow("solanum")
+        }, done: { window.paletteQuery == "solanum" && found() }))
+        steps.append(Step(name: "replace: Ctrl+Shift+H, a field to replace with", action: {
+            // Not Command History, which it is elsewhere.
+            _ = window.keyDown(0x48, shift: true, ctrl: true, alt: false)
+            window.typeIntoWindow("windows")
+        }, done: { window.paletteReplacement == "windows" && window.paletteQuery == "solanum" && found() }))
+        steps.append(Step(name: "replace: Ctrl+Shift+Enter asks first", action: { _ = window.keyDown(Win.VK_RETURN, shift: true, ctrl: true, alt: false) },
+                          done: { window.dialogTitle == "Replace 1 occurrence in 1 file?" }))
+        steps.append(Step(name: "replace: and replaces, the search saying what was done", action: { pane.pressEnter() }, done: {
+            (try? String(contentsOfFile: tracked, encoding: .utf8))?.hasPrefix("hello windows") == true
+                && window.paletteRows.first?.title.hasPrefix("Replaced 1 in 1 file") == true
+        }))
+        steps.append(Step(name: "replace: closes, and the file goes back as committed", action: {
+            pane.pressEscape()
+            pane.type("git checkout -- tracked.txt")
+            pane.pressEnter()
+        }, done: { !window.isPaletteOpen && pane.atPrompt && (try? String(contentsOfFile: tracked, encoding: .utf8))?.hasPrefix("hello solanum") == true }))
         // Links in what's printed.
         func cell(_ text: String) -> (line: Int, col: Int)? {
             guard let row = pane.terminal.screen.firstIndex(where: { $0.text().contains(text) }), let r = pane.terminal.screen[row].text().range(of: text) else { return nil }
@@ -2745,6 +2808,100 @@ enum WindowSelfTest {
             window.newTab()
             window.click(window.currentLayout.tabClose(1))
         }, done: { window.panes.count == 1 }))
+
+        // A picture in the prompt being written while Claude works: its strip grows into the rows above, and the text
+        // above it is drawn that much higher (it once stayed put, covered, while older pictures moved up without their text).
+        var picturesFolder = "", liftDetail = ""
+        steps.append(Step(name: "pictures: a picture in the prompt lifts the text above it", action: {
+            picturesFolder = NSTemporaryDirectory() + "solanum-pictures-\(GetCurrentProcessId())"
+            try? FileManager.default.createDirectory(atPath: picturesFolder, withIntermediateDirectories: true)
+            let exe = URL(fileURLWithPath: CommandLine.arguments[0])
+            let source = exe.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Support").appendingPathComponent("QuantumMoon.png").path
+            _ = try? FileManager.default.copyItem(atPath: source, toPath: picturesFolder + "\\1.png")
+            ClaudeImages.testing = ("window-test-session", picturesFolder)
+            pane.agentForTest = AgentInfo(kind: .claude, status: .working)
+            let rule = String(repeating: "\u{2500}", count: pane.terminal.cols)
+            let lines = (1...40).map { "  line \($0) of what came before" }.joined(separator: "\r\n")
+            pane.feedForTest("\u{1b}[2J\u{1b}[H\u{1b}]133;A\u{07}PS> \u{1b}]133;B\u{07}claude\r\n\u{1b}]133;C\u{07}" + lines + "\r\n\r\n\u{273B} Jitterbugging\u{2026}\r\n\r\n"
+                             + rule + "\u{276F} look [Image #1]\r\n" + rule + "\r\n  ? for shortcuts")
+        }, done: {
+            window.redrawNowForTest()
+            let lifts = pane.imageLiftsForTest, tops = pane.textTopsForTest
+            let detail = "picture \(FileManager.default.fileExists(atPath: picturesFolder + "\\1.png")); lifts \(lifts.map { Int($0.by) }); text drawn from \(tops.map { Int($0) })"
+            if detail != liftDetail { liftDetail = detail; print("    \(detail)") }
+            // Grown (as over a few frames), and the text drawn in two parts, the upper one higher by the lift.
+            guard let lift = lifts.first, lift.by > 20, tops.count == 2 else { return false }
+            return abs((tops[0] - tops[1]) - Float(lift.by)) < 1.5
+        }))
+        // A picture sent earlier, with Claude's answer below it, scrolled back to while another is in the prompt.
+        var settledFrames = 0
+        steps.append(Step(name: "pictures: a sent picture scrolled to", action: {
+            _ = try? FileManager.default.copyItem(atPath: picturesFolder + "\\1.png", toPath: picturesFolder + "\\2.png")
+            let rule = String(repeating: "\u{2500}", count: pane.terminal.cols)
+            let before = (1...40).map { "  line \($0) of what came before" }.joined(separator: "\r\n")
+            let after = (1...30).map { "  answer line \($0)" }.joined(separator: "\r\n")
+            pane.feedForTest("\u{1b}[2J\u{1b}[H\u{1b}]133;A\u{07}PS> \u{1b}]133;B\u{07}claude\r\n\u{1b}]133;C\u{07}" + before
+                             + "\r\n\r\n\u{276F} uh what [Image #1]\r\n  \u{23BF}  [Image #1]\r\n\r\n\u{25CF} Bash(cd somewhere)\r\n  \u{23BF}  pushed\r\n"
+                             + after + "\r\n\r\n" + rule + "\u{276F} next [Image #2]\r\n" + rule + "\r\n  ? for shortcuts")
+            pane.scrollForTest(lines: 12)
+            settledFrames = 0
+        }, done: {
+            window.redrawNowForTest()
+            settledFrames = pane.picturesGrowing ? 0 : settledFrames + 1
+            guard settledFrames > 3 else { return false }
+            print("    pictures at \(pane.pictureRectsForTest.map { "y \(Int($0.y))..\(Int($0.maxY))" }); text drawn from \(pane.textTopsForTest.map { Int($0) }); lifts \(pane.imageLiftsForTest.map { "\(Int($0.top))+\(Int($0.by))" })")
+            if let dir = snapshotDirectory { window.saveCapturedForTest(to: dir + "\\sent-picture.bmp") }
+            return true
+        }))
+        steps.append(Step(name: "pictures: (detail)", action: {
+            pane.agentForTest = nil
+            ClaudeImages.testing = nil
+            try? FileManager.default.removeItem(atPath: picturesFolder)
+            pane.feedForTest("\u{1b}[2J\u{1b}[H")
+        }, done: { true }))
+
+        // A GIF in the status bar, or the steam, redraws only the status bar, 20 times a second; the rest of the window
+        // keeps the last frame, as it was (it once redrew every terminal and sidebar each time, the whole window).
+        var wholeFrame: (pixels: [UInt32], width: Int, height: Int) = ([], 0, 0)
+        var barPaintsBefore = 0, barFrameDetail = ""
+        steps.append(Step(name: "painting: a whole frame", action: {
+            wholeFrame = window.capturedForTest(full: true)
+        }, done: { wholeFrame.width > 0 && Set(wholeFrame.pixels.prefix(wholeFrame.width * wholeFrame.height / 2)).count > 8 }))
+        steps.append(Step(name: "painting: the status bar alone, over the last frame", action: {}, done: {
+            // All at once: a whole frame, then the status bar alone. (Something still moving from an earlier step, a
+            // scrollbar fading, say, asks for the whole window again, and a frame then has to draw all of it; that's
+            // tried again on the next tick.)
+            wholeFrame = window.capturedForTest(full: true)
+            barPaintsBefore = window.statusBarPaints
+            window.repaintStatusBarForTest()
+            guard window.statusBarPaints == barPaintsBefore + 1 else { barFrameDetail = "drew the whole window"; return false }
+            let after = window.capturedForTest(full: false), barTop = Int(window.currentLayout.statusBar.y)
+            guard after.width == wholeFrame.width, after.height == wholeFrame.height else { barFrameDetail = "size changed"; return false }
+            let above = barTop * after.width, changed = (0..<above).filter { after.pixels[$0] != wholeFrame.pixels[$0] }.count
+            let barArea = Set(after.pixels[above...]).count
+            barFrameDetail = "\(changed) pixels above the bar changed; \(barArea) colors in the bar"
+            return changed == 0 && barArea > 2
+        }))
+        steps.append(Step(name: "painting: (detail)", action: {}, done: { print("    \(barFrameDetail)"); return true }))
+
+        // The caption buttons go through the system's commands, as Windows' own do, so the taskbar knows the window
+        // went down (with ShowWindow it took it for the window in front, and the next click on its button did nothing).
+        steps.append(Step(name: "caption: minimize minimizes", action: { window.pressCaptionButtonForTest(.minimize) },
+                          done: { window.isMinimizedForTest }))
+        steps.append(Step(name: "caption: shown again", action: { window.showWithoutActivatingForTest() },
+                          done: { !window.isMinimizedForTest }))
+        steps.append(Step(name: "caption: maximize maximizes", action: { window.pressCaptionButtonForTest(.maximize) },
+                          done: { window.isMaximizedForTest }))
+        steps.append(Step(name: "caption: and restores", action: { window.pressCaptionButtonForTest(.maximize) },
+                          done: { !window.isMaximizedForTest && !window.isMinimizedForTest }))
+        // A click on the taskbar button that brings the window to the front but leaves it minimized (no restore comes):
+        // it comes up by itself.
+        steps.append(Step(name: "caption: minimized again", action: { window.pressCaptionButtonForTest(.minimize) },
+                          done: { window.isMinimizedForTest }))
+        steps.append(Step(name: "caption: brought to the front while minimized, it comes up", action: { window.activatedWhileMinimizedForTest() },
+                          done: { !window.isMinimizedForTest }))
+        steps.append(Step(name: "caption: (done)", action: { window.inFrontForTest = false }, done: { true }))
 
         boxRun("replace on one row", from: "gamma", through: "gamma", act: { pane.type("X") },
                leaves: sampleText.replacingOccurrences(of: "gamma", with: "X"))

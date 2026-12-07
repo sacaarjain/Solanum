@@ -35,15 +35,32 @@ if let flag = CommandLine.arguments.firstIndex(of: "--draw-image-chips"), Comman
         + "\r\n\u{276F} what's wrong with these tabs? [Image #1] [Image #2]\r\n  \u{23BF}  [Image #1]\r\n  \u{23BF}  [Image #2]\r\n\r\n\r\n\r\n"
         + "\u{25CF} The second tab's close button overlaps its title.\r\n\r\n\r\n\r\n\r\n"
         + rule + "\u{276F} and this one [Image #3]\r\n" + rule + "\r\n  ? for shortcuts"
-    Array(screen.utf8).withUnsafeBufferPointer { terminal.feed($0) }
+    let typing = ProcessInfo.processInfo.environment["SOLANUM_CHIPS_TYPING"] != nil
+    let lines = (1...10).map { "  line \($0) of what came before" }.joined(separator: "\r\n")
+    let busy = "\u{1b}]133;A\u{07}PS> \u{1b}]133;B\u{07}claude\r\n\u{1b}]133;C\u{07}" + lines + "\r\n\r\n  PowerShell(build)\r\n  \u{23BF}  Running\u{2026}\r\n\r\n\u{273B} Jitterbugging\u{2026}\r\n\r\n"
+        + rule + "\u{276F} look [Image #1] [Image #2] [Image #3] [Image #4] [Image #5] [Image #6]\r\n" + rule + "\r\n  ? for shortcuts"
+    Array((typing ? busy : screen).utf8).withUnsafeBufferPointer { terminal.feed($0) }
     let chips = ImageChips()
-    chips.layout(terminal: terminal, top: terminal.screenTopAbs, canvas: canvas, shell: 1, scale: 1)
-    chips.popup = 2
+    // SOLANUM_CHIPS_TYPING: Claude working, one blank row above the box, a picture in the prompt being written; the
+    // strips grown fully (as over a few frames), the text above them moved up as a tab draws it.
+    for _ in 0..<(typing ? 40 : 1) { chips.layout(terminal: terminal, top: terminal.screenTopAbs, canvas: canvas, shell: 1, scale: 1) }
+    if !typing { chips.popup = 2 }
     guard sol_canvas_begin(canvas.raw, TerminalPalette.background) >= 0 else { exit(1) }
     var renderer = TerminalRenderer(canvas: canvas, terminal: terminal)
     renderer.hiddenText = chips.hidden
-    renderer.drawContents()
+    if chips.lifts.isEmpty { renderer.drawContents() } else {
+        let base = canvas.terminalArea!
+        for seg in ImageTokens.segments(chips.lifts) {
+            let shift = Float(seg.shift), top = seg.from.isFinite ? Float(seg.from) : -100_000, bottom = seg.to.isFinite ? Float(seg.to) : 100_000
+            sol_canvas_push_clip(canvas.raw, -100_000, top - shift, 200_000, bottom - top)
+            canvas.terminalArea = UIRect(x: base.x, y: base.y - shift, width: base.width, height: base.height)
+            renderer.drawContents()
+            canvas.terminalArea = base
+            sol_canvas_pop_clip(canvas.raw)
+        }
+    }
     chips.draw(on: canvas, scale: 1)
+    print("lifts: \(chips.lifts)")
     guard sol_canvas_end(canvas.raw) >= 0 else { exit(1) }
     print("thumbnails: \(chips.chips.map(\.n))")
     exit(canvas.savePNG(to: args[flag + 1]) ? 0 : 1)
@@ -174,6 +191,29 @@ if let flag = CommandLine.arguments.firstIndex(of: "--draw-media"), CommandLine.
     }
     print("pages: \(file.mediaViewer?.pageCount ?? -1)" + (file.sheetViewer.map { " sheets: \($0.sheets.count) rows: \($0.rows.count)" } ?? ""))
     exit(canvas.savePNG(to: CommandLine.arguments[flag + 2]) ? 0 : 1)
+}
+
+// Every icon Solanum draws from the system's icon font, numbered, at 200%: run with SOLANUM_ICON_FONT=mdl2 to see Windows
+// 10's. --draw-icon-grid <png>
+if let flag = CommandLine.arguments.firstIndex(of: "--draw-icon-grid"), CommandLine.arguments.indices.contains(flag + 1) {
+    let codes: [UInt16] = [0xE706, 0xE70D, 0xE70E, 0xE70F, 0xE710, 0xE711, 0xE712, 0xE713, 0xE714, 0xE718, 0xE719, 0xE721, 0xE727, 0xE72A, 0xE72B,
+                           0xE72C, 0xE72D, 0xE72E, 0xE738, 0xE73E, 0xE74A, 0xE74D, 0xE74E, 0xE751, 0xE756, 0xE75D, 0xE765, 0xE767, 0xE768, 0xE769,
+                           0xE76B, 0xE76C, 0xE771, 0xE774, 0xE77A, 0xE77B, 0xE790, 0xE793, 0xE7A7, 0xE7B3, 0xE7B8, 0xE7BA, 0xE7C3, 0xE7F4, 0xE7FD,
+                           0xE80F, 0xE81C, 0xE895, 0xE897, 0xE8A1, 0xE8A5, 0xE8A7, 0xE8AB, 0xE8AC, 0xE8B3, 0xE8B7, 0xE8BB, 0xE8C4, 0xE8C8, 0xE8D2,
+                           0xE8D6, 0xE8DD, 0xE8E4, 0xE8E9, 0xE8F1, 0xE8FD, 0xE90C, 0xE90D, 0xE91B, 0xE91F, 0xE921, 0xE922, 0xE923, 0xE943, 0xE946,
+                           0xE962, 0xE968, 0xE99A, 0xE9D2, 0xE9D5, 0xEA86, 0xEA8F, 0xEA90, 0xEB9F, 0xEC32, 0xECCD, 0xF003, 0xF0E2]
+    let columns = 10, cell: Float = 120
+    let rows = (codes.count + columns - 1) / columns
+    guard let canvas = Canvas(width: Int(cell) * columns, height: Int(cell) * rows, fontPixels: 26),
+          sol_canvas_begin(canvas.raw, TerminalPalette.background) >= 0 else { exit(1) }
+    for (i, code) in codes.enumerated() {
+        let x = Float(i % columns) * cell, y = Float(i / columns) * cell
+        sol_canvas_draw_icon(canvas.raw, x, y + 6, cell, cell - 36, code, 44, TerminalPalette.foreground, 1)
+        let label = Array(String(code, radix: 16, uppercase: true).utf16)
+        sol_canvas_draw_label(canvas.raw, x + 8, y + cell - 32, cell - 16, 24, label, Int32(label.count), 18, 0, TerminalPalette.foreground, 0.5)
+    }
+    guard sol_canvas_end(canvas.raw) >= 0 else { exit(1) }
+    exit(canvas.savePNG(to: CommandLine.arguments[flag + 1]) ? 0 : 1)
 }
 
 // Ctrl+F's two bars at 200%, for comparing with the Mac's by eye: a file's (Replace showing) above the terminal's.

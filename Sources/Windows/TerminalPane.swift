@@ -13,13 +13,36 @@ final class TerminalPane: TerminalDelegate, Groupable {
     /// The window's canvas (or a snapshot's), with its terminal area set to this pane's: in a split window there are two.
     private var canvas: Canvas {
         let c = drawTarget ?? host!.canvas!
-        if let area = host?.area(for: self) { c.terminalArea = area }
+        // Moved up by the part of the text being drawn above a grown picture strip (see draw); set here, since this is
+        // read all through drawing and would put back an area moved any other way.
+        if let area = host?.area(for: self) { c.terminalArea = UIRect(x: area.x, y: area.y - liftShift, width: area.width, height: area.height) }
         return c
     }
     /// Which column of a split window the tab is in: 0, or 1 for the right one.
     var column = 0
     /// Where `drawOverlays(on:)` is drawing, when it isn't the window.
     private var drawTarget: Canvas?
+    /// How far up the text being drawn is moved, above a grown picture strip (see draw).
+    private var liftShift: Float = 0
+    /// For tests: taken for a coding agent running (Claude Code's pictures are drawn); and where the last frame drew the
+    /// terminal's text, its first row's top, once for each part drawn (a part above a grown picture strip higher).
+    var agentForTest: AgentInfo?
+    private(set) var textTopsForTest: [Float] = []
+    var imageLiftsForTest: [ImageTokens.Lift] { imageChips.lifts }
+    /// A picture strip is growing, the text above it moving up (see ImageChips.growing).
+    var picturesGrowing: Bool { imageChips.growing }
+    /// For tests: scrolled back this many lines.
+    func scrollForTest(lines: Int) {
+        scrollOffset = min(max(lines, 0), maxScroll)
+        invalidate()
+    }
+    /// For tests: the pictures' places this frame.
+    var pictureRectsForTest: [UIRect] { imageChips.chips.map(\.rect) }
+    /// For tests: text straight into the terminal, as if the program had written it.
+    func feedForTest(_ text: String) {
+        Array(text.utf8).withUnsafeBufferPointer { terminal.feed($0) }
+        invalidate()
+    }
     private(set) var terminal: Terminal
     private var pty: ConPTY?
     private var selection: TerminalSelection?
@@ -447,7 +470,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
         lostFolder = terminal.remoteCwd
         if let password = rememberedPassword { reconnectPassword = password }
         offerReconnect(host: name, title: "Lost connection to \(name)", card: !isOnScreen)
-        if !(host?.isFocused ?? false) { FlashWindow(hwnd, true) }
+        if !(host?.isFocused ?? false) { flashTaskbarButton(hwnd) }
         invalidate()
     }
 
@@ -900,8 +923,9 @@ final class TerminalPane: TerminalDelegate, Groupable {
         renderer.cursorShown = cursorShown
         renderer.cursorStyle = style
         let dpiScale = Float(GetDpiForWindow(hwnd)) / 96
-        if agent != nil && !terminal.usingAlt {
-            imageChips.layout(terminal: terminal, top: overlayTop, canvas: canvas, shell: shellProcessID, scale: dpiScale)
+        if (agent ?? agentForTest) != nil && !terminal.usingAlt {
+            imageChips.layout(terminal: terminal, top: overlayTop, canvas: canvas, shell: shellProcessID, scale: dpiScale,
+                              lineAt: { [unowned self] in self.line(atRow: $0) }, rowOf: { [unowned self] in self.row(ofLine: $0) })
             renderer.hiddenText = imageChips.hidden
         } else {
             imageChips.clear()
@@ -910,9 +934,12 @@ final class TerminalPane: TerminalDelegate, Groupable {
         // with some in view they wait until it's expanded or scrolled away, rather than be drawn on the wrong rows.
         let screenTop = overlayTop
         promptChips = []
+        textTopsForTest = []
         func content() {
             drawCodeBoxes(top: screenTop)
             if agent != nil && !terminal.usingAlt { drawPromptBands(top: screenTop, renderer: &renderer) }
+            // Where the text is drawn, as the renderer has it (for the window test).
+            textTopsForTest.append(renderer.canvas.contentY)
             renderer.drawContents()
             drawCopyButtons(top: screenTop)
             drawCollapsedChips()
@@ -925,18 +952,20 @@ final class TerminalPane: TerminalDelegate, Groupable {
         } else {
             // Thumbnails grown taller than their blank rows: the text above each is drawn that much higher (the
             // terminal's area moved up for that part, clipped to it).
-            let m = canvas.metrics, saved = canvas.terminalArea
-            let base = saved ?? UIRect(x: 0, y: 0, width: canvas.padding * 2 + Float(terminal.cols) * m.cellWidth,
-                                       height: canvas.padding * 2 + Float(terminal.rows) * m.cellHeight)
+            // Text moved up past the terminal's top goes out of sight there, not over the tab bar above it.
+            let area = canvas.terminalArea ?? UIRect(x: -100_000, y: -100_000, width: 200_000, height: 200_000)
+            sol_canvas_push_clip(canvas.raw, area.x, area.y, area.width, area.height)
+            defer { sol_canvas_pop_clip(canvas.raw) }
             for seg in ImageTokens.segments(lifts) {
                 let shift = Float(seg.shift)
                 let top = seg.from.isFinite ? Float(seg.from) : -100_000, bottom = seg.to.isFinite ? Float(seg.to) : 100_000
                 sol_canvas_push_clip(canvas.raw, -100_000, top - shift, 200_000, bottom - top)
-                canvas.terminalArea = UIRect(x: base.x, y: base.y - shift, width: base.width, height: base.height)
+                liftShift = shift
                 content()
-                canvas.terminalArea = saved
+                liftShift = 0
                 sol_canvas_pop_clip(canvas.raw)
             }
+            _ = canvas  // the area back where it was
         }
         imageChips.draw(on: canvas, scale: dpiScale)
         // The link under the pointer, while Ctrl's held.
@@ -1656,9 +1685,22 @@ final class TerminalPane: TerminalDelegate, Groupable {
         }
     }
 
+    /// Pictures' row scrolled along by `notches` of a wheel (or a swipe's share of one), at a point in the window. True if
+    /// a row was there.
+    func scrollThumbnails(by notches: Float, atX x: Float, y: Float) -> Bool {
+        let s = Float(GetDpiForWindow(hwnd)) / 96
+        guard imageChips.scrollSideways(by: notches * 120 * s, atX: x, y: y) else { return false }
+        invalidate()
+        return true
+    }
+
     func wheel(_ wParam: WPARAM, _ lParam: LPARAM) {
         let delta = Int(Int16(truncatingIfNeeded: (wParam >> 16) & 0xFFFF))
         guard delta != 0 else { return }
+        // Over a row of pictures wider than its strip, the wheel moves it along (it can't scroll up or down).
+        var at = POINT(x: LONG(Int16(truncatingIfNeeded: lParam & 0xFFFF)), y: LONG(Int16(truncatingIfNeeded: (lParam >> 16) & 0xFFFF)))
+        ScreenToClient(hwnd, &at)
+        if scrollThumbnails(by: -Float(delta) / Float(Win.WHEEL_DELTA), atX: Float(at.x), y: Float(at.y)) { return }
         // Turning back starts afresh, so a little left over one way doesn't swallow the first step the other.
         if wheelRemainder != 0 && (wheelRemainder > 0) != (delta > 0) { wheelRemainder = 0 }
         // In lines, at the speed set (3 a notch unless it's changed); a touchpad's small steps add up.
@@ -2864,7 +2906,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
     }
 
     func terminalBell(_ t: Terminal) {
-        if !(host?.isFocused ?? false) { FlashWindow(hwnd, true) }
+        if !(host?.isFocused ?? false) { flashTaskbarButton(hwnd) }
         if AppSettings.shared.audibleBell { MessageBeep(0) }
     }
 

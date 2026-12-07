@@ -568,7 +568,10 @@ final class FileEditorView: NSView, NSTextViewDelegate {
 
     func focus() {
         if !loaded { focusWhenLoaded = true }
-        window?.makeFirstResponder(media?.focusView ?? sheet?.focusView ?? diffView ?? graphView ?? statusView ?? reposView ?? previewView ?? pageView?.focusView ?? textView)
+        // A list rather than one `??` chain, which the type checker gives up on at this length.
+        let candidates: [NSView?] = [media?.focusView, sheet?.focusView, diffView, graphView, statusView,
+                                     reposView, previewView, pageView?.focusView]
+        window?.makeFirstResponder(candidates.lazy.compactMap { $0 }.first ?? textView)
     }
 
     private func applyTheme() {

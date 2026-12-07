@@ -24,6 +24,8 @@ enum Win {
     static let WM_RUN: UINT = 0x8003
     /// From `Solanum.exe --restart-running`: restart into the new build.
     static let WM_RESTART: UINT = 0x8004
+    /// Brought to the front while minimized: come up (see TerminalWindow's WM_ACTIVATE).
+    static let WM_RESTORE_SELF: UINT = 0x8005
 
     static let VK_BACK: Int32 = 0x08, VK_TAB: Int32 = 0x09, VK_RETURN: Int32 = 0x0D, VK_SHIFT: Int32 = 0x10
     static let VK_CONTROL: Int32 = 0x11, VK_MENU: Int32 = 0x12, VK_ESCAPE: Int32 = 0x1B, VK_SPACE: Int32 = 0x20
@@ -50,6 +52,8 @@ enum Win {
     static let HTTOP: LRESULT = 12, HTCLOSE: LRESULT = 20
     static let SM_CYSIZEFRAME: Int32 = 33, SM_CXPADDEDBORDER: Int32 = 92
     static let SW_MINIMIZE: Int32 = 6, SW_MAXIMIZE: Int32 = 3, SW_RESTORE: Int32 = 9
+    static let WM_SYSCOMMAND: UINT = 0x0112
+    static let SC_MINIMIZE: WPARAM = 0xF020, SC_MAXIMIZE: WPARAM = 0xF030, SC_RESTORE: WPARAM = 0xF120
     static let TME_LEAVE: DWORD = 0x02, TME_NONCLIENT: DWORD = 0x10
     static let arrowCursor = UnsafePointer<WCHAR>(bitPattern: 32512)
     static let resizeCursor = UnsafePointer<WCHAR>(bitPattern: 32644)
@@ -63,3 +67,13 @@ enum Win {
 }
 
 func wide(_ s: String) -> [UInt16] { Array(s.utf16) + [0] }
+
+/// Asks for attention without taking it: the taskbar button flashes until the window comes to the front. Not
+/// `FlashWindow(hwnd, true)`, which flips the window to look active once and leaves it so: the taskbar then took the
+/// first click on its button for one on the window already in front, chimed, and only the second brought it up.
+func flashTaskbarButton(_ hwnd: HWND?) {
+    guard let hwnd else { return }
+    // FLASHW_TRAY (2) | FLASHW_TIMERNOFG (12): the button only, until the window is in front.
+    var info = FLASHWINFO(cbSize: UINT(MemoryLayout<FLASHWINFO>.size), hwnd: hwnd, dwFlags: 2 | 12, uCount: 0, dwTimeout: 0)
+    _ = FlashWindowEx(&info)
+}
