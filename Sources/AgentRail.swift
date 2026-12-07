@@ -304,46 +304,72 @@ final class AgentRailView: PageCanvas {
 
     /// The tabs `pane`'s agent opened, under its row. The y after them.
     private func openedRows(_ pane: TerminalView, y y0: CGFloat, pad: CGFloat, width w: CGFloat) -> CGFloat {
-        var y = y0
+        var y = y0 + 2
         let list = Projects.opened(by: pane)
-        guard !list.isEmpty else { return y }
-        // A line down from the agent's dot, joining what it opened to it.
-        let top = lastDot + 10, bottom = y + CGFloat(list.count - 1) * 24 + 12
-        fill(NSRect(x: pad + 5, y: top, width: 1, height: bottom - top), th.dimText.withAlphaComponent(0.35))
-        for t in list {
-            fill(NSRect(x: pad + 5, y: y + 12, width: 8, height: 1), th.dimText.withAlphaComponent(0.35))
-            y = openedRow(t, y: y, pad: pad, width: w, indent: 12)
+        guard !list.isEmpty else { return y0 }
+        // A line down from under the agent's dot, curving into each tab it opened: one stroke, rounded.
+        let x = pad + 5.5, r: CGFloat = 6, h: CGFloat = 26
+        if !measuring {
+            let path = NSBezierPath()
+            let lastMid = y + CGFloat(list.count - 1) * h + h / 2
+            path.move(to: NSPoint(x: x, y: lastDot + 12))
+            path.line(to: NSPoint(x: x, y: lastMid - r))
+            for i in list.indices {
+                let mid = y + CGFloat(i) * h + h / 2
+                path.move(to: NSPoint(x: x, y: mid - r))
+                path.curve(to: NSPoint(x: x + r, y: mid), controlPoint1: NSPoint(x: x, y: mid - r * 0.45), controlPoint2: NSPoint(x: x + r * 0.45, y: mid))
+                path.line(to: NSPoint(x: x + 11, y: mid))
+            }
+            path.lineWidth = 1.25
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            th.dimText.withAlphaComponent(0.4).setStroke()
+            path.stroke()
         }
-        return y + 2
+        for t in list { y = openedRow(t, y: y, pad: pad, width: w, indent: 20) }
+        return y + 4
     }
 
-    /// A tab an agent opened: its name, and what's running there or how it ended, on the right.
+    /// How long, briefly: 12s, 4m, 1h 5m.
+    private static func short(_ d: TimeInterval) -> String {
+        let s = max(0, Int(d))
+        return s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m" : "\(s / 3600)h \(s % 3600 / 60)m"
+    }
+
+    /// A tab an agent opened: its name, and on the right a dot in its state's color with what's running there (and for
+    /// how long) or how it ended.
     private func openedRow(_ t: TabSession, y: CGFloat, pad: CGFloat, width w: CGFloat, indent: CGFloat) -> CGFloat {
         let id = "opened.\(ObjectIdentifier(t).hashValue)"
         targets[id] = .opened(t)
-        let r = NSRect(x: pad - 4 + indent, y: y, width: w - pad * 2 + 8 - indent, height: 22)
+        let r = NSRect(x: pad - 4 + indent, y: y, width: w - pad * 2 + 8 - indent, height: 24)
         markCurrent(r, current: t === activeTab, hovered: hover == id)
-        let (said, state) = t.openedState()
-        let color: NSColor
+        let (_, state) = t.openedState()
+        let dot: NSColor, said: String
+        let running = t.focusedPane.terminal.currentBlock.flatMap { $0.state == .running ? $0.duration : nil }
         switch state {
-        case .running, .starting: color = AgentStatus.working.color
-        case .ok: color = th.ansi[2]
-        case .failed: color = th.ansi[1]
-        case .idle, .ended: color = th.dimText
+        case .running: dot = AgentStatus.working.color; said = running.map { "running " + Self.short($0) } ?? "running"
+        case .starting: dot = AgentStatus.working.color; said = "starting"
+        case .ok: dot = th.ansi[2]; said = "done"
+        case .failed:
+            dot = th.ansi[1]
+            said = "exit \(t.focusedPane.terminal.blocks.last { $0.state == .finished && !$0.command.isEmpty }?.exitCode ?? 1)"
+        case .idle: dot = th.dimText.withAlphaComponent(0.6); said = "idle"
+        case .ended: dot = th.dimText.withAlphaComponent(0.6); said = "ended"
         }
-        let sw = min(PageCanvas.textWidth(said, Self.countFont) + 1, (r.width - 30) / 2)
-        symbol("terminal", NSRect(x: r.minX + 6, y: y, width: 14, height: 22), th.dimText, size: 10)
-        text(t.title, Self.lineFont, th.foreground, x: r.minX + 24, y: y + 3, width: r.maxX - 8 - sw - 6 - (r.minX + 24))
-        text(said, Self.countFont, color, x: r.maxX - 6 - sw, y: y + 4, width: sw)
+        let sw = min(PageCanvas.textWidth(said, Self.countFont) + 1, (r.width - 40) / 2)
+        let sx = r.maxX - 8 - sw
+        symbol("terminal", NSRect(x: r.minX + 5, y: y, width: 14, height: 24), th.dimText, size: 10)
+        text(t.title, Self.lineFont, th.foreground, x: r.minX + 24, y: y + 4.5, width: sx - 14 - (r.minX + 24))
+        fill(NSRect(x: sx - 11, y: y + 9, width: 6, height: 6), dot, radius: 3)
+        text(said, Self.countFont, state == .failed ? th.ansi[1] : th.dimText, x: sx, y: y + 5, width: sw)
         hit(r, id) { [weak self] in self?.go(id) }
-        return y + 24
+        return y + 26
     }
 
-    /// The tab the window shows: its row lit, with a bar at its left, as a sidebar marks what's open.
+    /// The tab the window shows: its row lit.
     private func markCurrent(_ r: NSRect, current: Bool, hovered: Bool) {
         if current {
             fill(r, th.accent.withAlphaComponent(th.isDark ? 0.18 : 0.13), radius: PageCanvas.radius)
-            fill(NSRect(x: r.minX, y: r.minY + 6, width: 3, height: r.height - 12), th.accent, radius: 1.5)
         } else if hovered {
             fill(r, th.foreground.withAlphaComponent(0.07), radius: PageCanvas.radius)
         }
