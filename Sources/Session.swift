@@ -21,6 +21,8 @@ struct PaneState: Codable {
     /// Names this pane's own shell history (see `ShellIntegration.historyFile`), so ↑ after a restart gives what was
     /// run here.
     var history: String?
+    /// The pane's id (SOLANUM_PANE_ID), kept so the tabs its agent opened, and its project, still know it.
+    var id: String?
 }
 
 indirect enum PaneNode: Codable {
@@ -33,6 +35,8 @@ struct TabState: Codable {
     var group: Int?
     /// A Projects worker's tab: who it is (see WorkerState).
     var worker: WorkerState?
+    /// A tab an agent opened (open_tab): who, and what it was running, to run again.
+    var opener: OpenerState?
     var focused: Int
     var layout: PaneNode
     /// Local files open above the terminal, the one showing, and whether it's a file tab (terminal hidden).
@@ -88,6 +92,14 @@ struct ProjectState: Codable {
     var leadSession: String?
     var setup: String?
     var env: [String: String]?
+}
+
+/// A tab's TabOpener, kept with the tab, and the command it was running (run again when it comes back).
+struct OpenerState: Codable {
+    var pane: String
+    var id: String
+    var opened: Double
+    var command: String?
 }
 
 /// A worker tab's WorkerInfo, kept with the tab.
@@ -249,6 +261,17 @@ extension TabSession {
             state.worker = WorkerState(name: w.name, task: w.task, branch: w.worktree?.branch, folder: w.worktree?.folder, base: w.worktree?.base,
                                        claims: w.claims.isEmpty ? nil : w.claims, session: w.session, index: w.index)
         }
+        if let o = opener {
+            // What it was running (or was about to, not shown since it came back), not an ssh login or an agent.
+            let p = focusedPane
+            var command: String?
+            if let c = p.pendingCommand, !c.hasPrefix("\u{15}") {
+                command = c
+            } else if let b = p.terminal.currentBlock, b.state == .running, !b.command.isEmpty, !b.isAgentSession, p.remote == nil {
+                command = b.command
+            }
+            state.opener = OpenerState(pane: o.pane, id: o.id, opened: o.opened.timeIntervalSince1970, command: command)
+        }
         return state
     }
 
@@ -258,6 +281,7 @@ extension TabSession {
             if !t.hasStarted, var saved = t.restoredFrom {
                 saved.cwd = t.currentDirectory
                 saved.history = t.historyID
+                saved.id = t.paneID
                 if !Config.shared.restoreScrollback { saved.text = nil }
                 return .pane(saved)
             }
@@ -270,7 +294,7 @@ extension TabSession {
                 : running == nil && waiting != nil ? t.restoredFrom?.agentSession : nil
             return .pane(PaneState(cwd: t.currentDirectory, text: text?.isEmpty == false ? text : nil,
                                    agent: running?.command ?? waiting, agentSession: session,
-                                   ssh: ssh, remoteCwd: ssh == nil ? nil : t.browseDirectory, history: t.historyID))
+                                   ssh: ssh, remoteCwd: ssh == nil ? nil : t.browseDirectory, history: t.historyID, id: t.paneID))
         }
         if let s = v as? PaneSplitView {
             let children = s.arrangedSubviews.compactMap(node)
@@ -289,6 +313,7 @@ extension TabSession {
                 let v = TerminalView(cwd: p.cwd.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil })
                 v.restoredFrom = p
                 if let h = p.history { v.historyID = h }
+                if let id = p.id { v.paneID = id }
                 if let text = p.text { v.restoredText = text + TabSession.restoredBanner }
                 if let command = TabSession.continueCommand(agent: p.agent ?? (p.claude == true ? "claude" : nil), session: p.agentSession) {
                     v.pendingCommand = command

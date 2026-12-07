@@ -406,6 +406,13 @@ final class TabColumn: NSObject, TabOwner {
             NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)
         }
         select(index: min(max(active, 0), tabs.count - 1))
+        // Tabs agents opened run their commands (a dev server, a watcher) without waiting to be shown.
+        // (Once the window's laid out: a tab's size comes from the column's.)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self else { return }
+            for t in self.tabs where t.opener != nil && t.focusedPane.pendingCommand != nil { self.startInBackground(t) }
+        }
+        if tabs.contains(where: { $0.opener != nil }) { NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil) }
         return true
     }
 
@@ -416,6 +423,11 @@ final class TabColumn: NSObject, TabOwner {
         t.owner = self
         t.customTitle = ts.title
         t.group = group
+        // Opened by an agent: still under it, running again what it ran.
+        if let o = ts.opener {
+            t.opener = TabOpener(pane: o.pane, id: o.id, opened: Date(timeIntervalSince1970: o.opened))
+            if let c = o.command, t.focusedPane.pendingCommand == nil { t.focusedPane.pendingCommand = c }
+        }
         // Local files that are still there; files on an ssh host, waiting for a connection to it (one per host and
         // way of reaching it, shared by the tab's files).
         var waiting: [String: RemoteSession] = [:]

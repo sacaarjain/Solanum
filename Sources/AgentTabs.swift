@@ -9,11 +9,13 @@ import AppKit
 final class TabOpener {
     let pane: String
     let id: String
-    let opened = Date()
+    let opened: Date
 
-    init(pane: String, id: String) {
+    init(pane: String, id: String, opened: Date = Date()) {
         self.pane = pane
         self.id = id
+        self.opened = opened
+        Projects.noteTabID(id)
     }
 }
 
@@ -45,6 +47,11 @@ extension TabSession {
 
 extension Projects {
     private static var tabCount = 0
+
+    /// A tab's id taken (restored ones too), so new ones count on from it.
+    static func noteTabID(_ id: String) {
+        if id.hasPrefix("tab-"), let n = Int(id.dropFirst(4)) { tabCount = max(tabCount, n) }
+    }
 
     static var allTabs: [TabSession] {
         ((NSApp.delegate as? AppDelegate)?.windows ?? []).flatMap(\.allTabs)
@@ -136,8 +143,7 @@ extension Projects {
                 }
             }
 
-            tabCount += 1
-            let id = "tab-\(tabCount)"
+            let id = "tab-\(tabCount + 1)"
             let new = column.insertTab(cwd: cwd, at: min(at, column.tabs.count), group: group, select: focus)
             if !title.isEmpty { new.customTitle = title }
             new.opener = TabOpener(pane: pane.paneID, id: id)

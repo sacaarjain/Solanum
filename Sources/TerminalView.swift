@@ -270,7 +270,7 @@ final class TerminalView: NSView, TerminalDelegate {
     /// Names this pane's own shell history, kept across restarts (see `PaneState.history`).
     var historyID = UUID().uuidString
     /// Names this pane to Solanum's MCP server (Projects.swift), through SOLANUM_PANE_ID in its shell.
-    let paneID = UUID().uuidString
+    var paneID = UUID().uuidString
     /// When the program last printed anything (see `whenOutputQuiet`).
     var lastOutputAt = Date.distantPast
     /// When a key was last typed here (Projects won't paste a report into a prompt being written).
