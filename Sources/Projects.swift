@@ -497,6 +497,8 @@ enum Projects {
     /// An agent stopped (from TerminalView, a few seconds after it last worked): a Lead that finished its turn may take
     /// the reports waiting for it; a worker that did gets one made.
     static func agentStopped(_ pane: TerminalView, status: AgentStatus, worked: TimeInterval) {
+        // When it finished its turn: notices about tabs it opened wait for that.
+        if status == .done { turnEnded[pane.paneID] = Date() }
         guard let tab = pane.tab, let p = tab.group?.project else { return }
         if pane.paneID == p.leadPane {
             if status == .done { p.leadStoppedAt = Date() }

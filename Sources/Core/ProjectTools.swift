@@ -59,8 +59,10 @@ enum ProjectTools {
     Tabs: something the user would want to watch, or that keeps running (a dev server, a watcher, a log tail, a long \
     build or test run), goes in a tab of its own (open_tab) rather than hidden in your shell. It opens beside yours \
     without taking focus, and shows in Solanum's Agents side under you. Name it for what it runs. read_tab reads what \
-    it printed and whether its command is still running or how it exited; run_in_tab runs more in it; rename_tab and \
-    close_tab tidy up. You can run, read and close only the tabs you opened.
+    it printed and whether its command is still running or how it exited (file: true saves all of it to search); \
+    run_in_tab runs more in it; rename_tab and close_tab tidy up. You can run, read and close only the tabs you opened. \
+    When a command in one finishes, Solanum tells you in a "[Solanum]" message once you're idle (with how it exited \
+    and its last lines), unless you've read the tab since: don't poll or sleep waiting for it.
     """
 
     /// What a Claude Code session is told when its tab is made a project (New Project Here).
@@ -152,9 +154,11 @@ enum ProjectTools {
               "input": ["type": "boolean", "description": "Type it into whatever is running (answering a prompt) instead of running a new command."]],
              required: ["tab", "command"], readOnly: false),
         tool("read_tab", "Read a tab",
-             "What a tab you opened shows: its last lines of output, the command running or the last one's exit code, and how long it ran.",
+             "What a tab you opened shows: its last lines of output (or all of it, saved to a file), the command running or the last one's exit code, and how long it ran.",
              ["tab": ["type": "string", "description": "The tab: its id from open_tab (tab-3), or its name."],
-              "lines": ["type": "integer", "description": "How many of its last lines (default 60, at most 400)."]],
+              "lines": ["type": "integer", "description": "How many of its last lines (default 60, at most 400)."],
+              "last_command": ["type": "boolean", "description": "Only the latest command's output (the one running, or the last to finish)."],
+              "file": ["type": "boolean", "description": "Save all of it (or with last_command, all of that command's output), as far back as Solanum keeps, to a file and say where, to search or read in parts, instead of returning lines."]],
              required: ["tab"], readOnly: true),
         tool("rename_tab", "Rename a tab",
              "Renames a tab you opened, or your own tab (or, for a project's Lead, a worker's).",

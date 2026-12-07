@@ -10,6 +10,8 @@ final class TabOpener {
     let pane: String
     let id: String
     let opened: Date
+    /// When the agent last read it (read_tab): a notice about a command that ended before that isn't news.
+    var lastRead: Date?
 
     init(pane: String, id: String, opened: Date = Date()) {
         self.pane = pane
@@ -209,27 +211,51 @@ extension Projects {
 
     // MARK: read_tab
 
+    /// A terminal's lines from `from` to `to` (absolute), wrapped lines joined, blank ones at the end dropped.
+    static func text(_ term: Terminal, from: Int, to: Int) -> [String] {
+        var lines: [String] = []
+        var cur = ""
+        guard from <= to else { return [] }
+        for i in from...to {
+            guard let l = term.line(abs: i) else { continue }
+            cur += l.text(trim: !l.wrapped)
+            if !l.wrapped { lines.append(cur); cur = "" }
+        }
+        if !cur.isEmpty { lines.append(cur) }
+        while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
+        return lines
+    }
+
+    /// Where read_tab's file: true puts a tab's output.
+    static func outputFile(_ id: String) -> String {
+        let dir = (NSTemporaryDirectory() as NSString).appendingPathComponent("solanum-tabs")
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        return (dir as NSString).appendingPathComponent("\(id).txt")
+    }
+
     static func readTab(_ req: ProjectTools.Request) -> Data {
         onMain {
             guard let pane = caller(req) else { return notInSolanum }
             let t: TabSession
             switch ownTab(req.args["tab"] as? String, of: pane) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let x): t = x }
+            t.opener?.lastRead = Date()
             let want = min(400, max(1, (req.args["lines"] as? NSNumber)?.intValue ?? 60))
             let p = t.focusedPane, term = p.terminal
             let name = t.opener?.id ?? t.title
+            let toFile = req.args["file"] as? Bool ?? false
+            let onlyLast = req.args["last_command"] as? Bool ?? false
 
-            // Its last lines, wrapped lines joined, blank ones at the end dropped.
-            var lines: [String] = []
-            var cur = ""
+            // From where: everything kept, or the latest command's output (the one running, or the last to finish).
             let last = max(term.cursorAbs, term.firstAbs)
-            for i in max(term.firstAbs, last - want * 2)...last {
-                guard let l = term.line(abs: i) else { continue }
-                cur += l.text(trim: !l.wrapped)
-                if !l.wrapped { lines.append(cur); cur = "" }
+            var from = term.firstAbs
+            var to = last
+            if onlyLast, let b = term.blocks.last(where: { $0.state != .prompt && !$0.command.isEmpty }) {
+                from = max(term.firstAbs, b.outputLine ?? b.commandLine ?? b.promptLine)
+                if b.state == .finished, let e = b.endLine { to = min(last, e) }
             }
-            if !cur.isEmpty { lines.append(cur) }
-            while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
-            if lines.count > want { lines = Array(lines.suffix(want)) }
+            if !toFile { from = max(from, to - want * 2) }
+            var lines = text(term, from: from, to: to)
+            if !toFile, lines.count > want { lines = Array(lines.suffix(want)) }
 
             var head = "\(name) (\(t.title)), in \(FilePaths.abbreviate(p.currentDirectory ?? "", home: NSHomeDirectory())): "
             if p.exited {
@@ -246,7 +272,100 @@ extension Projects {
                 head += "at its prompt."
             }
             if term.usingAlt { head += " A full-screen program is showing; this is its screen." }
+
+            if toFile {
+                let path = outputFile(name)
+                do {
+                    try (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+                } catch {
+                    return ProjectTools.reply("Couldn't write \(path): \(error.localizedDescription)", error: true)
+                }
+                let cut = from == term.firstAbs && term.firstAbs > 0 && !onlyLast
+                return ProjectTools.reply(head + "\n\nSaved \(onlyLast ? "the latest command's output" : "its output") to \(path): \(lines.count) lines"
+                    + (cut ? " (as far back as Solanum keeps; Settings › Scrollback sets how much)" : "")
+                    + ". Search it (grep) or read it in parts; read_tab with file: true writes it afresh.")
+            }
             return ProjectTools.reply(head + "\n\n" + (lines.isEmpty ? "(nothing printed yet)" : lines.joined(separator: "\n")))
+        }
+    }
+
+    // MARK: Notices
+
+    /// A tab's command finished (or its shell ended), for the agent that opened it.
+    final class TabNote {
+        weak var tab: TabSession?
+        let text: String
+        let ended: Date
+        init(tab: TabSession, text: String, ended: Date) { self.tab = tab; self.text = text; self.ended = ended }
+    }
+
+    /// Notices waiting for each opener (by its pane id), the last finished command noted in each opened tab's pane, and
+    /// when each agent last finished a turn.
+    private static var tabNotes: [String: [TabNote]] = [:]
+    private static var notedBlock: [String: Int] = [:]
+    private static var notedEnd = Set<String>()
+    static var turnEnded: [String: Date] = [:]
+    private static var noteTimer: Timer?
+
+    /// Every second, for a tab an agent opened: a command that's finished there since, or its shell ending, is noted
+    /// for that agent.
+    static func watchOpened(_ p: TerminalView) {
+        guard let t = p.tab, let o = t.opener, p === t.focusedPane else { return }
+        let name = "\(o.id) (\(t.title))"
+        if p.exited {
+            guard notedEnd.insert(p.paneID).inserted else { return }
+            queue(TabNote(tab: t, text: "[Solanum] \(name): its shell ended. close_tab it, or open another.", ended: Date()), for: o.pane)
+            return
+        }
+        guard let b = p.terminal.blocks.last(where: { $0.state == .finished }), notedBlock[p.paneID] != b.id else { return }
+        notedBlock[p.paneID] = b.id
+        guard !b.command.isEmpty, !b.isAgentSession, (b.endTime ?? Date()) >= o.opened else { return }
+        let code = b.exitCode ?? 0
+        var text = "[Solanum] \(name) finished: \(b.command) exited \(code)" + (b.duration.map { " after \(TerminalView.formatDuration($0))" } ?? "") + "."
+        if let o = b.outputLine, let e = b.endLine {
+            let tail = Self.text(p.terminal, from: max(o, e - 40), to: e).suffix(code == 0 ? 6 : 15)
+            if !tail.isEmpty { text += " Its last lines:\n" + tail.map { "    " + $0 }.joined(separator: "\n") }
+        }
+        text += "\n(read_tab \(o.id) for more; file: true saves all of it.)"
+        queue(TabNote(tab: t, text: text, ended: b.endTime ?? Date()), for: o.pane)
+    }
+
+    private static func queue(_ n: TabNote, for pane: String) {
+        tabNotes[pane, default: []].append(n)
+        guard noteTimer == nil else { return }
+        noteTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { t in
+            deliverTabNotes()
+            if tabNotes.isEmpty { t.invalidate(); noteTimer = nil }
+        }
+    }
+
+    /// Pastes each agent's waiting notices into its Claude Code once it's finished its turn and the user isn't typing
+    /// there (as workers' reports go to a Lead; a Lead's go with those). One it has read the tab since is dropped.
+    static func deliverTabNotes() {
+        for (id, notes) in tabNotes {
+            let live = notes.filter { n in n.tab.map { t in (t.opener?.lastRead ?? .distantPast) < n.ended } ?? false }
+            guard !live.isEmpty, let p = allPanes.first(where: { $0.paneID == id }), !p.exited else { tabNotes[id] = nil; continue }
+            if let proj = p.tab?.group?.project, proj.leadPane == id {
+                proj.pending += live.map(\.text)
+                tabNotes[id] = nil
+                deliverSoon()
+                continue
+            }
+            tabNotes[id] = live
+            p.updateAgent()
+            let stopped = turnEnded[id] ?? live.map(\.ended).min()
+            guard p.pty?.foregroundAgent == .claude || p.devPretendingClaude, ProjectReports.canDeliver(
+                leadDone: p.agent?.status == .done, bracketed: p.terminal.bracketedPaste || p.devPretendingClaude,
+                quietFor: Date().timeIntervalSince(p.lastOutputAt), lastKey: p.lastKeyAt, stoppedAt: stopped) else { continue }
+            tabNotes[id] = nil
+            turnEnded[id] = nil
+            // Headless test runs: said, not typed into the shell pretending to be Claude Code.
+            if p.devPretendingClaude {
+                FileHandle.standardError.write("delivered to \(p.tab?.title ?? id):\n\(ProjectReports.message(live.map(\.text)))\n--\n".data(using: .utf8)!)
+                continue
+            }
+            p.sendPaste(ProjectReports.message(live.map(\.text)))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak p] in p?.send("\r") }
         }
     }
 

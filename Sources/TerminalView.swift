@@ -767,6 +767,7 @@ final class TerminalView: NSView, TerminalDelegate {
     func refreshTitle() {
         // A command on the ssh host has finished once its prompt is back and the output has stopped.
         if terminal.sshControlPath != nil, Date().timeIntervalSince(lastOutputAt) > 0.3, terminal.remoteOutputQuiet() { needsDisplay = true }
+        if tab?.opener != nil { Projects.watchOpened(self) }
         let t = displayTitle
         if t != lastTitle {
             lastTitle = t
