@@ -34,7 +34,7 @@ extension TabSession {
             return ("running · " + TerminalView.formatDuration(b.duration ?? 0), .running)
         }
         if p.pty?.hasForegroundJob == true { return ("running " + (p.pty?.foregroundProcessName ?? ""), .running) }
-        if let b = t.blocks.last(where: { $0.state == .finished && !$0.command.isEmpty }) {
+        if let b = t.blocks.last(where: { $0.state == .finished && !$0.command.isEmpty && !$0.restored }) {
             let code = b.exitCode ?? 0
             return (code == 0 ? "✓ done" : "✗ exited \(code)", code == 0 ? .ok : .failed)
         }
@@ -266,7 +266,7 @@ extension Projects {
                 head += "running \(b.command.isEmpty ? "a command" : b.command) for \(TerminalView.formatDuration(b.duration ?? 0))."
             } else if p.pty?.hasForegroundJob == true {
                 head += "running \(p.pty?.foregroundProcessName ?? "a command")."
-            } else if let b = term.blocks.last(where: { $0.state == .finished && !$0.command.isEmpty }) {
+            } else if let b = term.blocks.last(where: { $0.state == .finished && !$0.command.isEmpty && !$0.restored }) {
                 head += "at its prompt. The last command, \(b.command), exited \(b.exitCode ?? 0)" + (b.duration.map { " after \(TerminalView.formatDuration($0))" } ?? "") + "."
             } else {
                 head += "at its prompt."
@@ -319,7 +319,7 @@ extension Projects {
         }
         guard let b = p.terminal.blocks.last(where: { $0.state == .finished }), notedBlock[p.paneID] != b.id else { return }
         notedBlock[p.paneID] = b.id
-        guard !b.command.isEmpty, !b.isAgentSession, (b.endTime ?? Date()) >= o.opened else { return }
+        guard !b.command.isEmpty, !b.isAgentSession, !b.restored, (b.endTime ?? Date()) >= o.opened else { return }
         let code = b.exitCode ?? 0
         var text = "[Solanum] \(name) finished: \(b.command) exited \(code)" + (b.duration.map { " after \(TerminalView.formatDuration($0))" } ?? "") + "."
         if let o = b.outputLine, let e = b.endLine {

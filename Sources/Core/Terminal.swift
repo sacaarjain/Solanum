@@ -27,6 +27,10 @@ final class Block {
     var startTime: Date?
     var endTime: Date?
     var collapsed = false
+    /// Where the command resumes on each of its continuation lines (after bash's or zsh's "> " prompt), by line.
+    var continuationCols: [Int: Int] = [:]
+    /// Rebuilt from a restored session's text, not run in this shell.
+    var restored = false
     /// Run on an ssh host, found from Enter at its prompt (see `remoteEnterPressed`): how it exited isn't known.
     var onHost = false
 
@@ -70,6 +74,7 @@ final class Block {
         commandLine = commandLine.map(f)
         outputLine = outputLine.map(f)
         endLine = endLine.map(f)
+        continuationCols = Dictionary(continuationCols.map { (f($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
     }
 }
 
@@ -1130,8 +1135,10 @@ final class Terminal {
         case "B": commandStart()
         case "C": outputStart()
         case "D":
-            let parts = s.split(separator: ";")
-            commandFinished(parts.count > 1 ? Int(parts[1]) : nil)
+            // "D;<exit code>", or from a restored session's text "D;<code or nothing>;solanum-took=<seconds>".
+            let parts = s.split(separator: ";", omittingEmptySubsequences: false)
+            let took = parts.dropFirst(2).first { $0.hasPrefix("solanum-took=") }.flatMap { Double($0.dropFirst(13)) }
+            commandFinished(parts.count > 1 ? Int(parts[1]) : nil, took: took)
         default: break
         }
     }
@@ -1149,6 +1156,7 @@ final class Terminal {
         if let b = currentBlock, b.state == .prompt {
             b.promptLine = cursorAbs
             b.commandLine = nil
+            b.continuationCols = [:]
             return
         }
         if currentBlock?.state == .running { commandFinished(nil) }
@@ -1156,6 +1164,12 @@ final class Terminal {
     }
 
     private func commandStart() {
+        // On a line after the command's first, it's the continuation prompt's mark (PS2, after "for …; do" or a
+        // trailing "&&"): the command goes on from here.
+        if let c = currentBlock, c.state == .prompt, let first = c.commandLine, cursorAbs > first {
+            c.continuationCols[cursorAbs] = cursorX
+            return
+        }
         let b: Block
         if let c = currentBlock, c.state == .prompt { b = c } else { b = newBlock(at: cursorAbs) }
         b.commandLine = cursorAbs
@@ -1180,22 +1194,35 @@ final class Terminal {
         var out = ""
         for a in startLine...endLine {
             guard let l = line(abs: a) else { continue }
-            out += l.text(from: a == startLine ? startCol : 0, trim: !l.wrapped)
+            out += l.text(from: a == startLine ? startCol : b.continuationCols[a] ?? 0, trim: !l.wrapped)
             if !l.wrapped && a != endLine { out += "\n" }
         }
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func commandFinished(_ code: Int?) {
+    /// `took`: it's a command from a restored session, which ran that long; nothing's told it finished.
+    private func commandFinished(_ code: Int?, took: Double? = nil) {
         guard let b = currentBlock, b.state == .running else { return }
         b.exitCode = code
         b.endTime = Date()
+        if let took { b.startTime = b.endTime?.addingTimeInterval(-took); b.restored = true }
         let end = cursorX == 0 ? cursorAbs - 1 : cursorAbs
         b.endLine = max(end, (b.outputLine ?? b.promptLine + 1) - 1, b.promptLine)
         b.state = .finished
         title = nil
         hyperlink = nil  // a program that quit mid-link doesn't link the shell's output
-        delegate?.terminalBlockFinished(self, block: b)
+        if took == nil { delegate?.terminalBlockFinished(self, block: b) }
+    }
+
+    /// The last line of what a command printed: where it ended, or for one still running, its last line with
+    /// anything on it so far. Nil when it hasn't printed anything.
+    func outputEnd(of b: Block) -> Int? {
+        guard let o = b.outputLine else { return nil }
+        if b.state == .finished { return b.endLine.flatMap { $0 >= o ? $0 : nil } }
+        guard b.state == .running else { return nil }
+        var e = cursorAbs
+        while e >= o, line(abs: e)?.isBlank ?? true { e -= 1 }
+        return e >= o ? e : nil
     }
 
     // MARK: - Commands on an ssh host

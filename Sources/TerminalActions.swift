@@ -16,11 +16,15 @@ extension TerminalView: NSMenuItemValidation {
             return !terminal.usingAlt && !navStops().isEmpty
         case #selector(collapseAllBlocks(_:)), #selector(expandAllBlocks(_:)):
             return !terminal.usingAlt && terminal.blocks.contains { $0.state == .finished }
-        case #selector(copyBlockCommand(_:)), #selector(copyBlockOutput(_:)), #selector(toggleBlockCollapse(_:)):
+        case #selector(copyBlockCommand(_:)), #selector(copyBlockOutput(_:)):
             return !terminal.usingAlt && (targetTurn != nil || targetBlock != nil)
+        case #selector(toggleBlockCollapse(_:)):
+            return !terminal.usingAlt && (targetTurn != nil || targetBlock?.state == .finished)
         case #selector(sendToChat(_:)):
             return !terminal.usingAlt && selectedTurnLine == nil && targetBlock != nil
-        case #selector(rerunBlockCommand(_:)), #selector(saveCommandAsSnippet(_:)):
+        case #selector(rerunBlockCommand(_:)):
+            return !terminal.usingAlt && targetTurn == nil && targetBlock?.state == .finished
+        case #selector(saveCommandAsSnippet(_:)):
             return !terminal.usingAlt && targetTurn == nil && targetBlock != nil
         case #selector(jumpToPrompt(_:)):
             return !terminal.usingAlt && terminal.blocks.contains { !terminal.agentTurns(in: $0).isEmpty }
@@ -104,7 +108,7 @@ extension TerminalView: NSMenuItemValidation {
     var targetBlock: Block? { selectedBlock ?? finishedBlocks.last }
 
     func blockText(_ b: Block, includeCommand: Bool) -> String {
-        guard let o = b.outputLine, let e = b.endLine, e >= o else { return includeCommand ? b.command : "" }
+        guard let o = b.outputLine, let e = terminal.outputEnd(of: b) else { return includeCommand ? b.command : "" }
         let out = textForRange(from: GridPos(line: o, col: 0), to: GridPos(line: e, col: terminal.cols - 1))
         let trimmed = out.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
         return includeCommand ? "$ \(b.command)\n\(trimmed)" : trimmed

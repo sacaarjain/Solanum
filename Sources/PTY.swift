@@ -516,6 +516,8 @@ enum ShellIntegration {
         __solanum_postcmd() {
             case "$PS1" in *'133;A'*) ;; *) PS1='\[\033]133;A\007\]'"$PS1" ;; esac
             case "$PS1" in *'133;B'*) ;; *) PS1="$PS1"'\[\033]133;B\007\]' ;; esac
+            # The continuation prompt ("> " after "for …; do" or a trailing "&&") marks where the command goes on.
+            case "$PS2" in *'133;B'*) ;; *) PS2="$PS2"'\[\033]133;B\007\]' ;; esac
             __solanum_ready=1
         }
 
@@ -597,6 +599,7 @@ enum ShellIntegration {
     _solanum_post() {
         [[ "$PS1" == *'133;A'* ]] || PS1=$'%{\e]133;A\a%}'"$PS1"
         [[ "$PS1" == *'133;B'* ]] || PS1="$PS1"$'%{\e]133;B\a%}'
+        [[ "$PS2" == *'133;B'* ]] || PS2="$PS2"$'%{\e]133;B\a%}'
     }
     _solanum_preexec() {
         _solanum_running=1

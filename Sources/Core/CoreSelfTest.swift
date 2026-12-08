@@ -655,6 +655,29 @@ enum CoreSelfTest {
                   "\(t.blocks.count) \(b?.command ?? "") \(String(describing: b?.outputLine)) \(String(describing: b?.endLine))")
         }
         do {
+            // A command over several lines: the continuation prompt ("> ") marks where it goes on, and isn't part of it.
+            let (t, _) = make(40, 12)
+            let a = "\u{1b}]133;A\u{07}", b = "\u{1b}]133;B\u{07}", c = "\u{1b}]133;C\u{07}"
+            feed(t, a + "$ " + b + "for i in 1 2; do\r\n> " + b + "  echo $i\r\n> " + b + "done\r\n" + c + "1\r\n2\r\n\u{1b}]133;D;0\u{07}")
+            feed(t, a + "$ " + b + "npx vite\r\n" + c + "ready on :5173\r\n\r\n")
+            let first = t.blocks.first, server = t.blocks.last
+            check("multi-line command, without its continuation prompts", first?.command == "for i in 1 2; do\n  echo $i\ndone"
+                  && first?.outputLine == 3 && first?.endLine == 4, first?.command ?? "-")
+            check("a running command's output ends at its last line so far", server?.state == .running && server.map(t.outputEnd) == 6
+                  && server.map(BlockActions.pickable) == true && server.map { BlockActions.offersButtons($0, outputEnd: t.outputEnd(of: $0)) } == true
+                  && server.map { BlockActions.offersButtons($0) } == false)
+            // Saved and restored (narrower), they're commands again: the same commands, exits and times, not run now.
+            let (u, _) = make(30, 12)
+            feed(u, t.restorableText(maxLines: 100))
+            let r = u.blocks
+            check("restored text keeps its commands", r.count == 2 && r[0].command == first?.command && r[0].exitCode == 0 && r[0].restored
+                  && r[0].state == .finished && r[1].command == "npx vite" && r[1].state == .finished && r[1].exitCode == nil
+                  && u.line(abs: r[0].outputLine ?? 0)?.text() == "1" && u.line(abs: r[1].outputLine ?? 0)?.text() == "ready on :5173"
+                  && r[0].continuationCols.count == 2, r.map { "\($0.command)|\($0.state)|\(String(describing: $0.exitCode))" }.description)
+            check("a restored command's badge: how long it ran; unknown exit shows no tick",
+                  BlockActions.badge(r[1], shown: true)?.kind == .plain && BlockActions.badge(r[0], shown: true)?.kind == .succeeded)
+        }
+        do {
             let (t, _) = make()
             feed(t, "\u{1b}(0lqk\u{1b}(B")
             check("DEC line drawing", t.screen[0].cells[0].ch == 0x250C && t.screen[0].cells[1].ch == 0x2500)

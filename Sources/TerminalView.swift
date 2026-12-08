@@ -2235,8 +2235,8 @@ final class TerminalView: NSView, TerminalDelegate {
                 badgeRect = drawBadge(badge.text, color: badge.color, rightX: bounds.width - padX, centerY: rowY(s.first) + fonts.cellH / 2, ctx)
             }
 
-            // "Copy output" beside the badge while the pointer is over a finished command that printed something.
-            if startsHere, b === hoverBlock || b === copiedBlock, BlockActions.offersButtons(b) {
+            // "Copy output" beside the badge while the pointer is over a command that's printed something.
+            if startsHere, b === hoverBlock || b === copiedBlock, BlockActions.offersButtons(b, outputEnd: terminal.outputEnd(of: b)) {
                 let right = (badgeRect?.minX ?? bounds.width - padX) - 6
                 let rect = drawCopyPill(b === copiedBlock ? "Copied" : "Copy output", copied: b === copiedBlock, hover: hoverBlockCopy,
                                         rightX: right, top: { self.rowY(s.first) + (self.fonts.cellH - $0) / 2 }, ctx)

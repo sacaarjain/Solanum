@@ -602,7 +602,7 @@ extension TerminalView {
         // Otherwise it selects (or deselects) the agent turn or command block under the pointer.
         if !terminal.usingAlt, let t = terminal.agentTurn(containing: pos.line) {
             selectTurn(selectedTurnLine == t.promptLine ? nil : t)
-        } else if let b = blockAt(abs: pos.line), b.state == .finished, !terminal.usingAlt {
+        } else if let b = blockAt(abs: pos.line), BlockActions.pickable(b), !terminal.usingAlt {
             selectedTurnLine = nil
             // ⌘-click adds to the selection or takes out of it; a plain click selects just this one.
             if cmd {
@@ -1171,7 +1171,7 @@ extension TerminalView {
                          action: #selector(toggleBlockCollapse(_:)), keyEquivalent: "")
             menu.addItem(withTitle: "Jump to Prompt…", action: #selector(jumpToPrompt(_:)), keyEquivalent: "")
             menu.addItem(.separator())
-        } else if let b = blockAt(abs: pos.line), b.state == .finished {
+        } else if !terminal.usingAlt, let b = blockAt(abs: pos.line), BlockActions.pickable(b) {
             selectedTurnLine = nil
             // Right-clicking one of several selected commands acts on them all.
             if selectedBlocks.count > 1, isSelected(b) {
@@ -1192,8 +1192,11 @@ extension TerminalView {
             let send = NSMenuItem(title: "Send to Chat", action: nil, keyEquivalent: "")
             send.submenu = AgentChats.menu(sending: blockText(b, includeCommand: true), from: self)
             menu.addItem(send)
-            menu.addItem(withTitle: "Re-run Command", action: #selector(rerunBlockCommand(_:)), keyEquivalent: "")
-            menu.addItem(withTitle: b.collapsed ? "Expand Output" : "Collapse Output", action: #selector(toggleBlockCollapse(_:)), keyEquivalent: "")
+            // One still running (a dev server) can be copied but not run again or folded yet.
+            if b.state == .finished {
+                menu.addItem(withTitle: "Re-run Command", action: #selector(rerunBlockCommand(_:)), keyEquivalent: "")
+                menu.addItem(withTitle: b.collapsed ? "Expand Output" : "Collapse Output", action: #selector(toggleBlockCollapse(_:)), keyEquivalent: "")
+            }
             menu.addItem(withTitle: "Save Command as Snippet…", action: #selector(saveCommandAsSnippet(_:)), keyEquivalent: "")
             menu.addItem(.separator())
         }

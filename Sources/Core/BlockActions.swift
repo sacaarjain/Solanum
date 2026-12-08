@@ -6,10 +6,16 @@ import Foundation
 // (TerminalPane); each draws them its own way.
 
 enum BlockActions {
-    /// "Copy output" and "Send to chat" on a command: one that finished and printed something, not an agent's session
-    /// (whose prompts have their own).
-    static func offersButtons(_ b: Block) -> Bool {
-        guard b.state == .finished, !b.isAgentSession, let o = b.outputLine, let e = b.endLine else { return false }
+    /// A command that can be picked (clicked) and copied: one that's finished, or one still running (a dev server, a
+    /// watcher) that isn't an agent's session (whose prompts are picked instead).
+    static func pickable(_ b: Block) -> Bool {
+        b.state == .finished || (b.state == .running && !b.isAgentSession)
+    }
+
+    /// "Copy output" and "Send to chat" on a command: one that's printed something and can be picked. `outputEnd` is
+    /// its output's last line (`Terminal.outputEnd(of:)`); without it, only a finished command gets them.
+    static func offersButtons(_ b: Block, outputEnd: Int? = nil) -> Bool {
+        guard pickable(b), !b.isAgentSession, let o = b.outputLine, let e = outputEnd ?? b.endLine else { return false }
         return e >= o
     }
 
@@ -24,8 +30,8 @@ enum BlockActions {
             guard d > 1 && !b.isAgentSession else { return nil }
             return ("\u{25CF} running  \(NoticeRules.formatDuration(d))", .running)
         default:
-            // How a command on an ssh host exited isn't known: just how long it took.
-            if b.onHost { return (NoticeRules.formatDuration(d), .plain) }
+            // How a command on an ssh host (or one restored while it ran) exited isn't known: just how long it took.
+            if b.onHost || b.exitCode == nil { return (NoticeRules.formatDuration(d), .plain) }
             if b.failed { return ("\u{2715} exit \(b.exitCode ?? -1)  \u{00B7}  \(NoticeRules.formatDuration(d))", .failed) }
             return ("\u{2713} \(NoticeRules.formatDuration(d))", .succeeded)
         }

@@ -352,7 +352,7 @@ final class AgentRailView: PageCanvas {
         case .ok: dot = th.ansi[2]; said = "done"
         case .failed:
             dot = th.ansi[1]
-            said = "exit \(t.focusedPane.terminal.blocks.last { $0.state == .finished && !$0.command.isEmpty }?.exitCode ?? 1)"
+            said = "exit \(t.focusedPane.terminal.blocks.last { $0.state == .finished && !$0.command.isEmpty && !$0.restored }?.exitCode ?? 1)"
         case .idle: dot = th.dimText.withAlphaComponent(0.6); said = "idle"
         case .ended: dot = th.dimText.withAlphaComponent(0.6); said = "ended"
         }
