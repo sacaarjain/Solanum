@@ -347,8 +347,15 @@ final class RemoteImages {
             Self.log("stuck \(Int(now.timeIntervalSince(started)))s, trying again: \(url.absoluteString)\(state)")
         }
         if let f = failed[url], now < f.retry { return nil }
-        loading[url] = now
         let path = file(for: url)
+        // Already on disk: read now, in this draw. The memory cache lets pictures go when the Mac runs short of memory,
+        // and loading one back in the background drew it as its stand-in (initials on a plain disc) for a frame or
+        // two first, so avatars blinked between the two as the pages redrew. These files are small (a few KB).
+        if loading[url] == nil, let d = try? Data(contentsOf: path), let img = NSImage(data: d) {
+            cache.setObject(img, forKey: url as NSURL)
+            return img
+        }
+        loading[url] = now
         let attempts = failed[url]?.attempts ?? 0
         DispatchQueue.global(qos: .utility).async {
             let (img, problem, permanent) = Self.load(url, from: path)
@@ -774,13 +781,17 @@ class PageCanvas: NSView {
     }
 
     /// A picture clipped to a circle (or rounded square), over a disc in case it's missing or see-through; `initials`
-    /// show while it loads.
-    func avatar(_ url: URL?, _ r: NSRect, initials: String = "", square: Bool = false, fit: Bool = false, bg: NSColor? = nil) {
+    /// show while it loads. With a person's `colorKey` (`JiraUser.colorKey`), the disc behind their initials is in
+    /// their own color, the same wherever and whenever they're drawn (`AvatarColor`).
+    func avatar(_ url: URL?, _ r: NSRect, initials: String = "", square: Bool = false, fit: Bool = false, bg: NSColor? = nil,
+                colorKey: String? = nil) {
         guard visible(r) else { return }
         let path = square ? NSBezierPath(roundedRect: r, xRadius: r.width * 0.22, yRadius: r.width * 0.22) : NSBezierPath(ovalIn: r)
-        (bg ?? th.foreground.withAlphaComponent(th.isDark ? 0.10 : 0.08)).setFill()
+        let img = RemoteImages.shared.image(url)
+        let own = img == nil ? colorKey.map { Self.personColor($0) } : nil
+        (own ?? bg ?? th.foreground.withAlphaComponent(th.isDark ? 0.10 : 0.08)).setFill()
         path.fill()
-        if let img = RemoteImages.shared.image(url) {
+        if let img {
             NSGraphicsContext.saveGraphicsState()
             path.addClip()
             let s = img.size
@@ -797,8 +808,14 @@ class PageCanvas: NSView {
             NSGraphicsContext.restoreGraphicsState()
         } else if !initials.isEmpty {
             let f = NSFont.systemFont(ofSize: max(9, r.height * 0.36), weight: .semibold)
-            text(initials, f, th.dimText, x: r.minX, y: r.midY - (f.ascender - f.descender) / 2 - 1, width: r.width, align: .center)
+            text(initials, f, own == nil ? th.dimText : .white, x: r.minX, y: r.midY - (f.ascender - f.descender) / 2 - 1, width: r.width, align: .center)
         }
+    }
+
+    /// The color `AvatarColor` gives the person `key` names.
+    static func personColor(_ key: String) -> NSColor {
+        let v = AvatarColor.rgb(for: key)
+        return NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
     }
 
     static func initials(_ name: String) -> String {
