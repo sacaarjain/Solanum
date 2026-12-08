@@ -1488,6 +1488,11 @@ enum SnapshotHelper {
                         if let e = NSEvent.mouseEvent(with: .leftMouseDown, location: loc, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
                                                       context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { pane.mouseDown(with: e) }
                     }
+                    if action == "print-screen" {
+                        let t = pane.terminal
+                        let rows = (0..<t.rows).map { t.screen[$0].text() }.enumerated().filter { !$0.element.trimmingCharacters(in: .whitespaces).isEmpty }
+                        FileHandle.standardError.write(("screen (cursor row \(t.cursorY)):\n" + rows.map { "\($0.offset): \($0.element)" }.joined(separator: "\n") + "\n").data(using: .utf8)!)
+                    }
                     if action == "print-turns" {
                         // The agent turns found, and each bottom line's first cell (its character and background).
                         let t = pane.terminal
@@ -2297,6 +2302,7 @@ enum SnapshotHelper {
                                 v.input.keyDown(with: e)
                                 FileHandle.standardError.write("esc: preview \(v.preview.isHidden ? "closed" : "open")\n".data(using: .utf8)!)
                             }
+                        case let f where f.hasPrefix("pick:"): pane.chat?.pickMenuItem(String(f.dropFirst(5)))
                         case "to-terminal": pane.chat?.toggle.onPick?(false)
                         case "to-chat": pane.chat?.toggle.onPick?(true)
                         case "history-up": _ = pane.chat?.view.historyKey(up: true)

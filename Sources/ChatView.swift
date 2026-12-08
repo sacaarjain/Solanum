@@ -245,6 +245,8 @@ final class ChatController {
     /// Esc: stops what Claude is doing.
     func interrupt() {
         pane?.send("\u{1b}")
+        // Stopped: no busy line kept on waiting for a reply that isn't coming.
+        view.stopped()
         // Stopped before it began, Claude Code puts the message back in its box: it comes back to this one instead.
         takeBackPromptBox(after: 0.8)
     }
@@ -259,6 +261,37 @@ final class ChatController {
     }
 
     /// What's in Claude Code's box (a message put back there), moved to this one.
+    /// A key for the menu Claude Code shows, sent to it; the box shows what it does a moment later.
+    func menuKey(_ k: String) {
+        guard let pane else { return }
+        pane.send(k)
+        refreshSoon()
+    }
+
+    func refreshSoon() {
+        for d in [0.08, 0.2, 0.45] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in
+                guard let self, let pane = self.pane else { return }
+                self.view.refreshQuestion(pane)
+            }
+        }
+    }
+
+    /// One of the menu's items, picked with a click: Claude Code's ❯ moved to it a step at a time (watching its
+    /// screen, since section labels are skipped), then Return.
+    func pickMenuItem(_ text: String, steps: Int = 0) {
+        guard let pane, steps < 80 else { return }
+        let t = pane.terminal
+        guard let m = ChatLog.screenMenu((0..<t.rows).map { t.screen[$0].text() }), let at = m.items.firstIndex(where: \.selected),
+              let to = m.items.firstIndex(where: { $0.text == text && !$0.header }) else { return }
+        if at == to {
+            pane.send("\r")
+            return refreshSoon()
+        }
+        pane.send(to > at ? "\u{1b}[B" : "\u{1b}[A")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.pickMenuItem(text, steps: steps + 1) }
+    }
+
     /// Moves what's written between the chat's box and Claude Code's (not while it asks something on its screen).
     private func carryDraft(toChat: Bool) {
         guard let pane, pane.pty?.hasForegroundJob == true, pane.agent?.status != .waiting, pane.terminal.bracketedPaste else { return }
@@ -825,8 +858,8 @@ final class ChatView: NSView, NSTextViewDelegate {
         attachments.frame = NSRect(x: box.minX + 8, y: box.minY + 6, width: box.width - 16, height: max(0, stripH - 6))
         inputScroll.frame = NSRect(x: box.minX + 8, y: box.minY + stripH, width: box.width - 16, height: ih)
         preview.place(above: attachments.frame, in: bounds)
-        let sh = CGFloat(min(suggestions.items.count, ChatSuggestions.maxRows)) * ChatSuggestions.rowH + 10
-        suggestions.frame = NSRect(x: box.minX, y: box.minY - sh - 6, width: min(box.width, 620), height: sh)
+        let sh = suggestions.screenMenu.map { suggestions.menuHeight($0) } ?? CGFloat(min(suggestions.items.count, ChatSuggestions.maxRows)) * ChatSuggestions.rowH + 10
+        suggestions.frame = NSRect(x: box.minX, y: box.minY - sh - 6, width: min(box.width, suggestions.screenMenu == nil ? 620 : 680), height: sh)
         bar.frame = NSRect(x: box.minX + 6, y: box.maxY - barH, width: box.width - 12, height: barH - 4)
         input.frame.size.width = inputScroll.contentSize.width
         input.textContainer?.containerSize = NSSize(width: inputScroll.contentSize.width, height: .greatestFiniteMagnitude)
@@ -858,6 +891,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     /// The box's hint, for what's going on: a worker's pane, Claude busy, a plan to answer.
     var placeholder: String {
         if let w = controller?.paneIsWorker { return "Message \(w) directly (usually you'd ask the Lead)…" }
+        if suggestions.screenMenu != nil { return "↑ ↓ to move, Return to pick, Esc to close Claude Code's menu" }
         if canvas.busy != nil { return canvas.waiting.isEmpty ? "Queue a message for when Claude stops…" : "Press ↑ to edit queued messages" }
         if canvas.awaitingPlan { return "Or reply: \"go\", \"keep it all here\"…" }
         return "Message Claude…"
@@ -883,7 +917,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         if items.map(\.insert) != suggestions.items.map(\.insert) { suggestions.selected = 0; suggestions.top = 0 }
         suggestions.items = items
         suggestions.range = range
-        suggestions.isHidden = items.isEmpty
+        suggestions.isHidden = items.isEmpty && suggestions.screenMenu == nil
         suggestions.needsDisplay = true
         needsLayout = true
     }
@@ -977,6 +1011,18 @@ final class ChatView: NSView, NSTextViewDelegate {
 
     /// When the busy line was kept on past Claude's stopping, waiting for its reply.
     private var lingering: Date?
+    /// Stopped with Esc: the busy line isn't kept on, until Claude's working again.
+    private var stoppedByUser = false
+
+    func stopped() {
+        stoppedByUser = true
+        lingering = nil
+        if canvas.busy != nil {
+            canvas.busy = nil
+            canvas.resize(stickToBottom: canvas.isNearBottom)
+            needsDisplay = true
+        }
+    }
 
     /// Claude's last word isn't in yet: the conversation ends with your message, a notice, or tool calls.
     private var awaitingReply: Bool {
@@ -1030,11 +1076,25 @@ final class ChatView: NSView, NSTextViewDelegate {
         }
         // Done working before its reply is in the transcript (written a moment later): the busy line stays until
         // the reply comes (setItems), so there's no gap with nothing going on.
-        if busy == nil, question == nil, let was = canvas.busy, awaitingReply {
+        if status == .working { stoppedByUser = false }
+        if busy == nil, question == nil, let was = canvas.busy, awaitingReply, !stoppedByUser {
             if lingering == nil { lingering = Date() }
             if let l = lingering, Date().timeIntervalSince(l) < 20 { busy = was } else { lingering = nil }
         } else if busy != nil {
             lingering = nil
+        }
+        // A menu Claude Code shows (/mcp, /agents…), in the box above the one to type in, to pick from.
+        var onScreen: ChatLog.ScreenMenu?
+        if status != .working, status != .waiting {
+            let t = pane.terminal
+            onScreen = ChatLog.screenMenu((0..<t.rows).map { t.screen[$0].text() })
+        }
+        if onScreen != suggestions.screenMenu {
+            suggestions.screenMenu = onScreen
+            suggestions.isHidden = onScreen == nil && suggestions.items.isEmpty
+            suggestions.needsDisplay = true
+            needsLayout = true
+            needsDisplay = true
         }
         if question != canvas.question || busy != canvas.busy {
             // A new question comes into view.
@@ -1100,7 +1160,9 @@ final class ChatView: NSView, NSTextViewDelegate {
         let shown = typed.isEmpty ? text : typed
         let pics = images.compactMap { NSImage(contentsOfFile: $0) }
         if !pics.isEmpty { canvas.pendingPictures[shown] = pics }
-        if canvas.editingID != nil { canvas.resending = shown } else { canvas.addPending(shown) }
+        // A command ("/mcp") isn't a message: nothing greyed waits for it.
+        if shown.hasPrefix("/"), !shown.contains("\n") {
+        } else if canvas.editingID != nil { canvas.resending = shown } else { canvas.addPending(shown) }
         canvas.resize(stickToBottom: true)
     }
 
@@ -1175,6 +1237,17 @@ final class ChatInputView: NSTextView {
 
     override func keyDown(with e: NSEvent) {
         let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Claude Code's menu showing: its keys go to it (Esc whatever's typed; the rest with nothing typed).
+        if mods.intersection([.shift, .command, .option, .control]).isEmpty, chat?.suggestions.screenMenu != nil, let c = chat?.controller {
+            let empty = string.isEmpty
+            switch e.keyCode {
+            case 126 where empty: return c.menuKey("\u{1b}[A")
+            case 125 where empty: return c.menuKey("\u{1b}[B")
+            case 36 where empty, 76 where empty: return c.menuKey("\r")
+            case 53: return c.menuKey("\u{1b}")
+            default: break
+            }
+        }
         if mods.intersection([.shift, .command, .option, .control]).isEmpty, chat?.suggestionKey(e) == true { return }
         if e.keyCode == 126 || e.keyCode == 125, mods.intersection([.shift, .command, .option, .control]).isEmpty,
            chat?.historyKey(up: e.keyCode == 126) == true { return }
@@ -2845,6 +2918,51 @@ final class ChatHeader: PageCanvas {
 final class ChatSuggestions: PageCanvas {
     weak var chat: ChatView?
     var items: [ChatComplete.Suggestion] = []
+    /// A menu Claude Code shows on its screen, drawn here instead (see ChatLog.screenMenu).
+    var screenMenu: ChatLog.ScreenMenu?
+    static let menuMaxRows = 12
+
+    /// The rows of a menu shown: around the one picked, at most menuMaxRows.
+    private func menuWindow(_ m: ChatLog.ScreenMenu) -> Range<Int> {
+        let n = m.items.count, k = Self.menuMaxRows
+        guard n > k else { return 0..<n }
+        let at = m.items.firstIndex(where: \.selected) ?? 0
+        let lo = max(0, min(at - k / 2, n - k))
+        return lo..<(lo + k)
+    }
+
+    func menuHeight(_ m: ChatLog.ScreenMenu) -> CGFloat {
+        (m.title.isEmpty ? 0 : 30) + CGFloat(menuWindow(m).count) * 26 + 34
+    }
+
+    private func drawMenu(_ m: ChatLog.ScreenMenu) {
+        let card = bounds.insetBy(dx: 0.5, dy: 0.5)
+        fill(card, th.background.mix(th.foreground, th.isDark ? 0.07 : 0.03).withAlphaComponent(1), radius: 10)
+        stroke(card, th.border, radius: 10)
+        var y: CGFloat = 8
+        if !m.title.isEmpty {
+            let tw = text(m.title[0], .systemFont(ofSize: 13, weight: .semibold), th.foreground, x: 14, y: y + 2, width: bounds.width - 28)
+            if m.title.count > 1 { text(m.title[1], .systemFont(ofSize: 12), th.dimText, x: 14 + tw + 10, y: y + 3, width: max(0, bounds.width - tw - 38)) }
+            y += 30
+        }
+        let mono = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .medium), small = NSFont.systemFont(ofSize: 12)
+        for i in menuWindow(m) {
+            let item = m.items[i]
+            let r = NSRect(x: 5, y: y, width: bounds.width - 10, height: 26)
+            let id = "menu.\(i)"
+            if item.header {
+                text(item.text, .systemFont(ofSize: 11.5, weight: .semibold), th.dimText, x: r.minX + 10, y: r.minY + 7, width: r.width - 20)
+            } else {
+                if item.selected { fill(r, th.accent.withAlphaComponent(th.isDark ? 0.25 : 0.16), radius: 6) } else if hover == id { fill(r, th.foreground.withAlphaComponent(0.06), radius: 6) }
+                let lw = text(item.text, mono, th.foreground, x: r.minX + 10, y: r.minY + 5, width: item.detail.isEmpty ? r.width - 20 : r.width * 0.6)
+                if !item.detail.isEmpty { text(item.detail, small, th.dimText, x: r.minX + 10 + lw + 14, y: r.minY + 6, width: max(0, r.width - lw - 34)) }
+                let pick = item.text
+                hit(r, id) { [weak self] in self?.chat?.controller?.pickMenuItem(pick) }
+            }
+            y += 26
+        }
+        text(m.hint, .systemFont(ofSize: 11.5), th.dimText, x: 14, y: bounds.height - 24, width: bounds.width - 28)
+    }
     var selected = 0
     var range: (Int, Int)?
     static let rowH: CGFloat = 28
@@ -2880,6 +2998,10 @@ final class ChatSuggestions: PageCanvas {
     }
 
     override func render() -> CGFloat {
+        if let m = screenMenu {
+            drawMenu(m)
+            return bounds.height
+        }
         let card = bounds.insetBy(dx: 0.5, dy: 0.5)
         fill(card, th.background.mix(th.foreground, th.isDark ? 0.07 : 0.03).withAlphaComponent(1), radius: 10)
         stroke(card, th.border, radius: 10)

@@ -116,6 +116,19 @@ final class ChatLog {
     var isWorker = false
     /// The model Claude's latest message came from ("claude-opus-5-5").
     private(set) var model: String?
+    /// The record being read's parent, and each of your messages' (by item id): a message with the same parent as an
+    /// earlier one of yours was sent in its place (Esc and sent again, or rewound to), which goes, with what came after it.
+    private var recordParent: String?
+    private var userParent: [String: String] = [:]
+
+    /// Everything from item `i` on taken out (a branch of the conversation left behind).
+    private func truncate(at i: Int) {
+        guard items.indices.contains(i) else { return }
+        for item in items[i...] { userParent[item.id] = nil; images[item.id] = nil; withdrawn.remove(item.id) }
+        items.removeSubrange(i...)
+        toolAt = toolAt.filter { $0.value.0 < i }
+    }
+
     /// Your messages Claude Code put back in its box (stopped before it answered), by item id.
     private(set) var withdrawn = Set<String>()
     /// The pictures sent with your messages (by item id), as their files' bytes (PNG, JPEG…), in order.
@@ -147,6 +160,7 @@ final class ChatLog {
     private func take(_ r: [String: Any]) -> Bool {
         guard r["isSidechain"] as? Bool != true else { return false }
         let id = r["uuid"] as? String ?? UUID().uuidString
+        recordParent = r["parentUuid"] as? String
         switch r["type"] as? String {
         case "user":
             guard let message = r["message"] as? [String: Any] else { return false }
@@ -327,7 +341,10 @@ final class ChatLog {
         } else if isWorker && !sawPrompt {
             items.append(ChatItem(id: id, kind: .brief(t)))
         } else {
+            // Sent in place of an earlier message (the same parent): that one, and what followed it, go.
+            if let p = recordParent, let i = items.lastIndex(where: { userParent[$0.id] == p }) { truncate(at: i) }
             items.append(ChatItem(id: id, kind: .user(t)))
+            if let p = recordParent { userParent[id] = p }
         }
         return true
     }
@@ -417,6 +434,53 @@ final class ChatLog {
         let version = parts.dropFirst().prefix { $0.count <= 2 && Int($0) != nil }.joined(separator: ".")
         let name = family.prefix(1).uppercased() + family.dropFirst()
         return version.isEmpty ? name : name + " " + version
+    }
+
+    /// A menu Claude Code shows on its screen (/mcp, /agents, /config…): its title, its items (the one its ❯ is on,
+    /// and section labels, which can't be picked), and its keys' hint ("↑/↓ to navigate · Enter to view · Esc to
+    /// close"). nil when there's none.
+    struct ScreenMenu: Equatable {
+        struct Item: Equatable {
+            let text: String
+            /// What's beside it, in its own column ("18 tools", "needs sign-in").
+            var detail = ""
+            var selected = false
+            var header = false
+        }
+        var title: [String]
+        var items: [Item]
+        var hint: String
+    }
+
+    static func screenMenu(_ rows: [String]) -> ScreenMenu? {
+        guard let f = rows.lastIndex(where: { ($0.contains("to navigate") || $0.contains("Enter to")) && $0.contains("Esc to") }) else { return nil }
+        let isRule: (String) -> Bool = { r in let t = r.trimmingCharacters(in: .whitespaces); return t.count > 10 && t.allSatisfy { $0 == "─" } }
+        let start = (rows[..<f].lastIndex(where: isRule) ?? -1) + 1
+        func indent(_ r: String) -> Int { r.prefix { $0 == " " }.count }
+        let body = rows[start..<f].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard let base = body.map(indent).min() else { return nil }
+        var title: [String] = [], items: [ScreenMenu.Item] = []
+        for r in body {
+            let t = r.trimmingCharacters(in: .whitespaces)
+            let pointed = t.hasPrefix("❯ ")
+            // "↓ 3 more": where the list scrolls, not an item.
+            if (t.hasPrefix("↓ ") || t.hasPrefix("↑ ")) && t.dropFirst(2).first?.isNumber == true { continue }
+            if !pointed, indent(r) <= base {
+                if items.isEmpty { title.append(t) }
+                continue
+            }
+            let text = pointed ? String(t.dropFirst(2)) : t
+            // Its own columns: the name, then what's beside it after a wide gap.
+            let cols = text.components(separatedBy: "   ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            items.append(.init(text: cols.first ?? text, detail: cols.dropFirst().joined(separator: "  "), selected: pointed))
+        }
+        guard items.contains(where: \.selected) else { return nil }
+        // Where most items start with a mark (✔ ⚠ →), the rest are section labels.
+        let marked = items.filter { $0.text.first.map { !$0.isLetter && !$0.isNumber } ?? false }
+        if marked.count * 2 > items.count {
+            for i in items.indices where !(items[i].text.first.map { !$0.isLetter && !$0.isNumber } ?? false) && !items[i].selected { items[i].header = true }
+        }
+        return ScreenMenu(title: Array(title.prefix(2)), items: items, hint: rows[f].trimmingCharacters(in: .whitespaces))
     }
 
     /// Claude Code's permission mode, from its status line at the bottom of the screen: "default", "acceptEdits",

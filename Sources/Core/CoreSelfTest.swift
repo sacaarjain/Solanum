@@ -1052,6 +1052,24 @@ enum CoreSelfTest {
             // One sent from the chat and Claude Code's queued copy of it: the same, though its pictures are numbered its own way.
             check("chat: a sent message and its queued copy", ChatLog.sameMessage("[Image #1] this looks off", "[Image #12]  this looks off")
                   && !ChatLog.sameMessage("this looks off", "this looks fine"))
+            // Esc and sent again (or rewound to): Claude Code writes the message again with the same parent; it takes the
+            // first one's place, and what came after that goes.
+            let again = ChatLog()
+            again.feed(Data([#"{"type":"user","uuid":"m1","parentUuid":"p0","message":{"content":"first try"}}"#,
+                             #"{"type":"assistant","uuid":"x1","parentUuid":"m1","message":{"content":[{"type":"text","text":"Half an answer"}]}}"#,
+                             #"{"type":"user","uuid":"m2","parentUuid":"p0","message":{"content":"second try"}}"#,
+                             #"{"type":"user","uuid":"m3","parentUuid":"m2","message":{"content":"and more"}}"#].joined(separator: "\n").utf8 + Data("\n".utf8)))
+            check("chat: a message sent again takes the first's place", again.items.map(\.kind) == [.user("second try"), .user("and more")], "\(again.items.map(\.kind))")
+            // A menu on Claude Code's screen (/mcp), read for the chat's box.
+            let mcp = ChatLog.screenMenu(["❯ /mcp", "", "────────────────────", "  MCP servers", "  21 servers", "", "    User MCPs (/Users/me/.claude.json)",
+                                          "  ❯ ✔ eziopath-mcp                 18 tools", "    ✔ sleeper                      16 tools", "", "    claude.ai",
+                                          "    ⚠ claude.ai Gmail              needs sign-in", "    → Show unused connectors       4 hidden", "", "    ↓ 3 more",
+                                          "  Learn more: https://x", "", "  ↑/↓ to navigate · Enter to view · Esc to close"])
+            check("chat: a menu on Claude Code's screen", mcp?.title == ["MCP servers", "21 servers"]
+                  && mcp?.items.map { "\($0.header ? "#" : "")\($0.selected ? ">" : "")\($0.text)|\($0.detail)" }
+                  == ["#User MCPs (/Users/me/.claude.json)|", ">✔ eziopath-mcp|18 tools", "✔ sleeper|16 tools", "#claude.ai|", "⚠ claude.ai Gmail|needs sign-in", "→ Show unused connectors|4 hidden"]
+                  && ChatLog.screenMenu(["  eziopath-mcp", "  Status:           ✔ connected", "  ❯ View tools", "    Reconnect", "    Back", "  ↑/↓ to navigate · Enter to select · Esc to go back"])?.items.map(\.text) == ["View tools", "Reconnect", "Back"]
+                  && ChatLog.screenMenu(["❯ hello", "nothing here"]) == nil, "\(String(describing: mcp))")
             // A picture sent with a message is kept for it (its bytes, from the transcript's base64).
             let picLog = ChatLog()
             picLog.feed(Data((#"{"type":"user","uuid":"p1","message":{"content":[{"type":"text","text":"look [Image #1]"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}}]}}"# + "\n").utf8))
