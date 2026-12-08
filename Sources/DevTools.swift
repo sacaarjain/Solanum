@@ -2364,7 +2364,8 @@ enum SnapshotHelper {
                     }
                     if action == "chat-send", let v = c.activeTab?.focusedPane.chat?.view { v.submit() }
                     if action == "chat-no-return" { ChatController.devNoReturn = true }
-                    if action == "chat-show", let p = c.activeTab?.focusedPane { p.chat?.show(true) }
+                    // As a click on the Chat side of the switch (it stays chosen).
+                    if action == "chat-show", let p = c.activeTab?.focusedPane { p.updateChat(); p.chat?.toggle.onPick?(true) }
                     if action.hasPrefix("chat-select:"), let v = c.activeTab?.focusedPane.chat?.view {
                         // chat-select:<x1>:<y1>:<x2>:<y2>, fractions of the conversation in view: a drag selecting text.
                         let f = action.dropFirst(12).split(separator: ":").compactMap { Double($0) }

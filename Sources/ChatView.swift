@@ -147,7 +147,7 @@ final class ChatController {
                     next += UInt64(data.count)
                 }
             }
-            let items = log.items, version = log.version, queued = log.queued, sent = log.images
+            let items = log.items, version = log.version, queued = log.queued, sent = log.images, withdrawn = log.withdrawn
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.reading = false
@@ -160,6 +160,7 @@ final class ChatController {
                     self.view.bar.needsDisplay = true
                 }
                 if sent.count != self.view.canvas.sentImages.count { self.view.canvas.sentImages = sent }
+                self.view.canvas.withdrawn.formUnion(withdrawn.subtracting(self.view.canvas.replaced))
                 self.view.setItems(items, version: version)
                 self.view.setQueued(queued)
             }
@@ -260,6 +261,7 @@ final class ChatController {
             let t = pane.terminal
             let rows = (0..<t.rows).map { t.screen[$0].text() }
             guard let text = ChatLog.promptBox(rows, cursorRow: t.cursorY) else { return }
+            self.view.canvas.takenBack(text)
             self.view.canvas.pending = []
             self.view.input.string = text
             self.view.textDidChange(Notification(name: NSText.didChangeNotification))
@@ -1037,7 +1039,8 @@ final class ChatView: NSView, NSTextViewDelegate {
         needsLayout = true
         needsDisplay = true
         // Greyed until Claude Code takes it (queued while it works), sliding up from the box.
-        canvas.addPending(typed.isEmpty ? text : typed)
+        // Sent again after being taken back to edit: into its greyed bubble, in place; else a new greyed one.
+        if !canvas.withdrawn.isEmpty { canvas.resending = typed.isEmpty ? text : typed } else { canvas.addPending(typed.isEmpty ? text : typed) }
         canvas.resize(stickToBottom: true)
     }
 
@@ -1186,6 +1189,18 @@ final class ChatCanvas: PageCanvas {
     var items: [ChatItem] = [] { didSet { noteArrivals() } }
     /// Sent from here but not yet in the transcript: shown greyed (queued while Claude works), as the terminal does.
     var pending: [(text: String, at: Date)] = [] { didSet { needsDisplay = true } }
+    /// Your messages taken back to edit (Esc before Claude answered): greyed where they are; and those the next
+    /// message replaced, not shown. What's been sent again in their place, until Claude Code has it.
+    var withdrawn = Set<String>() { didSet { needsDisplay = true } }
+    var replaced = Set<String>()
+    var resending: String? { didSet { needsDisplay = true } }
+
+    /// What Claude Code put back in its box: your latest message saying it, greyed while it's edited.
+    func takenBack(_ text: String) {
+        guard let item = items.last(where: { if case .user(let t) = $0.kind { return ChatLog.sameMessage(t, text) } else { return false } }) else { return }
+        withdrawn.insert(item.id)
+        resize(stickToBottom: isNearBottom)
+    }
     /// The pictures sent with your messages (by item id), from the transcript; drawn in their bubbles.
     var sentImages: [String: [Data]] = [:] { didSet { needsDisplay = true } }
     private var decodedImages: [String: [NSImage]] = [:]
@@ -1216,6 +1231,11 @@ final class ChatCanvas: PageCanvas {
     var pulled = false { didSet { needsDisplay = true } }
     /// What's waiting to be sent, oldest first: the queue (while Claude works), then what's been sent from here and
     /// isn't in it yet.
+    /// What's waiting under the busy line: Claude Code's queue, and what was sent here while it worked.
+    var queuedNow: [(text: String, at: Date?)] {
+        let sending = Set(sendingNow.map(\.text))
+        return waiting.filter { !sending.contains($0.text) }
+    }
     var waiting: [(text: String, at: Date?)] {
         var q: [(text: String, at: Date?)] = busy != nil && !pulled ? queued.map { ($0, nil) } : []
         for p in pending {
@@ -1278,7 +1298,17 @@ final class ChatCanvas: PageCanvas {
 
     func addPending(_ text: String) {
         pending.append((text, Date()))
+        if busy != nil { queuedPending.insert(text) }
         animate()
+    }
+    /// Those sent while Claude was working (queued, so shown under its busy line; the rest go above it, where they'll
+    /// be once it has them).
+    var queuedPending = Set<String>()
+
+    /// What's sent from here and on its way (not queued behind Claude's work), above the busy line.
+    var sendingNow: [(text: String, at: Date)] {
+        let q = busy != nil && !pulled ? queued : []
+        return pending.filter { p in !queuedPending.contains(p.text) && !q.contains { ChatLog.sameMessage($0, p.text) } }
     }
 
     /// New messages: a user's takes the place of the oldest greyed one; each fades and slides in.
@@ -1292,15 +1322,27 @@ final class ChatCanvas: PageCanvas {
         var users = 0
         for it in items where !seen.contains(it.id) {
             seen.insert(it.id)
-            guard !first else { continue }
+            // What was there when the chat opened comes in without moving; but a message of yours among it (a new
+            // session's first) still takes its greyed copy's place.
+            if first, !pending.isEmpty || !withdrawn.isEmpty, case .user = it.kind {} else if first { continue }
             if case .user = it.kind {
+                // Sent again after being edited: takes the place of the one taken back, which goes; no coming in.
+                if !withdrawn.isEmpty {
+                    replaced.formUnion(withdrawn)
+                    withdrawn = []
+                    resending = nil
+                    continue
+                }
                 users += 1
                 // Taking the place of its greyed copy, already in view: it just turns solid, without coming in again.
                 if users <= pending.count { continue }
             }
             appeared[it.id] = now
         }
-        if users > 0 { pending.removeFirst(min(users, pending.count)) }
+        if users > 0 {
+            for p in pending.prefix(users) { queuedPending.remove(p.text) }
+            pending.removeFirst(min(users, pending.count))
+        }
         if !appeared.isEmpty { animate() }
     }
 
@@ -1337,10 +1379,53 @@ final class ChatCanvas: PageCanvas {
     }
 
     func resize(stickToBottom: Bool) {
-        let h = max(measure(), enclosingScrollView?.contentSize.height ?? 0)
+        let before = measured, visibleH = enclosingScrollView?.contentSize.height ?? 0
+        let h = max(measure(), visibleH)
         if abs(frame.height - h) > 0.5 { setFrameSize(NSSize(width: frame.width, height: h)) }
         needsDisplay = true
-        if stickToBottom { scroll(NSPoint(x: 0, y: max(0, h - (enclosingScrollView?.contentSize.height ?? 0)))) }
+        if stickToBottom { scroll(NSPoint(x: 0, y: max(0, h - visibleH))) }
+        // Kept to the bottom (or sitting there, short), what's in view moved by the change in height: it glides there
+        // instead (the busy line coming or going, a question, a message turning solid).
+        let delta = measured - before
+        if before > 0, abs(delta) > 0.5, abs(delta) < 400, stickToBottom || measured < visibleH { glide(by: delta) }
+    }
+
+    // MARK: Gliding
+
+    private var glideFrom: CGFloat = 0
+    private var glideStart = Date.distantPast
+    private var glideTimer: Timer?
+    private static let glideTime: TimeInterval = 0.22
+
+    /// How far from where it's laid out the content's drawn now, easing to nothing.
+    var glideOffset: CGFloat {
+        let p = min(1, Date().timeIntervalSince(glideStart) / Self.glideTime)
+        return glideFrom * CGFloat(pow(1 - p, 3))
+    }
+
+    private func glide(by delta: CGFloat) {
+        guard window != nil else { return }
+        glideFrom = glideOffset + delta
+        glideStart = Date()
+        guard glideTimer == nil else { return }
+        glideTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] t in
+            guard let self else { return t.invalidate() }
+            self.needsDisplay = true
+            if Date().timeIntervalSince(self.glideStart) >= Self.glideTime {
+                self.glideFrom = 0
+                t.invalidate()
+                self.glideTimer = nil
+            }
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let off = glideOffset
+        guard off != 0, let ctx = NSGraphicsContext.current?.cgContext else { return super.draw(dirtyRect) }
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: off)
+        super.draw(bounds)
+        ctx.restoreGState()
     }
 
     // MARK: Selecting text
@@ -1475,9 +1560,9 @@ final class ChatCanvas: PageCanvas {
         let p = convert(e.locationInWindow, from: nil)
         guard let s = spot(at: p), runs[s.run].rect.insetBy(dx: -4, dy: -2).contains(p) || e.modifierFlags.contains(.shift) else {
             clearSelection()
-            // Your message, outside its text: picks its turn.
-            if let u = userRects.last(where: { $0.rect.contains(p) }) {
-                selectTurn(u.id)
+            // In a turn, outside its text (your message, or around Claude's reply): picks it.
+            if let id = turnAt(p) {
+                selectTurn(id)
                 window?.makeFirstResponder(self)
                 return
             }
@@ -1520,14 +1605,20 @@ final class ChatCanvas: PageCanvas {
         if selectedText == nil {
             clearSelection()
             let p = convert(e.locationInWindow, from: nil)
-            if let u = userRects.last(where: { $0.rect.contains(p) }) {
-                selectTurn(u.id)
+            if let id = turnAt(p) {
+                // Again on the one picked: let go of it.
+                selectTurn(selectedTurnID == id ? nil : id)
                 window?.makeFirstResponder(self)
                 return
             }
             selectTurn(nil)
             chat?.controller?.focusInput()
         }
+    }
+
+    /// The turn at a point: your message's bubble, or anywhere in what came after it.
+    func turnAt(_ p: NSPoint) -> String? {
+        userRects.last(where: { $0.rect.contains(p) })?.id ?? turnFrames.last(where: { $0.rect.insetBy(dx: -8, dy: -7).contains(p) })?.id
     }
 
     @objc func copy(_ sender: Any?) {
@@ -1608,7 +1699,7 @@ final class ChatCanvas: PageCanvas {
             turn = nil
         }
         userRects = []
-        for item in items[from...] {
+        for item in items[from...] where !replaced.contains(item.id) {
             let p = entrance(appeared[item.id])
             let isUser: Bool = { if case .user = item.kind { return true } else { return false } }()
             if isUser {
@@ -1631,24 +1722,31 @@ final class ChatCanvas: PageCanvas {
         endTurn()
         turnFrames = frames
         if !measuring { drawTurnSelection() }
+        // What's been sent and is on its way: greyed, sliding up from the box, where it'll be once Claude Code has it
+        // (and the same size, so nothing moves when it turns solid).
+        runKind = .prompt
+        for m in sendingNow {
+            y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w, label: "Sending…") } + 14
+        }
+        runKind = .other
         if let q = question { y = drawQuestion(q, x: x0 + Self.indent, y: y, width: cardWidth(w)) + 14 }
         if let b = busy {
             spinner(x: x0, y: y)
             text(b, Self.bodyFont, Self.claude, x: x0 + Self.indent, y: y, width: w - Self.indent)
             y += 26
         }
-        // What's been sent but not taken yet: greyed, sliding up from the box when it's just been sent.
+        // What's queued behind Claude's work, under its busy line.
         runKind = .prompt
         defer { runKind = .other }
-        for m in waiting {
-            y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w) } + 12
+        for m in queuedNow {
+            y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w) } + 14
         }
         let h = y + 8
         if measuring { measured = h } else { foundDrawn() }
         return h
     }
 
-    private func pendingBubble(_ t: String, x: CGFloat, y: CGFloat, width w: CGFloat) -> CGFloat {
+    private func pendingBubble(_ t: String, x: CGFloat, y: CGFloat, width w: CGFloat, label given: String? = nil) -> CGFloat {
         let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground.withAlphaComponent(0.5))
         let longest = t.split(separator: "\n").map { PageCanvas.textWidth(String($0), Self.bodyFont) }.max() ?? 0
         let tw = min(w * 0.72 - 28, longest + 2)
@@ -1665,9 +1763,13 @@ final class ChatCanvas: PageCanvas {
             p.stroke()
         }
         drawAttributed(a, x: r.minX + 14, y: r.minY + 10, width: tw)
-        // Its label can be wider than a short message.
-        let label = busy != nil ? "Queued · sends when Claude finishes" : "Sending…"
+        // Its label beside it, by its first line, so it's the size it'll be once sent; under it only when there's no room.
+        let label = given ?? (busy != nil ? "Queued · sends when Claude finishes" : "Sending…")
         let lw = min(w, PageCanvas.textWidth(label, Self.smallFont) + 2)
+        if r.minX - x - 12 >= lw {
+            text(label, Self.smallFont, th.dimText, x: r.minX - 12 - lw, y: r.minY + 11.5, width: lw, align: .right)
+            return r.maxY
+        }
         text(label, Self.smallFont, th.dimText, x: r.maxX - lw, y: r.maxY + 3, width: lw, align: .right)
         return r.maxY + 20
     }
@@ -1675,7 +1777,7 @@ final class ChatCanvas: PageCanvas {
     /// Solanum's flower by the busy line, turning (a view of its own, so the conversation isn't redrawn for it).
     private func spinner(x: CGFloat, y: CGFloat) {
         guard !measuring else { return }
-        let r = NSRect(x: x - 1, y: y - 2, width: 22, height: 22)
+        let r = NSRect(x: x - 1, y: y - 2 + glideOffset, width: 22, height: 22)
         if spinnerView.superview !== self { addSubview(spinnerView) }
         if spinnerView.frame != r || spinnerView.isHidden {
             DispatchQueue.main.async { [weak self] in
@@ -1752,6 +1854,11 @@ final class ChatCanvas: PageCanvas {
     private func draw(_ item: ChatItem, after previous: ChatItem.Kind?, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
         var y = y0
         switch item.kind {
+        case .user(let t) where withdrawn.contains(item.id):
+            // Taken back to edit: greyed where it was, then what's sent in its place, until Claude Code has it.
+            let r = pendingBubble(resending ?? t, x: x, y: y, width: w, label: resending != nil ? "Sending…" : "Editing in the box below")
+            messageRects.append((NSRect(x: x, y: y, width: w, height: r - y), t))
+            return r
         case .user(let t):
             // Yours: on a tint, at the right.
             let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground)

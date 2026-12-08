@@ -94,6 +94,8 @@ final class ChatLog {
     var isWorker = false
     /// The model Claude's latest message came from ("claude-opus-5-5").
     private(set) var model: String?
+    /// Your messages Claude Code put back in its box (stopped before it answered), by item id.
+    private(set) var withdrawn = Set<String>()
     /// The pictures sent with your messages (by item id), as their files' bytes (PNG, JPEG…), in order.
     private(set) var images: [String: [Data]] = [:]
     /// Messages you've sent while Claude works that it hasn't taken yet (Claude Code's queue, oldest first).
@@ -272,9 +274,10 @@ final class ChatLog {
         var t = Self.unwrapPastes(text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return false }
         if t.hasPrefix("[Request interrupted") {
-            // Stopped before Claude answered: Claude Code puts the message back in its box, so it wasn't sent.
-            if case .user? = items.last?.kind {
-                items.removeLast()
+            // Stopped before Claude answered: Claude Code puts the message back in its box, so it wasn't sent. It stays
+            // where it was, taken back (the chat greys it while it's edited, and the next message takes its place).
+            if case .user? = items.last?.kind, let last = items.last {
+                withdrawn.insert(last.id)
                 return true
             }
             items.append(ChatItem(id: id, kind: .notice("Interrupted")))

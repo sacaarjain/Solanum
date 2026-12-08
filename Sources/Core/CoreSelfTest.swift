@@ -1009,7 +1009,7 @@ enum CoreSelfTest {
                 }
             }
             check("chat: a transcript as a conversation", kinds == ["user:Fix the login.", "claude:Looking.", "tools:Read r/a.swift+0-0,Edit r/a.swift+3-2!", "claude:Done.",
-                                                                  "solanum:[Solanum]"], "\(kinds)")
+                                                                  "user:/clear", "solanum:[Solanum]"] && chatLog.withdrawn.count == 1, "\(kinds)")
             if case .tools(let calls)? = chatLog.items.dropFirst(2).first?.kind { check("chat: a tool's result", calls.first?.result == "1 import x") }
             // What an agent left running: long paths cut, the same command once with how many.
             let waitCmd = #"until grep -q "^RESULT" /private/tmp/claude-501/s/5614/scratchpad/full1.txt; do sleep 5; done"#
