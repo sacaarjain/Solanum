@@ -1510,6 +1510,10 @@ final class TerminalView: NSView, TerminalDelegate {
         let spans = visibleBlockSpans()
         // Mid-glide the content sits part of a line up; the scrollbar and buttons in drawOverlays don't move.
         ctx.saveGState()
+        // Under Claude Code's header nothing shows: text lifted over a grown thumbnail, or the thumbnail itself.
+        if let inset = chat?.headerInset, inset > 0 {
+            ctx.clip(to: CGRect(x: 0, y: inset, width: bounds.width, height: max(0, bounds.height - inset)))
+        }
         if scrollPixelShift != 0 { ctx.translateBy(x: 0, y: -scrollPixelShift) }
         layoutImageChips()
         func content() {
