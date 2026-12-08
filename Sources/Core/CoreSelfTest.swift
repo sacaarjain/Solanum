@@ -1035,6 +1035,14 @@ enum CoreSelfTest {
                   "\(queueLog.queued) \(queueLog.items.map(\.kind))")
             queueLog.feed(Data((#"{"type":"user","uuid":"u","message":{"content":"also this"}}"# + "\n" + q("enqueue", "later") + q("dequeue", nil)).utf8))
             check("chat: a new turn takes the queue", queueLog.queued.isEmpty && queueLog.items.count == 2, "\(queueLog.queued)")
+            // Solanum's notices about tabs an agent opened, pasted (Claude Code wraps a paste in <pasted_content>).
+            let noticeLog = ChatLog()
+            let pasted = "\n\n<pasted_content id=\"5b47\">\n[Solanum] tab-8 (qa runs) finished: npx playwright test -g \"B17\" exited 0 after 23.1s. Its last lines:\n    RESULT 3 passed\n(read_tab tab-8 for more; file: true saves all of it.)\n\ntab-9 (dev): its shell ended. close_tab it, or open another.\n</pasted_content>"
+            noticeLog.feed(Data((String(data: try! JSONSerialization.data(withJSONObject: ["type": "user", "uuid": "n1", "message": ["content": pasted]]), encoding: .utf8)! + "\n").utf8))
+            let noticeBody: String = { if case .solanum(let t)? = noticeLog.items.first?.kind { return t.dropFirst(9).trimmingCharacters(in: .whitespacesAndNewlines) } else { return "" } }()
+            let notices = ChatCards.tabNotices(noticeBody)
+            check("chat: tab notices, pasted", notices.map { "\($0.title)|\($0.command ?? "-")|\($0.outcome)" } == [#"qa runs|npx playwright test -g "B17"|exited 0 after 23.1s"#, "dev|-|its shell ended"]
+                  && ChatCards.tabNotices("A worker finished:\n\nx").isEmpty, "\(noticeLog.items.map(\.kind)) \(notices)")
             // A picture sent with a message is kept for it (its bytes, from the transcript's base64).
             let picLog = ChatLog()
             picLog.feed(Data((#"{"type":"user","uuid":"p1","message":{"content":[{"type":"text","text":"look [Image #1]"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}}]}}"# + "\n").utf8))

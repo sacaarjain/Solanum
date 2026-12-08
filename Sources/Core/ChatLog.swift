@@ -236,6 +236,12 @@ final class ChatLog {
         if !data.isEmpty { images[id] = data }
     }
 
+    static func unwrapPastes(_ s: String) -> String {
+        guard s.contains("<pasted_content"),
+              let re = try? NSRegularExpression(pattern: #"<pasted_content[^>]*>\n?([\s\S]*?)\n?</pasted_content>"#) else { return s }
+        return re.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: "$1")
+    }
+
     /// Claude Code's own notes, which it queues too (and doesn't always take off).
     private static func ownNote(_ t: String) -> Bool {
         t.hasPrefix("<") || t.hasPrefix("[Cross-session") || t.hasPrefix("Your claude.ai usage limit has reset")
@@ -252,7 +258,8 @@ final class ChatLog {
     /// Something typed (or pasted, or sent by Solanum) as a prompt; not the harness's own additions.
     private func prompt(_ text: String, id: String, meta: Bool) -> Bool {
         guard !meta else { return false }
-        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Pasted text, which Claude Code wraps in <pasted_content id=…>…</pasted_content>: as it was pasted.
+        var t = Self.unwrapPastes(text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return false }
         if t.hasPrefix("[Request interrupted") {
             // Stopped before Claude answered: Claude Code puts the message back in its box, so it wasn't sent.

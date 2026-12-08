@@ -6,6 +6,52 @@ import Foundation
 // Foundation only: Windows reads it too.
 
 enum ChatCards {
+    // MARK: Tab notices
+
+    /// What Solanum told an agent about a tab it opened (AgentTabs.watchOpened): "tab-8 (qa runs) finished: npm test
+    /// exited 0 after 23.1s. Its last lines: …", or "tab-8 (qa runs): its shell ended. …".
+    struct TabNotice: Equatable {
+        var tab: String
+        var title: String
+        var command: String?
+        var exit: Int?
+        var after: String?
+        var ended = false
+        /// All of it, as sent.
+        var text: String
+
+        /// In a few words: "exited 0 after 23.1s", "its shell ended".
+        var outcome: String {
+            if ended { return "its shell ended" }
+            return "exited \(exit ?? 0)" + (after.map { " after " + $0 } ?? "")
+        }
+    }
+
+    /// The tab notices a "[Solanum]" message (without that prefix) is made of; none when it's anything else.
+    static func tabNotices(_ body: String) -> [TabNotice] {
+        var chunks: [[String]] = []
+        for line in body.components(separatedBy: "\n") {
+            if line.range(of: #"^tab-\d+ \("#, options: .regularExpression) != nil { chunks.append([line]) } else if !chunks.isEmpty { chunks[chunks.count - 1].append(line) } else if !line.trimmingCharacters(in: .whitespaces).isEmpty { return [] }
+        }
+        guard let finished = try? NSRegularExpression(pattern: #"^(tab-\d+) \((.*?)\) finished: ([\s\S]*?) exited (-?\d+)(?: after (.+?))?\.(?= Its last lines:|\n|$)"#),
+              let ended = try? NSRegularExpression(pattern: #"^(tab-\d+) \((.*?)\): its shell ended"#) else { return [] }
+        var out: [TabNotice] = []
+        for c in chunks {
+            let text = c.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            let ns = text as NSString, all = NSRange(location: 0, length: ns.length)
+            func group(_ m: NSTextCheckingResult, _ i: Int) -> String? { m.range(at: i).location == NSNotFound ? nil : ns.substring(with: m.range(at: i)) }
+            if let m = finished.firstMatch(in: text, range: all) {
+                out.append(TabNotice(tab: group(m, 1) ?? "", title: group(m, 2) ?? "", command: group(m, 3), exit: group(m, 4).flatMap { Int($0) },
+                                     after: group(m, 5), text: text))
+            } else if let m = ended.firstMatch(in: text, range: all) {
+                out.append(TabNotice(tab: group(m, 1) ?? "", title: group(m, 2) ?? "", ended: true, text: text))
+            } else {
+                return []
+            }
+        }
+        return out
+    }
+
     // MARK: Reports
 
     struct Report: Equatable {

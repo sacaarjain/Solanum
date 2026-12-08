@@ -1430,6 +1430,7 @@ final class ChatCanvas: PageCanvas {
     override func tip(for id: String) -> String? {
         if id.hasPrefix("group.") { return "Show each tool call" }
         if id.hasPrefix("pic.") { return "Open the picture" }
+        if id.hasPrefix("notice.") { return "What Solanum told Claude about the tab" }
         if id.hasPrefix("call.") { return "Show what it returned" }
         if id.hasPrefix("answer.") { return question?.options.first { "answer." + $0.0 == id }?.1 }
         if id.hasPrefix("undo.") { return "Stop these workers (you're asked what to do with any work they've done)" }
@@ -1671,6 +1672,8 @@ final class ChatCanvas: PageCanvas {
             if fromLead {
                 return note(title: "From the Lead", star: true, body: body, x: x, y: y, width: w)
             }
+            let notices = ChatCards.tabNotices(body)
+            if !notices.isEmpty { return drawTabNotices(notices, id: item.id, x: cx, y: y, width: cw) }
             let report = ChatCards.report(body)
             if report.workers.isEmpty { return note(title: nil, star: false, body: body, x: cx, y: y, width: cw) }
             return drawReport(report, id: item.id, x: cx, y: y, width: cw)
@@ -1770,6 +1773,52 @@ final class ChatCanvas: PageCanvas {
         return y
     }
 
+    /// What Solanum told Claude about tabs it opened: a line each, as a tool call's ("⧉ qa runs · exited 0 after 23.1s"),
+    /// in green or red; a click shows all of what was sent.
+    private func drawTabNotices(_ notices: [ChatCards.TabNotice], id itemID: String, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
+        var y = y0
+        for (n, t) in notices.enumerated() {
+            let id = "notice.\(itemID).\(n)"
+            let open = openCalls.contains(id)
+            let failed = !t.ended && (t.exit ?? 0) != 0
+            let title = t.title.isEmpty ? t.tab : t.title
+            let outcome = " · " + t.outcome
+            let bold = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+            let tw = PageCanvas.textWidth(title, bold), ow = PageCanvas.textWidth(outcome, Self.monoFont)
+            let cmd = t.command.map { "  " + ($0.split(separator: "\n").first.map(String.init) ?? $0) } ?? ""
+            let cw = min(PageCanvas.textWidth(cmd, Self.monoFont), max(0, w - 94 - tw - ow))
+            let r = NSRect(x: x, y: y, width: 50 + tw + ow + cw + 24, height: 26)
+            fill(r, th.foreground.withAlphaComponent(hover == id ? 0.09 : 0.05), radius: 7)
+            stroke(r, th.foreground.withAlphaComponent(0.08), radius: 7)
+            symbol("macwindow", NSRect(x: r.minX + 8, y: r.minY, width: 14, height: 26), th.dimText, size: 10)
+            dot(t.ended ? th.dimText : failed ? th.ansi[1] : th.ansi[2], x: r.minX + 32, midY: r.midY)
+            var tx = r.minX + 44
+            text(title, bold, th.foreground.withAlphaComponent(0.9), x: tx, y: r.minY + 5, width: tw + 1)
+            tx += tw
+            text(outcome, Self.monoFont, failed ? th.ansi[1] : th.dimText, x: tx, y: r.minY + 5, width: ow + 1)
+            tx += ow
+            if cw > 0 { text(cmd, Self.monoFont, th.dimText.withAlphaComponent(0.75), x: tx, y: r.minY + 5, width: cw) }
+            symbol(open ? "chevron.down" : "chevron.right", NSRect(x: r.maxX - 20, y: r.minY, width: 12, height: 26), th.dimText, size: 8.5, weight: .semibold)
+            hit(r, id) { [weak self] in
+                guard let self else { return }
+                if self.openCalls.contains(id) { self.openCalls.remove(id) } else { self.openCalls.insert(id) }
+                self.resize(stickToBottom: false)
+            }
+            y = r.maxY + 4
+            if open {
+                // All of it, as Claude got it, the tab's last lines indented under it.
+                let a = MarkdownLite.wrappedMono("[Solanum] " + t.text, font: Self.monoFont, color: th.dimText)
+                let ah = attributedHeight(a, width: w - 30)
+                let box = NSRect(x: x + 14, y: y, width: w - 14, height: ah + 12)
+                fill(box, th.foreground.withAlphaComponent(0.05), radius: 6)
+                drawAttributed(a, x: box.minX + 8, y: box.minY + 6, width: box.width - 16)
+                messageRects.append((box, t.text))
+                y = box.maxY + 6
+            }
+        }
+        return y
+    }
+
     /// A call's result: its first 14 lines (all of them on asking), wrapped.
     private func result(_ c: ChatTool, x: CGFloat, y: CGFloat, width w: CGFloat) -> CGFloat {
         guard let res = c.result else { return y }
@@ -1797,6 +1846,7 @@ final class ChatCanvas: PageCanvas {
     /// Dev aid: every tool group open, and every call's result.
     func devOpenAll() {
         for item in items { if case .tools(let calls) = item.kind { openGroups.insert(item.id); calls.forEach { openCalls.insert($0.id) } } }
+        for item in items { if case .solanum = item.kind { (0..<8).forEach { openCalls.insert("notice.\(item.id).\($0)") } } }
         resize(stickToBottom: false)
     }
 
