@@ -138,7 +138,7 @@ final class ChatController {
                     next += UInt64(data.count)
                 }
             }
-            let items = log.items, version = log.version
+            let items = log.items, version = log.version, queued = log.queued
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.reading = false
@@ -151,6 +151,7 @@ final class ChatController {
                     self.view.bar.needsDisplay = true
                 }
                 self.view.setItems(items, version: version)
+                self.view.setQueued(queued)
             }
         }
     }
@@ -196,7 +197,21 @@ final class ChatController {
     func interrupt() {
         pane?.send("\u{1b}")
         // Stopped before it began, Claude Code puts the message back in its box: it comes back to this one instead.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+        takeBackPromptBox(after: 0.8)
+    }
+
+    /// ↑ in an empty box while messages wait in Claude Code's queue: they come back to edit, as ↑ in its own box does.
+    func pullQueued() {
+        guard let pane else { return }
+        view.canvas.pulled = true
+        view.canvas.pending = []
+        pane.send("\u{1b}[A")
+        takeBackPromptBox(after: 0.4)
+    }
+
+    /// What's in Claude Code's box (a message put back there), moved to this one.
+    private func takeBackPromptBox(after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, let pane = self.pane, self.view.input.string.isEmpty else { return }
             let t = pane.terminal
             let rows = (0..<t.rows).map { t.screen[$0].text() }
@@ -705,7 +720,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     /// The box's hint, for what's going on: a worker's pane, Claude busy, a plan to answer.
     var placeholder: String {
         if let w = controller?.paneIsWorker { return "Message \(w) directly (usually you'd ask the Lead)…" }
-        if canvas.busy != nil { return "Queue a message for when Claude stops…" }
+        if canvas.busy != nil { return canvas.waiting.isEmpty ? "Queue a message for when Claude stops…" : "Press ↑ to edit queued messages" }
         if canvas.awaitingPlan { return "Or reply: \"go\", \"keep it all here\"…" }
         return "Message Claude…"
     }
@@ -778,10 +793,18 @@ final class ChatView: NSView, NSTextViewDelegate {
     func textDidBeginEditing(_ notification: Notification) { needsDisplay = true }
     func textDidEndEditing(_ notification: Notification) { needsDisplay = true }
 
+    func setQueued(_ q: [String]) {
+        guard q != canvas.queued else { return }
+        let atBottom = canvas.isNearBottom
+        canvas.queued = q
+        canvas.resize(stickToBottom: atBottom)
+        needsDisplay = true
+    }
+
     func setItems(_ items: [ChatItem], version v: Int) {
         guard v != version else { return }
         version = v
-        if v < 0 { canvas.pending = [] }
+        if v < 0 { canvas.pending = []; canvas.queued = [] }
         let atBottom = canvas.isNearBottom
         canvas.items = items
         canvas.resize(stickToBottom: atBottom || v < 0)
@@ -856,6 +879,10 @@ final class ChatView: NSView, NSTextViewDelegate {
         let sel = input.selectedRange()
         if up, text.substring(to: sel.location).contains("\n") { return false }
         if !up, text.substring(from: min(text.length, sel.location + sel.length)).contains("\n") { return false }
+        if up, input.string.isEmpty, historyIndex == nil, canvas.busy != nil, !canvas.waiting.isEmpty, let c = controller {
+            c.pullQueued()
+            return true
+        }
         var history: [String] = []
         for item in canvas.items { if case .user(let t) = item.kind, history.last != t { history.append(t) } }
         for p in canvas.pending where history.last != p.text { history.append(p.text) }
@@ -950,6 +977,25 @@ final class ChatCanvas: PageCanvas {
     var items: [ChatItem] = [] { didSet { noteArrivals() } }
     /// Sent from here but not yet in the transcript: shown greyed (queued while Claude works), as the terminal does.
     var pending: [(text: String, at: Date)] = [] { didSet { needsDisplay = true } }
+    /// Messages in Claude Code's queue (sent here or typed in its box) while it works, from its transcript.
+    var queued: [String] = [] { didSet { if queued != oldValue { pulled = false; needsDisplay = true } } }
+    /// Taken back to edit (↑): not shown, until the queue changes.
+    var pulled = false { didSet { needsDisplay = true } }
+    /// What's waiting to be sent, oldest first: the queue (while Claude works), then what's been sent from here and
+    /// isn't in it yet.
+    var waiting: [(text: String, at: Date?)] {
+        var q: [(text: String, at: Date?)] = busy != nil && !pulled ? queued.map { ($0, nil) } : []
+        var left = q.map(\.text)
+        for p in pending {
+            if let i = left.firstIndex(of: p.text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                left.remove(at: i)
+                if let j = q.firstIndex(where: { $0.text == p.text.trimmingCharacters(in: .whitespacesAndNewlines) && $0.at == nil }) { q[j].at = p.at }
+            } else {
+                q.append((p.text, p.at))
+            }
+        }
+        return q
+    }
     /// When each message came in, for its entrance (not those already there when the chat opened).
     private var appeared: [String: Date] = [:]
     private var seen = Set<String>()
@@ -1264,7 +1310,7 @@ final class ChatCanvas: PageCanvas {
             y += 26
         }
         // What's been sent but not taken yet: greyed, sliding up from the box when it's just been sent.
-        for m in pending {
+        for m in waiting {
             y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w) } + 12
         }
         let h = y + 8
@@ -1289,8 +1335,10 @@ final class ChatCanvas: PageCanvas {
             p.stroke()
         }
         drawAttributed(a, x: r.minX + 14, y: r.minY + 10, width: tw)
+        // Its label can be wider than a short message.
         let label = busy != nil ? "Queued · sends when Claude finishes" : "Sending…"
-        text(label, Self.smallFont, th.dimText, x: r.minX, y: r.maxY + 3, width: r.width, align: .right)
+        let lw = min(w, PageCanvas.textWidth(label, Self.smallFont) + 2)
+        text(label, Self.smallFont, th.dimText, x: r.maxX - lw, y: r.maxY + 3, width: lw, align: .right)
         return r.maxY + 20
     }
 

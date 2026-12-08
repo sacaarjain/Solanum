@@ -94,6 +94,8 @@ final class ChatLog {
     var isWorker = false
     /// The model Claude's latest message came from ("claude-opus-5-5").
     private(set) var model: String?
+    /// Messages you've sent while Claude works that it hasn't taken yet (Claude Code's queue, oldest first).
+    private(set) var queued: [String] = []
 
     init(isWorker: Bool = false) { self.isWorker = isWorker }
 
@@ -122,12 +124,17 @@ final class ChatLog {
         switch r["type"] as? String {
         case "user":
             guard let message = r["message"] as? [String: Any] else { return false }
-            if let s = message["content"] as? String { return prompt(s, id: id, meta: r["isMeta"] as? Bool == true) }
+            // A turn of its own: Claude Code sends all it had queued when one ends, so nothing's left waiting.
+            if let s = message["content"] as? String {
+                guard prompt(s, id: id, meta: r["isMeta"] as? Bool == true) else { return false }
+                queued = []
+                return true
+            }
             guard let parts = message["content"] as? [[String: Any]] else { return false }
             var changed = false
             for p in parts {
                 switch p["type"] as? String {
-                case "text": if let t = p["text"] as? String, prompt(t, id: id, meta: r["isMeta"] as? Bool == true) { changed = true }
+                case "text": if let t = p["text"] as? String, prompt(t, id: id, meta: r["isMeta"] as? Bool == true) { changed = true; queued = [] }
                 case "tool_result":
                     guard let tid = p["tool_use_id"] as? String, let (i, j) = toolAt[tid], case .tools(var calls) = items[i].kind else { continue }
                     calls[j].result = Self.resultText(p["content"])
@@ -174,6 +181,14 @@ final class ChatLog {
                 }
             }
             return changed
+        case "queue-operation":
+            return queueOperation(r)
+        case "attachment":
+            // A message you sent while Claude worked, taken in mid-turn rather than as a turn of its own.
+            guard let a = r["attachment"] as? [String: Any], a["type"] as? String == "queued_command",
+                  a["isMeta"] as? Bool != true, (a["origin"] as? [String: Any])?["kind"] as? String == "human",
+                  let text = Self.promptText(a["prompt"]) else { return false }
+            return prompt(text, id: id, meta: false)
         case "system":
             if r["subtype"] as? String == "compact_boundary" {
                 items.append(ChatItem(id: id, kind: .notice("Conversation compacted")))
@@ -183,6 +198,39 @@ final class ChatLog {
         default:
             return false
         }
+    }
+
+    /// Claude Code's queue: a message added ("enqueue", with its text), taken ("remove", "dequeue"), or anything else
+    /// done to it (all taken back to edit): only what you typed (not its own notes, which start with a tag) is kept.
+    private func queueOperation(_ r: [String: Any]) -> Bool {
+        let before = queued
+        let text = Self.promptText(r["content"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch r["operation"] as? String {
+        case "enqueue":
+            if let text, !text.isEmpty, !Self.ownNote(text) { queued.append(text) }
+        case "remove", "dequeue":
+            if let text {
+                if let i = queued.firstIndex(of: text) { queued.remove(at: i) }
+            } else if !queued.isEmpty {
+                queued.removeFirst()
+            }
+        default:
+            queued = []
+        }
+        return queued != before
+    }
+
+    /// Claude Code's own notes, which it queues too (and doesn't always take off).
+    private static func ownNote(_ t: String) -> Bool {
+        t.hasPrefix("<") || t.hasPrefix("[Cross-session") || t.hasPrefix("Your claude.ai usage limit has reset")
+    }
+
+    /// A prompt's text: a string, or the text parts of a list (with its pictures).
+    private static func promptText(_ v: Any?) -> String? {
+        if let s = v as? String { return s }
+        guard let parts = v as? [[String: Any]] else { return nil }
+        let texts = parts.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
+        return texts.isEmpty ? nil : texts.joined(separator: "\n")
     }
 
     /// Something typed (or pasted, or sent by Solanum) as a prompt; not the harness's own additions.
@@ -206,6 +254,8 @@ final class ChatLog {
             t = args.isEmpty ? name : name + " " + args
         }
         defer { sawPrompt = true }
+        // Out of the queue now it's sent.
+        if let i = queued.firstIndex(of: t) { queued.remove(at: i) }
         // Any answer settles the plans before it.
         for i in items.indices { if case .plan(var plan) = items[i].kind, !plan.answered { plan.answered = true; items[i].kind = .plan(plan) } }
         if t.hasPrefix("[Solanum] The user started your plan from its card.") {

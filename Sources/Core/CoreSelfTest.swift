@@ -1011,6 +1011,22 @@ enum CoreSelfTest {
             check("chat: a transcript as a conversation", kinds == ["user:Fix the login.", "claude:Looking.", "tools:Read r/a.swift+0-0,Edit r/a.swift+3-2!", "claude:Done.",
                                                                   "solanum:[Solanum]"], "\(kinds)")
             if case .tools(let calls)? = chatLog.items.dropFirst(2).first?.kind { check("chat: a tool's result", calls.first?.result == "1 import x") }
+            // Messages sent while Claude works: queued (not its own notes), one taken mid-turn shows as yours, the
+            // rest go when a turn of their own starts.
+            let queueLog = ChatLog()
+            func q(_ op: String, _ text: String?) -> String {
+                #"{"type":"queue-operation","operation":""# + op + "\"" + (text.map { #","content":""# + $0 + "\"" } ?? "") + "}\n"
+            }
+            queueLog.feed(Data((q("enqueue", "wym failure?") + q("enqueue", "<task-notification>x</task-notification>") + q("enqueue", "also this")
+                                + q("enqueue", "Your claude.ai usage limit has reset. Continue.")).utf8))
+            check("chat: queued messages", queueLog.queued == ["wym failure?", "also this"], "\(queueLog.queued)")
+            queueLog.feed(Data((q("remove", "<task-notification>x</task-notification>") + q("remove", "wym failure?")
+                                + #"{"type":"attachment","uuid":"a1","attachment":{"type":"queued_command","prompt":"wym failure?","commandMode":"prompt","origin":{"kind":"human"}}}"# + "\n"
+                                + #"{"type":"attachment","uuid":"a2","attachment":{"type":"queued_command","prompt":"<task-notification>y</task-notification>","origin":{"kind":"task-notification"}}}"# + "\n").utf8))
+            check("chat: a queued message taken mid-turn", queueLog.queued == ["also this"] && queueLog.items.map(\.kind) == [.user("wym failure?")],
+                  "\(queueLog.queued) \(queueLog.items.map(\.kind))")
+            queueLog.feed(Data((#"{"type":"user","uuid":"u","message":{"content":"also this"}}"# + "\n" + q("enqueue", "later") + q("dequeue", nil)).utf8))
+            check("chat: a new turn takes the queue", queueLog.queued.isEmpty && queueLog.items.count == 2, "\(queueLog.queued)")
             let worker = ChatLog(isWorker: true)
             worker.feed(Data((#"{"type":"user","uuid":"b","message":{"content":"You're \"docs\"…"}}"# + "\n" + #"{"type":"user","uuid":"c","message":{"content":"More."}}"# + "\n").utf8))
             check("chat: a worker's brief", worker.items.map(\.kind) == [.brief("You're \"docs\"…"), .user("More.")])
