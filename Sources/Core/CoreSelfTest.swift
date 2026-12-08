@@ -960,6 +960,18 @@ enum CoreSelfTest {
               && !BranchNames.isValid("x.lock") && !BranchNames.isValid("-x"), "")
         check("jira: issue keys in text", IssueKeys.all(in: "EZ-569-login and ez-12, not AB-x or 1EZ-3 or EZ-4a") == ["EZ-569", "EZ-12"]
               && IssueKeys.first(in: "feature/PATH2-77-x") == "PATH2-77", String(describing: IssueKeys.all(in: "EZ-569-login and ez-12, not AB-x or 1EZ-3 or EZ-4a")))
+        do {
+            // A person's avatar color: a fixed hash (FNV-1a's published values), so the same every launch, and from their
+            // account, so the same in Jira and Bitbucket; a crowd spreads over the palette.
+            let people = (0..<64).map { "5b10ac8d82e05b22cc7d4ef\($0)" }
+            let used = Set(people.map(AvatarColor.index(for:)))
+            let ann = JiraUser(accountId: "a1", displayName: "Ann"), nameless = JiraUser(accountId: "", displayName: "Bo Li")
+            let bb = BitbucketUser(json(#"{"uuid":"{u1}","display_name":"Ann B","account_id":"a1"}"#))
+            check("jira: each person keeps one avatar color", AvatarColor.hash("") == 0x811C9DC5 && AvatarColor.hash("a") == 0xE40C292C
+                  && used.count == AvatarColor.palette.count && ann.colorKey == "a1" && nameless.colorKey == "Bo Li"
+                  && bb?.colorKey == "a1" && AvatarColor.rgb(for: ann.colorKey) == AvatarColor.palette[AvatarColor.index(for: "a1")],
+                  "\(used.count) of \(AvatarColor.palette.count) colors used; hash(a) \(String(AvatarColor.hash("a"), radix: 16))")
+        }
         let issue = JiraIssue(json(#"{"id":"1","key":"EZ-5","fields":{"summary":"S","status":{"id":"11023","name":"In Progress","statusCategory":{"key":"indeterminate"}},"issuetype":{"name":"Improvement ","subtask":false},"priority":{"name":"High"},"assignee":{"accountId":"a1","displayName":"Ann","avatarUrls":{"48x48":"https://x/a.png"}},"parent":{"key":"EZ-1","fields":{"summary":"Epic"}},"customfield_10704":3,"updated":"2026-11-12T17:14:03.123-0800","description":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Hi "},{"type":"mention","attrs":{"text":"@Bo"}}]},{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"one"}]},{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"deep"}]}]}]}]}]},{"type":"codeBlock","content":[{"type":"text","text":"x = 1"}]}]}}}"#),
                               storyPointsField: "customfield_10704")
         check("jira: an issue from the API", issue?.type == "Improvement" && issue?.status.category == "indeterminate" && issue?.assignee?.avatarURL == "https://x/a.png"

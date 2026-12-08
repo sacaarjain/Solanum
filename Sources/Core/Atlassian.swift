@@ -24,6 +24,27 @@ struct JiraUser: Equatable {
         let avatars = j["avatarUrls"] as? [String: Any]
         avatarURL = (avatars?["48x48"] ?? avatars?["32x32"]) as? String
     }
+
+    /// What picks this person's color: their account, or their name if there's no account.
+    var colorKey: String { accountId.isEmpty ? displayName : accountId }
+}
+
+/// A person's color, for the disc behind their initials while their picture isn't there: one of `palette`, picked by
+/// a fixed hash (FNV-1a over UTF-8) of something that names them, so each person keeps theirs on every redraw, every
+/// view and every launch (Swift's `hashValue` is seeded anew each launch).
+enum AvatarColor {
+    /// Atlassian's own avatar colors (blue, green, red, purple, teal, orange, navy, magenta), as 0xRRGGBB, each dark
+    /// enough for white initials.
+    static let palette: [UInt32] = [0x0052CC, 0x00875A, 0xDE350B, 0x6554C0, 0x00838F, 0xC25100, 0x253858, 0xAE2E6E]
+
+    static func hash(_ key: String) -> UInt32 {
+        key.utf8.reduce(UInt32(2166136261)) { h, b in (h ^ UInt32(b)) &* 16777619 }
+    }
+
+    /// The palette entry for `key` (an account id, else a display name).
+    static func index(for key: String) -> Int { Int(hash(key) % UInt32(palette.count)) }
+
+    static func rgb(for key: String) -> UInt32 { palette[index(for: key)] }
 }
 
 struct JiraStatus: Equatable {
@@ -628,6 +649,9 @@ struct BitbucketUser: Equatable {
         avatarURL = ((j["links"] as? [String: Any])?["avatar"] as? [String: Any])?["href"] as? String
         accountId = j["account_id"] as? String
     }
+
+    /// The same Atlassian account as in Jira picks the same color (`JiraUser.colorKey`).
+    var colorKey: String { accountId.flatMap { $0.isEmpty ? nil : $0 } ?? uuid }
 }
 
 struct BitbucketParticipant: Equatable {

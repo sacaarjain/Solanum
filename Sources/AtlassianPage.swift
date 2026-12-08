@@ -411,7 +411,7 @@ final class AtlassianHeader: PageCanvas, DropdownAnchor {
         var x = w - pad
         if let me = model.me {
             let av = NSRect(x: x - 30, y: 13, width: 30, height: 30)
-            avatar(me.avatarURL.flatMap(URL.init(string:)), av, initials: PageCanvas.initials(me.displayName))
+            avatar(me.avatarURL.flatMap(URL.init(string:)), av, initials: PageCanvas.initials(me.displayName), colorKey: me.colorKey)
             if hover == "account" { stroke(av.insetBy(dx: -2, dy: -2), th.accent, radius: av.width / 2 + 2, width: 2) }
             hit(av.insetBy(dx: -2, dy: -2), "account") { [weak self] in self?.showAccount() }
             x -= 42
@@ -764,7 +764,7 @@ final class BoardCanvas: PageCanvas {
         // A move still on its way to Jira: in the bottom row, so the summary keeps the width the card was measured for.
         if m.pending[i.key] != nil { symbol("arrow.triangle.2.circlepath", NSRect(x: av.minX - 22, y: y + 3, width: 16, height: 16), th.dimText, size: 10) }
         if let a = i.assignee {
-            avatar(a.avatarURL.flatMap(URL.init(string:)), av, initials: PageCanvas.initials(a.displayName))
+            avatar(a.avatarURL.flatMap(URL.init(string:)), av, initials: PageCanvas.initials(a.displayName), colorKey: a.colorKey)
         } else {
             emptyAvatar(av)
         }
@@ -1014,7 +1014,7 @@ final class AtlassianListCanvas: PageCanvas {
         // Right to left: who, when, priority, status; the summary takes what's left.
         var rx = r.maxX - 14
         let av = NSRect(x: rx - 24, y: mid - 12, width: 24, height: 24)
-        if let a = i.assignee { avatar(a.avatarURL.flatMap(URL.init(string:)), av, initials: PageCanvas.initials(a.displayName)) } else { emptyAvatar(av) }
+        if let a = i.assignee { avatar(a.avatarURL.flatMap(URL.init(string:)), av, initials: PageCanvas.initials(a.displayName), colorKey: a.colorKey) } else { emptyAvatar(av) }
         rx = av.minX - 12
         let small = NSFont.systemFont(ofSize: 11.5)
         if let u = i.updated { text(PageCanvas.ago(u), small, th.dimText, x: rx - 64, y: mid - 8, width: 64, align: .right) }
@@ -1070,7 +1070,7 @@ final class AtlassianListCanvas: PageCanvas {
         let r = NSRect(x: x, y: y, width: width, height: 62)
         fill(r, hover == "pr.\(p.id)" ? th.foreground.withAlphaComponent(0.07) : th.surface.withAlphaComponent(0.6), radius: PageCanvas.radius)
         stroke(r, th.border.withAlphaComponent(0.35), radius: PageCanvas.radius)
-        if let a = p.author { avatar(a.avatarURL.flatMap(URL.init(string:)), NSRect(x: x + 14, y: r.midY - 17, width: 34, height: 34), initials: PageCanvas.initials(a.displayName)) }
+        if let a = p.author { avatar(a.avatarURL.flatMap(URL.init(string:)), NSRect(x: x + 14, y: r.midY - 17, width: 34, height: 34), initials: PageCanvas.initials(a.displayName), colorKey: a.colorKey) }
         // Right, centered on the row: reviewers' faces, approvals, changes asked for, comments.
         let mid = r.midY
         var rx = r.maxX - 16
@@ -1086,7 +1086,7 @@ final class AtlassianListCanvas: PageCanvas {
         let reviewers = p.participants.filter(\.isReviewer).prefix(4)
         for (n, part) in reviewers.enumerated() {
             let ar = NSRect(x: rx - 24 - CGFloat(n) * 18, y: mid - 12, width: 24, height: 24)
-            avatar(part.user.avatarURL.flatMap(URL.init(string:)), ar, initials: PageCanvas.initials(part.user.displayName))
+            avatar(part.user.avatarURL.flatMap(URL.init(string:)), ar, initials: PageCanvas.initials(part.user.displayName), colorKey: part.user.colorKey)
             if part.approved { stroke(ar.insetBy(dx: -1.5, dy: -1.5), th.green, radius: 13.5, width: 2) }
         }
         if !reviewers.isEmpty { rx -= 24 + CGFloat(reviewers.count - 1) * 18 + 8 }

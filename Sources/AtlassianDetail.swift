@@ -251,7 +251,7 @@ final class IssueDrawerCanvas: PageCanvas, DropdownAnchor {
             assigneeRect = NSRect(x: x - 4, y: yy, width: w - lw + 4, height: 24)
             if hover == "assignee" { fill(assigneeRect, th.foreground.withAlphaComponent(0.06), radius: PageCanvas.radius) }
             if let a = i.assignee {
-                avatar(a.avatarURL.flatMap(URL.init(string:)), NSRect(x: x, y: yy + 1, width: 22, height: 22), initials: PageCanvas.initials(a.displayName))
+                avatar(a.avatarURL.flatMap(URL.init(string:)), NSRect(x: x, y: yy + 1, width: 22, height: 22), initials: PageCanvas.initials(a.displayName), colorKey: a.colorKey)
                 text(a.displayName, .systemFont(ofSize: 12.5), th.foreground, x: x + 30, y: yy + 4, width: w - lw - 40)
             } else {
                 text("Unassigned", .systemFont(ofSize: 12.5), th.dimText, x: x, y: yy + 4, width: 100)
@@ -282,7 +282,7 @@ final class IssueDrawerCanvas: PageCanvas, DropdownAnchor {
         }
         if let r = i.reporter {
             field("Reporter") { x, yy in
-                avatar(r.avatarURL.flatMap(URL.init(string:)), NSRect(x: x, y: yy + 1, width: 22, height: 22), initials: PageCanvas.initials(r.displayName))
+                avatar(r.avatarURL.flatMap(URL.init(string:)), NSRect(x: x, y: yy + 1, width: 22, height: 22), initials: PageCanvas.initials(r.displayName), colorKey: r.colorKey)
                 text(r.displayName, .systemFont(ofSize: 12.5), th.foreground, x: x + 30, y: yy + 4, width: w - lw - 40)
             }
         }
@@ -372,7 +372,7 @@ final class IssueDrawerCanvas: PageCanvas, DropdownAnchor {
         let add = NSRect(x: pad, y: y, width: w, height: 34)
         fill(add, th.background.withAlphaComponent(hover == "addcomment" ? 0.9 : 0.6), radius: PageCanvas.radius)
         stroke(add, hover == "addcomment" ? th.accent.withAlphaComponent(0.6) : th.border, radius: PageCanvas.radius)
-        if let me = m.me { avatar(me.avatarURL.flatMap(URL.init(string:)), NSRect(x: add.minX + 6, y: add.minY + 6, width: 22, height: 22), initials: PageCanvas.initials(me.displayName)) }
+        if let me = m.me { avatar(me.avatarURL.flatMap(URL.init(string:)), NSRect(x: add.minX + 6, y: add.minY + 6, width: 22, height: 22), initials: PageCanvas.initials(me.displayName), colorKey: me.colorKey) }
         text("Add a comment…", .systemFont(ofSize: 12.5), th.dimText, x: add.minX + 36, y: add.minY + 9, width: w - 50)
         hit(add, "addcomment") { [weak page] in
             guard let page else { return }
@@ -381,7 +381,7 @@ final class IssueDrawerCanvas: PageCanvas, DropdownAnchor {
         y += 48
         for c in m.comments.reversed() {
             let av = NSRect(x: pad, y: y, width: 26, height: 26)
-            avatar(c.author?.avatarURL.flatMap(URL.init(string:)), av, initials: PageCanvas.initials(c.author?.displayName ?? "?"))
+            avatar(c.author?.avatarURL.flatMap(URL.init(string:)), av, initials: PageCanvas.initials(c.author?.displayName ?? "?"), colorKey: c.author?.colorKey)
             let nf = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
             let name = c.author?.displayName ?? "Someone"
             let nw = PageCanvas.textWidth(name, nf)
@@ -472,7 +472,7 @@ final class PRCanvas: PageCanvas {
         y += paragraph(p.title, .systemFont(ofSize: 19, weight: .bold), th.foreground, x: pad + sw + 10, y: y, width: w - sw - 10) + 6
         var sx = pad
         if let a = p.author {
-            avatar(a.avatarURL.flatMap(URL.init(string:)), NSRect(x: sx, y: y, width: 20, height: 20), initials: PageCanvas.initials(a.displayName))
+            avatar(a.avatarURL.flatMap(URL.init(string:)), NSRect(x: sx, y: y, width: 20, height: 20), initials: PageCanvas.initials(a.displayName), colorKey: a.colorKey)
             sx += 26
             sx += text(a.displayName, .systemFont(ofSize: 12, weight: .semibold), th.foreground, x: sx, y: y + 2, width: 200) + 8
         }
@@ -537,7 +537,7 @@ final class PRCanvas: PageCanvas {
             let list: [(BitbucketUser, String?)] = reviewers.isEmpty ? p.reviewers.map { ($0, nil) } : reviewers.map { ($0.user, $0.approved ? "approved" : $0.state) }
             for (u, state) in list {
                 let ar = NSRect(x: rx, y: y - 4, width: 22, height: 22)
-                avatar(u.avatarURL.flatMap(URL.init(string:)), ar, initials: PageCanvas.initials(u.displayName))
+                avatar(u.avatarURL.flatMap(URL.init(string:)), ar, initials: PageCanvas.initials(u.displayName), colorKey: u.colorKey)
                 if state == "approved" { stroke(ar.insetBy(dx: -1.5, dy: -1.5), th.green, radius: 12, width: 2) }
                 if state == "changes_requested" { stroke(ar.insetBy(dx: -1.5, dy: -1.5), th.yellow, radius: 12, width: 2) }
                 rx += 30
@@ -676,7 +676,7 @@ final class PRCanvas: PageCanvas {
         stroke(box, th.accent.withAlphaComponent(0.4), radius: PageCanvas.radius)
         y += 8
         for k in all {
-            avatar(k.user?.avatarURL.flatMap(URL.init(string:)), NSRect(x: x + 10, y: y, width: 20, height: 20), initials: PageCanvas.initials(k.user?.displayName ?? "?"))
+            avatar(k.user?.avatarURL.flatMap(URL.init(string:)), NSRect(x: x + 10, y: y, width: 20, height: 20), initials: PageCanvas.initials(k.user?.displayName ?? "?"), colorKey: k.user?.colorKey)
             let nf = NSFont.systemFont(ofSize: 12, weight: .semibold)
             let nw = text(k.user?.displayName ?? "Someone", nf, th.foreground, x: x + 38, y: y + 1, width: 200)
             if let d = k.created { text(PageCanvas.ago(d), .systemFont(ofSize: 11), th.dimText, x: x + 46 + nw, y: y + 2, width: 100) }
