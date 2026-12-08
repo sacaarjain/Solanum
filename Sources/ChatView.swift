@@ -893,9 +893,28 @@ final class ChatView: NSView, NSTextViewDelegate {
         needsDisplay = true
     }
 
+    /// When the busy line was kept on past Claude's stopping, waiting for its reply.
+    private var lingering: Date?
+
+    /// Claude's last word isn't in yet: the conversation ends with your message, a notice, or tool calls.
+    private var awaitingReply: Bool {
+        switch canvas.items.last?.kind {
+        case .assistant?, .plan?, .notice?, nil: return false
+        default: return true
+        }
+    }
+
     func setItems(_ items: [ChatItem], version v: Int) {
         guard v != version else { return }
         version = v
+        defer {
+            // The reply's come: the busy line kept for it goes.
+            if lingering != nil, !awaitingReply {
+                lingering = nil
+                canvas.busy = nil
+                canvas.resize(stickToBottom: canvas.isNearBottom)
+            }
+        }
         if v < 0 { canvas.pending = []; canvas.queued = [] }
         let atBottom = canvas.isNearBottom
         canvas.items = items
@@ -926,6 +945,14 @@ final class ChatView: NSView, NSTextViewDelegate {
             let t = pane.terminal
             let rows = (max(0, t.cursorY - 10)..<min(t.rows, t.cursorY + 2)).map { t.screen[$0].text().trimmingCharacters(in: .whitespaces) }
             busy = rows.last { $0.contains("esc to interrupt") || ($0.contains("…") && $0.contains("(")) }.map(ChatCards.busy) ?? "Working…"
+        }
+        // Done working before its reply is in the transcript (written a moment later): the busy line stays until
+        // the reply comes (setItems), so there's no gap with nothing going on.
+        if busy == nil, question == nil, let was = canvas.busy, awaitingReply {
+            if lingering == nil { lingering = Date() }
+            if let l = lingering, Date().timeIntervalSince(l) < 20 { busy = was } else { lingering = nil }
+        } else if busy != nil {
+            lingering = nil
         }
         if question != canvas.question || busy != canvas.busy {
             // A new question comes into view.
@@ -1127,7 +1154,9 @@ final class ChatCanvas: PageCanvas {
         static func == (a: Question, b: Question) -> Bool { a.text == b.text && a.options.map(\.0) == b.options.map(\.0) && a.options.map(\.1) == b.options.map(\.1) }
     }
     var question: Question?
-    var busy: String?
+    var busy: String? { didSet { if busy == nil { spinnerView.isHidden = true } } }
+    /// Turning by the busy line while there is one.
+    private let spinnerView = ChatSpinner()
     /// Where the conversation starts: under what's over the pane's top right (the pills).
     var contentTop: CGFloat = 14 { didSet { if contentTop != oldValue { resize(stickToBottom: isNearBottom) } } }
     /// Tool groups opened (by item id), and tool calls showing their result (by call id).
@@ -1179,8 +1208,12 @@ final class ChatCanvas: PageCanvas {
         for it in items where !seen.contains(it.id) {
             seen.insert(it.id)
             guard !first else { continue }
+            if case .user = it.kind {
+                users += 1
+                // Taking the place of its greyed copy, already in view: it just turns solid, without coming in again.
+                if users <= pending.count { continue }
+            }
             appeared[it.id] = now
-            if case .user = it.kind { users += 1 }
         }
         if users > 0 { pending.removeFirst(min(users, pending.count)) }
         if !appeared.isEmpty { animate() }
@@ -1508,7 +1541,7 @@ final class ChatCanvas: PageCanvas {
         if !measuring { drawTurnSelection() }
         if let q = question { y = drawQuestion(q, x: x0 + Self.indent, y: y, width: cardWidth(w)) + 14 }
         if let b = busy {
-            mark(x: x0, y: y)
+            spinner(x: x0, y: y)
             text(b, Self.bodyFont, Self.claude, x: x0 + Self.indent, y: y, width: w - Self.indent)
             y += 26
         }
@@ -1545,6 +1578,20 @@ final class ChatCanvas: PageCanvas {
         let lw = min(w, PageCanvas.textWidth(label, Self.smallFont) + 2)
         text(label, Self.smallFont, th.dimText, x: r.maxX - lw, y: r.maxY + 3, width: lw, align: .right)
         return r.maxY + 20
+    }
+
+    /// Solanum's flower by the busy line, turning (a view of its own, so the conversation isn't redrawn for it).
+    private func spinner(x: CGFloat, y: CGFloat) {
+        guard !measuring else { return }
+        let r = NSRect(x: x - 1, y: y - 2, width: 22, height: 22)
+        if spinnerView.superview !== self { addSubview(spinnerView) }
+        if spinnerView.frame != r || spinnerView.isHidden {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.busy != nil else { return }
+                self.spinnerView.frame = r
+                self.spinnerView.isHidden = false
+            }
+        }
     }
 
     /// Claude's mark, by its message.
@@ -2432,6 +2479,42 @@ enum MarkdownLite {
 
 /// Over the chat: whose session it is (☆ the Lead, ✳ Claude Code or a worker), its branch, and the Chat | Terminal
 /// switch (a view of the pane's own, put here).
+/// Solanum's flower, turning and breathing, by the chat's busy line while Claude works: a fifth of a turn about every
+/// 0.6 s (it looks the same after each), growing and shrinking a little as it goes.
+final class ChatSpinner: NSView {
+    private var timer: Timer?
+    override var isFlipped: Bool { true }
+    override var isHidden: Bool { didSet { tick() } }
+    override func viewDidMoveToWindow() { tick() }
+
+    private func tick() {
+        let on = !isHidden && window != nil
+        if on, timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.needsDisplay = true }
+        } else if !on {
+            timer?.invalidate()
+            timer = nil
+        }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let t = Date().timeIntervalSinceReferenceDate
+        let breathe = 0.82 + 0.18 * (0.5 + 0.5 * sin(t * 3.2))
+        let size = (min(bounds.width, bounds.height) - 4) * breathe
+        let r = CGRect(x: bounds.midX - size / 2, y: bounds.midY - size / 2, width: size, height: size)
+        ctx.saveGState()
+        // Its drawing is y-up.
+        ctx.translateBy(x: 0, y: bounds.height)
+        ctx.scaleBy(x: 1, y: -1)
+        SolanumArt.drawFlower(in: ctx, rect: r, style: Config.shared.theme.isDark ? .pale : .deep,
+                              turn: CGFloat((t * 2.1).truncatingRemainder(dividingBy: 2 * .pi)))
+        ctx.restoreGState()
+    }
+}
+
 final class ChatHeader: PageCanvas {
     weak var chat: ChatView?
     private static let nameFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
