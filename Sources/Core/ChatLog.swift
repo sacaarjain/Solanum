@@ -94,6 +94,8 @@ final class ChatLog {
     var isWorker = false
     /// The model Claude's latest message came from ("claude-opus-5-5").
     private(set) var model: String?
+    /// The pictures sent with your messages (by item id), as their files' bytes (PNG, JPEG…), in order.
+    private(set) var images: [String: [Data]] = [:]
     /// Messages you've sent while Claude works that it hasn't taken yet (Claude Code's queue, oldest first).
     private(set) var queued: [String] = []
 
@@ -132,6 +134,7 @@ final class ChatLog {
             }
             guard let parts = message["content"] as? [[String: Any]] else { return false }
             var changed = false
+            defer { if changed { keepImages(parts, id: id) } }
             for p in parts {
                 switch p["type"] as? String {
                 case "text": if let t = p["text"] as? String, prompt(t, id: id, meta: r["isMeta"] as? Bool == true) { changed = true; queued = [] }
@@ -188,7 +191,9 @@ final class ChatLog {
             guard let a = r["attachment"] as? [String: Any], a["type"] as? String == "queued_command",
                   a["isMeta"] as? Bool != true, (a["origin"] as? [String: Any])?["kind"] as? String == "human",
                   let text = Self.promptText(a["prompt"]) else { return false }
-            return prompt(text, id: id, meta: false)
+            guard prompt(text, id: id, meta: false) else { return false }
+            if let parts = a["prompt"] as? [[String: Any]] { keepImages(parts, id: id) }
+            return true
         case "system":
             if r["subtype"] as? String == "compact_boundary" {
                 items.append(ChatItem(id: id, kind: .notice("Conversation compacted")))
@@ -218,6 +223,17 @@ final class ChatLog {
             queued = []
         }
         return queued != before
+    }
+
+    /// The pictures among a message's parts, kept for the message just added from them (yours).
+    private func keepImages(_ parts: [[String: Any]], id: String) {
+        guard let last = items.last, last.id == id, case .user = last.kind else { return }
+        let data = parts.compactMap { p -> Data? in
+            guard p["type"] as? String == "image", let src = p["source"] as? [String: Any], src["type"] as? String == "base64",
+                  let b64 = src["data"] as? String else { return nil }
+            return Data(base64Encoded: b64)
+        }
+        if !data.isEmpty { images[id] = data }
     }
 
     /// Claude Code's own notes, which it queues too (and doesn't always take off).

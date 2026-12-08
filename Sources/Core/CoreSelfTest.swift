@@ -1035,6 +1035,11 @@ enum CoreSelfTest {
                   "\(queueLog.queued) \(queueLog.items.map(\.kind))")
             queueLog.feed(Data((#"{"type":"user","uuid":"u","message":{"content":"also this"}}"# + "\n" + q("enqueue", "later") + q("dequeue", nil)).utf8))
             check("chat: a new turn takes the queue", queueLog.queued.isEmpty && queueLog.items.count == 2, "\(queueLog.queued)")
+            // A picture sent with a message is kept for it (its bytes, from the transcript's base64).
+            let picLog = ChatLog()
+            picLog.feed(Data((#"{"type":"user","uuid":"p1","message":{"content":[{"type":"text","text":"look [Image #1]"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}}]}}"# + "\n").utf8))
+            check("chat: a message's pictures", picLog.items.map(\.kind) == [.user("look [Image #1]")] && picLog.images["p1"]?.first?.starts(with: [0x89, 0x50, 0x4E, 0x47]) == true,
+                  "\(picLog.images)")
             let worker = ChatLog(isWorker: true)
             worker.feed(Data((#"{"type":"user","uuid":"b","message":{"content":"You're \"docs\"…"}}"# + "\n" + #"{"type":"user","uuid":"c","message":{"content":"More."}}"# + "\n").utf8))
             check("chat: a worker's brief", worker.items.map(\.kind) == [.brief("You're \"docs\"…"), .user("More.")])

@@ -147,7 +147,7 @@ final class ChatController {
                     next += UInt64(data.count)
                 }
             }
-            let items = log.items, version = log.version, queued = log.queued
+            let items = log.items, version = log.version, queued = log.queued, sent = log.images
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.reading = false
@@ -159,6 +159,7 @@ final class ChatController {
                     self.pickedModel = nil
                     self.view.bar.needsDisplay = true
                 }
+                if sent.count != self.view.canvas.sentImages.count { self.view.canvas.sentImages = sent }
                 self.view.setItems(items, version: version)
                 self.view.setQueued(queued)
             }
@@ -301,7 +302,51 @@ final class ChatController {
 
     /// Images going with the next message (files, shown as thumbnails in the bar): Claude Code attaches an image
     /// it's given by path.
-    var images: [String] = [] { didSet { if let i = view.preview.index, i >= images.count { view.preview.toggle(i) }; view.preview.needsLayout = true; view.attachments.needsDisplay = true; view.needsLayout = true; view.needsDisplay = true } }
+    var images: [String] = [] { didSet { if images.isEmpty { imageNumbers = [:] };  if let i = view.preview.index, i >= images.count { view.preview.toggle(i) }; view.preview.needsLayout = true; view.attachments.needsDisplay = true; view.needsLayout = true; view.needsDisplay = true } }
+
+    /// Each picture's number in the box's text ("[Image #2]", where it goes in the message), by path.
+    private(set) var imageNumbers: [String: Int] = [:]
+
+    /// The text standing for a picture in the box.
+    func token(for path: String) -> String? { imageNumbers[path].map { "[Image #\($0)]" } }
+
+    /// A picture added: its thumbnail, and "[Image #N]" where the cursor is (deleting it there takes the picture off).
+    func addImage(_ path: String) {
+        guard !images.contains(path) else { return }
+        imageNumbers[path] = (imageNumbers.values.max() ?? 0) + 1
+        images.append(path)
+        if let t = token(for: path) { view.insertMention(t) }
+    }
+
+    /// A picture taken off (from its thumbnail): its "[Image #N]" goes from the text too.
+    func removeImage(at i: Int) {
+        guard images.indices.contains(i) else { return }
+        let path = images[i]
+        if let t = token(for: path) {
+            let s = view.input.string as NSString
+            let r = s.range(of: t)
+            if r.location != NSNotFound {
+                // With a space after it, if there's one.
+                let end = r.location + r.length
+                let cut = end < s.length && s.substring(with: NSRange(location: end, length: 1)) == " " ? NSRange(location: r.location, length: r.length + 1) : r
+                if view.input.shouldChangeText(in: cut, replacementString: "") {
+                    view.input.textStorage?.replaceCharacters(in: cut, with: "")
+                    view.input.didChangeText()
+                }
+            }
+        }
+        imageNumbers[path] = nil
+        if let j = images.firstIndex(of: path) { images.remove(at: j) }
+    }
+
+    /// After an edit: a picture whose "[Image #N]" was deleted goes too.
+    func syncImagesWithText() {
+        let text = view.input.string
+        for p in images where token(for: p).map({ !text.contains($0) }) ?? false {
+            imageNumbers[p] = nil
+            if let j = images.firstIndex(of: p) { images.remove(at: j) }
+        }
+    }
 
     /// What's on the clipboard that can go in a message: an image (saved as a PNG), or files copied in Finder.
     var clipboardHasAttachment: Bool {
@@ -318,7 +363,7 @@ final class ChatController {
             return true
         }
         guard pb.availableType(from: [.png, .tiff]) != nil, let path = TerminalView.savePastedImage(pb) else { return false }
-        images.append(path)
+        addImage(path)
         focusInput()
         return true
     }
@@ -343,7 +388,7 @@ final class ChatController {
         var mentions: [String] = []
         for url in urls {
             if Self.imageTypes.contains(url.pathExtension.lowercased()) {
-                images.append(url.path)
+                addImage(url.path)
             } else {
                 let p = url.path
                 mentions.append("@" + (base.flatMap { p.hasPrefix($0) ? String(p.dropFirst($0.count)) : nil } ?? p))
@@ -785,10 +830,46 @@ final class ChatView: NSView, NSTextViewDelegate {
     }
 
     func textDidChange(_ notification: Notification) {
+        controller?.syncImagesWithText()
+        styleImageTokens()
         updateSuggestions()
         needsLayout = true
         needsDisplay = true
         bar.needsDisplay = true
+    }
+
+    /// Each picture's "[Image #N]" in the box as a chip: on a tint, in the accent.
+    func styleImageTokens() {
+        guard let ts = input.textStorage, let c = controller else { return }
+        let all = NSRange(location: 0, length: ts.length)
+        let th = Config.shared.theme
+        ts.beginEditing()
+        ts.removeAttribute(.backgroundColor, range: all)
+        ts.addAttribute(.foregroundColor, value: th.foreground, range: all)
+        let s = ts.string as NSString
+        for p in c.images {
+            guard let t = c.token(for: p) else { continue }
+            let r = s.range(of: t)
+            if r.location != NSNotFound {
+                ts.addAttribute(.backgroundColor, value: th.accent.withAlphaComponent(th.isDark ? 0.28 : 0.18), range: r)
+                ts.addAttribute(.foregroundColor, value: th.isDark ? th.accent.mix(.white, 0.35) : th.accent.mix(.black, 0.25), range: r)
+            }
+        }
+        ts.endEditing()
+        // What's typed next is plain, not the chip's.
+        input.typingAttributes = [.font: input.font ?? .systemFont(ofSize: 14), .foregroundColor: th.foreground]
+    }
+
+    /// The "[Image #N]" ending just before `location`, if one of the pictures' (⌫ there takes it all).
+    func imageToken(endingAt location: Int) -> NSRange? {
+        guard let c = controller else { return nil }
+        let s = input.string as NSString
+        for p in c.images {
+            guard let t = c.token(for: p) else { continue }
+            let r = s.range(of: t)
+            if r.location != NSNotFound, r.location + r.length == location { return r }
+        }
+        return nil
     }
 
     /// @mentions put in where the cursor is, with a space around them.
@@ -857,11 +938,20 @@ final class ChatView: NSView, NSTextViewDelegate {
 
     /// Return in the box: the message goes to Claude Code.
     func submit() {
-        var text = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = typed
         let images = (controller?.images ?? []).filter { ChatInputBar.thumbnail($0) != nil }
         guard !text.isEmpty || !images.isEmpty else { return }
-        // The pictures by path, which Claude Code turns into attached images.
-        if !images.isEmpty { text = (images.map(TerminalView.shellEscaped) + [text]).joined(separator: " ") }
+        // The pictures by path, which Claude Code turns into attached images: each where its "[Image #N]" is, else first.
+        var loose: [String] = []
+        for p in images {
+            if let t = controller?.token(for: p), text.contains(t) {
+                text = text.replacingOccurrences(of: t, with: TerminalView.shellEscaped(p))
+            } else {
+                loose.append(TerminalView.shellEscaped(p))
+            }
+        }
+        if !loose.isEmpty { text = (loose + [text]).joined(separator: " ") }
         guard controller?.send(text) == true else {
             NSSound.beep()
             return
@@ -872,7 +962,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         needsLayout = true
         needsDisplay = true
         // Greyed until Claude Code takes it (queued while it works), sliding up from the box.
-        canvas.addPending(text)
+        canvas.addPending(typed.isEmpty ? text : typed)
         canvas.resize(stickToBottom: true)
     }
 
@@ -943,6 +1033,15 @@ final class ChatInputView: NSTextView {
         super.keyDown(with: e)
     }
 
+    /// ⌫ just after a picture's "[Image #N]" takes the whole of it (and the picture), as Claude Code's box does.
+    override func deleteBackward(_ sender: Any?) {
+        let sel = selectedRange()
+        if sel.length == 0, let r = chat?.imageToken(endingAt: sel.location) {
+            setSelectedRange(r)
+        }
+        super.deleteBackward(sender)
+    }
+
     override func becomeFirstResponder() -> Bool {
         chat?.needsDisplay = true
         return super.becomeFirstResponder()
@@ -986,6 +1085,16 @@ final class ChatCanvas: PageCanvas {
     var items: [ChatItem] = [] { didSet { noteArrivals() } }
     /// Sent from here but not yet in the transcript: shown greyed (queued while Claude works), as the terminal does.
     var pending: [(text: String, at: Date)] = [] { didSet { needsDisplay = true } }
+    /// The pictures sent with your messages (by item id), from the transcript; drawn in their bubbles.
+    var sentImages: [String: [Data]] = [:] { didSet { needsDisplay = true } }
+    private var decodedImages: [String: [NSImage]] = [:]
+    private func pictures(_ id: String) -> [NSImage] {
+        if let d = decodedImages[id] { return d }
+        let list = (sentImages[id] ?? []).compactMap { NSImage(data: $0) }.filter { $0.size.width > 0 && $0.size.height > 0 }
+        if !list.isEmpty { decodedImages[id] = list }
+        return list
+    }
+
     /// Messages in Claude Code's queue (sent here or typed in its box) while it works, from its transcript.
     var queued: [String] = [] { didSet { if queued != oldValue { pulled = false; needsDisplay = true } } }
     /// Taken back to edit (↑): not shown, until the queue changes.
@@ -1320,6 +1429,7 @@ final class ChatCanvas: PageCanvas {
 
     override func tip(for id: String) -> String? {
         if id.hasPrefix("group.") { return "Show each tool call" }
+        if id.hasPrefix("pic.") { return "Open the picture" }
         if id.hasPrefix("call.") { return "Show what it returned" }
         if id.hasPrefix("answer.") { return question?.options.first { "answer." + $0.0 == id }?.1 }
         if id.hasPrefix("undo.") { return "Stop these workers (you're asked what to do with any work they've done)" }
@@ -1503,12 +1613,40 @@ final class ChatCanvas: PageCanvas {
         case .user(let t):
             // Yours: on a tint, at the right.
             let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground)
+            // Its pictures, in a row under the text (as many as fit), each opened by a click.
+            let pics = pictures(item.id)
+            let thumbH: CGFloat = 84, gap: CGFloat = 6
+            let sizes = pics.map { NSSize(width: min(220, max(40, thumbH * $0.size.width / $0.size.height)), height: thumbH) }
+            let picsW = sizes.isEmpty ? 0 : sizes.reduce(0) { $0 + $1.width } + gap * CGFloat(sizes.count - 1)
             let longest = t.split(separator: "\n").map { PageCanvas.textWidth(String($0), Self.bodyFont) }.max() ?? 0
-            let tw = min(w * 0.72 - 28, longest + 2)
+            let tw = min(w * 0.72 - 28, max(longest + 2, picsW))
             let h = attributedHeight(a, width: tw)
-            let r = NSRect(x: x + w - tw - 28, y: y, width: tw + 28, height: h + 20)
+            let rows = picsW > tw ? Int(ceil(picsW / tw)) : (pics.isEmpty ? 0 : 1)
+            let picsH = rows == 0 ? 0 : CGFloat(rows) * (thumbH + gap) + 4
+            let r = NSRect(x: x + w - tw - 28, y: y, width: tw + 28, height: h + 20 + picsH)
             bubble(r)
             drawAttributed(a, x: r.minX + 14, y: r.minY + 10, width: tw)
+            var px = r.minX + 14, py = r.minY + 10 + h + 8
+            for (n, (img, size)) in zip(pics, sizes).enumerated() {
+                if px > r.minX + 14, px + size.width > r.minX + 14 + tw { px = r.minX + 14; py += thumbH + gap }
+                let tr = NSRect(x: px, y: py, width: min(size.width, tw), height: size.height)
+                if visible(tr) {
+                    NSGraphicsContext.saveGraphicsState()
+                    NSBezierPath(roundedRect: tr, xRadius: 6, yRadius: 6).addClip()
+                    // Filled, keeping its shape (cut at the sides when it's wider than its tile).
+                    let k = max(tr.width / img.size.width, tr.height / img.size.height)
+                    let dw = img.size.width * k, dh = img.size.height * k
+                    img.draw(in: NSRect(x: tr.midX - dw / 2, y: tr.midY - dh / 2, width: dw, height: dh), from: .zero, operation: .sourceOver,
+                             fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+                    NSGraphicsContext.restoreGraphicsState()
+                    let edge = NSBezierPath(roundedRect: tr.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+                    th.foreground.withAlphaComponent(hover == "pic.\(item.id).\(n)" ? 0.5 : 0.15).setStroke()
+                    edge.stroke()
+                }
+                let data = sentImages[item.id]?[n]
+                hit(tr, "pic.\(item.id).\(n)") { Self.openPicture(data, name: "\(item.id)-\(n)") }
+                px += tr.width + gap
+            }
             messageRects.append((r, t))
             return r.maxY
         case .assistant(let t):
@@ -1686,6 +1824,16 @@ final class ChatCanvas: PageCanvas {
             menu.addItem(ActionMenuItem("Show Terminal") { c.showTerminal() })
         }
         NSMenu.popUpContextMenu(menu, with: e, for: self)
+    }
+
+    /// A sent picture, opened in the Mac's viewer (from a copy in the temporary folder).
+    static func openPicture(_ data: Data?, name: String) {
+        guard let data else { return }
+        let ext = data.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? "png" : data.starts(with: [0xFF, 0xD8]) ? "jpg"
+            : data.starts(with: [0x47, 0x49, 0x46]) ? "gif" : "webp"
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("solanum-chat-\(name.prefix(48)).\(ext)")
+        guard (try? data.write(to: url)) != nil else { return }
+        NSWorkspace.shared.open(url)
     }
 
     static func copy(_ s: String) {
@@ -2361,7 +2509,7 @@ final class ChatImagePreview: PageCanvas {
         bx -= button("Remove", id: "remove", x: bx, y: y, height: 28, style: .danger, rightAligned: true) { [weak self] in
             guard let self, let i = self.index, let c = self.chat?.controller else { return }
             self.toggle(i)
-            c.images.remove(at: i)
+            c.removeImage(at: i)
         } + 6
         button("Open", id: "openb", x: bx, y: y, height: 28, style: .secondary, rightAligned: true, action: open)
         return bounds.height
