@@ -112,6 +112,8 @@ struct WorkerState: Codable {
     var claims: [String]?
     var session: String?
     var index: Int?
+    /// It joined on its own (join_project): its folder and branch aren't the project's to remove.
+    var joined: Bool?
 }
 
 /// The right-hand column of a split window.
@@ -259,7 +261,7 @@ extension TabSession {
                  pinnedSSH: pinHost.map { $0.sshArgs ?? "" })
         if let w = worker {
             state.worker = WorkerState(name: w.name, task: w.task, branch: w.worktree?.branch, folder: w.worktree?.folder, base: w.worktree?.base,
-                                       claims: w.claims.isEmpty ? nil : w.claims, session: w.session, index: w.index)
+                                       claims: w.claims.isEmpty ? nil : w.claims, session: w.session, index: w.index, joined: w.joined ? true : nil)
         }
         if let o = opener {
             // What it was running (or was about to, not shown since it came back), not an ssh login or an agent.

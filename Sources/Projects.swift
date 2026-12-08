@@ -56,6 +56,9 @@ final class WorkerInfo {
     var live = Live()
     /// Its branch against the Lead's checkout, as its last report found.
     var lastMerge: ProjectReports.MergeCheck?
+    /// It was a session of its own that joined the project (join_project): merging or discarding it lets it go,
+    /// leaving its tab, folder and branch, which the project didn't make.
+    var joined = false
 
     struct Live: Equatable {
         var added = 0
@@ -182,6 +185,9 @@ enum Projects {
         case "tell_worker": return tellWorker(req)
         case "check_claim": return checkClaim(req)
         case "claim_files": return claimFiles(req)
+        case "join_project": return joinProject(req)
+        case "leave_project": return leaveProject(req)
+        case "tell_lead": return tellLead(req)
         case "open_tab": return openTab(req)
         case "run_in_tab": return runInTab(req)
         case "read_tab": return readTab(req)
@@ -350,6 +356,8 @@ enum Projects {
             if let h = (req.args["handoff"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty { project.handoff = h }
             if let s = (req.args["setup"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { project.setup = s }
             if let e = req.args["env"] as? [String: Any] { project.env = e.compactMapValues { $0 as? String ?? ($0 as? NSNumber)?.stringValue } }
+            // Where this conversation is, for workers to search for what their brief leaves out.
+            let leadTranscript = session(of: pane).flatMap(ClaudeSessions.transcript)
             // Each worker's place in the project, for its ports: the lowest not taken.
             var taken = Set((lead.group.map { column.tabs(in: $0) } ?? []).compactMap { $0.worker?.index })
             guard let g = lead.group else { return ProjectTools.reply("Couldn't make the project.", error: true) }
@@ -370,9 +378,15 @@ enum Projects {
                 if agent == "claude" { agent += " --permission-mode " + mode }
                 // Sharing the folder, its edits are checked against the workers' claims first (ProjectClaims).
                 if agent == "claude", ready == nil, let hook = claimHookSettings() { agent += " --settings " + shellQuote(hook) }
+                // What the Lead knows of its part, and the code it points to, read from the Lead's folder as it is now.
+                let raw = asked.first { ($0["name"] as? String).flatMap(ProjectTools.cleanName) == w.name } ?? [:]
+                let excerpts = ProjectTools.excerpts(raw["read_first"] as? [[String: Any]] ?? []) { path in
+                    let full = path.hasPrefix("/") ? path : (ask.folder as NSString).appendingPathComponent(path)
+                    return (try? String(contentsOfFile: full, encoding: .utf8)) ?? (try? String(contentsOfFile: full, encoding: .isoLatin1))
+                }
                 let brief = ProjectTools.brief(name: w.name, task: w.task, project: project.name, worktree: ready?.worktree, files: claimed[w.name] ?? [], handoff: project.handoff,
-                                                index: index, setup: project.setup)
-                tab.focusedPane.pendingCommand = ProjectTools.launch(agent + " " + shellQuote(brief), name: w.name, index: index, env: project.env, setup: project.setup)
+                                                index: index, setup: project.setup, context: raw["context"] as? String ?? "", excerpts: excerpts, leadTranscript: leadTranscript)
+                tab.focusedPane.pendingCommand = ProjectTools.launch(agent + " " + briefArgument(brief, project: project.name, worker: w.name), name: w.name, index: index, env: project.env, setup: project.setup)
                 column.startInBackground(tab)
                 if let r = ready {
                     var line = "- \(w.name): branch \(r.worktree.branch), in \(FilePaths.abbreviate(r.cwd, home: NSHomeDirectory()))"
@@ -404,6 +418,145 @@ enum Projects {
             if project.handoff.isEmpty { text += " (No handoff given: each worker starts from its task alone, and explores what it needs.)" }
             if checkout != nil { text += " When one is done, look at its branch and merge it." }
             return ProjectTools.reply(text)
+        }
+    }
+
+    /// A worker's brief as its command's argument: kept in a file (in the user's temp folder) and read into the
+    /// argument by the shell, so a long one (the Lead's context, code it points to) isn't typed into the tab.
+    static func briefArgument(_ brief: String, project: String, worker: String) -> String {
+        let dir = (tempFolder as NSString).appendingPathComponent("solanum-briefs")
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let file = (dir as NSString).appendingPathComponent("\(ProjectTools.cleanName(project) ?? "project")-\(worker).md")
+        guard (try? brief.write(toFile: file, atomically: true, encoding: .utf8)) != nil else { return shellQuote(brief) }
+        return "\"$(cat " + shellQuote(file) + ")\""
+    }
+
+    // MARK: Joining, leaving, telling the Lead
+
+    /// join_project: a Claude Code session in another tab becomes a worker in a project: its tab moves into the
+    /// project's group (beside its last tab), and the Lead's told what it's doing. Its folder and branch stay.
+    static func joinProject(_ req: ProjectTools.Request) -> Data {
+        let summary = (req.args["summary"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !summary.isEmpty else { return ProjectTools.reply("Say what you're working on and what you've found (summary): it's the Lead's context for you.", error: true) }
+        // Who's joining, which project, and where each works (main thread).
+        typealias Ask = (pane: TerminalView, tab: TabSession, project: ProjectInfo, here: String, leadFolder: String)
+        let checked: Result<Ask, ProjectTools.ProjectError> = onMain {
+            guard let pane = caller(req) else { return .failure(.init(notInSolanumText)) }
+            guard let tab = pane.tab, tab.owner is TabColumn else { return .failure(.init("This tab can't join a project.")) }
+            if let w = tab.worker { return .failure(.init("You're already \"\(w.name)\", a worker in \"\(tab.group?.project?.name ?? "a project")\".")) }
+            if let p = tab.group?.project, p.leadPane == pane.paneID { return .failure(.init("You're the Lead of \"\(p.name)\"; a Lead can't join another project.")) }
+            var seen = Set<ObjectIdentifier>()
+            let projects = ((NSApp.delegate as? AppDelegate)?.windows ?? []).flatMap(\.allTabs).compactMap { $0.group?.project }
+                .filter { $0.lead != nil && seen.insert(ObjectIdentifier($0)).inserted }
+            guard !projects.isEmpty else { return .failure(.init("There's no project in Solanum to join: a project starts when a Claude Code session starts its first worker, or from New Project Here.")) }
+            let want = (req.args["lead"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let picked: ProjectInfo?
+            if want.isEmpty {
+                picked = projects.count == 1 ? projects[0] : nil
+            } else {
+                picked = projects.first { $0.name.lowercased() == want }
+                    ?? projects.first { p in p.lead.map { ($0.customTitle ?? $0.title).lowercased().contains(want) } ?? false }
+                    ?? projects.first { $0.name.lowercased().contains(want) }
+            }
+            guard let p = picked else {
+                let names = projects.map { p in "\"\(p.name)\" (Lead: \(p.lead.map { $0.customTitle ?? $0.title } ?? "?"))" }.joined(separator: ", ")
+                return .failure(.init((want.isEmpty ? "There's more than one project; say which (lead): " : "No project matches \"\(want)\"; there's ") + names + "."))
+            }
+            guard let leadTab = p.lead, let leadColumn = leadTab.owner as? TabColumn, let column = tab.owner as? TabColumn,
+                  leadColumn.owner === column.owner else {
+                return .failure(.init("\"\(p.name)\"'s Lead is in another window. Move this tab into its window (drag it there), then join."))
+            }
+            let leadFolder = allPanes.first { $0.paneID == p.leadPane }?.currentDirectory ?? p.folder
+            return .success((pane, tab, p, pane.currentDirectory ?? NSHomeDirectory(), leadFolder))
+        }
+        let ask: Ask
+        switch checked {
+        case .failure(let e): return ProjectTools.reply(e.message, error: true)
+        case .success(let a): ask = a
+        }
+        // A checkout of its own on another branch (its own worktree, or another clone): the Lead can see and merge it.
+        var worktree: ProjectTools.Worktree?
+        let mine = sh("git rev-parse --show-toplevel && git rev-parse --abbrev-ref HEAD", in: ask.here, timeout: 10)
+        let leads = sh("git rev-parse --show-toplevel && git rev-parse HEAD", in: ask.leadFolder, timeout: 10)
+        let m = mine.out.split(separator: "\n").map(String.init), l = leads.out.split(separator: "\n").map(String.init)
+        if mine.ok, leads.ok, m.count == 2, l.count == 2, m[0] != l[0], m[1] != "HEAD" {
+            let base = sh("git merge-base HEAD \(shellQuote(l[1])) 2>/dev/null", in: ask.here, timeout: 10).out.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !base.isEmpty { worktree = ProjectTools.Worktree(branch: m[1], folder: m[0], base: base) }
+        }
+        return onMain {
+            let p = ask.project, tab = ask.tab
+            guard let leadTab = p.lead, let leadColumn = leadTab.owner as? TabColumn, let g = leadTab.group, let column = tab.owner as? TabColumn else {
+                return ProjectTools.reply("The project ended before you could join it.", error: true)
+            }
+            let others = leadColumn.tabs(in: g).compactMap { $0.worker?.name }
+            var name = (req.args["name"] as? String).flatMap(ProjectTools.cleanName) ?? ProjectTools.cleanName(tab.customTitle ?? tab.title) ?? "worker"
+            if others.contains(name) { name = (2...99).map { "\(name)-\($0)" }.first { !others.contains($0) } ?? name }
+            // Into the project's group, after its last tab.
+            if column !== leadColumn {
+                column.detach(tab)
+                leadColumn.adopt(tab, keepGroup: true, at: (leadColumn.tabs.lastIndex { $0.group === g } ?? leadColumn.tabs.count - 1) + 1)
+            } else if let from = column.tabs.firstIndex(of: tab), let last = column.tabs.lastIndex(where: { $0.group === g }) {
+                column.moveTab(from: from, to: from < last ? last : last + 1)
+            }
+            tab.group = g
+            let info = WorkerInfo(name: name, task: summary, worktree: worktree)
+            info.joined = true
+            let taken = Set(leadColumn.tabs(in: g).compactMap { $0.worker?.index })
+            info.index = (1...ProjectTools.maxWorkers + 4).first { !taken.contains($0) } ?? 1
+            info.session = session(of: ask.pane)
+            tab.worker = info
+            leadColumn.refreshTabBar()
+            AgentsRunning.shared.setNeedsRefresh()
+            startLive()
+            NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)
+            let place = worktree.map { "on its own branch \($0.branch), in \(FilePaths.abbreviate($0.folder, home: NSHomeDirectory())) (worker_diff and merge_worker work on it)" }
+                ?? "in \(FilePaths.abbreviate(ask.here, home: NSHomeDirectory()))" + (ask.here == ask.leadFolder ? ", your folder" : "")
+            p.pending.append("[Solanum] \"\(name)\" joined your project as a worker, \(place). What it says it's doing:\n\(summary)\n(It keeps its own conversation. tell_worker messages it; its report comes each time it finishes a turn. Merging or discarding it lets it go, leaving its tab, folder and branch.)")
+            deliverSoon()
+            return ProjectTools.reply("You're now \"\(name)\", a worker in the project \"\(p.name)\"; the Lead (\(leadTab.customTitle ?? leadTab.title)) has been told what you're doing. Each time you finish a turn, Solanum sends it a report with your last message as the summary, so end turns with a short one: what you changed, how you checked it, what's left. Messages from it start with \"[From the Lead]\". tell_lead sends it something sooner; leave_project leaves.")
+        }
+    }
+
+    /// leave_project: a worker that joined goes back to being a tab of its own; the Lead's told.
+    static func leaveProject(_ req: ProjectTools.Request) -> Data {
+        onMain {
+            guard let pane = caller(req) else { return notInSolanum }
+            guard let tab = pane.tab, let w = tab.worker, let column = tab.owner as? TabColumn, let g = tab.group, let p = g.project else {
+                return ProjectTools.reply("You're not a worker in a project.", error: true)
+            }
+            guard w.joined else { return ProjectTools.reply("The Lead started you for a task: finish it (or say in your summary why you can't), and the Lead lets you go.", error: true) }
+            release(tab, from: g, in: column)
+            p.pending.append("[Solanum] \"\(w.name)\" left your project; its tab is a tab of its own again.")
+            deliverSoon()
+            return ProjectTools.reply("You've left \"\(p.name)\"; the Lead's been told.")
+        }
+    }
+
+    /// A worker that joined, let go: out of the group, a plain tab again (the project ends with its last worker).
+    static func release(_ tab: TabSession, from g: TabGroup, in column: TabColumn) {
+        let last = !column.tabs(in: g).contains { $0 !== tab && $0.worker != nil }
+        tab.worker = nil
+        tab.group = nil
+        if let i = column.tabs.firstIndex(of: tab), let end = column.tabs.lastIndex(where: { $0.group === g }), i < end { column.moveTab(from: i, to: end) }
+        tab.group = nil
+        if last { dissolve(g, in: column) }
+        column.refreshTabBar()
+        AgentsRunning.shared.setNeedsRefresh()
+        NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)
+    }
+
+    /// tell_lead: a worker's message, put in the Lead's Claude Code once it's free (as reports are).
+    static func tellLead(_ req: ProjectTools.Request) -> Data {
+        let message = (req.args["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return ProjectTools.reply("Say what to tell the Lead.", error: true) }
+        return onMain {
+            guard let pane = caller(req) else { return notInSolanum }
+            guard let tab = pane.tab, let w = tab.worker, let p = tab.group?.project else {
+                return ProjectTools.reply("You're not a worker in a project, so there's no Lead to tell.", error: true)
+            }
+            p.pending.append("[Solanum] From \"\(w.name)\": \(message)")
+            deliverSoon()
+            return ProjectTools.reply("Sent: the Lead gets it once it's free (it may be in the middle of something). Carry on unless you can't without its answer.")
         }
     }
 
@@ -795,7 +948,10 @@ enum Projects {
             return ProjectTools.reply("Couldn't merge \(wt.branch) (nothing was changed): \(why.isEmpty ? "git failed" : why)", error: true)
         }
         var text = "Merged \(wt.branch) (\(f.commits) commit\(f.commits == 1 ? "" : "s"); \(f.shortstat)) into your checkout\(check.into.isEmpty ? "" : ", on \(check.into)"), now at \(merged.out.trimmingCharacters(in: .whitespacesAndNewlines))."
-        if req.args["keep"] as? Bool ?? false {
+        if found.worker.joined {
+            text += " \(name) joined on its own, so it keeps its tab, folder and branch" + ((req.args["keep"] as? Bool ?? false) ? "; it's still in the project." : "; it's no longer in the project.")
+            if !(req.args["keep"] as? Bool ?? false) { onMain { if let g = found.tab.group { release(found.tab, from: g, in: found.column) } } }
+        } else if req.args["keep"] as? Bool ?? false {
             text += " \(name) keeps its tab and worktree; its branch now matches what you merged, so give it more with tell_worker."
         } else {
             text += " " + cleanUp(found, branch: wt.branch, lead: lead, merged: true)
@@ -806,6 +962,14 @@ enum Projects {
     static func discardWorker(_ req: ProjectTools.Request) -> Data {
         let found: Found
         switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
+        if found.worker.joined {
+            // It came on its own: let go, its tab, folder and branch left as they are.
+            return onMain {
+                guard let g = found.tab.group else { return ProjectTools.reply("\(found.worker.name) isn't in the project any more.") }
+                release(found.tab, from: g, in: found.column)
+                return ProjectTools.reply("Let \(found.worker.name) go: it joined on its own, so its tab, folder and branch stay as they are (nothing was thrown away).")
+            }
+        }
         guard let wt = found.worker.worktree, let lead = found.leadFolder else {
             closeWorker(found)
             return ProjectTools.reply("Closed \(found.worker.name)'s tab. It worked in your folder, so whatever it changed there stays.")

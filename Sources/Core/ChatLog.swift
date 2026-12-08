@@ -27,6 +27,14 @@ struct ChatPlan: Equatable {
         let files: [String]
         /// Why it's a worker of its own, in a few words (else the task's first sentence).
         var why = ""
+        /// What the Lead knows of its part, and the code it should read first (start_workers' context, read_first).
+        var context = ""
+        var readFirst: [ReadFirst] = []
+    }
+    struct ReadFirst: Equatable {
+        let path: String
+        var lines = ""
+        var why = ""
     }
     /// Its tool call's id.
     let id: String
@@ -44,8 +52,13 @@ struct ChatPlan: Equatable {
         summary = input["summary"] as? String ?? ""
         workers = (input["workers"] as? [[String: Any]] ?? []).compactMap { w in
             guard let name = w["name"] as? String else { return nil }
+            let reads = (w["read_first"] as? [[String: Any]] ?? []).compactMap { r -> ReadFirst? in
+                guard let p = r["path"] as? String else { return nil }
+                return ReadFirst(path: p, lines: r["lines"] as? String ?? (r["lines"] as? NSNumber)?.stringValue ?? "", why: r["why"] as? String ?? "")
+            }
             return Worker(name: ProjectTools.cleanName(name) ?? name, task: w["task"] as? String ?? "", files: w["files"] as? [String] ?? [],
-                          why: (w["why"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+                          why: (w["why"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                          context: (w["context"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), readFirst: reads)
         }
         keep = (input["keep"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         handoff = (input["handoff"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -57,6 +70,15 @@ struct ChatPlan: Equatable {
         ["worktrees": worktrees, "handoff": handoff, "workers": workers.map { w -> [String: Any] in
             var d: [String: Any] = ["name": w.name, "task": w.task]
             if !w.files.isEmpty { d["files"] = w.files }
+            if !w.context.isEmpty { d["context"] = w.context }
+            if !w.readFirst.isEmpty {
+                d["read_first"] = w.readFirst.map { r -> [String: Any] in
+                    var o: [String: Any] = ["path": r.path]
+                    if !r.lines.isEmpty { o["lines"] = r.lines }
+                    if !r.why.isEmpty { o["why"] = r.why }
+                    return o
+                }
+            }
             return d
         }]
     }

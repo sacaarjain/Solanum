@@ -35,7 +35,14 @@ enum ProjectTools {
     pieces that would all change the same shared code (split by that shared code instead, or keep it). When you do \
     split, write a handoff (propose_plan's and start_workers' handoff): what every worker needs so it needn't explore, \
     such as the design in brief, the key files (paths, and what's in each), decisions made, conventions, how to build \
-    and run the checks, and what they can't run. Each worker gets it in its brief.
+    and run the checks, and what they can't run. Each worker gets it in its brief. For each worker, also pass what you \
+    know of its own part (context: what you found, where things are, decisions, dead ends) and the code it should read \
+    first (read_first: files and line ranges, which Solanum puts in its brief as they are in your folder), so it starts \
+    on the change instead of finding its way. Its brief also says where this conversation is, to search for anything \
+    you left out. A worker's tell_lead messages reach you as "[Solanum]" messages, as reports do.
+
+    A Claude Code session in another tab can join your project as a worker when the user asks it to (join_project): it \
+    keeps its conversation and folder, tells you what it's doing, and from then on reports to you like the others.
 
     Before starting workers, show the user the plan with propose_plan (each worker's name and task, and what you'll \
     keep), not as text: it's shown to them as a card they can start with a click. Then stop and wait. If they start it \
@@ -81,6 +88,20 @@ enum ProjectTools {
     static let handoffProperty: [String: Any] = ["type": "string", "description":
         "What you've learned that every worker needs, so it can start working instead of exploring: the design in brief, the key files (paths, and what's in each), decisions made, conventions, how to build and run the checks, and what they can't run. Markdown; each worker gets it in its brief. Without it, the project's last handoff is used."]
 
+    static let contextProperty: [String: Any] = ["type": "string", "description":
+        "What you know that this worker in particular needs, beyond the handoff: what you found about its part (where things are, how they work, what's broken and why), decisions, dead ends to skip. Write it so it can start on the change, not on finding its way."]
+
+    static let readFirstProperty: [String: Any] = ["type": "array", "description":
+        "Code this worker should read before anything else, put in its brief as it is in your folder now (so it needn't search for it): the files or parts of files your context is about.",
+        "items": ["type": "object", "required": ["path"], "properties": [
+            "path": ["type": "string", "description": "Relative to your folder (or absolute)."],
+            "lines": ["type": "string", "description": "Which lines: \"120-180\", or \"40\" for that line and what's around it. Left out: the whole file (long ones are cut)."],
+            "why": ["type": "string", "description": "What to look at there, in a few words."]]]]
+
+    /// The most of the code a Lead points to that goes in a brief: per part, and in all.
+    static let maxExcerptLines = 400
+    static let maxExcerpts = 80_000
+
     /// The longest handoff put in a brief (it's typed into the worker's shell as part of its command).
     static let maxHandoff = 12_000
 
@@ -94,6 +115,8 @@ enum ProjectTools {
                             "task": ["type": "string", "description": "The whole task, standing on its own, as start_workers would get it."],
                             "why": ["type": "string", "description": "Why it's a worker of its own, in a few words, for the card: \"risky auth change, wants its own branch\"."],
                             "files": ["type": "array", "items": ["type": "string"], "description": "With worktrees: false, the files it may change."],
+                            "context": contextProperty,
+                            "read_first": readFirstProperty,
                           ]]],
               "keep": ["type": "string", "description": "What you'll do yourself, and why (or empty)."],
               "handoff": handoffProperty,
@@ -106,6 +129,8 @@ enum ProjectTools {
                             "name": ["type": "string", "description": "Short, lowercase, words joined by dashes: fix-login, csv-export."],
                             "task": ["type": "string", "description": "The whole task, standing on its own: what to change and where, how to check it, which files are its own and what not to touch."],
                             "files": ["type": "array", "items": ["type": "string"], "description": "For workers sharing your folder: the files it may change (paths, folders or globs like src/api/**, relative to your folder). Its edits elsewhere are refused."],
+                            "context": contextProperty,
+                            "read_first": readFirstProperty,
                           ]]],
               "handoff": handoffProperty,
               "setup": ["type": "string", "description": "A shell command each worker's folder runs before its Claude Code starts, with its environment set (SOLANUM_WORKER, SOLANUM_WORKER_INDEX, SOLANUM_PORT and env): to give each its own copy of what it runs, e.g. \"cp test.db test-$SOLANUM_WORKER.db\" or \"npm ci\". Without it, the project's last setup is used."],
@@ -135,6 +160,19 @@ enum ProjectTools {
              ["name": ["type": "string", "description": "The worker's name."],
               "message": ["type": "string", "description": "What to tell it."]],
              required: ["name", "message"], readOnly: false),
+        tool("join_project", "Join a project as a worker",
+             "Makes this Claude Code session a worker in a Lead's project, when the user asks you to (\"join the Lead in tab 2\", \"work for the api project\"): your tab joins the project's group, a report goes to the Lead each time you finish a turn (your last message is its summary), and the Lead can message you. Your conversation and folder stay as they are. Say what you're doing and what you've found, so the Lead knows without asking.",
+             ["lead": ["type": "string", "description": "The project's name, or its Lead's tab (as list_agents names it). Left out: the only project there is."],
+              "name": ["type": "string", "description": "Your name in the project: short, lowercase, words joined by dashes. Default: from your tab's name."],
+              "summary": ["type": "string", "description": "What you're working on, what you've done and found so far, and what's left: the Lead's context for you."]],
+             required: ["summary"], readOnly: false),
+        tool("leave_project", "Leave the project",
+             "As a worker that joined a project (join_project): leave it; your tab becomes a plain tab again and the Lead is told.",
+             readOnly: false),
+        tool("tell_lead", "Tell the Lead",
+             "As a worker: sends the Lead something now (a finding it should know, a question, a decision only it or the user can make) rather than in your report at the end. It's put in the Lead's Claude Code once it's free.",
+             ["message": ["type": "string", "description": "What to tell it."]],
+             required: ["message"], readOnly: false),
         tool("claim_files", "Claim files",
              "For a worker sharing the Lead's folder: claims more files as yours to change, if no other worker has them.",
              ["files": ["type": "array", "items": ["type": "string"], "description": "Paths, folders or globs, relative to the project's folder."]],
@@ -233,7 +271,7 @@ enum ProjectTools {
     }
 
     static func brief(name: String, task: String, project: String, worktree: Worktree? = nil, files: [String] = [], handoff: String = "",
-                      index: Int? = nil, setup: String = "") -> String {
+                      index: Int? = nil, setup: String = "", context: String = "", excerpts: String = "", leadTranscript: String? = nil) -> String {
         var place: String
         if let w = worktree {
             place = "You work in a git worktree of your own (this folder), on the branch \(w.branch), made from the Lead's commit \(w.base); nobody else works here."
@@ -257,12 +295,60 @@ enum ProjectTools {
 
         Your task:
         \(task)
-        \(handoffSection(handoff))
+        \(handoffSection(handoff))\(contextSection(context))\(excerptSection(excerpts))\(transcriptSection(leadTranscript))
+        To tell the Lead something before you're done (a finding it should know, a question only it or the user can \
+        answer), use tell_lead; don't stop to wait for an answer unless you can't go on without it.
+
         When you're done, check your work as the task says. \(finish) Then end with a short summary: what you changed \
         (files), how you checked it, and anything left undone or uncertain. If your change breaks, or makes out of \
         date, something outside what your task lets you touch (a test or check elsewhere, a caller, docs), don't edit \
         it: name it and say what it needs, in your summary.
         """
+    }
+
+    /// What the Lead knows of this worker's own part.
+    static func contextSection(_ context: String) -> String {
+        let c = context.trimmingCharacters(in: .whitespacesAndNewlines)
+        return c.isEmpty ? "" : "\nWhat the Lead found about your part (start from it):\n" + c + "\n"
+    }
+
+    /// The code the Lead pointed to, as it is in its folder.
+    static func excerptSection(_ excerpts: String) -> String {
+        excerpts.isEmpty ? "" : "\nCode the Lead points you to, read for you (as it is in the Lead's folder now; read more only where your task needs it):\n" + excerpts + "\n"
+    }
+
+    /// Where the Lead's conversation is, for what the brief leaves out.
+    static func transcriptSection(_ path: String?) -> String {
+        guard let path else { return "" }
+        return "\nIf you need something the Lead knew that isn't here, its conversation is \(path) (JSON lines): search it (grep) before exploring the code.\n"
+    }
+
+    /// read_first's parts of files, each with its lines numbered, read with `read` (a file's text by its path, absolute
+    /// or relative to the Lead's folder); a part over maxExcerptLines is cut, and parts stop at maxExcerpts in all.
+    static func excerpts(_ items: [[String: Any]], read: (String) -> String?) -> String {
+        var out: [String] = []
+        var total = 0
+        for item in items {
+            guard let path = (item["path"] as? String)?.trimmingCharacters(in: .whitespaces), !path.isEmpty else { continue }
+            guard let text = read(path) else { out.append("\(path): (couldn't be read)"); continue }
+            let lines = text.components(separatedBy: "\n")
+            var lo = 1, hi = lines.count
+            if let spec = (item["lines"] as? String ?? (item["lines"] as? NSNumber)?.stringValue)?.trimmingCharacters(in: .whitespaces), !spec.isEmpty {
+                let ends = spec.split(whereSeparator: { $0 == "-" || $0 == "–" || $0 == ":" }).compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                if ends.count >= 2 { (lo, hi) = (min(ends[0], ends[1]), max(ends[0], ends[1])) } else if let n = ends.first { (lo, hi) = (n - 20, n + 20) }
+            }
+            lo = max(1, lo); hi = min(lines.count, hi)
+            guard lo <= hi else { out.append("\(path): (no lines \(lo)-\(hi))"); continue }
+            var cut = false
+            if hi - lo + 1 > maxExcerptLines { hi = lo + maxExcerptLines - 1; cut = true }
+            let body = (lo...hi).map { "\($0)\t" + lines[$0 - 1] }.joined(separator: "\n")
+            let why = (item["why"] as? String).map { " (\($0))" } ?? ""
+            let part = "\(path):\(lo)-\(hi)\(why)\n```\n\(body)\n```" + (cut ? "\n[cut at \(maxExcerptLines) lines]" : "")
+            if total + part.utf8.count > maxExcerpts { out.append("[more was asked for than fits: read the rest yourself: " + path + "]"); break }
+            total += part.utf8.count
+            out.append(part)
+        }
+        return out.joined(separator: "\n\n")
     }
 
     /// The Lead's handoff in a brief: to start from, not to check again.
