@@ -379,10 +379,8 @@ final class AgentRailView: PageCanvas {
     /// running. The y after it.
     private func row(id: String, name: String, right: [(String, NSColor)]?, status: String, dot: NSColor, tasks: [AgentTask],
                      y y0: CGFloat, pad: CGFloat, width w: CGFloat, current: Bool = false) -> CGFloat {
-        let lines = tasks.map { t -> String in
-            let s = max(0, Int(-t.started.timeIntervalSinceNow))
-            return "▸ \(t.shown) · " + (s < 60 ? "<1m" : s < 3600 ? "\(s / 60)m" : "\(s / 3600)h \(s % 3600 / 60)m")
-        }
+        // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
+        let lines = TaskLines.group(tasks.map { ($0.shown, $0.started) }).map { $0.shown() }
         let h: CGFloat = 40 + CGFloat(lines.count) * 15
         let r = NSRect(x: pad - 4, y: y0, width: w - pad * 2 + 8, height: h)
         markCurrent(r, current: current, hovered: hover == id)

@@ -101,7 +101,7 @@ final class AgentsRunning {
             let before = tasks[id] ?? []
             // One that's finished while the agent's stopped, in a tab you're not looking at: news.
             if idle, !pane.isWatched, let done = before.first(where: { !running.contains($0.pid) }), let status = pane.agent?.status {
-                let note = Note(status: status, prompt: nil, reply: nil, worked: Date().timeIntervalSince(done.started), task: done.shown)
+                let note = Note(status: status, prompt: nil, reply: nil, worked: Date().timeIntervalSince(done.started), task: TaskLines.compact(done.shown))
                 announce(note, from: pane)
             }
             if shown != before { tasks[id] = shown; changed = true }
@@ -724,10 +724,9 @@ final class AgentsListCanvas: PageCanvas {
             }
         }
         // How long each has run, in whole minutes (the list is redrawn as the minutes turn, not every second).
-        for t in e.tasks {
-            let s = max(0, Int(-t.started.timeIntervalSinceNow))
-            let ran = s < 60 ? "under a minute" : s < 3600 ? "\(s / 60)m" : "\(s / 3600)h \(s % 3600 / 60)m"
-            out.append(("▸ \(t.shown) · \(ran)", th.dimText, Self.taskFont))
+        // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
+        for l in TaskLines.group(e.tasks.map { ($0.shown, $0.started) }) {
+            out.append((l.shown(long: true), th.dimText, Self.taskFont))
         }
         // The tabs it opened (open_tab), and what's running in each.
         if let p = e.pane {

@@ -1034,7 +1034,9 @@ enum SnapshotHelper {
                     let f = a.dropFirst(17).split(separator: ":", maxSplits: 2).map(String.init)
                     if f.count == 3, let i = Int(f[0]), let ago = Double(f[1]), c.focused.tabs.indices.contains(i) {
                         let p = c.focused.tabs[i].focusedPane
-                        AgentsRunning.shared.devSetTasks([AgentTask(pid: 999_000 + pid_t(i), command: f[2], started: Date().addingTimeInterval(-ago))], for: p)
+                        // Added to what it has: the same command again shows as one line, "4× …".
+                        let had = AgentsRunning.shared.tasks(of: p)
+                        AgentsRunning.shared.devSetTasks(had + [AgentTask(pid: 999_000 + pid_t(i * 100 + had.count), command: f[2], started: Date().addingTimeInterval(-ago))], for: p)
                     }
                 case let a where a.hasPrefix("agents-scan:"):
                     // agents-scan:<pid> — the wrapper shells under that process (a real agent's), as the list would show them.
