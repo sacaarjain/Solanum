@@ -1043,6 +1043,12 @@ enum CoreSelfTest {
             let notices = ChatCards.tabNotices(noticeBody)
             check("chat: tab notices, pasted", notices.map { "\($0.title)|\($0.command ?? "-")|\($0.outcome)" } == [#"qa runs|npx playwright test -g "B17"|exited 0 after 23.1s"#, "dev|-|its shell ended"]
                   && ChatCards.tabNotices("A worker finished:\n\nx").isEmpty, "\(noticeLog.items.map(\.kind)) \(notices)")
+            // Installed plugins' commands are named for the plugin; descriptions stay whole (the list's tooltip shows them).
+            let installed = ChatComplete.installedPlugins(Data(#"{"version":2,"plugins":{"atlassian@claude-plugins-official":[{"installPath":"/p/atlassian/1"}]}}"#.utf8))
+            let longText = "---\ndescription: " + String(repeating: "word ", count: 40) + "\n---\nbody"
+            check("chat: plugins and whole descriptions", installed.count == 1 && installed[0].name == "atlassian" && installed[0].folder == "/p/atlassian/1"
+                  && ChatComplete.describe(text: longText).count > 150
+                  && ChatComplete.describe(text: "---\nname: x\ndescription: >-\n  Create a dashboard\n  from Jira.\nother: y\n---\n") == "Create a dashboard from Jira." && ChatComplete.commands("", all: (0..<30).map { ChatComplete.Suggestion(insert: "/c\($0)", label: "", detail: "") }).count == 30)
             // A picture sent with a message is kept for it (its bytes, from the transcript's base64).
             let picLog = ChatLog()
             picLog.feed(Data((#"{"type":"user","uuid":"p1","message":{"content":[{"type":"text","text":"look [Image #1]"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}}]}}"# + "\n").utf8))

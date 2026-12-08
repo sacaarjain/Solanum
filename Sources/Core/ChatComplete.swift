@@ -79,6 +79,38 @@ enum ChatComplete {
         return out
     }
 
+    /// Installed plugins (~/.claude/plugins/installed_plugins.json): each one's name ("atlassian" of
+    /// "atlassian@claude-plugins-official") and folder.
+    static func installedPlugins(_ json: Data) -> [(name: String, folder: String)] {
+        guard let j = try? JSONSerialization.jsonObject(with: json) as? [String: Any], let plugins = j["plugins"] as? [String: Any] else { return [] }
+        return plugins.keys.sorted().compactMap { key in
+            guard let path = ((plugins[key] as? [[String: Any]])?.last)?["installPath"] as? String else { return nil }
+            return (String(key.split(separator: "@").first ?? Substring(key)), path)
+        }
+    }
+
+    /// A plugin's commands and skills, as Claude Code names them: "/atlassian:triage-issue".
+    static func pluginCommands(_ plugins: [(name: String, folder: String)]) -> [Suggestion] {
+        let fm = FileManager.default
+        var out: [Suggestion] = []
+        for p in plugins {
+            let base = p.folder.hasSuffix("/") ? p.folder : p.folder + "/"
+            if let e = fm.enumerator(atPath: base + "commands") {
+                while let rel = e.nextObject() as? String {
+                    guard rel.hasSuffix(".md") else { continue }
+                    let name = p.name + ":" + String(rel.dropLast(3)).replacingOccurrences(of: "/", with: ":")
+                    out.append(Suggestion(insert: "/" + name, label: "/" + name, detail: describe(base + "commands/" + rel) + " (" + p.name + ")"))
+                }
+            }
+            for n in ((try? fm.contentsOfDirectory(atPath: base + "skills")) ?? []).sorted() {
+                let path = base + "skills/" + n + "/SKILL.md"
+                guard fm.fileExists(atPath: path) else { continue }
+                out.append(Suggestion(insert: "/" + p.name + ":" + n, label: "/" + p.name + ":" + n, detail: describe(path) + " (" + p.name + " skill)"))
+            }
+        }
+        return out
+    }
+
     /// A command's or skill's description: its front matter's, else its first line of text.
     static func describe(_ path: String) -> String {
         guard let data = FileManager.default.contents(atPath: path), let s = String(data: data.prefix(4000), encoding: .utf8) else { return "" }
@@ -91,19 +123,25 @@ enum ChatComplete {
             lines = lines.dropFirst()
             while let l = lines.first, l.trimmingCharacters(in: .whitespaces) != "---" {
                 if l.hasPrefix("description:") {
-                    return String(l.dropFirst(12)).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                    let v = String(l.dropFirst(12)).trimmingCharacters(in: .whitespaces)
+                    // YAML's block forms (">-", "|"): the indented lines under it, as one line.
+                    if let c = v.first, c == ">" || c == "|", v.dropFirst().allSatisfy({ "+-0123456789".contains($0) }) {
+                        let block = lines.dropFirst().prefix { $0.hasPrefix(" ") || $0.hasPrefix("\t") || $0.trimmingCharacters(in: .whitespaces).isEmpty }
+                        return block.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+                    }
+                    return v.trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
                 }
                 lines = lines.dropFirst()
             }
             lines = lines.dropFirst()
         }
         let first = lines.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
-        let t = first.trimmingCharacters(in: CharacterSet(charactersIn: "# ").union(.whitespaces))
-        return t.count > 90 ? String(t.prefix(90)) + "…" : t
+        // Whole: the list cuts it to fit, and its tooltip shows all of it.
+        return first.trimmingCharacters(in: CharacterSet(charactersIn: "# ").union(.whitespaces))
     }
 
     /// The commands matching what's typed after "/": those starting with it first, then those containing it.
-    static func commands(_ query: String, all: [Suggestion], limit: Int = 8) -> [Suggestion] {
+    static func commands(_ query: String, all: [Suggestion], limit: Int = 500) -> [Suggestion] {
         let q = query.lowercased()
         if q.isEmpty { return Array(all.prefix(limit)) }
         let names = all.map { String($0.insert.dropFirst()).lowercased() }

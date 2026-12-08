@@ -532,8 +532,10 @@ final class ChatController {
         let dir = pane?.currentDirectory ?? NSHomeDirectory()
         if let c = commandsCache, c.dir == dir, Date().timeIntervalSince(c.at) < 30 { return c.list }
         let home = NSHomeDirectory()
-        let custom = ChatComplete.custom(commands: [(dir + "/.claude/commands", "project"), (home + "/.claude/commands", "user")],
+        let own = ChatComplete.custom(commands: [(dir + "/.claude/commands", "project"), (home + "/.claude/commands", "user")],
                                          skills: [(dir + "/.claude/skills", "project"), (home + "/.claude/skills", "user")])
+        let installed = FileManager.default.contents(atPath: home + "/.claude/plugins/installed_plugins.json").map(ChatComplete.installedPlugins) ?? []
+        let custom = own + ChatComplete.pluginCommands(installed)
         let names = Set(custom.map(\.insert))
         let builtin = ChatComplete.builtins.filter { !names.contains("/" + $0.0) }.map { ChatComplete.Suggestion(insert: "/" + $0.0, label: "/" + $0.0, detail: $0.1) }
         let list = (custom + builtin).sorted { $0.insert < $1.insert }
@@ -741,7 +743,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         attachments.frame = NSRect(x: box.minX + 8, y: box.minY + 6, width: box.width - 16, height: max(0, stripH - 6))
         inputScroll.frame = NSRect(x: box.minX + 8, y: box.minY + stripH, width: box.width - 16, height: ih)
         preview.place(above: attachments.frame, in: bounds)
-        let sh = CGFloat(suggestions.items.count) * ChatSuggestions.rowH + 10
+        let sh = CGFloat(min(suggestions.items.count, ChatSuggestions.maxRows)) * ChatSuggestions.rowH + 10
         suggestions.frame = NSRect(x: box.minX, y: box.minY - sh - 6, width: min(box.width, 620), height: sh)
         bar.frame = NSRect(x: box.minX + 6, y: box.maxY - barH, width: box.width - 12, height: barH - 4)
         input.frame.size.width = inputScroll.contentSize.width
@@ -796,7 +798,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         } else if ChatComplete.token(input.string, cursor: sel.location)?.start != dismissedAt {
             dismissedAt = nil
         }
-        if items.map(\.insert) != suggestions.items.map(\.insert) { suggestions.selected = 0 }
+        if items.map(\.insert) != suggestions.items.map(\.insert) { suggestions.selected = 0; suggestions.top = 0 }
         suggestions.items = items
         suggestions.range = range
         suggestions.isHidden = items.isEmpty
@@ -817,8 +819,8 @@ final class ChatView: NSView, NSTextViewDelegate {
     func suggestionKey(_ e: NSEvent) -> Bool {
         guard !suggestions.isHidden, !suggestions.items.isEmpty else { return false }
         switch e.keyCode {
-        case 125: suggestions.selected = (suggestions.selected + 1) % suggestions.items.count
-        case 126: suggestions.selected = (suggestions.selected + suggestions.items.count - 1) % suggestions.items.count
+        case 125: suggestions.select((suggestions.selected + 1) % suggestions.items.count)
+        case 126: suggestions.select((suggestions.selected + suggestions.items.count - 1) % suggestions.items.count)
         case 36, 76, 48: acceptSuggestion(suggestions.selected)
         case 53:
             dismissedAt = suggestions.range?.0
@@ -2484,6 +2486,36 @@ final class ChatSuggestions: PageCanvas {
     var selected = 0
     var range: (Int, Int)?
     static let rowH: CGFloat = 28
+    /// Rows shown at once; the rest scroll (the wheel, or ↑ ↓ past the edge).
+    static let maxRows = 8
+    /// The first row shown.
+    var top = 0
+
+    /// Picks a row, scrolling it into view.
+    func select(_ i: Int) {
+        selected = i
+        if i < top { top = i } else if i >= top + Self.maxRows { top = i - Self.maxRows + 1 }
+        needsDisplay = true
+    }
+
+    override func scrollWheel(with e: NSEvent) {
+        guard items.count > Self.maxRows else { return }
+        let step = e.hasPreciseScrollingDeltas ? -e.scrollingDeltaY / Self.rowH : -e.scrollingDeltaY
+        wheel += step
+        let rows = Int(wheel.rounded(.towardZero))
+        guard rows != 0 else { return }
+        wheel -= CGFloat(rows)
+        top = max(0, min(items.count - Self.maxRows, top + rows))
+        needsDisplay = true
+        refreshPointer()
+    }
+    private var wheel: CGFloat = 0
+
+    /// The whole description, which the row may cut short.
+    override func tip(for id: String) -> String? {
+        guard id.hasPrefix("pick."), let i = Int(id.dropFirst(5)), items.indices.contains(i), !items[i].detail.isEmpty else { return nil }
+        return items[i].label + " — " + items[i].detail
+    }
 
     override func render() -> CGFloat {
         let card = bounds.insetBy(dx: 0.5, dy: 0.5)
@@ -2491,8 +2523,16 @@ final class ChatSuggestions: PageCanvas {
         stroke(card, th.border, radius: 10)
         let mono = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .medium)
         let small = NSFont.systemFont(ofSize: 12)
-        for (i, s) in items.enumerated() {
-            let r = NSRect(x: 5, y: 5 + CGFloat(i) * Self.rowH, width: bounds.width - 10, height: Self.rowH)
+        top = max(0, min(top, items.count - Self.maxRows))
+        // Where the rows shown are among them all, when there are more.
+        if items.count > Self.maxRows {
+            let track = bounds.height - 14
+            let h = max(18, track * CGFloat(Self.maxRows) / CGFloat(items.count))
+            let y = 7 + (track - h) * CGFloat(top) / CGFloat(items.count - Self.maxRows)
+            fill(NSRect(x: bounds.width - 6, y: y, width: 3, height: h), th.foreground.withAlphaComponent(0.25), radius: 1.5)
+        }
+        for (i, s) in items.enumerated() where i >= top && i < top + Self.maxRows {
+            let r = NSRect(x: 5, y: 5 + CGFloat(i - top) * Self.rowH, width: bounds.width - 14, height: Self.rowH)
             let id = "pick.\(i)"
             if i == selected { fill(r, th.accent.withAlphaComponent(th.isDark ? 0.25 : 0.16), radius: 6) }
             else if hover == id { fill(r, th.foreground.withAlphaComponent(0.06), radius: 6) }
