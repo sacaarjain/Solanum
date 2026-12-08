@@ -1040,7 +1040,10 @@ final class ChatView: NSView, NSTextViewDelegate {
         needsDisplay = true
         // Greyed until Claude Code takes it (queued while it works), sliding up from the box.
         // Sent again after being taken back to edit: into its greyed bubble, in place; else a new greyed one.
-        if !canvas.withdrawn.isEmpty { canvas.resending = typed.isEmpty ? text : typed } else { canvas.addPending(typed.isEmpty ? text : typed) }
+        let shown = typed.isEmpty ? text : typed
+        let pics = images.compactMap { NSImage(contentsOfFile: $0) }
+        if !pics.isEmpty { canvas.pendingPictures[shown] = pics }
+        if !canvas.withdrawn.isEmpty { canvas.resending = shown } else { canvas.addPending(shown) }
         canvas.resize(stickToBottom: true)
     }
 
@@ -1250,6 +1253,8 @@ final class ChatCanvas: PageCanvas {
     }
     /// When each message came in, for its entrance (not those already there when the chat opened).
     private var appeared: [String: Date] = [:]
+    /// How far below its place something comes in from, when not the usual (a sent message going on with its copy's slide).
+    private var slideFrom: [String: CGFloat] = [:]
     private var seen = Set<String>()
     private var animation: Timer?
     private static let entrance: TimeInterval = 0.32
@@ -1304,6 +1309,8 @@ final class ChatCanvas: PageCanvas {
     /// Those sent while Claude was working (queued, so shown under its busy line; the rest go above it, where they'll
     /// be once it has them).
     var queuedPending = Set<String>()
+    /// The pictures going with each message on its way (by its text), drawn in its greyed bubble as they will be.
+    var pendingPictures: [String: [NSImage]] = [:]
 
     /// What's sent from here and on its way (not queued behind Claude's work), above the busy line.
     var sendingNow: [(text: String, at: Date)] {
@@ -1334,8 +1341,13 @@ final class ChatCanvas: PageCanvas {
                     continue
                 }
                 users += 1
-                // Taking the place of its greyed copy, already in view: it just turns solid, without coming in again.
-                if users <= pending.count { continue }
+                // Taking the place of its greyed copy, already in view: it turns solid without coming in again, going
+                // on with the copy's slide up from the box if that's not over.
+                if users <= pending.count {
+                    let p = pending[users - 1]
+                    if now.timeIntervalSince(p.at) < Self.entrance { appeared[it.id] = p.at; slideFrom[it.id] = 44 }
+                    continue
+                }
             }
             appeared[it.id] = now
         }
@@ -1343,6 +1355,7 @@ final class ChatCanvas: PageCanvas {
             for p in pending.prefix(users) { queuedPending.remove(p.text) }
             pending.removeFirst(min(users, pending.count))
         }
+        if pending.isEmpty, resending == nil, withdrawn.isEmpty { pendingPictures = [:] }
         if !appeared.isEmpty { animate() }
     }
 
@@ -1709,7 +1722,7 @@ final class ChatCanvas: PageCanvas {
                 continue  // folded: not drawn
             }
             runKind = isUser ? .prompt : .response
-            y = entering(p, distance: isUser ? 30 : 12) { draw(item, after: previous, x: x0, y: y, width: w) }
+            y = entering(p, distance: slideFrom[item.id] ?? (isUser ? 30 : 12)) { draw(item, after: previous, x: x0, y: y, width: w) }
             if isUser, let r = messageRects.last?.0 {
                 userRects.append((r, item.id))
                 if collapsedTurns.contains(item.id) { y = foldedChip(item.id, x: r.maxX, y: y + 6) }
@@ -1726,7 +1739,7 @@ final class ChatCanvas: PageCanvas {
         // (and the same size, so nothing moves when it turns solid).
         runKind = .prompt
         for m in sendingNow {
-            y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w, label: "Sending…") } + 14
+            y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w) } + 14
         }
         runKind = .other
         if let q = question { y = drawQuestion(q, x: x0 + Self.indent, y: y, width: cardWidth(w)) + 14 }
@@ -1739,20 +1752,30 @@ final class ChatCanvas: PageCanvas {
         runKind = .prompt
         defer { runKind = .other }
         for m in queuedNow {
-            y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w) } + 14
+            y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w, label: "Queued · sends when Claude finishes") } + 14
         }
         let h = y + 8
         if measuring { measured = h } else { foundDrawn() }
         return h
     }
 
-    private func pendingBubble(_ t: String, x: CGFloat, y: CGFloat, width w: CGFloat, label given: String? = nil) -> CGFloat {
-        let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground.withAlphaComponent(0.5))
+    /// A message of yours: its text in a bubble at the right, its pictures in rows under it (each previewed by a
+    /// click when it's been sent); solid, or greyed and dashed while it's on its way (the same size either way, so it
+    /// doesn't move when it turns solid). Where it was drawn.
+    private func messageBubble(_ t: String, pictures pics: [NSImage], data: [Data], id: String?, x: CGFloat, y: CGFloat, width w: CGFloat, faded: Bool) -> NSRect {
+        let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground.withAlphaComponent(faded ? 0.5 : 1))
+        let thumbH: CGFloat = 84, gap: CGFloat = 6
+        let sizes = pics.map { NSSize(width: min(220, max(40, thumbH * $0.size.width / max(1, $0.size.height))), height: thumbH) }
+        let picsW = sizes.isEmpty ? 0 : sizes.reduce(0) { $0 + $1.width } + gap * CGFloat(sizes.count - 1)
         let longest = t.split(separator: "\n").map { PageCanvas.textWidth(String($0), Self.bodyFont) }.max() ?? 0
-        let tw = min(w * 0.72 - 28, longest + 2)
+        let tw = min(w * 0.72 - 28, max(longest + 2, picsW))
         let h = attributedHeight(a, width: tw)
-        let r = NSRect(x: x + w - tw - 28, y: y, width: tw + 28, height: h + 20)
-        if visible(r.insetBy(dx: -1, dy: -1)) {
+        let rows = picsW > tw ? Int(ceil(picsW / tw)) : (pics.isEmpty ? 0 : 1)
+        let picsH = rows == 0 ? 0 : CGFloat(rows) * (thumbH + gap) + 4
+        let r = NSRect(x: x + w - tw - 28, y: y, width: tw + 28, height: h + 20 + picsH)
+        if !faded {
+            bubble(r)
+        } else if visible(r.insetBy(dx: -1, dy: -1)) {
             let p = NSBezierPath(roundedRect: r, xRadius: 14, yRadius: 14)
             th.foreground.withAlphaComponent(0.05).setFill()
             p.fill()
@@ -1763,13 +1786,42 @@ final class ChatCanvas: PageCanvas {
             p.stroke()
         }
         drawAttributed(a, x: r.minX + 14, y: r.minY + 10, width: tw)
-        // Its label beside it, by its first line, so it's the size it'll be once sent; under it only when there's no room.
-        let label = given ?? (busy != nil ? "Queued · sends when Claude finishes" : "Sending…")
-        let lw = min(w, PageCanvas.textWidth(label, Self.smallFont) + 2)
-        if r.minX - x - 12 >= lw {
-            text(label, Self.smallFont, th.dimText, x: r.minX - 12 - lw, y: r.minY + 11.5, width: lw, align: .right)
-            return r.maxY
+        var px = r.minX + 14, py = r.minY + 10 + h + 8
+        for (n, (img, size)) in zip(pics, sizes).enumerated() {
+            if px > r.minX + 14, px + size.width > r.minX + 14 + tw { px = r.minX + 14; py += thumbH + gap }
+            let tr = NSRect(x: px, y: py, width: min(size.width, tw), height: size.height)
+            let hid = id.map { "pic.\($0).\(n)" }
+            if visible(tr) {
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(roundedRect: tr, xRadius: 6, yRadius: 6).addClip()
+                // Filled, keeping its shape (cut at the sides when it's wider than its tile).
+                let k = max(tr.width / img.size.width, tr.height / img.size.height)
+                let dw = img.size.width * k, dh = img.size.height * k
+                img.draw(in: NSRect(x: tr.midX - dw / 2, y: tr.midY - dh / 2, width: dw, height: dh), from: .zero, operation: .sourceOver,
+                         fraction: faded ? 0.5 : 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+                NSGraphicsContext.restoreGraphicsState()
+                let edge = NSBezierPath(roundedRect: tr.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+                th.foreground.withAlphaComponent(hid != nil && hover == hid ? 0.5 : 0.15).setStroke()
+                edge.stroke()
+            }
+            if let id, let hid {
+                let d = data.indices.contains(n) ? data[n] : nil
+                hit(tr, hid) { [weak self] in
+                    guard let self, let chat = self.chat else { return }
+                    chat.preview.showSent(img, data: d, name: "\(id)-\(n)", near: chat.convert(tr, from: self))
+                }
+            }
+            px += tr.width + gap
         }
+        return r
+    }
+
+    /// One on its way: greyed where it'll be (with its pictures), and under it what's happening, when it's anything
+    /// but being sent (queued behind Claude's work, being edited).
+    private func pendingBubble(_ t: String, x: CGFloat, y: CGFloat, width w: CGFloat, label: String? = nil) -> CGFloat {
+        let r = messageBubble(t, pictures: pendingPictures[t] ?? [], data: [], id: nil, x: x, y: y, width: w, faded: true)
+        guard let label else { return r.maxY }
+        let lw = min(w, PageCanvas.textWidth(label, Self.smallFont) + 2)
         text(label, Self.smallFont, th.dimText, x: r.maxX - lw, y: r.maxY + 3, width: lw, align: .right)
         return r.maxY + 20
     }
@@ -1856,49 +1908,12 @@ final class ChatCanvas: PageCanvas {
         switch item.kind {
         case .user(let t) where withdrawn.contains(item.id):
             // Taken back to edit: greyed where it was, then what's sent in its place, until Claude Code has it.
-            let r = pendingBubble(resending ?? t, x: x, y: y, width: w, label: resending != nil ? "Sending…" : "Editing in the box below")
+            let r = pendingBubble(resending ?? t, x: x, y: y, width: w, label: resending != nil ? nil : "Editing in the box below")
             messageRects.append((NSRect(x: x, y: y, width: w, height: r - y), t))
             return r
         case .user(let t):
-            // Yours: on a tint, at the right.
-            let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground)
-            // Its pictures, in a row under the text (as many as fit), each opened by a click.
-            let pics = pictures(item.id)
-            let thumbH: CGFloat = 84, gap: CGFloat = 6
-            let sizes = pics.map { NSSize(width: min(220, max(40, thumbH * $0.size.width / $0.size.height)), height: thumbH) }
-            let picsW = sizes.isEmpty ? 0 : sizes.reduce(0) { $0 + $1.width } + gap * CGFloat(sizes.count - 1)
-            let longest = t.split(separator: "\n").map { PageCanvas.textWidth(String($0), Self.bodyFont) }.max() ?? 0
-            let tw = min(w * 0.72 - 28, max(longest + 2, picsW))
-            let h = attributedHeight(a, width: tw)
-            let rows = picsW > tw ? Int(ceil(picsW / tw)) : (pics.isEmpty ? 0 : 1)
-            let picsH = rows == 0 ? 0 : CGFloat(rows) * (thumbH + gap) + 4
-            let r = NSRect(x: x + w - tw - 28, y: y, width: tw + 28, height: h + 20 + picsH)
-            bubble(r)
-            drawAttributed(a, x: r.minX + 14, y: r.minY + 10, width: tw)
-            var px = r.minX + 14, py = r.minY + 10 + h + 8
-            for (n, (img, size)) in zip(pics, sizes).enumerated() {
-                if px > r.minX + 14, px + size.width > r.minX + 14 + tw { px = r.minX + 14; py += thumbH + gap }
-                let tr = NSRect(x: px, y: py, width: min(size.width, tw), height: size.height)
-                if visible(tr) {
-                    NSGraphicsContext.saveGraphicsState()
-                    NSBezierPath(roundedRect: tr, xRadius: 6, yRadius: 6).addClip()
-                    // Filled, keeping its shape (cut at the sides when it's wider than its tile).
-                    let k = max(tr.width / img.size.width, tr.height / img.size.height)
-                    let dw = img.size.width * k, dh = img.size.height * k
-                    img.draw(in: NSRect(x: tr.midX - dw / 2, y: tr.midY - dh / 2, width: dw, height: dh), from: .zero, operation: .sourceOver,
-                             fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
-                    NSGraphicsContext.restoreGraphicsState()
-                    let edge = NSBezierPath(roundedRect: tr.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
-                    th.foreground.withAlphaComponent(hover == "pic.\(item.id).\(n)" ? 0.5 : 0.15).setStroke()
-                    edge.stroke()
-                }
-                let data = sentImages[item.id]?[n]
-                hit(tr, "pic.\(item.id).\(n)") { [weak self] in
-                    guard let self, let chat = self.chat else { return }
-                    chat.preview.showSent(img, data: data, name: "\(item.id)-\(n)", near: chat.convert(tr, from: self))
-                }
-                px += tr.width + gap
-            }
+            // Yours: on a tint, at the right, its pictures under its text.
+            let r = messageBubble(t, pictures: pictures(item.id), data: sentImages[item.id] ?? [], id: item.id, x: x, y: y, width: w, faded: false)
             messageRects.append((r, t))
             return r.maxY
         case .assistant(let t):
