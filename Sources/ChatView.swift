@@ -63,7 +63,11 @@ final class ChatController {
         let want = chosen ?? Config.shared.claudeChat
         if want != shown { show(want) }
         readBranch(pane)
-        termHeader.needsDisplay = true
+        // Redrawn only when what it says changes: laying its text out every second in every pane running Claude Code
+        // is what crashed (CoreText freeing a fallback font on its own queue while it was being measured).
+        let info = headerInfo
+        let said = "\(info.lead) \(info.worker) \(info.name) \(info.branch ?? "")"
+        if said != headerSaid { headerSaid = said; termHeader.needsDisplay = true }
         if shown {
             view.header.needsDisplay = true
             view.refreshQuestion(pane)
@@ -507,6 +511,7 @@ final class ChatController {
     /// The branch checked out where Claude Code runs (read every few seconds while the chat shows).
     private(set) var branch: String?
     private var branchCheckedAt = Date.distantPast
+    private var headerSaid = ""
 
     private func readBranch(_ pane: TerminalView) {
         guard Date().timeIntervalSince(branchCheckedAt) > 5, pane.remote == nil, let dir = pane.currentDirectory else { return }
@@ -1291,7 +1296,9 @@ final class ChatCanvas: PageCanvas {
 
     /// Claude's mark, by its message.
     private func mark(x: CGFloat, y: CGFloat) {
-        text("✳", .systemFont(ofSize: 14, weight: .bold), Self.claude, x: x + 2, y: y, width: 18)
+        let m = ChatHeader.claudeMark
+        let r = NSRect(x: x + 2, y: y, width: m.size.width, height: m.size.height)
+        if visible(r) { m.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil) }
     }
 
     /// A card that isn't tinted: a dark well (a light one on a light theme), with a faint edge.
@@ -2050,6 +2057,15 @@ enum MarkdownLite {
 /// switch (a view of the pane's own, put here).
 final class ChatHeader: PageCanvas {
     weak var chat: ChatView?
+    private static let nameFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
+    private static let branchFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+    /// Claude's ✳, drawn once: it isn't in the system font, so laying it out means finding a font that has it, every time.
+    static let claudeMark: NSImage = {
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14, weight: .bold), .foregroundColor: ChatCanvas.claude]
+        let s = NSAttributedString(string: "✳", attributes: attrs)
+        let size = s.size()
+        return NSImage(size: NSSize(width: ceil(size.width), height: ceil(size.height)), flipped: true) { r in s.draw(in: r); return true }
+    }()
 
     override func render() -> CGFloat {
         guard let info = chat?.controller?.headerInfo else { return bounds.height }
@@ -2058,14 +2074,15 @@ final class ChatHeader: PageCanvas {
         if info.lead {
             symbol("star", NSRect(x: x, y: mid - 9, width: 14, height: 18), th.foreground, size: 12.5, weight: .semibold)
         } else {
-            text("✳", .systemFont(ofSize: 14, weight: .bold), ChatCanvas.claude, x: x + 1, y: mid - 9, width: 16)
+            Self.claudeMark.draw(in: NSRect(x: x + 1, y: mid - 9, width: Self.claudeMark.size.width, height: Self.claudeMark.size.height),
+                                 from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
         x += 24
         let room = bounds.width - ChatModeSwitch.width - 40 - x
-        let bold = NSFont.systemFont(ofSize: 14, weight: .semibold)
+        let bold = Self.nameFont
         x += text(info.name, bold, th.foreground, x: x, y: mid - 9, width: room * 0.5) + 10
         if let b = info.branch {
-            let mono = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+            let mono = Self.branchFont
             if info.worker {
                 let bw = min(PageCanvas.textWidth(b, mono), max(0, room * 0.5 - 70))
                 let r = NSRect(x: x, y: mid - 10, width: bw + 30, height: 20)
