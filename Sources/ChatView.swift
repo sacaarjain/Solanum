@@ -1452,6 +1452,8 @@ final class ChatCanvas: PageCanvas {
 
     override func mouseDown(with e: NSEvent) {
         if let i = chat?.preview.index { chat?.preview.toggle(i) }
+        // A sent picture's preview closes on a click anywhere else (one on its thumbnail closes it itself).
+        if chat?.preview.sent != nil, !(hover?.hasPrefix("pic.") ?? false) { chat?.preview.close() }
         // On a button, a link, a card's control: as before.
         if hover != nil {
             clearSelection()
@@ -1541,7 +1543,7 @@ final class ChatCanvas: PageCanvas {
 
     override func tip(for id: String) -> String? {
         if id.hasPrefix("group.") { return "Show each tool call" }
-        if id.hasPrefix("pic.") { return "Open the picture" }
+        if id.hasPrefix("pic.") { return "Preview" }
         if id.hasPrefix("notice.") { return "What Solanum told Claude about the tab" }
         if id.hasPrefix("call.") { return "Show what it returned" }
         if id.hasPrefix("answer.") { return question?.options.first { "answer." + $0.0 == id }?.1 }
@@ -1771,7 +1773,10 @@ final class ChatCanvas: PageCanvas {
                     edge.stroke()
                 }
                 let data = sentImages[item.id]?[n]
-                hit(tr, "pic.\(item.id).\(n)") { Self.openPicture(data, name: "\(item.id)-\(n)") }
+                hit(tr, "pic.\(item.id).\(n)") { [weak self] in
+                    guard let self, let chat = self.chat else { return }
+                    chat.preview.showSent(img, data: data, name: "\(item.id)-\(n)", near: chat.convert(tr, from: self))
+                }
                 px += tr.width + gap
             }
             messageRects.append((r, t))
@@ -2712,10 +2717,41 @@ final class ChatSuggestions: PageCanvas {
 final class ChatImagePreview: PageCanvas {
     weak var chat: ChatView?
     private(set) var index: Int?
-    private var image: NSImage? { index.flatMap { i in chat?.controller?.images.indices.contains(i) == true ? ChatInputBar.thumbnail(chat!.controller!.images[i]) : nil } }
+    /// Or a picture sent with a message (clicked in its bubble): itself, its bytes, and its name.
+    private(set) var sent: (image: NSImage, data: Data?, name: String)?
+    private var image: NSImage? {
+        if let s = sent { return s.image }
+        return index.flatMap { i in chat?.controller?.images.indices.contains(i) == true ? ChatInputBar.thumbnail(chat!.controller!.images[i]) : nil }
+    }
     private var path: String? { index.flatMap { i in chat?.controller?.images.indices.contains(i) == true ? chat?.controller?.images[i] : nil } }
 
+    /// A sent picture, larger, by its thumbnail at `near` (in the chat's coordinates): above it where there's room,
+    /// else below. Again for the same one: closed.
+    func showSent(_ image: NSImage, data: Data?, name: String, near r: NSRect) {
+        if sent?.name == name { return close() }
+        index = nil
+        sent = (image, data, name)
+        guard let bounds = superview?.bounds, image.size.width > 0, image.size.height > 0 else { return close() }
+        let s = image.size
+        let scale = min(520 / s.width, 380 / s.height, 2)
+        let iw = (s.width * scale).rounded(), ih = (s.height * scale).rounded()
+        let w = max(iw, 240) + 16, h = ih + 16 + 40
+        let y = r.minY - 8 - h >= 8 ? r.minY - 8 - h : min(r.maxY + 8, bounds.height - h - 8)
+        frame = NSRect(x: max(8, min(r.maxX - w, bounds.width - w - 8)), y: max(8, y), width: w, height: h)
+        isHidden = false
+        needsDisplay = true
+    }
+
+    func close() {
+        sent = nil
+        index = nil
+        isHidden = true
+        chat?.attachments.needsDisplay = true
+        chat?.canvas.needsDisplay = true
+    }
+
     func toggle(_ i: Int) {
+        sent = nil
         index = index == i ? nil : i
         isHidden = index == nil
         chat?.attachments.needsDisplay = true
@@ -2725,6 +2761,7 @@ final class ChatImagePreview: PageCanvas {
 
     /// Over the strip, by the thumbnail.
     func place(above strip: NSRect, in bounds: NSRect) {
+        if sent != nil { return }
         guard let i = index, let img = image, img.size.width > 0, img.size.height > 0 else { isHidden = true; return }
         let s = img.size
         let scale = min(420 / s.width, 300 / s.height, 2)
@@ -2738,7 +2775,7 @@ final class ChatImagePreview: PageCanvas {
     override func tip(for id: String) -> String? { id == "open" ? "Open it" : nil }
 
     override func render() -> CGFloat {
-        guard let img = image, let path else { return bounds.height }
+        guard let img = image, sent != nil || path != nil else { return bounds.height }
         let card = bounds.insetBy(dx: 0.5, dy: 0.5)
         fill(card, th.background.mix(th.foreground, th.isDark ? 0.07 : 0.03).withAlphaComponent(1), radius: 10)
         stroke(card, th.border, radius: 10)
@@ -2751,17 +2788,22 @@ final class ChatImagePreview: PageCanvas {
             img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
             NSGraphicsContext.restoreGraphicsState()
         }
-        let open: () -> Void = { _ = NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+        let sentOne = sent
+        let open: () -> Void = { [path] in
+            if let s = sentOne { ChatCanvas.openPicture(s.data, name: s.name) } else if let path { _ = NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+        }
         hit(r, "open", open)
         let px = img.representations.first.map { "\($0.pixelsWide) × \($0.pixelsHigh)" } ?? ""
         let y = bounds.height - 38
         text(px, .systemFont(ofSize: 11, weight: .medium), th.dimText, x: 10, y: y + 8, width: bounds.width - 170)
         var bx = bounds.width - 8
-        bx -= button("Remove", id: "remove", x: bx, y: y, height: 28, style: .danger, rightAligned: true) { [weak self] in
-            guard let self, let i = self.index, let c = self.chat?.controller else { return }
-            self.toggle(i)
-            c.removeImage(at: i)
-        } + 6
+        if sent == nil {
+            bx -= button("Remove", id: "remove", x: bx, y: y, height: 28, style: .danger, rightAligned: true) { [weak self] in
+                guard let self, let i = self.index, let c = self.chat?.controller else { return }
+                self.toggle(i)
+                c.removeImage(at: i)
+            } + 6
+        }
         button("Open", id: "openb", x: bx, y: y, height: 28, style: .secondary, rightAligned: true, action: open)
         return bounds.height
     }

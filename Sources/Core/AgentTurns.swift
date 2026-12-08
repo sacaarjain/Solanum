@@ -59,9 +59,12 @@ extension Terminal {
         let starts = range.filter { isAgentPromptLine($0) }
         guard !starts.isEmpty else { return [] }
         // The response to the last prompt stops at the input box (still on screen, or left behind on exit).
+        // Looked for from the bottom of the screen, not only to where the block's thought to end: one that doesn't
+        // count as running (a session brought back after a restart) ends at the cursor, in the box, and its last
+        // turn took the box in.
         var limit = range.upperBound
         if let last = starts.last, last < limit {
-            for a in stride(from: limit - 1, to: last, by: -1) where isInputBoxTop(a) { limit = a - 1; break }
+            for a in stride(from: max(limit - 1, min(lastAbs, cursorAbs + 2)), to: last, by: -1) where isInputBoxTop(a) { limit = min(limit, a - 1); break }
         }
         var turns: [AgentTurn] = []
         for (i, p) in starts.enumerated() {

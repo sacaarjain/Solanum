@@ -255,6 +255,8 @@ enum Projects {
     static func startWorkers(_ req: ProjectTools.Request) -> Data {
         // Who's asking, and for what (the app's tabs, on the main thread).
         let asked = req.args["workers"] as? [[String: Any]] ?? []
+        // Their permission mode: auto unless the Lead asked for another (the user wanting one).
+        let mode = (req.args["mode"] as? String).flatMap { ProjectTools.workerModes.contains($0) ? $0 : nil } ?? "auto"
         typealias Ask = (pane: String, folder: String, workers: [(name: String, task: String)], root: String, claims: [String: [String]])
         let checked: Result<Ask, ProjectTools.ProjectError> = onMain {
             guard let pane = caller(req) else { return .failure(.init(notInSolanumText)) }
@@ -364,8 +366,8 @@ enum Projects {
                 tab.worker?.index = index
                 // Headless test runs can start something other than Claude Code (no sessions, no tokens).
                 var agent = Headless.active ? ProcessInfo.processInfo.environment["SOLANUM_DEV_WORKER_COMMAND"] ?? "claude" : "claude"
-                // In a worktree of its own a worker's edits touch nobody else's files, so they needn't be approved one by one.
-                if agent == "claude", ready != nil { agent += " --permission-mode acceptEdits" }
+                // Auto mode, so nobody has to come back and approve it (another only when asked for, as start_workers' mode).
+                if agent == "claude" { agent += " --permission-mode " + mode }
                 // Sharing the folder, its edits are checked against the workers' claims first (ProjectClaims).
                 if agent == "claude", ready == nil, let hook = claimHookSettings() { agent += " --settings " + shellQuote(hook) }
                 let brief = ProjectTools.brief(name: w.name, task: w.task, project: project.name, worktree: ready?.worktree, files: claimed[w.name] ?? [], handoff: project.handoff,

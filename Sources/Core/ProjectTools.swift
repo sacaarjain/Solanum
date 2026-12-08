@@ -7,6 +7,8 @@ import Foundation
 // socket. Foundation only: Windows reads it too.
 
 enum ProjectTools {
+    /// The permission modes a worker's Claude Code can start in (start_workers' mode); auto unless asked otherwise.
+    static let workerModes = ["auto", "acceptEdits", "manual", "plan", "dontAsk", "bypassPermissions"]
     static let serverName = "solanum"
 
     /// The most workers a project has at once.
@@ -108,7 +110,8 @@ enum ProjectTools {
               "handoff": handoffProperty,
               "setup": ["type": "string", "description": "A shell command each worker's folder runs before its Claude Code starts, with its environment set (SOLANUM_WORKER, SOLANUM_WORKER_INDEX, SOLANUM_PORT and env): to give each its own copy of what it runs, e.g. \"cp test.db test-$SOLANUM_WORKER.db\" or \"npm ci\". Without it, the project's last setup is used."],
               "env": ["type": "object", "additionalProperties": ["type": "string"], "description": "Environment variables for every worker (values may use $SOLANUM_PORT, $SOLANUM_WORKER…): e.g. {\"PORT\": \"$SOLANUM_PORT\", \"DATABASE_URL\": \"sqlite:test-$SOLANUM_WORKER.db\"}."],
-              "worktrees": ["type": "boolean", "description": "Give each worker its own git worktree and branch (the default, in a git repository). false: they work in your folder, on your uncommitted changes, so their files must not overlap."]],
+              "worktrees": ["type": "boolean", "description": "Give each worker its own git worktree and branch (the default, in a git repository). false: they work in your folder, on your uncommitted changes, so their files must not overlap."],
+              "mode": ["type": "string", "enum": workerModes, "description": "The workers' Claude Code permission mode: auto (the default), so the user needn't come back to approve them. Another only when the user asks for it."]],
              required: ["workers"], readOnly: false),
         tool("project_status", "Project status",
              "This project's workers: each one's state (working, waiting for an answer, done, ended), how long it's been going, and its branch, folder and commits.",

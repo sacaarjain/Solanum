@@ -1488,6 +1488,16 @@ enum SnapshotHelper {
                         if let e = NSEvent.mouseEvent(with: .leftMouseDown, location: loc, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
                                                       context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { pane.mouseDown(with: e) }
                     }
+                    if action == "print-turns" {
+                        // The agent turns found, and each bottom line's first cell (its character and background).
+                        let t = pane.terminal
+                        let turns = t.blocks.flatMap { t.agentTurns(in: $0) }.map { "\($0.index):\($0.promptLine)-\($0.promptEnd)..\($0.end)" }
+                        let rows = (max(t.firstAbs, t.lastAbs - 12)...t.lastAbs).map { a -> String in
+                            guard let l = t.line(abs: a), let c = l.cells.first else { return "\(a): -" }
+                            return "\(a): \(String(Character(Unicode.Scalar(c.ch) ?? " "))) bg=\(c.bg) len=\(l.trimmedLength) \(l.text().prefix(30))"
+                        }
+                        FileHandle.standardError.write("turns: \(turns) last=\(t.lastAbs) cursor=\(t.cursorAbs) box=\(t.blocks.last.flatMap { t.agentInputBoxTop($0) }.map(String.init) ?? "-")\n\(rows.joined(separator: "\n"))\n".data(using: .utf8)!)
+                    }
                     if action == "print-agent-tail" {
                         let tail = (max(pane.terminal.firstAbs, pane.terminal.lastAbs - 30)...pane.terminal.lastAbs).compactMap { pane.terminal.line(abs: $0)?.text() }.filter { !$0.isEmpty }
                         FileHandle.standardError.write("agent=\(pane.agent?.summary ?? "none") paste-waiting=\(pane.chatPaste != nil) bracketed=\(pane.terminal.bracketedPaste)\ntail: \(tail.suffix(12).joined(separator: " | "))\n".data(using: .utf8)!)
@@ -2291,6 +2301,7 @@ enum SnapshotHelper {
                         case let f where f.hasPrefix("hover:"): canvas.pointerChanged(at(String(f.dropFirst(6))))
                         case let f where f.hasPrefix("click:"):
                             let p = canvas.convert(at(String(f.dropFirst(6))), to: nil)
+                            canvas.pointerMoved(to: p)
                             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                                 if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: c.window?.windowNumber ?? 0,
                                                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
