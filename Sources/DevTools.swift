@@ -2291,6 +2291,12 @@ enum SnapshotHelper {
                         case "copy-prompt": pane.copyBlockCommand(nil)
                         case "copy-response": pane.copyBlockOutput(nil)
                         case "find-next": pane.findNext(nil)
+                        case "esc":
+                            if let v = pane.chat?.view, let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: c.window?.windowNumber ?? 0,
+                                                                                    context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
+                                v.input.keyDown(with: e)
+                                FileHandle.standardError.write("esc: preview \(v.preview.isHidden ? "closed" : "open")\n".data(using: .utf8)!)
+                            }
                         case "history-up": _ = pane.chat?.view.historyKey(up: true)
                         case "history-down": _ = pane.chat?.view.historyKey(up: false)
                         case "find-close": pane.closeFind()

@@ -1120,10 +1120,18 @@ final class ChatInputView: NSTextView {
             return
         }
         if e.keyCode == 53, mods.isEmpty {
+            // A picture's preview open: Esc closes it, and stops nothing.
+            if let p = chat?.preview, !p.isHidden { return p.close() }
             chat?.controller?.interrupt()
             return
         }
         super.keyDown(with: e)
+    }
+
+    /// A click in the box closes a picture's preview.
+    override func mouseDown(with e: NSEvent) {
+        if let p = chat?.preview, !p.isHidden { p.close() }
+        super.mouseDown(with: e)
     }
 
     /// ⌫ just after a picture's "[Image #N]" takes the whole of it (and the picture), as Claude Code's box does.
@@ -1439,6 +1447,10 @@ final class ChatCanvas: PageCanvas {
 
     override func extraCursorRects() -> [(NSRect, NSCursor)] { runs.map { ($0.rect, NSCursor.iBeam) } }
 
+    /// An I-beam over text (anything drawn can be selected), as the cursor rects say: the pointer's set again on every
+    /// move, which would otherwise make it an arrow.
+    override func cursor(at p: NSPoint) -> NSCursor? { runs.contains { $0.rect.insetBy(dx: -2, dy: -1).contains(p) } ? .iBeam : nil }
+
     // Where the pointer is, for the Copy buttons on code blocks and tables (see ChatTurns.swift).
     override func mouseMoved(with e: NSEvent) {
         super.mouseMoved(with: e)
@@ -1533,6 +1545,7 @@ final class ChatCanvas: PageCanvas {
     /// Typing while text is selected goes back to the box (Esc just lets go of the selection).
     override func keyDown(with e: NSEvent) {
         if e.keyCode == 53 {
+            if let p = chat?.preview, !p.isHidden { return p.close() }
             if anchor == nil { selectTurn(nil) }
             return clearSelection()
         }
