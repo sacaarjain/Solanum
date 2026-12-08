@@ -178,6 +178,40 @@ final class ChatController {
 
     /// What's typed in the chat, sent to Claude Code: pasted, then Return. A slash command is typed instead, as Claude
     /// Code reads commands only from what's typed.
+    /// A message with pictures: pasted a piece at a time, each picture's path on its own (which Claude Code turns
+    /// into "[Image #N]", as it does a file dropped on it; a path pasted with other text stays text), then Return.
+    enum Part { case text(String), image(String) }
+    func send(parts: [Part]) -> Bool {
+        guard let pane, pane.terminal.bracketedPaste else { return false }
+        pane.updateAgent()
+        if pane.agent?.status == .waiting { return false }
+        var at = 0.0
+        for p in parts {
+            switch p {
+            case .text(let s):
+                guard !s.isEmpty else { continue }
+                DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak pane] in pane?.sendPaste(s) }
+                at += 0.08
+            case .image(let path):
+                DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak pane] in pane?.sendPaste(TerminalView.shellEscaped(path)) }
+                // Claude Code reads the file before the next piece.
+                at += 0.3
+            }
+        }
+        if !Self.devNoReturn { DispatchQueue.main.asyncAfter(deadline: .now() + at + 0.25) { [weak pane] in pane?.send("\r") } }
+        return true
+    }
+    /// Dev aid (chat-no-return): a message is put in Claude Code's box but not sent, to see what it made of it.
+    static var devNoReturn = false
+
+    /// Pictures put back in the box (↑ to an earlier message of yours): each "[Image #N]" in its text with its
+    /// picture, saved to a file; or back to the ones it had.
+    func restoreImages(_ list: [(path: String, n: Int)]) {
+        imageNumbers = Dictionary(list.map { ($0.path, $0.n) }, uniquingKeysWith: { a, _ in a })
+        images = list.map(\.path)
+        if images.isEmpty { imageNumbers = [:] }
+    }
+
     func send(_ text: String) -> Bool {
         guard let pane, pane.terminal.bracketedPaste else { return false }
         pane.updateAgent()
@@ -719,8 +753,12 @@ final class ChatView: NSView, NSTextViewDelegate {
         let th = Config.shared.theme
         input.textColor = th.foreground
         input.insertionPointColor = th.foreground
+        styleImageTokens()
         needsDisplay = true
         canvas.needsDisplay = true
+        header.needsDisplay = true
+        bar.needsDisplay = true
+        suggestions.needsDisplay = true
     }
 
     private var inputHeight: CGFloat {
@@ -971,17 +1009,25 @@ final class ChatView: NSView, NSTextViewDelegate {
         var text = typed
         let images = (controller?.images ?? []).filter { ChatInputBar.thumbnail($0) != nil }
         guard !text.isEmpty || !images.isEmpty else { return }
-        // The pictures by path, which Claude Code turns into attached images: each where its "[Image #N]" is, else first.
-        var loose: [String] = []
-        for p in images {
-            if let t = controller?.token(for: p), text.contains(t) {
-                text = text.replacingOccurrences(of: t, with: TerminalView.shellEscaped(p))
-            } else {
-                loose.append(TerminalView.shellEscaped(p))
+        // The pictures, each pasted on its own where its "[Image #N]" is (those without one first), the text around them.
+        var parts: [ChatController.Part] = []
+        if !images.isEmpty, let c = controller {
+            var rest = text
+            var placed: [(range: Range<String.Index>, path: String)] = []
+            for p in images {
+                if let t = c.token(for: p), let r = rest.range(of: t) { placed.append((r, p)) } else { parts.append(.image(p)) }
             }
+            var at = rest.startIndex
+            for (r, p) in placed.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
+                parts.append(.text(String(rest[at..<r.lowerBound])))
+                parts.append(.image(p))
+                at = r.upperBound
+            }
+            parts.append(.text(String(rest[at...])))
+            rest = ""
+            text = parts.map { if case .image(let p) = $0 { return TerminalView.shellEscaped(p) } else if case .text(let s) = $0 { return s } else { return "" } }.joined()
         }
-        if !loose.isEmpty { text = (loose + [text]).joined(separator: " ") }
-        guard controller?.send(text) == true else {
+        guard (parts.isEmpty ? controller?.send(text) : controller?.send(parts: parts)) == true else {
             NSSound.beep()
             return
         }
@@ -1000,6 +1046,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     /// Where ↑ has got to among what was sent (nil: the text being written), and that text, kept.
     private var historyIndex: Int?
     private var draft = ""
+    private var draftImages: [(path: String, n: Int)] = []
 
     /// ↑ on the first line, ↓ on the last: the messages sent before, as a shell's history.
     func historyKey(up: Bool) -> Bool {
@@ -1012,12 +1059,29 @@ final class ChatView: NSView, NSTextViewDelegate {
             return true
         }
         var history: [String] = []
-        for item in canvas.items { if case .user(let t) = item.kind, history.last != t { history.append(t) } }
-        for p in canvas.pending where history.last != p.text { history.append(p.text) }
+        var ids: [String?] = []
+        for item in canvas.items { if case .user(let t) = item.kind, history.last != t { history.append(t); ids.append(item.id) } }
+        for p in canvas.pending where history.last != p.text { history.append(p.text); ids.append(nil) }
         guard !history.isEmpty else { return false }
+        defer {
+            // The pictures of the message shown, as Claude Code's ↑ brings them back; the draft's own again after.
+            if let c = controller {
+                if let i = historyIndex, ids.indices.contains(i), let id = ids[i] {
+                    c.restoreImages(canvas.savedPictures(for: id, text: history[i]))
+                } else if historyIndex == nil {
+                    c.restoreImages(draftImages)
+                } else {
+                    c.restoreImages([])
+                }
+                styleImageTokens()
+            }
+        }
         var i: Int
         if up {
-            if historyIndex == nil { draft = input.string }
+            if historyIndex == nil {
+                draft = input.string
+                draftImages = (controller?.images ?? []).compactMap { p in controller?.imageNumbers[p].map { (p, $0) } }
+            }
             i = (historyIndex ?? history.count) - 1
             guard i >= 0 else { return true }
         } else {
@@ -1117,6 +1181,20 @@ final class ChatCanvas: PageCanvas {
     /// The pictures sent with your messages (by item id), from the transcript; drawn in their bubbles.
     var sentImages: [String: [Data]] = [:] { didSet { needsDisplay = true } }
     private var decodedImages: [String: [NSImage]] = [:]
+
+    /// A message's pictures as files (in the temporary folder), each with the number its "[Image #N]" has in `text`.
+    func savedPictures(for id: String, text: String) -> [(path: String, n: Int)] {
+        guard let data = sentImages[id], !data.isEmpty else { return [] }
+        let numbers = (try? NSRegularExpression(pattern: #"\[Image #(\d+)\]"#)).map { re in
+            re.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range(at: 1), in: text).flatMap { Int(text[$0]) } }
+        } ?? []
+        return data.enumerated().compactMap { i, d in
+            let ext = d.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? "png" : d.starts(with: [0xFF, 0xD8]) ? "jpg" : "png"
+            let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("solanum-chat-\(id.prefix(36))-\(i).\(ext)")
+            if !FileManager.default.fileExists(atPath: url.path) { try? d.write(to: url) }
+            return (url.path, i < numbers.count ? numbers[i] : (numbers.max() ?? 0) + i + 1)
+        }
+    }
     private func pictures(_ id: String) -> [NSImage] {
         if let d = decodedImages[id] { return d }
         let list = (sentImages[id] ?? []).compactMap { NSImage(data: $0) }.filter { $0.size.width > 0 && $0.size.height > 0 }
@@ -1132,11 +1210,10 @@ final class ChatCanvas: PageCanvas {
     /// isn't in it yet.
     var waiting: [(text: String, at: Date?)] {
         var q: [(text: String, at: Date?)] = busy != nil && !pulled ? queued.map { ($0, nil) } : []
-        var left = q.map(\.text)
         for p in pending {
-            if let i = left.firstIndex(of: p.text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                left.remove(at: i)
-                if let j = q.firstIndex(where: { $0.text == p.text.trimmingCharacters(in: .whitespacesAndNewlines) && $0.at == nil }) { q[j].at = p.at }
+            // Claude Code's copy of one sent from here (its pictures numbered its own way): shown as it was typed.
+            if let j = q.firstIndex(where: { $0.at == nil && ChatLog.sameMessage($0.text, p.text) }) {
+                q[j] = (p.text, p.at)
             } else {
                 q.append((p.text, p.at))
             }
@@ -2479,8 +2556,8 @@ enum MarkdownLite {
 
 /// Over the chat: whose session it is (☆ the Lead, ✳ Claude Code or a worker), its branch, and the Chat | Terminal
 /// switch (a view of the pane's own, put here).
-/// Solanum's flower, turning and breathing, by the chat's busy line while Claude works: a fifth of a turn about every
-/// 0.6 s (it looks the same after each), growing and shrinking a little as it goes.
+/// Solanum's flower in outline (in the theme's accent), turning clockwise and breathing by the chat's busy line while Claude
+/// works: about a turn every 3 s, growing and shrinking a little as it goes.
 final class ChatSpinner: NSView {
     private var timer: Timer?
     override var isFlipped: Bool { true }
@@ -2509,8 +2586,9 @@ final class ChatSpinner: NSView {
         // Its drawing is y-up.
         ctx.translateBy(x: 0, y: bounds.height)
         ctx.scaleBy(x: 1, y: -1)
-        SolanumArt.drawFlower(in: ctx, rect: r, style: Config.shared.theme.isDark ? .pale : .deep,
-                              turn: CGFloat((t * 2.1).truncatingRemainder(dividingBy: 2 * .pi)))
+        // Clockwise (its drawing's angles go the other way), in the theme's accent.
+        SolanumArt.drawOutline(in: ctx, rect: r, color: Config.shared.theme.accent.cgColor, lineWidth: 1.3,
+                               turn: -CGFloat((t * 2.1).truncatingRemainder(dividingBy: 2 * .pi)))
         ctx.restoreGState()
     }
 }

@@ -1049,6 +1049,9 @@ enum CoreSelfTest {
             check("chat: plugins and whole descriptions", installed.count == 1 && installed[0].name == "atlassian" && installed[0].folder == "/p/atlassian/1"
                   && ChatComplete.describe(text: longText).count > 150
                   && ChatComplete.describe(text: "---\nname: x\ndescription: >-\n  Create a dashboard\n  from Jira.\nother: y\n---\n") == "Create a dashboard from Jira." && ChatComplete.commands("", all: (0..<30).map { ChatComplete.Suggestion(insert: "/c\($0)", label: "", detail: "") }).count == 30)
+            // One sent from the chat and Claude Code's queued copy of it: the same, though its pictures are numbered its own way.
+            check("chat: a sent message and its queued copy", ChatLog.sameMessage("[Image #1] this looks off", "[Image #12]  this looks off")
+                  && !ChatLog.sameMessage("this looks off", "this looks fine"))
             // A picture sent with a message is kept for it (its bytes, from the transcript's base64).
             let picLog = ChatLog()
             picLog.feed(Data((#"{"type":"user","uuid":"p1","message":{"content":[{"type":"text","text":"look [Image #1]"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}}]}}"# + "\n").utf8))

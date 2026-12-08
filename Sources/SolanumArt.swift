@@ -138,11 +138,11 @@ enum SolanumArt {
     }
 
     /// The flower as a line drawing in one color (y-up): the corolla, a midrib into each lobe, and the anther cone.
-    /// Solanum Default's mark in the status bar.
-    static func drawOutline(in ctx: CGContext, rect: CGRect, color: CGColor, lineWidth: CGFloat) {
+    /// Solanum Default's mark in the status bar, and (turned by `turn`) the chat's spinner.
+    static func drawOutline(in ctx: CGContext, rect: CGRect, color: CGColor, lineWidth: CGFloat, turn: CGFloat = 0) {
         let c = CGPoint(x: rect.midX, y: rect.midY)
         let R = min(rect.width, rect.height) / 2 - lineWidth / 2
-        let base = CGFloat.pi / 2
+        let base = CGFloat.pi / 2 + turn
         ctx.saveGState()
         ctx.setStrokeColor(color)
         ctx.setLineWidth(lineWidth)
@@ -157,7 +157,7 @@ enum SolanumArt {
         ctx.strokePath()
         // The cone, leaning the way the full flower's does.
         ctx.translateBy(x: c.x, y: c.y)
-        ctx.rotate(by: -0.35)
+        ctx.rotate(by: -0.35 + turn)
         let len = R * 0.5, w = R * 0.3
         ctx.move(to: CGPoint(x: -len * 0.18, y: 0))
         ctx.addCurve(to: CGPoint(x: len, y: 0), control1: CGPoint(x: -len * 0.18, y: w * 0.75), control2: CGPoint(x: len * 0.55, y: w * 0.55))

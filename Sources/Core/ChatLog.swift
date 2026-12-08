@@ -236,6 +236,16 @@ final class ChatLog {
         if !data.isEmpty { images[id] = data }
     }
 
+    /// Two messages the same but for their pictures' numbers ("[Image #1]" here is "[Image #4]" in Claude Code's
+    /// session) and spacing: a message sent from the chat, and Claude Code's copy of it in its queue.
+    static func sameMessage(_ a: String, _ b: String) -> Bool {
+        func plain(_ s: String) -> String {
+            s.replacingOccurrences(of: #"\[Image #\d+\]"#, with: " ", options: .regularExpression)
+                .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        }
+        return plain(a) == plain(b)
+    }
+
     static func unwrapPastes(_ s: String) -> String {
         guard s.contains("<pasted_content"),
               let re = try? NSRegularExpression(pattern: #"<pasted_content[^>]*>\n?([\s\S]*?)\n?</pasted_content>"#) else { return s }

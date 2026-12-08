@@ -392,6 +392,8 @@ final class TerminalView: NSView, TerminalDelegate {
         updateBlinkTimer()
         promptChanges?.applyTheme()
         agentsPill?.applyTheme()
+        // The chat (its box's text, the chips in it, its cards) in the new colors.
+        chat?.view.applyTheme()
         // The pills turned on or off (Settings › Preferences › Claude Code), and Claude's diffs folded or not with them.
         updatePromptChanges()
         AgentsRunning.shared.setNeedsRefresh()
