@@ -963,7 +963,8 @@ final class TerminalView: NSView, TerminalDelegate {
             }
         }
         if let sb = searchBar {
-            sb.frame = NSRect(x: bounds.width - sb.frame.width - 12, y: 8, width: sb.frame.width, height: sb.frame.height)
+            // Under Claude Code's header (its Chat | Terminal switch), not over it.
+            sb.frame = NSRect(x: bounds.width - sb.frame.width - 12, y: 8 + (chat?.headerInset ?? 0), width: sb.frame.width, height: sb.frame.height)
         }
         // The chat (and its switch), then the agents pill (all of Solanum), then this pane's files-changed pill (and its
         // panel) under it.

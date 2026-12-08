@@ -54,6 +54,7 @@ extension TerminalView {
 
     /// Lists every prompt in this pane in the command palette; picking one scrolls to and selects it.
     @objc func jumpToPrompt(_ sender: Any?) {
+        if chatShown, let c = chat?.view.canvas { return c.jumpToPrompt() }
         guard let w = window else { return }
         var items: [CommandPalette.Item] = []
         for b in terminal.blocks {

@@ -44,13 +44,22 @@ final class ChatController {
         pane.addSubview(toggle)
     }
 
+    /// When Claude Code was last seen in front here.
+    private var claudeSeen: Date?
+
     /// The header's room at the top of the pane, while Claude Code runs (in either view, so switching doesn't resize
     /// the terminal and make Claude Code redraw).
     var headerInset: CGFloat { toggle.isHidden ? 0 : ChatView.headerHeight }
 
     /// Every second (with the agent's state): the switch while Claude Code runs here, and the chat when it's wanted.
-    func update(claudeRunning: Bool) {
+    func update(claudeRunning seen: Bool) {
         guard let pane else { return }
+        // A moment when something else has the foreground (Claude Code's own child, a look that missed) doesn't take
+        // the header away: it'd move everything under it, and Claude Code's box with it, up and back. Gone once
+        // there's no job in front (back at the shell) or it's been missing a few seconds.
+        if seen { claudeSeen = Date() }
+        let claudeRunning = seen || (pane.pty?.hasForegroundJob == true && !toggle.isHidden
+                                     && Date().timeIntervalSince(claudeSeen ?? .distantPast) < 3)
         if toggle.isHidden == claudeRunning { pane.needsLayout = true; pane.needsDisplay = true }
         toggle.isHidden = !claudeRunning
         termHeader.isHidden = !claudeRunning || shown
@@ -1018,7 +1027,7 @@ final class ChatCanvas: PageCanvas {
     /// Reports' summaries shown whole, past their first paragraph (by item id and worker).
     private var fullSummaries = Set<String>()
     /// How many of the latest messages are drawn.
-    private var shownCount = 150
+    var shownCount = 150
     /// Where each message was drawn, and its text (for copying it).
     private var messageRects: [(NSRect, String)] = []
     /// The conversation's height, as last measured: a short one sits at the bottom, over the box to type in.
@@ -1109,7 +1118,33 @@ final class ChatCanvas: PageCanvas {
 
     /// The text drawn this pass, in order (each block drawAttributed draws: a paragraph, a code block, a tool's result,
     /// a bubble), and where: for selecting and copying.
-    private var runs: [(rect: NSRect, text: NSAttributedString)] = []
+    private(set) var runs: [(rect: NSRect, text: NSAttributedString)] = []
+    /// Which each run is part of: your message, Claude's side, or neither (for ⌘F's scopes).
+    enum RunKind { case prompt, response, other }
+    private(set) var runKinds: [RunKind] = []
+    var runKind = RunKind.response
+    /// Your messages' bubbles as last drawn, by item id: a click on one picks its turn.
+    var userRects: [(rect: NSRect, id: String)] = []
+    /// Each turn (by its message's id) and where it was last laid out.
+    var turnFrames: [(id: String, rect: NSRect)] = []
+    /// The turn picked (by its message's id), and those folded.
+    var selectedTurnID: String?
+    var collapsedTurns = Set<String>()
+    /// A turn just copied from: lit for a moment.
+    var flashed: (id: String, at: Date)?
+    /// Code blocks and tables drawn this pass, for their Copy buttons; the one just copied (and when); where the
+    /// pointer is.
+    var copyRects: [NSRect] = []
+    var copied: (key: String, at: Date)?
+    var pointerPoint: NSPoint?
+    /// ⌘F in the chat: what's searched for, where, the match to show, and those found in the last drawing.
+    var findExpression: NSRegularExpression?
+    var findScope = SearchScope.all
+    var currentFind: (run: Int, location: Int)?
+    var drawnFinds: [(run: Int, range: NSRange)] = []
+    var findMatches: [(run: Int, range: NSRange)] = []
+    /// Told how many there are when that changes (the find bar's count).
+    var onFindCount: ((Int, Int) -> Void)?
     /// A place in that text: a block, and a character in it.
     private struct Spot: Comparable {
         var run: Int, char: Int
@@ -1121,7 +1156,7 @@ final class ChatCanvas: PageCanvas {
     /// Laid out once for a block being selected in (or under the pointer), as NSAttributedString.draw lays it out.
     private var layouts: [Int: (storage: NSTextStorage, lm: NSLayoutManager, tc: NSTextContainer)] = [:]
 
-    private func layout(_ i: Int) -> (storage: NSTextStorage, lm: NSLayoutManager, tc: NSTextContainer)? {
+    func layout(_ i: Int) -> (storage: NSTextStorage, lm: NSLayoutManager, tc: NSTextContainer)? {
         guard runs.indices.contains(i) else { return nil }
         if let l = layouts[i], l.storage.string == runs[i].text.string { return l }
         let storage = NSTextStorage(attributedString: runs[i].text)
@@ -1183,6 +1218,17 @@ final class ChatCanvas: PageCanvas {
 
     override func extraCursorRects() -> [(NSRect, NSCursor)] { runs.map { ($0.rect, NSCursor.iBeam) } }
 
+    // Where the pointer is, for the Copy buttons on code blocks and tables (see ChatTurns.swift).
+    override func mouseMoved(with e: NSEvent) {
+        super.mouseMoved(with: e)
+        pointerChanged(convert(e.locationInWindow, from: nil))
+    }
+
+    override func mouseExited(with e: NSEvent) {
+        super.mouseExited(with: e)
+        pointerChanged(nil)
+    }
+
     override func mouseDown(with e: NSEvent) {
         if let i = chat?.preview.index { chat?.preview.toggle(i) }
         // On a button, a link, a card's control: as before.
@@ -1194,6 +1240,13 @@ final class ChatCanvas: PageCanvas {
         let p = convert(e.locationInWindow, from: nil)
         guard let s = spot(at: p), runs[s.run].rect.insetBy(dx: -4, dy: -2).contains(p) || e.modifierFlags.contains(.shift) else {
             clearSelection()
+            // Your message, outside its text: picks its turn.
+            if let u = userRects.last(where: { $0.rect.contains(p) }) {
+                selectTurn(u.id)
+                window?.makeFirstResponder(self)
+                return
+            }
+            selectTurn(nil)
             chat?.controller?.focusInput()
             return
         }
@@ -1227,9 +1280,17 @@ final class ChatCanvas: PageCanvas {
     override func mouseUp(with e: NSEvent) {
         guard selecting else { return super.mouseUp(with: e) }
         selecting = false
-        // A click that selected nothing goes back to typing.
+        // A click that selected nothing: on one of your messages, picks its turn (as a click on a prompt does in the
+        // terminal); elsewhere, back to typing.
         if selectedText == nil {
             clearSelection()
+            let p = convert(e.locationInWindow, from: nil)
+            if let u = userRects.last(where: { $0.rect.contains(p) }) {
+                selectTurn(u.id)
+                window?.makeFirstResponder(self)
+                return
+            }
+            selectTurn(nil)
             chat?.controller?.focusInput()
         }
     }
@@ -1248,7 +1309,10 @@ final class ChatCanvas: PageCanvas {
 
     /// Typing while text is selected goes back to the box (Esc just lets go of the selection).
     override func keyDown(with e: NSEvent) {
-        if e.keyCode == 53 { return clearSelection() }
+        if e.keyCode == 53 {
+            if anchor == nil { selectTurn(nil) }
+            return clearSelection()
+        }
         clearSelection()
         chat?.controller?.focusInput()
         chat?.input.keyDown(with: e)
@@ -1275,7 +1339,7 @@ final class ChatCanvas: PageCanvas {
         let lift = measuring ? 0 : max(0, (enclosingScrollView?.contentSize.height ?? bounds.height) - measured)
         var y: CGFloat = contentTop + lift
         messageRects = []
-        if !measuring { runs = []; layouts = [:] }
+        if !measuring { runs = []; runKinds = []; layouts = [:]; copyRects = []; drawnFinds = [] }
         if items.isEmpty && question == nil && busy == nil {
             y += paragraph("Claude Code is running in this pane. Type below to talk to it; Terminal, at the top right, shows its screen.",
                            Self.smallFont, th.dimText, x: x0, y: y, width: w) + 16
@@ -1297,12 +1361,38 @@ final class ChatCanvas: PageCanvas {
             y += 34
         }
         var previous: ChatItem.Kind?
+        // Turns: each of your messages and what came after it, until your next (see ChatTurns.swift).
+        var frames: [(id: String, rect: NSRect)] = []
+        var turn: (id: String, top: CGFloat)?
+        var bottom = y
+        func endTurn() {
+            if let t = turn { frames.append((t.id, NSRect(x: x0, y: t.top, width: w, height: max(0, bottom - t.top)))) }
+            turn = nil
+        }
+        userRects = []
         for item in items[from...] {
             let p = entrance(appeared[item.id])
             let isUser: Bool = { if case .user = item.kind { return true } else { return false } }()
-            y = entering(p, distance: isUser ? 30 : 12) { draw(item, after: previous, x: x0, y: y, width: w) } + 14
+            if isUser {
+                endTurn()
+                turn = (item.id, y)
+            } else if let t = turn, collapsedTurns.contains(t.id) {
+                continue  // folded: not drawn
+            }
+            runKind = isUser ? .prompt : .response
+            y = entering(p, distance: isUser ? 30 : 12) { draw(item, after: previous, x: x0, y: y, width: w) }
+            if isUser, let r = messageRects.last?.0 {
+                userRects.append((r, item.id))
+                if collapsedTurns.contains(item.id) { y = foldedChip(item.id, x: r.maxX, y: y + 6) }
+            }
+            bottom = y
+            y += 14
             previous = item.kind
         }
+        runKind = .other
+        endTurn()
+        turnFrames = frames
+        if !measuring { drawTurnSelection() }
         if let q = question { y = drawQuestion(q, x: x0 + Self.indent, y: y, width: cardWidth(w)) + 14 }
         if let b = busy {
             mark(x: x0, y: y)
@@ -1310,11 +1400,13 @@ final class ChatCanvas: PageCanvas {
             y += 26
         }
         // What's been sent but not taken yet: greyed, sliding up from the box when it's just been sent.
+        runKind = .prompt
+        defer { runKind = .other }
         for m in waiting {
             y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w) } + 12
         }
         let h = y + 8
-        if measuring { measured = h }
+        if measuring { measured = h } else { foundDrawn() }
         return h
     }
 
@@ -1596,7 +1688,7 @@ final class ChatCanvas: PageCanvas {
         NSMenu.popUpContextMenu(menu, with: e, for: self)
     }
 
-    private static func copy(_ s: String) {
+    static func copy(_ s: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(s, forType: .string)
     }
@@ -1922,7 +2014,19 @@ final class ChatCanvas: PageCanvas {
         // Kept for selecting; what's selected in it is lit behind the text.
         let i = runs.count
         runs.append((r, a))
+        runKinds.append(runKind)
+        let found = findIn(run: i, a.string)
         if visible(r) {
+            if !found.isEmpty, let l = layout(i) {
+                for f in found {
+                    let glyphs = l.lm.glyphRange(forCharacterRange: f.range, actualCharacterRange: nil)
+                    (f.current ? th.ansi[3].withAlphaComponent(0.75) : th.ansi[3].withAlphaComponent(0.3)).setFill()
+                    l.lm.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: l.tc) { rect, _ in
+                        NSBezierPath(roundedRect: NSRect(x: rect.minX + r.minX - 1, y: rect.minY + r.minY, width: max(rect.width, 3) + 2, height: rect.height),
+                                     xRadius: 3, yRadius: 3).fill()
+                    }
+                }
+            }
             if let range = selected(in: i), let l = layout(i) {
                 let glyphs = l.lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
                 th.accent.withAlphaComponent(th.isDark ? 0.38 : 0.28).setFill()
@@ -2000,6 +2104,7 @@ enum MarkdownLite {
                 if !measuring {
                     canvas.fill(r, th.foreground.withAlphaComponent(0.06), radius: 8)
                     canvas.drawAttributed(a, x: x + 10, y: y + 7, width: w - 20)
+                    canvas.copyable(r, text: code.joined(separator: "\n"), table: false)
                 }
                 y += r.height + 8
             } else if t.isEmpty {
@@ -2046,7 +2151,13 @@ enum MarkdownLite {
                     }
                     next = lines.popFirst().map { $0[...] }
                 }
-                y = table(rows, in: canvas, x: x, y: y, width: w, measuring: measuring) + 8
+                let top = y
+                y = table(rows, in: canvas, x: x, y: y, width: w, measuring: measuring)
+                if !measuring, let header = rows.first {
+                    let md = ([header, header.map { _ in "---" }] + rows.dropFirst()).map { "| " + $0.joined(separator: " | ") + " |" }
+                    canvas.copyable(NSRect(x: x, y: top, width: min(w, tableWidth(rows, width: w)), height: y - top), text: md.joined(separator: "\n"), table: true)
+                }
+                y += 8
             } else {
                 paragraph.append(line)
             }
@@ -2063,6 +2174,19 @@ enum MarkdownLite {
         return NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: p])
     }
 
+    /// How wide a table's drawn, in `width`.
+    static func tableWidth(_ rows: [[String]], width w: CGFloat) -> CGFloat {
+        let body = NSFont.systemFont(ofSize: 13), bold = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let n = rows.map(\.count).max() ?? 0
+        var total: CGFloat = 0
+        for c in 0..<n {
+            var widest: CGFloat = 0
+            for (i, r) in rows.enumerated() where c < r.count { widest = max(widest, PageCanvas.textWidth(r[c], i == 0 ? bold : body)) }
+            total += min(widest, 360) + 16
+        }
+        return min(w, total)
+    }
+
     /// A table's rows in columns sized to their contents (shrunk to fit `width`): the first row bold, a rule under it.
     static func table(_ rows: [[String]], in canvas: ChatCanvas, x: CGFloat, y y0: CGFloat, width w: CGFloat, measuring: Bool) -> CGFloat {
         guard !rows.isEmpty else { return y0 }
@@ -2077,8 +2201,13 @@ enum MarkdownLite {
         for (i, r) in rows.enumerated() {
             var cx = x
             if !measuring {
+                // As text that can be selected and found (one line, cut short with "…").
+                let p = NSMutableParagraphStyle()
+                p.lineBreakMode = .byTruncatingTail
                 for (c, cell) in r.enumerated() where c < n {
-                    canvas.text(cell, i == 0 ? bold : body, th.foreground.withAlphaComponent(i == 0 ? 1 : 0.9), x: cx, y: y + 3, width: widths[c] - 12)
+                    let a = NSAttributedString(string: cell, attributes: [.font: i == 0 ? bold : body, .paragraphStyle: p,
+                                                                          .foregroundColor: th.foreground.withAlphaComponent(i == 0 ? 1 : 0.9)])
+                    canvas.drawAttributed(a, x: cx, y: y + 3, width: max(1, widths[c] - 12))
                     cx += widths[c]
                 }
             }

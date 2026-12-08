@@ -5,6 +5,20 @@ extension TerminalView: NSMenuItemValidation {
         // The chat's box takes these (see chatBox).
         if chatShown, let a = item.action, [#selector(copy(_:)), #selector(cut(_:)), #selector(paste(_:)), #selector(undo(_:)), #selector(redo(_:)),
                                              #selector(selectAll(_:))].contains(a) { return true }
+        // The chat's turns take these while it shows (see ChatTurns.swift).
+        if chatShown, let v = chat?.view {
+            let c = v.canvas, turns = !c.turnIDs.isEmpty
+            switch item.action {
+            case #selector(selectPreviousBlock(_:)), #selector(selectNextBlock(_:)):
+                // Not while writing several lines in the box, where ⌘↑ ⌘↓ go to its start and end.
+                return turns && !(window?.firstResponder === v.input && v.input.string.contains("\n"))
+            case #selector(jumpToPrompt(_:)), #selector(collapseAllBlocks(_:)), #selector(expandAllBlocks(_:)): return turns
+            case #selector(copyBlockCommand(_:)), #selector(copyBlockOutput(_:)), #selector(toggleBlockCollapse(_:)): return c.targetTurnID != nil
+            case #selector(findNext(_:)), #selector(findPrevious(_:)): return !c.findMatches.isEmpty
+            case #selector(sendToChat(_:)), #selector(rerunBlockCommand(_:)), #selector(saveCommandAsSnippet(_:)): return false
+            default: break
+            }
+        }
         switch item.action {
         case #selector(copy(_:)):
             return selection != nil || selectedBlock != nil
@@ -154,6 +168,7 @@ extension TerminalView: NSMenuItemValidation {
     }
 
     @objc func selectPreviousBlock(_ sender: Any?) {
+        if chatShown, let c = chat?.view.canvas { return c.stepTurn(-1) }
         let list = navStops()
         guard !list.isEmpty else { return }
         if let i = currentStopIndex(list) { select(list[max(0, i - 1)]) } else { select(list[list.count - 1]) }
@@ -161,6 +176,7 @@ extension TerminalView: NSMenuItemValidation {
     }
 
     @objc func selectNextBlock(_ sender: Any?) {
+        if chatShown, let c = chat?.view.canvas { return c.stepTurn(1) }
         let list = navStops()
         if let i = currentStopIndex(list), i + 1 < list.count {
             select(list[i + 1])
@@ -173,6 +189,7 @@ extension TerminalView: NSMenuItemValidation {
     }
 
     @objc func copyBlockCommand(_ sender: Any?) {
+        if chatShown, let c = chat?.view.canvas { return c.copyPrompt() }
         if let t = targetTurn {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(terminal.agentPromptText(t), forType: .string)
@@ -190,6 +207,7 @@ extension TerminalView: NSMenuItemValidation {
     }
 
     @objc func copyBlockOutput(_ sender: Any?) {
+        if chatShown, let c = chat?.view.canvas { return c.copyResponse() }
         if let t = targetTurn {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(agentResponseText(t), forType: .string)
@@ -211,6 +229,7 @@ extension TerminalView: NSMenuItemValidation {
     }
 
     @objc func toggleBlockCollapse(_ sender: Any?) {
+        if chatShown, let c = chat?.view.canvas { return c.toggleFold() }
         if let t = targetTurn {
             toggleTurnCollapse(t)
             return
@@ -222,6 +241,7 @@ extension TerminalView: NSMenuItemValidation {
     }
 
     @objc func collapseAllBlocks(_ sender: Any?) {
+        if chatShown, let c = chat?.view.canvas { return c.foldAll(true) }
         for b in finishedBlocks where b.hasOutput { b.collapsed = true }
         for b in terminal.blocks where b.state == .running {
             // The latest turn may still be streaming, so it stays open.
@@ -231,6 +251,7 @@ extension TerminalView: NSMenuItemValidation {
     }
 
     @objc func expandAllBlocks(_ sender: Any?) {
+        if chatShown, let c = chat?.view.canvas { return c.foldAll(false) }
         for b in terminal.blocks { b.collapsed = false }
         collapsedTurns.removeAll()
         needsDisplay = true
@@ -349,6 +370,7 @@ extension TerminalView: NSMenuItemValidation {
     }
 
     func closeFind() {
+        chat?.view.canvas.clearFind()
         searchBar?.removeFromSuperview()
         searchBar = nil
         clearSearchMatches()
@@ -369,6 +391,17 @@ extension TerminalView: NSMenuItemValidation {
     func performSearch(_ query: String) {
         searchQuery = query
         clearSearchMatches()
+        // In the chat while it shows: its messages, your prompts ("Commands") or Claude's side ("Output").
+        if chatShown, let c = chat?.view.canvas {
+            c.onFindCount = { [weak self] at, n in self?.searchBar?.updateCount(at, n) }
+            do {
+                let (at, n) = try c.find(query, scope: searchScope, options: EditorFindBar.lastOptions)
+                searchBar?.updateCount(at, n)
+            } catch {
+                searchBar?.showInvalid()
+            }
+            return
+        }
         guard !query.isEmpty else { needsDisplay = true; return }
         // Which cells match is Core's (TerminalSearch), shared with Windows, with the bar's Aa / ab / .* (shared with
         // the file editor's).
@@ -396,6 +429,12 @@ extension TerminalView: NSMenuItemValidation {
     }
 
     private func stepMatch(_ d: Int) {
+        if chatShown, let c = chat?.view.canvas {
+            if c.findMatches.isEmpty && !searchQuery.isEmpty { return performSearch(searchQuery) }
+            let (at, n) = c.stepFind(d)
+            searchBar?.updateCount(at, n)
+            return
+        }
         if searchMatches.isEmpty && !searchQuery.isEmpty { performSearch(searchQuery) }
         guard !searchMatches.isEmpty else { return }
         currentMatch = (currentMatch + d + searchMatches.count) % searchMatches.count
