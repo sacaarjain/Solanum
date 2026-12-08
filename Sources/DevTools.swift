@@ -2297,6 +2297,8 @@ enum SnapshotHelper {
                                 v.input.keyDown(with: e)
                                 FileHandle.standardError.write("esc: preview \(v.preview.isHidden ? "closed" : "open")\n".data(using: .utf8)!)
                             }
+                        case "to-terminal": pane.chat?.toggle.onPick?(false)
+                        case "to-chat": pane.chat?.toggle.onPick?(true)
                         case "history-up": _ = pane.chat?.view.historyKey(up: true)
                         case "history-down": _ = pane.chat?.view.historyKey(up: false)
                         case "find-close": pane.closeFind()

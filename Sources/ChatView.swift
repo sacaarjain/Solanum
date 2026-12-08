@@ -86,7 +86,11 @@ final class ChatController {
 
     func show(_ on: Bool) {
         guard let pane else { return }
+        let was = shown
         shown = on
+        // What's being written goes with the switch, to go on with it there: the chat's box into Claude Code's (its
+        // pictures as pictures), Claude Code's into the chat's.
+        if on != was { carryDraft(toChat: on) }
         toggle.chat = on
         view.isHidden = !on
         termHeader.isHidden = on || toggle.isHidden
@@ -160,7 +164,7 @@ final class ChatController {
                     self.view.bar.needsDisplay = true
                 }
                 if sent.count != self.view.canvas.sentImages.count { self.view.canvas.sentImages = sent }
-                self.view.canvas.withdrawn.formUnion(withdrawn.subtracting(self.view.canvas.replaced))
+                self.view.canvas.logWithdrawn = withdrawn
                 self.view.setItems(items, version: version)
                 self.view.setQueued(queued)
             }
@@ -182,7 +186,7 @@ final class ChatController {
     /// A message with pictures: pasted a piece at a time, each picture's path on its own (which Claude Code turns
     /// into "[Image #N]", as it does a file dropped on it; a path pasted with other text stays text), then Return.
     enum Part { case text(String), image(String) }
-    func send(parts: [Part]) -> Bool {
+    func send(parts: [Part], submit: Bool = true) -> Bool {
         guard let pane, pane.terminal.bracketedPaste else { return false }
         pane.updateAgent()
         if pane.agent?.status == .waiting { return false }
@@ -199,7 +203,7 @@ final class ChatController {
                 at += 0.3
             }
         }
-        if !Self.devNoReturn { DispatchQueue.main.asyncAfter(deadline: .now() + at + 0.25) { [weak pane] in pane?.send("\r") } }
+        if submit, !Self.devNoReturn { DispatchQueue.main.asyncAfter(deadline: .now() + at + 0.25) { [weak pane] in pane?.send("\r") } }
         return true
     }
     /// Dev aid (chat-no-return): a message is put in Claude Code's box but not sent, to see what it made of it.
@@ -255,6 +259,44 @@ final class ChatController {
     }
 
     /// What's in Claude Code's box (a message put back there), moved to this one.
+    /// Moves what's written between the chat's box and Claude Code's (not while it asks something on its screen).
+    private func carryDraft(toChat: Bool) {
+        guard let pane, pane.pty?.hasForegroundJob == true, pane.agent?.status != .waiting, pane.terminal.bracketedPaste else { return }
+        if toChat {
+            guard view.input.string.isEmpty else { return }
+            let t = pane.terminal
+            guard let text = ChatLog.promptBox((0..<t.rows).map { t.screen[$0].text() }, cursorRow: t.cursorY),
+                  !text.hasPrefix("Press up to edit queued"), !text.hasPrefix("Try \"") else { return }
+            // Its pictures ("[Image #N]") with it: the files Claude Code keeps them in (or a copy pasted here).
+            var pictures: [(path: String, n: Int)] = []
+            if let pid = pane.pty?.foregroundPID, let cwd = PTYProcess.directory(of: pid),
+               let re = try? NSRegularExpression(pattern: #"\[Image #(\d+)\]"#) {
+                for m in re.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                    guard let r = Range(m.range(at: 1), in: text), let n = Int(text[r]), !pictures.contains(where: { $0.n == n }) else { continue }
+                    var retry = false
+                    guard let found = ClaudeImages.lookup(n, pid: pid, cwd: cwd, retry: &retry) else { continue }
+                    var path = found.url?.path
+                    if path == nil, let tiff = found.image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("solanum-draft-\(n)-\(UUID().uuidString.prefix(6)).png")
+                        if (try? png.write(to: url)) != nil { path = url.path }
+                    }
+                    if let path { pictures.append((path, n)) }
+                }
+            }
+            restoreImages(pictures)
+            view.input.string = text
+            view.textDidChange(Notification(name: NSText.didChangeNotification))
+            pane.send(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
+        } else {
+            let parts = view.draftParts()
+            guard !parts.isEmpty else { return }
+            _ = send(parts: parts, submit: false)
+            images = []
+            view.input.string = ""
+            view.textDidChange(Notification(name: NSText.didChangeNotification))
+        }
+    }
+
     private func takeBackPromptBox(after delay: TimeInterval) {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, let pane = self.pane, self.view.input.string.isEmpty else { return }
@@ -1005,6 +1047,33 @@ final class ChatView: NSView, NSTextViewDelegate {
         }
     }
 
+    /// The box's text with its pictures, as pieces to paste: each picture where its "[Image #N]" is (those without
+    /// one first), the text between them.
+    func pieces(_ text: String, images: [String]) -> [ChatController.Part] {
+        guard let c = controller else { return [.text(text)] }
+        var parts: [ChatController.Part] = []
+        var placed: [(range: Range<String.Index>, path: String)] = []
+        for p in images {
+            if let t = c.token(for: p), let r = text.range(of: t) { placed.append((r, p)) } else { parts.append(.image(p)) }
+        }
+        var at = text.startIndex
+        for (r, p) in placed.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
+            parts.append(.text(String(text[at..<r.lowerBound])))
+            parts.append(.image(p))
+            at = r.upperBound
+        }
+        parts.append(.text(String(text[at...])))
+        return parts
+    }
+
+    /// What's in the box, as pieces for Claude Code's box (none when it's empty).
+    func draftParts() -> [ChatController.Part] {
+        let text = input.string
+        let images = (controller?.images ?? []).filter { ChatInputBar.thumbnail($0) != nil }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else { return [] }
+        return images.isEmpty ? [.text(text)] : pieces(text, images: images)
+    }
+
     /// Return in the box: the message goes to Claude Code.
     func submit() {
         let typed = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1013,20 +1082,8 @@ final class ChatView: NSView, NSTextViewDelegate {
         guard !text.isEmpty || !images.isEmpty else { return }
         // The pictures, each pasted on its own where its "[Image #N]" is (those without one first), the text around them.
         var parts: [ChatController.Part] = []
-        if !images.isEmpty, let c = controller {
-            var rest = text
-            var placed: [(range: Range<String.Index>, path: String)] = []
-            for p in images {
-                if let t = c.token(for: p), let r = rest.range(of: t) { placed.append((r, p)) } else { parts.append(.image(p)) }
-            }
-            var at = rest.startIndex
-            for (r, p) in placed.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
-                parts.append(.text(String(rest[at..<r.lowerBound])))
-                parts.append(.image(p))
-                at = r.upperBound
-            }
-            parts.append(.text(String(rest[at...])))
-            rest = ""
+        if !images.isEmpty {
+            parts = pieces(text, images: images)
             text = parts.map { if case .image(let p) = $0 { return TerminalView.shellEscaped(p) } else if case .text(let s) = $0 { return s } else { return "" } }.joined()
         }
         guard (parts.isEmpty ? controller?.send(text) : controller?.send(parts: parts)) == true else {
@@ -1043,7 +1100,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         let shown = typed.isEmpty ? text : typed
         let pics = images.compactMap { NSImage(contentsOfFile: $0) }
         if !pics.isEmpty { canvas.pendingPictures[shown] = pics }
-        if !canvas.withdrawn.isEmpty { canvas.resending = shown } else { canvas.addPending(shown) }
+        if canvas.editingID != nil { canvas.resending = shown } else { canvas.addPending(shown) }
         canvas.resize(stickToBottom: true)
     }
 
@@ -1189,19 +1246,30 @@ final class ChatCanvas: PageCanvas {
     static let claude = NSColor(srgbRed: 0.91, green: 0.53, blue: 0.35, alpha: 1)
     /// Claude's text, tool lines and cards start this far in, past its mark.
     static let indent: CGFloat = 26
-    var items: [ChatItem] = [] { didSet { noteArrivals() } }
+    var items: [ChatItem] = [] { didSet { noteArrivals(oldValue) } }
     /// Sent from here but not yet in the transcript: shown greyed (queued while Claude works), as the terminal does.
     var pending: [(text: String, at: Date)] = [] { didSet { needsDisplay = true } }
     /// Your messages taken back to edit (Esc before Claude answered): greyed where they are; and those the next
     /// message replaced, not shown. What's been sent again in their place, until Claude Code has it.
-    var withdrawn = Set<String>() { didSet { needsDisplay = true } }
-    var replaced = Set<String>()
+    /// Taken back here (Esc, its text back in the box), and by Claude Code (stopped before it answered, in the
+    /// transcript). Only your latest message can be: one with a later message after it was replaced by it, not shown.
+    var takenBackIDs = Set<String>() { didSet { needsDisplay = true } }
+    var logWithdrawn = Set<String>() { didSet { if logWithdrawn != oldValue { needsDisplay = true } } }
+    /// Your latest message, when it's been taken back to edit (greyed where it is).
+    var editingID: String? { editingID(in: items) }
+    private func editingID(in list: [ChatItem]) -> String? {
+        guard let last = list.last(where: { if case .user = $0.kind { return true } else { return false } }) else { return nil }
+        return takenBackIDs.contains(last.id) || logWithdrawn.contains(last.id) ? last.id : nil
+    }
+    /// Taken back and then replaced by a later message of yours: not shown.
+    func isReplaced(_ id: String) -> Bool { (takenBackIDs.contains(id) || logWithdrawn.contains(id)) && id != lastUserID }
+    private var lastUserID: String? { items.last { if case .user = $0.kind { return true } else { return false } }?.id }
     var resending: String? { didSet { needsDisplay = true } }
 
     /// What Claude Code put back in its box: your latest message saying it, greyed while it's edited.
     func takenBack(_ text: String) {
         guard let item = items.last(where: { if case .user(let t) = $0.kind { return ChatLog.sameMessage(t, text) } else { return false } }) else { return }
-        withdrawn.insert(item.id)
+        takenBackIDs.insert(item.id)
         resize(stickToBottom: isNearBottom)
     }
     /// The pictures sent with your messages (by item id), from the transcript; drawn in their bubbles.
@@ -1315,47 +1383,40 @@ final class ChatCanvas: PageCanvas {
     /// What's sent from here and on its way (not queued behind Claude's work), above the busy line.
     var sendingNow: [(text: String, at: Date)] {
         let q = busy != nil && !pulled ? queued : []
-        return pending.filter { p in !queuedPending.contains(p.text) && !q.contains { ChatLog.sameMessage($0, p.text) } }
+        // One that hasn't turned up in Claude Code's queue or its transcript within a minute isn't coming: not shown.
+        return pending.filter { p in !queuedPending.contains(p.text) && !q.contains { ChatLog.sameMessage($0, p.text) } && Date().timeIntervalSince(p.at) < 60 }
     }
 
-    /// New messages: a user's takes the place of the oldest greyed one; each fades and slides in.
-    private func noteArrivals() {
+    /// New messages: one of yours takes the place of its greyed copy (the one saying the same, else the oldest), or
+    /// of the message it was sent again for after being taken back to edit, turning solid where that was; the rest
+    /// fade and slide in. What was there when the chat opened comes in without moving.
+    private func noteArrivals(_ old: [ChatItem]) {
         if items.isEmpty {
             seen = []
             appeared = [:]
             return
         }
         let first = seen.isEmpty, now = Date()
-        var users = 0
+        var editing = first ? nil : editingID(in: old)
         for it in items where !seen.contains(it.id) {
             seen.insert(it.id)
-            // What was there when the chat opened comes in without moving; but a message of yours among it (a new
-            // session's first) still takes its greyed copy's place.
-            if first, !pending.isEmpty || !withdrawn.isEmpty, case .user = it.kind {} else if first { continue }
-            if case .user = it.kind {
-                // Sent again after being edited: takes the place of the one taken back, which goes; no coming in.
-                if !withdrawn.isEmpty {
-                    replaced.formUnion(withdrawn)
-                    withdrawn = []
+            if case .user(let t) = it.kind {
+                if editing != nil {
+                    editing = nil
                     resending = nil
                     continue
                 }
-                users += 1
-                // Taking the place of its greyed copy, already in view: it turns solid without coming in again, going
-                // on with the copy's slide up from the box if that's not over.
-                if users <= pending.count {
-                    let p = pending[users - 1]
-                    if now.timeIntervalSince(p.at) < Self.entrance { appeared[it.id] = p.at; slideFrom[it.id] = 44 }
+                if let i = pending.firstIndex(where: { ChatLog.sameMessage($0.text, t) }) ?? (pending.isEmpty || first ? nil : 0) {
+                    let p = pending.remove(at: i)
+                    queuedPending.remove(p.text)
+                    if !first, now.timeIntervalSince(p.at) < Self.entrance { appeared[it.id] = p.at; slideFrom[it.id] = 44 }
                     continue
                 }
             }
+            if first { continue }
             appeared[it.id] = now
         }
-        if users > 0 {
-            for p in pending.prefix(users) { queuedPending.remove(p.text) }
-            pending.removeFirst(min(users, pending.count))
-        }
-        if pending.isEmpty, resending == nil, withdrawn.isEmpty { pendingPictures = [:] }
+        if pending.isEmpty, resending == nil { pendingPictures = [:] }
         if !appeared.isEmpty { animate() }
     }
 
@@ -1712,7 +1773,7 @@ final class ChatCanvas: PageCanvas {
             turn = nil
         }
         userRects = []
-        for item in items[from...] where !replaced.contains(item.id) {
+        for item in items[from...] where !isReplaced(item.id) {
             let p = entrance(appeared[item.id])
             let isUser: Bool = { if case .user = item.kind { return true } else { return false } }()
             if isUser {
@@ -1906,7 +1967,7 @@ final class ChatCanvas: PageCanvas {
     private func draw(_ item: ChatItem, after previous: ChatItem.Kind?, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
         var y = y0
         switch item.kind {
-        case .user(let t) where withdrawn.contains(item.id):
+        case .user(let t) where item.id == editingID:
             // Taken back to edit: greyed where it was, then what's sent in its place, until Claude Code has it.
             let r = pendingBubble(resending ?? t, x: x, y: y, width: w, label: resending != nil ? nil : "Editing in the box below")
             messageRects.append((NSRect(x: x, y: y, width: w, height: r - y), t))

@@ -8,7 +8,7 @@ import AppKit
 
 extension ChatCanvas {
     /// Your messages' ids, oldest first.
-    var turnIDs: [String] { items.compactMap { if case .user = $0.kind, !replaced.contains($0.id) { return $0.id } else { return nil } } }
+    var turnIDs: [String] { items.compactMap { if case .user = $0.kind, !isReplaced($0.id) { return $0.id } else { return nil } } }
 
     /// What ⌘⇧C, ⌘⌥C and ⌘⇧E act on: the turn picked, else the latest.
     var targetTurnID: String? { selectedTurnID ?? turnIDs.last }
