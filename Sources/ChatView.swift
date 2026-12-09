@@ -165,7 +165,7 @@ final class ChatController {
                     self.pickedModel = nil
                     self.view.bar.needsDisplay = true
                 }
-                if sent.count != self.view.canvas.sentImages.count { self.view.canvas.sentImages = sent }
+                if Set(sent.keys) != Set(self.view.canvas.sentImages.keys) { self.view.canvas.sentImages = sent }
                 self.view.canvas.logWithdrawn = withdrawn
                 self.view.setItems(items, version: version)
                 self.view.setQueued(queued)
@@ -197,16 +197,49 @@ final class ChatController {
             switch p {
             case .text(let s):
                 guard !s.isEmpty else { continue }
-                DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak pane] in pane?.sendPaste(s) }
+                later(at) { [weak pane] in pane?.sendPaste(s) }
                 at += 0.08
             case .image(let path):
-                DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak pane] in pane?.sendPaste(TerminalView.shellEscaped(path)) }
+                later(at) { [weak pane] in pane?.sendPaste(TerminalView.shellEscaped(path)) }
                 // Claude Code reads the file before the next piece.
                 at += 0.3
             }
         }
-        if submit, !Self.devNoReturn { DispatchQueue.main.asyncAfter(deadline: .now() + at + 0.25) { [weak pane] in pane?.send("\r") } }
+        if submit, !Self.devNoReturn { pressReturn(after: at + 0.25) }
         return true
+    }
+
+    /// A message's pieces and its Return, on their way: Esc before the Return takes it all back (see interrupt).
+    private var sending: [DispatchWorkItem] = []
+    private(set) var returnPending = false
+
+    private func later(_ delay: TimeInterval, _ work: @escaping () -> Void) {
+        let item = DispatchWorkItem(block: work)
+        sending.append(item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func pressReturn(after delay: TimeInterval) {
+        returnPending = true
+        later(delay) { [weak self] in
+            self?.returnPending = false
+            self?.sending = []
+            self?.pane?.send("\r")
+        }
+    }
+
+    /// The last message sent from the chat (what was typed, its pictures, when): Esc gives it back to edit.
+    var lastSent: (text: String, pictures: [(path: String, n: Int)], at: Date)?
+
+    /// Back into the box to edit: the message just sent, with its pictures, its greyed copy gone.
+    private func giveBack(_ d: (text: String, pictures: [(path: String, n: Int)], at: Date)) {
+        view.canvas.pending.removeAll { ChatLog.sameMessage($0.text, d.text) }
+        view.canvas.resending = nil
+        restoreImages(d.pictures)
+        view.input.string = d.text
+        view.textDidChange(Notification(name: NSText.didChangeNotification))
+        focusInput()
+        lastSent = nil
     }
     /// Dev aid (chat-no-return): a message is put in Claude Code's box but not sent, to see what it made of it.
     static var devNoReturn = false
@@ -225,11 +258,11 @@ final class ChatController {
         if pane.agent?.status == .waiting { return false }
         if text.hasPrefix("/"), !text.contains("\n") {
             pane.send(text)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak pane] in pane?.send("\r") }
+            pressReturn(after: 0.25)
             return true
         }
         pane.sendPaste(text)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak pane] in pane?.send("\r") }
+        pressReturn(after: 0.2)
         return true
     }
 
@@ -246,6 +279,16 @@ final class ChatController {
 
     /// Esc: stops what Claude is doing.
     func interrupt() {
+        // A message still on its way (its Return not pressed yet): it stops there and comes back to edit.
+        if returnPending, let d = lastSent, let pane {
+            sending.forEach { $0.cancel() }
+            sending = []
+            returnPending = false
+            let lines = d.text.split(separator: "\n", omittingEmptySubsequences: false).count
+            pane.send(String(repeating: "\u{15}", count: lines * 2 + 2))
+            giveBack(d)
+            return
+        }
         pane?.send("\u{1b}")
         // Stopped: no busy line kept on waiting for a reply that isn't coming.
         view.stopped()
@@ -360,7 +403,11 @@ final class ChatController {
             guard let self, let pane = self.pane, self.view.input.string.isEmpty else { return }
             let t = pane.terminal
             let rows = (0..<t.rows).map { t.screen[$0].text() }
-            guard let text = ChatLog.promptBox(rows, cursorRow: t.cursorY) else { return }
+            guard let text = ChatLog.promptBox(rows, cursorRow: t.cursorY), !text.hasPrefix("Try \""), !text.hasPrefix("Press up to edit") else {
+                // Nothing back in Claude Code's box, but a message sent a moment ago: it comes back from here.
+                if let d = self.lastSent, Date().timeIntervalSince(d.at) < 8 { self.giveBack(d) }
+                return
+            }
             self.view.canvas.takenBack(text)
             self.view.canvas.pending = []
             // Its pictures come back with it, to go again when it's sent again.
@@ -1176,6 +1223,7 @@ final class ChatView: NSView, NSTextViewDelegate {
             parts = pieces(text, images: images)
             text = parts.map { if case .image(let p) = $0 { return TerminalView.shellEscaped(p) } else if case .text(let s) = $0 { return s } else { return "" } }.joined()
         }
+        let numbered = images.compactMap { p in controller?.imageNumbers[p].map { (path: p, n: $0) } }
         guard (parts.isEmpty ? controller?.send(text) : controller?.send(parts: parts)) == true else {
             NSSound.beep()
             return
@@ -1188,6 +1236,9 @@ final class ChatView: NSView, NSTextViewDelegate {
         // Greyed until Claude Code takes it (queued while it works), sliding up from the box.
         // Sent again after being taken back to edit: into its greyed bubble, in place; else a new greyed one.
         let shown = typed.isEmpty ? text : typed
+        if !shown.hasPrefix("/") {
+            controller?.lastSent = (shown, numbered, Date())
+        }
         let pics = images.compactMap { NSImage(contentsOfFile: $0) }
         if !pics.isEmpty { canvas.pendingPictures[shown] = pics }
         // A command ("/mcp") isn't a message: nothing greyed waits for it; what it opens is looked for at once.
@@ -1983,8 +2034,8 @@ final class ChatCanvas: PageCanvas {
 
     /// One on its way: greyed where it'll be (with its pictures), and under it what's happening, when it's anything
     /// but being sent (queued behind Claude's work, being edited).
-    private func pendingBubble(_ t: String, x: CGFloat, y: CGFloat, width w: CGFloat, label: String? = nil) -> CGFloat {
-        let r = messageBubble(t, pictures: pendingPictures[t] ?? [], data: [], id: nil, x: x, y: y, width: w, faded: true)
+    private func pendingBubble(_ t: String, x: CGFloat, y: CGFloat, width w: CGFloat, label: String? = nil, pictures given: [NSImage]? = nil) -> CGFloat {
+        let r = messageBubble(t, pictures: given ?? pendingPictures[t] ?? [], data: [], id: nil, x: x, y: y, width: w, faded: true)
         guard let label else { return r.maxY }
         let lw = min(w, PageCanvas.textWidth(label, Self.smallFont) + 2)
         text(label, Self.smallFont, th.dimText, x: r.maxX - lw, y: r.maxY + 3, width: lw, align: .right)
@@ -2073,7 +2124,8 @@ final class ChatCanvas: PageCanvas {
         switch item.kind {
         case .user(let t) where item.id == editingID:
             // Taken back to edit: greyed where it was, then what's sent in its place, until Claude Code has it.
-            let r = pendingBubble(resending ?? t, x: x, y: y, width: w, label: resending != nil ? nil : "Editing in the box below")
+            let r = pendingBubble(resending ?? t, x: x, y: y, width: w, label: resending != nil ? nil : "Editing in the box below",
+                                  pictures: resending == nil ? pictures(item.id) : nil)
             messageRects.append((NSRect(x: x, y: y, width: w, height: r - y), t))
             return r
         case .user(let t):
