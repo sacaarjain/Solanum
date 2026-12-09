@@ -1752,6 +1752,8 @@ final class WindowRootView: NSView {
     }()
     let rightSidebarHandle = SidebarResizeHandle()
     let divider = ColumnDivider()
+    /// The agents and files-changed pills as a thin strip down the right edge (when they're placed there).
+    let edgeStrip = EdgeStripView()
     let statusBar = StatusBarView()
     /// The right column's own status bar while split (folder, git), beside the left column's.
     let rightStatusBar = StatusBarView()
@@ -2036,6 +2038,19 @@ final class WindowRootView: NSView {
         rightSidebarHandle.frame = NSRect(x: bounds.width - rsw - g - 4, y: barH, width: g + 8, height: h)
         // The terminals keep their settled width while the left sidebar slides, and ride along with its edge.
         columnArea = NSRect(x: sw + g, y: barH, width: bounds.width - contentSW - contentRSW - 2 * g, height: h)
+        // The edge strip, when the pills go there: the terminals give it its width, and it sits in the gap at their right.
+        let edge = !columns.isEmpty && Config.shared.pillsOnEdge && (Config.shared.showAgentsPill || Config.shared.showFilesChangedPill)
+        edgeStrip.isHidden = !edge
+        if edge {
+            columnArea.size.width -= EdgeStripView.width
+            if edgeStrip.superview !== self {
+                if dropOverlay.superview === self { addSubview(edgeStrip, positioned: .below, relativeTo: dropOverlay) } else { addSubview(edgeStrip) }
+            }
+            edgeStrip.frame = NSRect(x: columnArea.maxX, y: barH, width: EdgeStripView.width + g, height: h)
+            edgeStrip.refresh()
+        } else {
+            edgeStrip.hideSummary()
+        }
         divider.isHidden = !split
         var barSplitX = bounds.width
         if split {
@@ -3190,12 +3205,6 @@ final class TabBarView: NSView, NSTextFieldDelegate {
     }
     /// Only the rightmost strip carries the Settings flower.
     var showsFlower = true { didSet { needsLayout = true; needsDisplay = true } }
-    /// Room kept at the right end (left of the flower) for the agents pill, when it's placed in the tab bar.
-    var trailingReserve: CGFloat = 0 { didSet { if trailingReserve != oldValue { needsLayout = true; needsDisplay = true } } }
-    /// Where that room is, in the bar's terms (.null when none is kept).
-    private(set) var trailingSlot: CGRect = .null
-    /// Where the tabs (or that room) end on the right: before the flower, when the bar has it.
-    var trailingEdge: CGFloat { showsFlower ? bounds.width - 38 - 6 : bounds.width - 6 }
     /// On the right column's strip: closes the split (its tabs move to the left column).
     private var closeSplitRect: CGRect = .null
     private var hoverCloseSplit = false
@@ -3487,13 +3496,7 @@ final class TabBarView: NSView, NSTextFieldDelegate {
             if t.group?.collapsed != true { visible += 1 }
         }
         flowerRect = showsFlower ? CGRect(x: bounds.width - 38, y: (bounds.height - 26) / 2, width: 26, height: 26) : .null
-        var rightLimit = trailingEdge
-        if trailingReserve > 0 {
-            trailingSlot = CGRect(x: rightLimit - trailingReserve, y: 0, width: trailingReserve, height: bounds.height)
-            rightLimit = trailingSlot.minX - 8
-        } else {
-            trailingSlot = .null
-        }
+        var rightLimit = showsFlower ? flowerRect.minX - 6 : bounds.width - 6
         if !content.isEmpty { rightLimit = min(rightLimit, content.maxX - cardInset) }
         if c.isLeading {
             closeSplitRect = .null

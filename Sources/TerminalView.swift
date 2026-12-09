@@ -978,12 +978,10 @@ final class TerminalView: NSView, TerminalDelegate {
             ap.layout(in: bounds, top: top, of: self)
             if let bottom = ap.bottom(in: self) { top = bottom - 4 }
         }
-        // Placed in the header, beside Chat | Terminal, when pills go in the bars and Claude Code's header is up.
-        let beside = Config.shared.pillsInBars ? chat.flatMap { $0.toggle.isHidden ? nil : $0.toggle.frame } : nil
-        promptChanges?.layout(in: bounds, top: top, beside: beside)
-        if chatShown || promptChanges?.inHeader == true { promptChanges?.bringToFront() }
+        promptChanges?.layout(in: bounds, top: top)
+        if chatShown { promptChanges?.bringToFront() }
         // The conversation starts under its header, and under the pills when they're over it.
-        let overIt = promptChanges?.active == true && promptChanges?.inHeader != true
+        let overIt = promptChanges?.active == true && !Config.shared.pillsOnEdge
         if let chat, chat.shown { chat.view.canvas.contentTop = top - ChatView.headerHeight + (overIt ? AgentsPill.height + 18 : 14) }
         if let bar = lostBar {
             let w = min(bar.preferredWidth, bounds.width - 16)

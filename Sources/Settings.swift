@@ -1739,7 +1739,7 @@ enum SettingsPages {
     private static var agentsExpanded = false
 
     // Preferences: startup, window size, tabs and file transfers.
-    private static let pillsOver = "Over the terminal", pillsInBars = "In the tab bar and header"
+    private static let pillsOver = "Over the terminal", pillsOnEdge = "Edge strip"
 
     private static func preferences(_ v: SettingsPageView, _ ctl: SettingsWindowController) {
         let c = Config.shared
@@ -1804,8 +1804,8 @@ enum SettingsPages {
         refreshAgents()
 
         v.add(sectionHeader("Claude Code"), height: 16, gap: 10)
-        let pillPlacement = ChoicePopup([Self.pillsOver, Self.pillsInBars], selected: c.pillsInBars ? Self.pillsInBars : Self.pillsOver)
-        pillPlacement.onChange = { [weak ctl] s in Config.shared.pillPlacement = s == Self.pillsInBars ? "bars" : "over"; ctl?.commit() }
+        let pillPlacement = ChoicePopup([Self.pillsOver, Self.pillsOnEdge], selected: c.pillsOnEdge ? Self.pillsOnEdge : Self.pillsOver)
+        pillPlacement.onChange = { [weak ctl] s in Config.shared.pillPlacement = s == Self.pillsOnEdge ? "edge" : "over"; ctl?.commit() }
         card(v, [
             SettingRow(icon: "doc.text.magnifyingglass", title: "Files-changed pill",
                        detail: "Over a pane running Claude Code: the files your latest prompt changed, and each one's diff.",
@@ -1819,9 +1819,9 @@ enum SettingsPages {
             SettingRow(icon: "sparkles", title: "Agents running pill",
                        detail: "In each window: how many coding agents are running in Solanum, with their state. Click it to go to one's tab.",
                        accessory: toggle(c.showAgentsPill) { [weak ctl] on in Config.shared.showAgentsPill = on; ctl?.commit() }),
-            SettingRow(icon: "rectangle.topthird.inset.filled", title: "Pills go",
-                       detail: "Over the terminal, at its top right; or in the tab bar (agents) and Claude Code's header beside Chat | Terminal (files changed), where they take no room from the terminal.",
-                       accessory: pillPlacement, width: 190),
+            SettingRow(icon: "sidebar.right", title: "Pills go",
+                       detail: "Over the terminal, at its top right; or in a thin strip down the window's right edge: a dot for each agent and a bar for the files changed, with the details when you point at it.",
+                       accessory: pillPlacement, width: 170),
         ])
 
         v.add(sectionHeader("Window Size"), height: 16, gap: 10)
