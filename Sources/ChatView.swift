@@ -3034,7 +3034,10 @@ final class ChatHeader: PageCanvas {
                 text(b, mono, th.dimText, x: x, y: mid - 7.5, width: max(0, bounds.width - ChatModeSwitch.width - 30 - x))
             }
         }
-        fill(NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1), th.foreground.withAlphaComponent(0.08))
+        // Its bottom edge: a hairline that fades out toward both ends.
+        let edge = th.foreground.withAlphaComponent(0.14)
+        NSGradient(colors: [edge.withAlphaComponent(0), edge, edge, edge.withAlphaComponent(0)], atLocations: [0, 0.2, 0.8, 1],
+                   colorSpace: .sRGB)?.draw(in: NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1), angle: 0)
         return bounds.height
     }
 }
