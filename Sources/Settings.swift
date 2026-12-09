@@ -1739,6 +1739,8 @@ enum SettingsPages {
     private static var agentsExpanded = false
 
     // Preferences: startup, window size, tabs and file transfers.
+    private static let pillsOver = "Over the terminal", pillsInBars = "In the tab bar and header"
+
     private static func preferences(_ v: SettingsPageView, _ ctl: SettingsWindowController) {
         let c = Config.shared
         // Coding agents only continue when the workspace is reloaded, so all of this waits on that setting.
@@ -1802,6 +1804,8 @@ enum SettingsPages {
         refreshAgents()
 
         v.add(sectionHeader("Claude Code"), height: 16, gap: 10)
+        let pillPlacement = ChoicePopup([Self.pillsOver, Self.pillsInBars], selected: c.pillsInBars ? Self.pillsInBars : Self.pillsOver)
+        pillPlacement.onChange = { [weak ctl] s in Config.shared.pillPlacement = s == Self.pillsInBars ? "bars" : "over"; ctl?.commit() }
         card(v, [
             SettingRow(icon: "doc.text.magnifyingglass", title: "Files-changed pill",
                        detail: "Over a pane running Claude Code: the files your latest prompt changed, and each one's diff.",
@@ -1815,6 +1819,9 @@ enum SettingsPages {
             SettingRow(icon: "sparkles", title: "Agents running pill",
                        detail: "In each window: how many coding agents are running in Solanum, with their state. Click it to go to one's tab.",
                        accessory: toggle(c.showAgentsPill) { [weak ctl] on in Config.shared.showAgentsPill = on; ctl?.commit() }),
+            SettingRow(icon: "rectangle.topthird.inset.filled", title: "Pills go",
+                       detail: "Over the terminal, at its top right; or in the tab bar (agents) and Claude Code's header beside Chat | Terminal (files changed), where they take no room from the terminal.",
+                       accessory: pillPlacement, width: 190),
         ])
 
         v.add(sectionHeader("Window Size"), height: 16, gap: 10)

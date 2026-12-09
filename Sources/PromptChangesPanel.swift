@@ -567,11 +567,21 @@ final class PromptChangesController {
         pane.addSubview(panel, positioned: .above, relativeTo: nil)
     }
 
-    func layout(in bounds: NSRect, top: CGFloat) {
+    /// Placed in the header (`beside`: its Chat | Terminal switch, the pill left of it) or, without one, over the pane.
+    private(set) var inHeader = false
+
+    func layout(in bounds: NSRect, top: CGFloat, beside header: NSRect? = nil) {
         // Right of it, the scrollbar's strip: the pill ends where prompts' boxes and outlines do.
         let inset: CGFloat = 10, right = TerminalView.scrollbarStrip
         let pw = min(pill.preferredWidth, bounds.width - inset - right)
-        pillCard.frame = NSRect(x: bounds.width - pw - right, y: top + inset, width: pw, height: PromptChangesPill.height)
+        if let s = header, s.minX - 10 - pw > bounds.width * 0.3 {
+            inHeader = true
+            let h = AgentsPill.barHeight
+            pillCard.frame = NSRect(x: s.minX - 10 - pw, y: (s.midY - h / 2).rounded(), width: pw, height: h)
+        } else {
+            inHeader = false
+            pillCard.frame = NSRect(x: bounds.width - pw - right, y: top + inset, width: pw, height: PromptChangesPill.height)
+        }
         pill.frame = pillCard.bounds
         let w = min(560, max(320, bounds.width * 0.5), bounds.width - inset - right)
         let h = max(120, min(panel.contentHeight, bounds.height - top - inset * 2))

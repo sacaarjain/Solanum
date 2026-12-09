@@ -374,6 +374,7 @@ final class AgentsPillController {
         }
         self.shown = shown
         card.isHidden = !shown || expanded
+        if !shown { reserve(in: nil, width: 0) }
         // The terminal it's over places it (and moves its files-changed pill under it); the one it left moves its own back up.
         if moved { old?.needsLayout = true }
         host?.needsLayout = true
@@ -381,7 +382,7 @@ final class AgentsPillController {
 
     /// Where the pill ends in `pane`'s terms, while it's over it (its files-changed pill goes under it).
     func bottom(in pane: TerminalView) -> CGFloat? {
-        guard shown, pane === self.pane, let root else { return nil }
+        guard shown, pane === self.pane, !Config.shared.pillsInBars, let root else { return nil }
         return pane.convert(card.frame, from: root).maxY
     }
 
@@ -391,7 +392,18 @@ final class AgentsPillController {
         guard pane === self.pane, let root else { return }
         let inset: CGFloat = 10, right = TerminalView.scrollbarStrip
         let w = min(pill.preferredWidth, 420, bounds.width - inset - right)
-        let frame = pane.convert(NSRect(x: bounds.width - w - right, y: top + inset, width: w, height: AgentsPill.height), to: root)
+        var frame = pane.convert(NSRect(x: bounds.width - w - right, y: top + inset, width: w, height: AgentsPill.height), to: root)
+        // In the tab bar instead: the window's last strip (the one with the flower), left of the flower, the tabs
+        // making room for it.
+        if Config.shared.pillsInBars, let bar = (root as? WindowRootView)?.columns.last?.tabBar, bar.bounds.width > 200 {
+            let bw = min(pill.preferredWidth, 360, bar.bounds.width * 0.4)
+            reserve(in: bar, width: bw)
+            let h = AgentsPill.barHeight
+            frame = bar.convert(NSRect(x: bar.trailingEdge - bw, y: ((bar.bounds.height - h) / 2).rounded(), width: bw, height: h), to: root)
+            if root.subviews.last !== card { root.addSubview(card, positioned: .above, relativeTo: nil) }
+        } else {
+            reserve(in: nil, width: 0)
+        }
         if animateWidth, frame != card.frame, !expanded {
             animateWidth = false
             NSAnimationContext.runAnimationGroup { ctx in
@@ -408,6 +420,11 @@ final class AgentsPillController {
         let h = max(80, min(list.measure() + 12, bounds.height - top - inset * 2))
         targetFrame = pane.convert(NSRect(x: bounds.width - pw - right, y: top + inset, width: pw, height: h), to: root)
         if expanded && !morphing { panel.frame = targetFrame }
+    }
+
+    /// Keeps room for the pill in `bar` (and none in the window's other strips).
+    private func reserve(in bar: TabBarView?, width: CGFloat) {
+        for c in (root as? WindowRootView)?.columns ?? [] { c.tabBar.trailingReserve = c.tabBar === bar ? width : 0 }
     }
 
     private func refitPanel() {
@@ -572,6 +589,8 @@ final class AgentsPillController {
 /// "3 agents running ● ● ●": a dot in each agent's state's color.
 final class AgentsPill: PageCanvas {
     static let height: CGFloat = 30
+    /// Its height in the tab bar.
+    static let barHeight: CGFloat = 26
     private static let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
     private static let maxDots = 10
     var onClick: (() -> Void)?

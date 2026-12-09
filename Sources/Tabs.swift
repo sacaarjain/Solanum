@@ -3190,6 +3190,12 @@ final class TabBarView: NSView, NSTextFieldDelegate {
     }
     /// Only the rightmost strip carries the Settings flower.
     var showsFlower = true { didSet { needsLayout = true; needsDisplay = true } }
+    /// Room kept at the right end (left of the flower) for the agents pill, when it's placed in the tab bar.
+    var trailingReserve: CGFloat = 0 { didSet { if trailingReserve != oldValue { needsLayout = true; needsDisplay = true } } }
+    /// Where that room is, in the bar's terms (.null when none is kept).
+    private(set) var trailingSlot: CGRect = .null
+    /// Where the tabs (or that room) end on the right: before the flower, when the bar has it.
+    var trailingEdge: CGFloat { showsFlower ? bounds.width - 38 - 6 : bounds.width - 6 }
     /// On the right column's strip: closes the split (its tabs move to the left column).
     private var closeSplitRect: CGRect = .null
     private var hoverCloseSplit = false
@@ -3481,7 +3487,13 @@ final class TabBarView: NSView, NSTextFieldDelegate {
             if t.group?.collapsed != true { visible += 1 }
         }
         flowerRect = showsFlower ? CGRect(x: bounds.width - 38, y: (bounds.height - 26) / 2, width: 26, height: 26) : .null
-        var rightLimit = showsFlower ? flowerRect.minX - 6 : bounds.width - 6
+        var rightLimit = trailingEdge
+        if trailingReserve > 0 {
+            trailingSlot = CGRect(x: rightLimit - trailingReserve, y: 0, width: trailingReserve, height: bounds.height)
+            rightLimit = trailingSlot.minX - 8
+        } else {
+            trailingSlot = .null
+        }
         if !content.isEmpty { rightLimit = min(rightLimit, content.maxX - cardInset) }
         if c.isLeading {
             closeSplitRect = .null

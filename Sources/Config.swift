@@ -72,6 +72,10 @@ final class Config {
     var showFilesChangedPill = true
     /// In each window's focused terminal, the pill saying how many agents run in Solanum, listing their tabs.
     var showAgentsPill = true
+    /// Where those two pills go: "over" the terminal's top right, or "bars": the agents pill in the tab bar (left of the
+    /// flower) and the files-changed pill in Claude Code's header (left of Chat | Terminal), taking no new space.
+    var pillPlacement = "over"
+    var pillsInBars: Bool { pillPlacement == "bars" }
     /// Claude Code in a pane opens as a chat (drawn from its session) rather than its terminal; the switch over the pane
     /// goes between them either way.
     var claudeChat = false
@@ -170,6 +174,7 @@ final class Config {
         case "hide-agent-edit-diffs": hideAgentEditDiffs = bool()
         case "files-changed-pill": showFilesChangedPill = bool()
         case "agents-pill": showAgentsPill = bool()
+        case "pill-placement": pillPlacement = value.lowercased() == "bars" ? "bars" : "over"
         case "claude-chat": claudeChat = bool()
         case "new-tab-folder": newTabFolder = value.lowercased() == "home" ? "home" : "current"
         case "check-for-updates": checkForUpdates = bool()
@@ -256,6 +261,10 @@ final class Config {
 
         # In each window, a pill saying how many coding agents are running in Solanum, listing their tabs to go to.
         agents-pill = \(showAgentsPill)
+
+        # Where those pills go: over (the terminal's top right) or bars (the agents pill in the tab bar, the
+        # files-changed pill in Claude Code's header beside Chat | Terminal).
+        pill-placement = \(pillPlacement)
 
         # Claude Code in a pane opens as a chat instead of its terminal (the Chat | Terminal switch over the pane goes
         # between them either way).
