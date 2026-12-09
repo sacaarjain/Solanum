@@ -851,7 +851,11 @@ final class TerminalView: NSView, TerminalDelegate {
             if agentNote != nil { agentNote = nil }
             return
         }
-        guard old?.status == .working, let since = agentWorkingSince else { return }
+        // Stopped after working; or asking something however it came to (a question can come straight from idle,
+        // its working too quick to be seen).
+        let asking = agent?.status == .waiting && old?.status != .waiting
+        guard old?.status == .working || asking else { return }
+        let since = agentWorkingSince ?? Date()
         let stoppedAt = Date()
         let check = DispatchWorkItem { [weak self] in
             guard let self else { return }

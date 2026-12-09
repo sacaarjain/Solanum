@@ -47,6 +47,8 @@ final class WorkerInfo {
     let started = Date()
     /// Its Claude Code session, once seen (kept after Claude Code ends, for its transcript).
     var session: String?
+    /// The question it's stopped on that the Lead was last told of (so it's told once).
+    var askedAbout: [String]?
     /// Its place in the project (1, 2…), which sets its ports (ProjectTools.port).
     var index = 0
     /// Sharing the Lead's folder: the files it may change, relative to the project's folder (empty: no claims).
@@ -183,6 +185,7 @@ enum Projects {
         case "merge_worker": return mergeWorker(req)
         case "discard_worker": return discardWorker(req)
         case "tell_worker": return tellWorker(req)
+        case "answer_worker": return answerWorker(req)
         case "check_claim": return checkClaim(req)
         case "claim_files": return claimFiles(req)
         case "debug_pane": return debugPane(req)
@@ -721,7 +724,23 @@ enum Projects {
             if status == .done { p.leadStoppedAt = Date() }
             deliverSoon()
         } else if let w = tab.worker, status == .done {
+            w.askedAbout = nil
             report(w, pane: pane, project: p, worked: worked)
+        } else if let w = tab.worker, status == .waiting {
+            // Stopped on a question: the Lead's told what it asks, to answer (answer_worker) or take to the user.
+            let rows = (0..<pane.terminal.rows).map { pane.terminal.screen[$0].text() }
+            let q = ChatLog.question(rows)
+            let text: [String]
+            if let q { text = q.text } else {
+                let t = pane.terminal
+                text = (max(0, t.cursorY - 8)...min(t.rows - 1, t.cursorY + 2)).map { t.screen[$0].text().trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty && !$0.allSatisfy { "─│╭╮╰╯ ".contains($0) } }.suffix(6).map { $0 }
+            }
+            let asked = text + (q?.options.map(\.label) ?? [])
+            guard asked != w.askedAbout else { return }
+            w.askedAbout = asked
+            p.pending.append(ProjectReports.question(worker: w.name, text: text, options: q?.options.map { ($0.key, $0.label) } ?? []))
+            deliverSoon()
         }
     }
 
@@ -1059,6 +1078,52 @@ enum Projects {
         }
     }
 
+    /// answer_worker: what a worker's asking on its screen, answered: its option picked (its number pressed, or the arrow
+    /// keys to it and Return), or the Lead's own words typed where the question takes them.
+    static func answerWorker(_ req: ProjectTools.Request) -> Data {
+        let found: Found
+        switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
+        let answer = (req.args["answer"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty else { return ProjectTools.reply("Say the answer: an option's number or words, or your own.", error: true) }
+        return onMain {
+            let p = found.tab.focusedPane
+            p.updateAgent()
+            let name = found.worker.name
+            guard !p.exited, p.pty?.hasForegroundJob == true, p.agent != nil else {
+                return ProjectTools.reply("Claude Code isn't running in \(name)'s tab any more.", error: true)
+            }
+            guard p.agent?.status == .waiting, let q = ChatLog.question((0..<p.terminal.rows).map { p.terminal.screen[$0].text() }) else {
+                return ProjectTools.reply("\(name) isn't asking anything on its screen now (it may have been answered already). tell_worker sends it a message.", error: true)
+            }
+            let options = q.options.map { ($0.key, $0.label) }
+            guard let picked = ProjectTools.pick(answer, from: options) else {
+                let list = q.options.enumerated().map { "\($0.offset + 1). \($0.element.label)" }.joined(separator: "; ")
+                return ProjectTools.reply("\"\(answer)\" matches none of \(name)'s options, and none takes your own words: \(list).", error: true)
+            }
+            let key = q.options[picked.index].key
+            press(key, in: p)
+            if let words = picked.typeIn {
+                // The option that takes your own words opens a line for them: they go in once it's up.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak p] in
+                    guard let p else { return }
+                    if p.terminal.bracketedPaste { p.sendPaste(words) } else { p.send(words) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak p] in p?.send("\r") }
+                }
+            }
+            found.worker.askedAbout = nil
+            let what = picked.typeIn.map { "\"\(q.options[picked.index].label)\", with your words: \($0)" } ?? "\"\(q.options[picked.index].label)\""
+            return ProjectTools.reply("Answered \(name)'s question: \(what). It carries on; its report comes when it finishes its turn.")
+        }
+    }
+
+    /// An option of a question on `pane`'s screen pressed: its number, or the arrow keys to it ("nav:from:to") and Return.
+    private static func press(_ key: String, in pane: TerminalView) {
+        let parts = key.split(separator: ":")
+        guard parts.count == 3, parts[0] == "nav", let from = Int(parts[1]), let to = Int(parts[2]) else { return pane.send(key) }
+        pane.send(String(repeating: to > from ? "\u{1b}[B" : "\u{1b}[A", count: abs(to - from)))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak pane] in pane?.send("\r") }
+    }
+
     static func tellWorker(_ req: ProjectTools.Request) -> Data {
         let found: Found
         switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
@@ -1072,7 +1137,7 @@ enum Projects {
                 return ProjectTools.reply("Claude Code isn't running in \(name)'s tab any more.", error: true)
             }
             if a.status == .waiting {
-                return ProjectTools.reply("\(name) is waiting on a prompt in its tab (a permission or a choice), which the user answers there; a message now would be taken as the answer.", error: true)
+                return ProjectTools.reply("\(name) is waiting on a question in its tab (a permission or a choice): answer it with answer_worker; a message now would be taken as the answer.", error: true)
             }
             guard p.terminal.bracketedPaste else { return ProjectTools.reply("\(name)'s Claude Code isn't ready for a message yet.", error: true) }
             p.sendPaste("[From the Lead] " + message)
@@ -1270,7 +1335,11 @@ enum Projects {
 
     /// The tab made a project's Lead now, before it has workers: its chip, and the rail turned to it.
     static func makeProject(_ tab: TabSession, pane: TerminalView, column: TabColumn, folder: String) {
-        promote(tab, pane: pane.paneID, in: column, folder: folder)
+        let p = promote(tab, pane: pane.paneID, in: column, folder: folder)
+        // Idle at its prompt already: messages for it (a worker joining, a question) can go in now, not only after
+        // its first turn.
+        pane.updateAgent()
+        if pane.agent?.status == .done, p.leadStoppedAt == nil { p.leadStoppedAt = Date() }
         column.refreshTabBar()
         AgentsRunning.shared.setNeedsRefresh()
         NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)

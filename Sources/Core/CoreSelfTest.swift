@@ -884,7 +884,16 @@ enum CoreSelfTest {
                   && (req?.args["workers"] as? [[String: Any]])?.first?["name"] as? String == "a")
             let rep = ProjectTools.parseReply(ProjectTools.reply("No.", error: true))
             check("projects: its answer", rep?.text == "No." && rep?.error == true)
-            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["propose_plan", "start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "tell_worker", "join_project", "leave_project", "tell_lead", "claim_files", "list_agents", "open_tab", "run_in_tab", "read_tab", "rename_tab", "close_tab"])
+            // A worker's question: the Lead's answer picks an option by number or words, or goes where it takes words.
+            let opts: [(key: String, label: String)] = [("1", "Yes"), ("2", "Yes, and don't ask again for git commands"), ("3", "No, and tell Claude what to do differently (esc)")]
+            check("projects: answer by number", ProjectTools.pick("2", from: opts)?.index == 1 && ProjectTools.pick("1.", from: opts)?.index == 0)
+            check("projects: answer by words", ProjectTools.pick("yes", from: opts)?.index == 0 && ProjectTools.pick("don't ask again", from: opts)?.index == 1)
+            let typed = ProjectTools.pick("use the staging bucket instead", from: opts)
+            check("projects: own words go where they're taken", typed?.index == 2 && typed?.typeIn == "use the staging bucket instead")
+            check("projects: no option, nowhere to type", ProjectTools.pick("maybe", from: [("1", "Red"), ("2", "Blue")]) == nil)
+            let told = ProjectReports.question(worker: "api", text: ["Which database?"], options: [("1", "Postgres"), ("2", "SQLite")])
+            check("projects: the Lead's told the question", told.contains("\"api\" is asking") && told.contains("Which database?") && told.contains("2. SQLite") && told.contains("answer_worker"))
+            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["propose_plan", "start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "answer_worker", "tell_worker", "join_project", "leave_project", "tell_lead", "claim_files", "list_agents", "open_tab", "run_in_tab", "read_tab", "rename_tab", "close_tab"])
             // Workers' worktrees.
             let wtBrief = ProjectTools.brief(name: "docs", task: "x", project: "S", worktree: .init(branch: "solanum/docs", folder: "/r/.claude/worktrees/docs", base: "abc1234"))
             check("projects: a worktree worker's brief", wtBrief.contains("on the branch solanum/docs, made from the Lead's commit abc1234") && wtBrief.contains("Commit your work on your branch")

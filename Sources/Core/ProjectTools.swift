@@ -61,7 +61,9 @@ enum ProjectTools {
 
     When a worker finishes, Solanum tells you in a message starting "[Solanum]", once you're idle: what its branch \
     holds, whether it merges cleanly, and its summary. Don't poll for that; use project_status only when the user asks \
-    how things are going. Check a worker's work before merging it; answer or redirect one with tell_worker; \
+    how things are going. When a worker stops on a question (a permission, a choice), you're told what it asks \
+    ("[Solanum] … is asking"): answer it with answer_worker, or bring it to the user when it's theirs to decide and \
+    answer with what they say. Check a worker's work before merging it; redirect one or give it more with tell_worker; \
     discard_worker throws its work away, so only when the user agrees or it's been merged by hand. Keep the user told \
     what's done and what's left.
 
@@ -155,6 +157,11 @@ enum ProjectTools {
              "Closes a worker's tab and throws away its worktree and branch, unmerged commits and uncommitted changes too. Only when the user agrees, or its work is already merged.",
              ["name": ["type": "string", "description": "The worker's name."]],
              required: ["name"], readOnly: false),
+        tool("answer_worker", "Answer a worker's question",
+             "Answers what a worker is asking on its screen (a permission, a choice from a question), which Solanum told you about in a \"[Solanum] … is asking\" message: picks the option by its number or words, or, when your answer matches none, gives it as the worker's own answer where the question takes one. Ask the user first when it's theirs to decide.",
+             ["name": ["type": "string", "description": "The worker's name."],
+              "answer": ["type": "string", "description": "An option's number (\"1\") or its words, or your own answer."]],
+             required: ["name", "answer"], readOnly: false),
         tool("tell_worker", "Tell a worker",
              "Sends a message to a worker's Claude Code, as if typed in its tab: an answer to its question, a correction, or more to do.",
              ["name": ["type": "string", "description": "The worker's name."],
@@ -213,6 +220,26 @@ enum ProjectTools {
     ]
 
     /// A worker's name as given, made usable: lowercase letters, digits and dashes. nil when nothing's left.
+    /// Which of a question's options `answer` picks: by its number ("2", "2."), by its words (the same, or the only one
+    /// they start or are found in), else the option that takes your own words ("Type something", "Other", "tell Claude
+    /// what to do differently"), to type them into. nil: none, nor one to type into.
+    static func pick(_ answer: String, from options: [(key: String, label: String)]) -> (index: Int, typeIn: String?)? {
+        let a = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = a.lowercased()
+        let n = a.hasSuffix(".") ? String(a.dropLast()) : a
+        if let i = Int(n), options.indices.contains(i - 1) { return (i - 1, nil) }
+        let labels = options.map { $0.label.lowercased() }
+        if let i = labels.firstIndex(of: lower) { return (i, nil) }
+        if !lower.isEmpty {
+            let starts = labels.indices.filter { labels[$0].hasPrefix(lower) }
+            if starts.count == 1 { return (starts[0], nil) }
+            let has = labels.indices.filter { labels[$0].contains(lower) }
+            if has.count == 1 { return (has[0], nil) }
+        }
+        let open = labels.lastIndex { $0.hasPrefix("type something") || $0 == "other" || $0.hasPrefix("other ") || $0.contains("tell claude what to do") }
+        return open.map { ($0, a) }
+    }
+
     static func cleanName(_ s: String) -> String? {
         var out = ""
         for ch in s.lowercased() {

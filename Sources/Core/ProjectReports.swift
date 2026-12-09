@@ -127,6 +127,22 @@ enum ProjectReports {
     }
 
     /// One worker's report.
+    /// A worker stopped on a question (a permission, a choice): what the Lead's told, the question and its options as
+    /// the worker's screen shows them. `options` empty: what's on its screen, with no menu read.
+    static func question(worker name: String, text: [String], options: [(key: String, label: String)]) -> String {
+        var out = "[Solanum] \"\(name)\" is asking something and is stopped until it's answered:\n"
+        out += text.map { "  " + $0 }.joined(separator: "\n")
+        if !options.isEmpty {
+            out += "\n" + options.enumerated().map { "  \($0.offset + 1). \($0.element.label)" }.joined(separator: "\n")
+            out += "\nAnswer it with answer_worker (name \"\(name)\", answer: an option's number or its words; words that match none go "
+            out += "in where it takes your own answer). If it's the user's to decide (their preference, an outside or "
+            out += "irreversible action), ask them first and answer with what they say."
+        } else {
+            out += "\n(Its screen shows no menu to answer from here: look at its tab with read_tab, or ask the user to answer it there.)"
+        }
+        return out
+    }
+
     static func text(_ f: Facts) -> String {
         var lines = ["\(f.name) finished its turn (\(duration(f.worked)))."]
         if let b = f.branch {
