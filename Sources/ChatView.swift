@@ -854,11 +854,11 @@ final class ChatModeSwitch: NSView {
 final class ChatView: NSView, NSTextViewDelegate {
     weak var controller: ChatController?
     private let scroll = NSScrollView()
-    private let scrollFade = CAGradientLayer()
-    /// Dev aid: the fade under the header, as set.
+    private let headerFrost = NSVisualEffectView()
+    private let headerTint = NSView()
+    /// Dev aid: the frost under the header, as set.
     var devFade: String {
-        let m = scroll.layer?.mask
-        return "fade: masked=\(m === scrollFade) scroll=\(Int(scroll.frame.height)) mask=\(Int(scrollFade.frame.height)) locations=\((scrollFade.locations ?? []).map { String(format: "%.3f", $0.doubleValue) })"
+        "frost: \(Int(headerFrost.frame.minY)),\(Int(headerFrost.frame.height)) under header=\(subviews.firstIndex(of: headerFrost) ?? -1) < \(subviews.firstIndex(of: header) ?? -1) over scroll=\(subviews.firstIndex(of: scroll) ?? -1) mask=\(scroll.layer?.mask != nil)"
     }
     let canvas = ChatCanvas()
     private let inputScroll = NSScrollView()
@@ -902,15 +902,16 @@ final class ChatView: NSView, NSTextViewDelegate {
         bar.chat = self
         addSubview(bar)
         header.chat = self
-        // The conversation runs up under the header, fading out as it goes: gone by the tab, a little of it showing
-        // toward the header's foot (a mask on the scroll view, set in layout).
-        scroll.wantsLayer = true
-        scrollFade.colors = [NSColor.black.withAlphaComponent(0).cgColor, NSColor.black.withAlphaComponent(0).cgColor,
-                             NSColor.black.cgColor, NSColor.black.cgColor]
-        // From the top down (a layer's y runs up).
-        scrollFade.startPoint = CGPoint(x: 0.5, y: 1)
-        scrollFade.endPoint = CGPoint(x: 0.5, y: 0)
-        scroll.layer?.mask = scrollFade
+        // The conversation runs up under the header, which frosts it: blurred, under a tint that lets only a little
+        // of it through.
+        headerFrost.material = .headerView
+        headerFrost.blendingMode = .withinWindow
+        headerFrost.state = .active
+        headerFrost.wantsLayer = true
+        headerTint.wantsLayer = true
+        headerTint.autoresizingMask = [.width, .height]
+        headerFrost.addSubview(headerTint)
+        addSubview(headerFrost)
         addSubview(header)
         attachments.chat = self
         attachments.isHidden = true
@@ -968,14 +969,11 @@ final class ChatView: NSView, NSTextViewDelegate {
         header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: Self.headerHeight)
         // From the top: what's scrolled up passes under the header (the canvas starts its content below it).
         scroll.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, box.minY - 8))
-        let scrollH = max(1, scroll.frame.height), hh = Self.headerHeight
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if scroll.layer?.mask !== scrollFade { scroll.layer?.mask = scrollFade }
-        scrollFade.frame = scroll.bounds
-        // Hidden under the top third of the header, then coming in, wholly there just past its foot.
-        scrollFade.locations = [0, NSNumber(value: Double(hh * 0.3 / scrollH)), NSNumber(value: Double((hh + 10) / scrollH)), 1]
-        CATransaction.commit()
+        headerFrost.frame = header.frame
+        let th = Config.shared.theme
+        headerFrost.appearance = NSAppearance(named: th.isDark ? .darkAqua : .aqua)
+        headerTint.frame = headerFrost.bounds
+        headerTint.layer?.backgroundColor = th.background.mix(th.surface, 0.3).withAlphaComponent(0.4).cgColor
         scroll.scrollerInsets = NSEdgeInsets(top: Self.headerHeight, left: 0, bottom: 0, right: 0)
         canvas.frame.size.width = scroll.contentSize.width
         canvas.resize(stickToBottom: atBottom)
