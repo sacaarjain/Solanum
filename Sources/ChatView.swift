@@ -902,8 +902,8 @@ final class ChatView: NSView, NSTextViewDelegate {
         bar.chat = self
         addSubview(bar)
         header.chat = self
-        // The conversation runs up under the header, which frosts it: blurred, under a tint that lets only a little
-        // of it through.
+        // The conversation runs up under the header, which frosts it: blurred, with what's behind it (the pane's own
+        // background, a picture) carried through.
         headerFrost.material = .headerView
         headerFrost.blendingMode = .withinWindow
         headerFrost.state = .active
@@ -973,7 +973,9 @@ final class ChatView: NSView, NSTextViewDelegate {
         let th = Config.shared.theme
         headerFrost.appearance = NSAppearance(named: th.isDark ? .darkAqua : .aqua)
         headerTint.frame = headerFrost.bounds
-        headerTint.layer?.backgroundColor = th.background.mix(th.surface, 0.3).withAlphaComponent(0.4).cgColor
+        // No tint of its own: the theme's background color isn't what shows there (a picture behind a translucent
+        // pane often is), so the blur carries what's behind, and the header's shade goes over it.
+        headerTint.layer?.backgroundColor = NSColor.clear.cgColor
         scroll.scrollerInsets = NSEdgeInsets(top: Self.headerHeight, left: 0, bottom: 0, right: 0)
         canvas.frame.size.width = scroll.contentSize.width
         canvas.resize(stickToBottom: atBottom)
