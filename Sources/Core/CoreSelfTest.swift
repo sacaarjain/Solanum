@@ -1082,6 +1082,10 @@ enum CoreSelfTest {
                   == ["#User MCPs (/Users/me/.claude.json)|", ">✔ eziopath-mcp|18 tools", "✔ sleeper|16 tools", "#claude.ai|", "⚠ claude.ai Gmail|needs sign-in", "→ Show unused connectors|4 hidden"]
                   && ChatLog.screenMenu(["  eziopath-mcp", "  Status:           ✔ connected", "  ❯ View tools", "    Reconnect", "    Back", "  ↑/↓ to navigate · Enter to select · Esc to go back"])?.items.map(\.text) == ["View tools", "Reconnect", "Back"]
                   && ChatLog.screenMenu(["❯ hello", "nothing here"]) == nil, "\(String(describing: mcp))")
+            // Claude's words between tool calls as a narration (a thinking block marked so) show; its thinking doesn't.
+            let narr = ChatLog()
+            narr.feed(Data((#"{"type":"assistant","uuid":"n1","message":{"content":[{"type":"thinking","thinking":"secret reasoning","signature":"CAQSvRUKEAgUGAI4AUIIdGhpbmtpbmcSDC6TH8"},{"type":"thinking","thinking":"Checking the transcript next.","signature":"CAQS7gkKEQgUGAI4AUIJbmFycmF0aW9uEgw0rAt83VcQsJ80"}]}}"# + "\n").utf8))
+            check("chat: Claude's narration shows, its thinking doesn't", narr.items.map(\.kind) == [.assistant("Checking the transcript next.")], "\(narr.items.map(\.kind))")
             // A long paste's closing tag carries its id too ("</pasted_content id=…>").
             check("chat: a long paste is your message", ChatLog.unwrapPastes("\n\n<pasted_content id=\"66cc\">\nline one\nline two\n</pasted_content id=\"66cc\">\n") .trimmingCharacters(in: .whitespacesAndNewlines) == "line one\nline two")
             // A picture sent with a message is kept for it (its bytes, from the transcript's base64).

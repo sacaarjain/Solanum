@@ -2376,6 +2376,17 @@ enum SnapshotHelper {
                         FileHandle.standardError.write("chat: plans=\(ctl.planState) workers=\(ctl.workerState) arming=\(ctl.arming ?? "-") input=\(ctl.view.input.string) model=\(ctl.modelLabel) mode=\(ctl.mode)\n".data(using: .utf8)!)
                     }
                     if action == "chat-send", let v = c.activeTab?.focusedPane.chat?.view { v.submit() }
+                    if action.hasPrefix("chat-dump:"), let v = c.activeTab?.focusedPane.chat?.view {
+                        // Every item the chat has, one line each (kind and id), to a file.
+                        let lines = v.canvas.items.map { item -> String in
+                            switch item.kind {
+                            case .user(let t): return "user \(item.id) " + t.prefix(60).replacingOccurrences(of: "\n", with: " ")
+                            case .assistant(let t): return "claude \(item.id) " + t.prefix(60).replacingOccurrences(of: "\n", with: " ")
+                            default: return "other \(item.id)"
+                            }
+                        }
+                        try? lines.joined(separator: "\n").write(toFile: String(action.dropFirst(10)), atomically: true, encoding: .utf8)
+                    }
                     if action == "chat-no-return" { ChatController.devNoReturn = true }
                     // As a click on the Chat side of the switch (it stays chosen).
                     if action == "chat-show", let p = c.activeTab?.focusedPane { p.updateChat(); p.chat?.toggle.onPick?(true) }

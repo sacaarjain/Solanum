@@ -201,6 +201,13 @@ final class ChatLog {
                     guard let t = p["text"] as? String, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                     items.append(ChatItem(id: id + ".\(n)", kind: .assistant(t)))
                     changed = true
+                case "thinking":
+                    // What Claude says between its tool calls can come as a narration (a thinking block so marked, its
+                    // text a summary of what it said), which the terminal shows as Claude's words; its thinking stays out.
+                    guard let t = p["thinking"] as? String, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          Self.isNarration(p["signature"] as? String) else { continue }
+                    items.append(ChatItem(id: id + ".\(n)", kind: .assistant(t)))
+                    changed = true
                 case "tool_use":
                     let input = p["input"] as? [String: Any] ?? [:]
                     let name = p["name"] as? String ?? "tool"
@@ -290,6 +297,14 @@ final class ChatLog {
         guard s.contains("<pasted_content"),
               let re = try? NSRegularExpression(pattern: #"<pasted_content[^>]*>\n?([\s\S]*?)\n?</pasted_content[^>]*>"#) else { return s }
         return re.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: "$1")
+    }
+
+    /// A thinking block that's a narration: its signature's opening says so (it's base64, "…narration…" near its start).
+    static func isNarration(_ signature: String?) -> Bool {
+        guard let s = signature, s.count >= 8 else { return false }
+        let head = String(s.prefix(min(s.count, 64) / 4 * 4))
+        guard let d = Data(base64Encoded: head) else { return false }
+        return d.range(of: Data("narration".utf8)) != nil
     }
 
     /// Claude Code's own notes, which it queues too (and doesn't always take off).
