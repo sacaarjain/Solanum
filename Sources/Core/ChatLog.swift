@@ -288,7 +288,7 @@ final class ChatLog {
 
     static func unwrapPastes(_ s: String) -> String {
         guard s.contains("<pasted_content"),
-              let re = try? NSRegularExpression(pattern: #"<pasted_content[^>]*>\n?([\s\S]*?)\n?</pasted_content>"#) else { return s }
+              let re = try? NSRegularExpression(pattern: #"<pasted_content[^>]*>\n?([\s\S]*?)\n?</pasted_content[^>]*>"#) else { return s }
         return re.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: "$1")
     }
 

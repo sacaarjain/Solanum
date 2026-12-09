@@ -1082,6 +1082,8 @@ enum CoreSelfTest {
                   == ["#User MCPs (/Users/me/.claude.json)|", ">✔ eziopath-mcp|18 tools", "✔ sleeper|16 tools", "#claude.ai|", "⚠ claude.ai Gmail|needs sign-in", "→ Show unused connectors|4 hidden"]
                   && ChatLog.screenMenu(["  eziopath-mcp", "  Status:           ✔ connected", "  ❯ View tools", "    Reconnect", "    Back", "  ↑/↓ to navigate · Enter to select · Esc to go back"])?.items.map(\.text) == ["View tools", "Reconnect", "Back"]
                   && ChatLog.screenMenu(["❯ hello", "nothing here"]) == nil, "\(String(describing: mcp))")
+            // A long paste's closing tag carries its id too ("</pasted_content id=…>").
+            check("chat: a long paste is your message", ChatLog.unwrapPastes("\n\n<pasted_content id=\"66cc\">\nline one\nline two\n</pasted_content id=\"66cc\">\n") .trimmingCharacters(in: .whitespacesAndNewlines) == "line one\nline two")
             // A picture sent with a message is kept for it (its bytes, from the transcript's base64).
             let picLog = ChatLog()
             picLog.feed(Data((#"{"type":"user","uuid":"p1","message":{"content":[{"type":"text","text":"look [Image #1]"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}}]}}"# + "\n").utf8))

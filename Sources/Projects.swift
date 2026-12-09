@@ -185,6 +185,7 @@ enum Projects {
         case "tell_worker": return tellWorker(req)
         case "check_claim": return checkClaim(req)
         case "claim_files": return claimFiles(req)
+        case "debug_pane": return debugPane(req)
         case "join_project": return joinProject(req)
         case "leave_project": return leaveProject(req)
         case "tell_lead": return tellLead(req)
@@ -429,6 +430,28 @@ enum Projects {
         let file = (dir as NSString).appendingPathComponent("\(ProjectTools.cleanName(project) ?? "project")-\(worker).md")
         guard (try? brief.write(toFile: file, atomically: true, encoding: .utf8)) != nil else { return shellQuote(brief) }
         return "\"$(cat " + shellQuote(file) + ")\""
+    }
+
+    /// Diagnostics (not one of Claude's tools; asked over the socket by hand): the calling pane's blocks, Claude Code
+    /// turns and input box as Solanum reads them, and its last lines' first cell (character, background) and length.
+    static func debugPane(_ req: ProjectTools.Request) -> Data {
+        onMain {
+            guard let pane = caller(req) else { return notInSolanum }
+            let t = pane.terminal
+            var out: [String] = []
+            out.append("lastAbs=\(t.lastAbs) cursorAbs=\(t.cursorAbs) cols=\(t.cols) rows=\(t.rows) alt=\(t.usingAlt)")
+            for b in t.blocks.suffix(3) {
+                let turns = t.agentTurns(in: b)
+                out.append("block \(b.command.prefix(40)) state=\(b.state) prompt=\(b.promptLine) out=\(b.outputLine.map(String.init) ?? "-") end=\(b.endLine.map(String.init) ?? "-") restored=\(b.restored) box=\(t.agentInputBoxTop(b).map(String.init) ?? "-") turns=\(turns.suffix(3).map { "\($0.promptLine)-\($0.promptEnd)..\($0.end)" })")
+            }
+            for a in max(t.firstAbs, t.lastAbs - 16)...t.lastAbs {
+                guard let l = t.line(abs: a), let c = l.cells.first else { out.append("\(a): -"); continue }
+                let ch = String(Character(Unicode.Scalar(c.ch) ?? " "))
+                let run = l.cells.prefix { $0.ch == 0x2500 }.count
+                out.append("\(a): \(ch) bg=\(c.bg) len=\(l.trimmedLength) rule=\(run) \(l.text().prefix(50))")
+            }
+            return ProjectTools.reply(out.joined(separator: "\n"))
+        }
     }
 
     // MARK: Joining, leaving, telling the Lead
