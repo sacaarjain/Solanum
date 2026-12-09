@@ -2922,6 +2922,14 @@ final class ChatSuggestions: PageCanvas {
     var screenMenu: ChatLog.ScreenMenu?
     static let menuMaxRows = 12
 
+    /// The row under the pointer is the one picked (Return takes it), as in a menu.
+    override var hover: String? {
+        didSet {
+            guard hover != oldValue, let h = hover, h.hasPrefix("pick."), let i = Int(h.dropFirst(5)), items.indices.contains(i) else { return }
+            selected = i
+        }
+    }
+
     /// The rows of a menu shown: around the one picked, at most menuMaxRows.
     private func menuWindow(_ m: ChatLog.ScreenMenu) -> Range<Int> {
         let n = m.items.count, k = Self.menuMaxRows
@@ -2953,7 +2961,10 @@ final class ChatSuggestions: PageCanvas {
             if item.header {
                 text(item.text, .systemFont(ofSize: 11.5, weight: .semibold), th.dimText, x: r.minX + 10, y: r.minY + 7, width: r.width - 20)
             } else {
-                if item.selected { fill(r, th.accent.withAlphaComponent(th.isDark ? 0.25 : 0.16), radius: 6) } else if hover == id { fill(r, th.foreground.withAlphaComponent(0.06), radius: 6) }
+                // Lit under the pointer (a click picks it); else where Claude Code's ❯ is (Return picks that).
+                let pointing = hover?.hasPrefix("menu.") ?? false
+                if hover == id || (item.selected && !pointing) { fill(r, th.accent.withAlphaComponent(th.isDark ? 0.25 : 0.16), radius: 6) }
+                else if item.selected { stroke(r.insetBy(dx: 0.5, dy: 0.5), th.accent.withAlphaComponent(0.35), radius: 6) }
                 let lw = text(item.text, mono, th.foreground, x: r.minX + 10, y: r.minY + 5, width: item.detail.isEmpty ? r.width - 20 : r.width * 0.6)
                 if !item.detail.isEmpty { text(item.detail, small, th.dimText, x: r.minX + 10 + lw + 14, y: r.minY + 6, width: max(0, r.width - lw - 34)) }
                 let pick = item.text
