@@ -2386,6 +2386,14 @@ enum SnapshotHelper {
                     }
                     if action == "chat-send", let v = c.activeTab?.focusedPane.chat?.view { v.submit() }
                     if action == "print-chat-fade", let v = c.activeTab?.focusedPane.chat?.view { FileHandle.standardError.write((v.devFade + "\n").data(using: .utf8)!) }
+                    // chat-scroll:<points|bottom|top>: the conversation scrolled by that much, or to an end (as a scroll would).
+                    if action.hasPrefix("chat-scroll:"), let v = c.activeTab?.focusedPane.chat?.view, let sv = v.canvas.enclosingScrollView {
+                        let arg = String(action.dropFirst(12))
+                        let maxY = max(0, v.canvas.frame.height - sv.contentSize.height)
+                        let y = arg == "bottom" ? maxY : arg == "top" ? 0 : min(maxY, max(0, v.canvas.visibleRect.minY + (Double(arg) ?? 0)))
+                        sv.contentView.scroll(to: NSPoint(x: 0, y: y))
+                        sv.reflectScrolledClipView(sv.contentView)
+                    }
                     // print-edge, edge-hover:<agent.0|files|list|off>, edge-press:<id>: the edge strip (Pills go › Edge strip).
                     if action == "print-edge" { FileHandle.standardError.write((c.rootView.edgeStrip.devState + "\n").data(using: .utf8)!) }
                     if action.hasPrefix("edge-hover:") { let id = String(action.dropFirst(11)); c.rootView.edgeStrip.hover = id == "off" ? nil : id }

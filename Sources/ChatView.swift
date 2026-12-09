@@ -857,7 +857,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     private let backdrop = ChatHeaderBackdrop()
     /// Dev aid: the blurred band under the header.
     var devFade: String {
-        "backdrop: \(Int(backdrop.frame.height)) image=\(backdrop.image.map { "\(Int($0.size.width))x\(Int($0.size.height))" } ?? "none") band=\(Int(canvas.underHeader))"
+        "backdrop: \(Int(backdrop.frame.height)) image=\(backdrop.image.map { "\(Int($0.size.width))x\(Int($0.size.height))" } ?? "none")"
     }
     let canvas = ChatCanvas()
     private let inputScroll = NSScrollView()
@@ -901,8 +901,9 @@ final class ChatView: NSView, NSTextViewDelegate {
         bar.chat = self
         addSubview(bar)
         header.chat = self
-        // The conversation runs up under the header, which frosts it: the canvas leaves out the band the header covers
-        // and the backdrop draws that band blurred (macOS's own blur, within a window, came out a flat grey panel).
+        // The header frosts what's scrolled up out of view above the conversation: the backdrop draws it there, blurred, as
+        // if it went on under the header (macOS's own blur, within a window, came out a flat grey panel; and drawing the
+        // conversation under the header let text AppKit had drawn ahead show there sharp as it scrolled in).
         backdrop.canvas = canvas
         canvas.backdrop = backdrop
         addSubview(backdrop)
@@ -965,11 +966,9 @@ final class ChatView: NSView, NSTextViewDelegate {
         input.textContainer?.widthTracksTextView = true
         let atBottom = canvas.isNearBottom
         header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: Self.headerHeight)
-        // From the top: what's scrolled up passes under the header (the canvas starts its content below it).
-        scroll.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, box.minY - 8))
+        // Under the header: what's scrolled up out of view shows in the header, blurred (the backdrop), never itself.
+        scroll.frame = NSRect(x: 0, y: Self.headerHeight, width: bounds.width, height: max(0, box.minY - 8 - Self.headerHeight))
         backdrop.frame = header.frame
-        canvas.underHeader = Self.headerHeight
-        scroll.scrollerInsets = NSEdgeInsets(top: Self.headerHeight, left: 0, bottom: 0, right: 0)
         canvas.frame.size.width = scroll.contentSize.width
         canvas.resize(stickToBottom: atBottom)
     }
@@ -1521,7 +1520,7 @@ final class ChatCanvas: PageCanvas {
     /// Turning by the busy line while there is one.
     private let spinnerView = ChatSpinner()
     /// Where the conversation starts: under what's over the pane's top right (the pills).
-    var contentTop: CGFloat = ChatView.headerHeight + 14 { didSet { if contentTop != oldValue { resize(stickToBottom: isNearBottom) } } }
+    var contentTop: CGFloat = 14 { didSet { if contentTop != oldValue { resize(stickToBottom: isNearBottom) } } }
     /// Tool groups opened (by item id), and tool calls showing their result (by call id).
     private var openGroups = Set<String>()
     private var openCalls = Set<String>()
@@ -1691,13 +1690,8 @@ final class ChatCanvas: PageCanvas {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return super.draw(dirtyRect) }
         ctx.saveGState()
-        // The band the header covers is left out: the backdrop draws it, blurred.
-        if underHeader > 0, !drawingBackdrop {
-            let v = visibleRect
-            ctx.clip(to: [NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: max(0, v.minY - bounds.minY)),
-                          NSRect(x: bounds.minX, y: v.minY + underHeader, width: bounds.width, height: max(0, bounds.maxY - v.minY - underHeader))])
-            backdrop?.refreshSoon()
-        }
+        // What's above the view may have changed with it: the header's blur of it follows.
+        if !drawingBackdrop { backdrop?.refreshSoon() }
         let off = glideOffset
         if off != 0 {
             ctx.translateBy(x: 0, y: off)
@@ -1710,28 +1704,19 @@ final class ChatCanvas: PageCanvas {
 
     // MARK: Under the header
 
-    /// How much of the top of what's in view the header covers (left out here, drawn blurred by the backdrop).
-    var underHeader: CGFloat = 0
     weak var backdrop: ChatHeaderBackdrop?
     private var drawingBackdrop = false
-    private var lastScrollY: CGFloat?
 
-    /// Scrolled: the band under the header moved, so where it was and where it is now are drawn again.
-    func scrolled() {
-        let y = visibleRect.minY
-        let from = lastScrollY ?? y
-        lastScrollY = y
-        let lo = min(from, y), hi = max(from, y) + underHeader
-        setNeedsDisplay(NSRect(x: 0, y: lo - 2, width: bounds.width, height: hi - lo + 4))
-        backdrop?.refreshSoon()
-    }
+    /// Scrolled: what's just above the view changed, for the header's blur of it.
+    func scrolled() { backdrop?.refreshSoon() }
 
-    /// The band under the header (and `pad` around it, for the blur's edges), drawn as it is.
-    func bandPicture(pad: CGFloat) -> (NSBitmapImageRep, CGFloat)? {
+    /// The `height` of the conversation just above what's in view (and `pad` around it, for the blur's edges), drawn as
+    /// it is; and how far down the picture the view's top is. nil at the very top, with nothing above.
+    func abovePicture(height: CGFloat, pad: CGFloat) -> (NSBitmapImageRep, CGFloat)? {
         let v = visibleRect
-        guard underHeader > 0, v.height > 0 else { return nil }
-        let top = max(bounds.minY, v.minY - pad)
-        let band = NSRect(x: 0, y: top, width: bounds.width, height: min(bounds.maxY, v.minY + underHeader + pad) - top)
+        guard v.height > 0, v.minY > 0 else { return nil }
+        let top = max(bounds.minY, v.minY - height - pad)
+        let band = NSRect(x: 0, y: top, width: bounds.width, height: min(bounds.maxY, v.minY + pad) - top)
         guard band.height > 0, band.width > 0, let rep = bitmapImageRepForCachingDisplay(in: band) else { return nil }
         drawingBackdrop = true
         cacheDisplay(in: band, to: rep)
@@ -3523,13 +3508,20 @@ final class ChatInputBar: PageCanvas {
 final class ChatHeaderBackdrop: NSView {
     weak var canvas: ChatCanvas?
     private(set) var image: NSImage?
-    /// Where the band itself starts in the picture (past the room kept above it for the blur).
+    /// How far down the picture the header's top is.
     private var inset: CGFloat = 0
     private var pending = false
     private static let radius: CGFloat = 9
     private static let context = CIContext(options: [.useSoftwareRenderer: false])
 
     override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 
     /// Once per pass, however often it's asked.
     func refreshSoon() {
@@ -3543,7 +3535,7 @@ final class ChatHeaderBackdrop: NSView {
 
     private func refresh() {
         let pad = Self.radius * 2
-        guard let canvas, let (rep, top) = canvas.bandPicture(pad: pad), let cg = rep.cgImage else {
+        guard let canvas, let (rep, top) = canvas.abovePicture(height: bounds.height, pad: pad), let cg = rep.cgImage else {
             image = nil
             needsDisplay = true
             return
@@ -3553,13 +3545,17 @@ final class ChatHeaderBackdrop: NSView {
         let blur = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputImageKey: input.clampedToExtent(), kCIInputRadiusKey: Self.radius * scale])
         guard let out = blur?.outputImage?.cropped(to: input.extent), let blurred = Self.context.createCGImage(out, from: input.extent) else { return }
         image = NSImage(cgImage: blurred, size: rep.size)
-        inset = top
+        // The view's top meets the header's foot.
+        inset = top - bounds.height
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let image else { return }
-        // Its band at the top; the room above, for the blur, out of view.
+        // Only within the header: the room kept above and below the band (for the blur's edges) isn't drawn, nor is
+        // anything past its foot (views don't clip what they draw to themselves by default any more).
+        NSBezierPath(rect: bounds).addClip()
+        // What was just above the view, its foot at the header's.
         image.draw(in: NSRect(x: 0, y: -inset, width: bounds.width, height: image.size.height), from: .zero, operation: .sourceOver,
                    fraction: 0.85, respectFlipped: true, hints: nil)
     }
