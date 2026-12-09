@@ -468,11 +468,20 @@ enum Projects {
             guard let tab = pane.tab, tab.owner is TabColumn else { return .failure(.init("This tab can't join a project.")) }
             if let w = tab.worker { return .failure(.init("You're already \"\(w.name)\", a worker in \"\(tab.group?.project?.name ?? "a project")\".")) }
             if let p = tab.group?.project, p.leadPane == pane.paneID { return .failure(.init("You're the Lead of \"\(p.name)\"; a Lead can't join another project.")) }
+            let want = (req.args["lead"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            // A tab named for the Lead that runs Claude Code but isn't a project yet (one this session just opened for
+            // it, say) becomes a project's Lead now, as New Project Here makes one.
+            if !want.isEmpty, let column = tab.owner as? TabColumn, let wc = column.owner,
+               let lead = newLead(named: want, for: pane, in: wc), let leadColumn = lead.owner as? TabColumn {
+                let leadPane = lead.focusedPane
+                // It's no longer a tab this session opened to run things in: it's the Lead.
+                lead.opener = nil
+                makeProject(lead, pane: leadPane, column: leadColumn, folder: leadPane.currentDirectory ?? pane.currentDirectory ?? NSHomeDirectory())
+            }
             var seen = Set<ObjectIdentifier>()
             let projects = ((NSApp.delegate as? AppDelegate)?.windows ?? []).flatMap(\.allTabs).compactMap { $0.group?.project }
                 .filter { $0.lead != nil && seen.insert(ObjectIdentifier($0)).inserted }
-            guard !projects.isEmpty else { return .failure(.init("There's no project in Solanum to join: a project starts when a Claude Code session starts its first worker, or from New Project Here.")) }
-            let want = (req.args["lead"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !projects.isEmpty else { return .failure(.init("There's no project in Solanum to join: a project starts when a Claude Code session starts its first worker, or from New Project Here. Or open a tab running Claude Code to be the Lead (open_tab) and join it by its name (lead).")) }
             let picked: ProjectInfo?
             if want.isEmpty {
                 picked = projects.count == 1 ? projects[0] : nil
@@ -522,6 +531,19 @@ enum Projects {
                 column.moveTab(from: from, to: from < last ? last : last + 1)
             }
             tab.group = g
+            // The tabs it opened (a dev server, a test run) come along, right after it, in the project's group.
+            let paneIDs = Set(tab.panes.map(\.paneID))
+            var after = tab
+            for opened in column.tabs.filter({ $0.opener.map { paneIDs.contains($0.pane) } ?? false }) where opened.group?.project == nil {
+                if column !== leadColumn {
+                    column.detach(opened)
+                    leadColumn.adopt(opened, keepGroup: true, at: (leadColumn.tabs.firstIndex(of: after) ?? leadColumn.tabs.count - 1) + 1)
+                } else if let from = leadColumn.tabs.firstIndex(of: opened), let to = leadColumn.tabs.firstIndex(of: after) {
+                    leadColumn.moveTab(from: from, to: from < to ? to : to + 1)
+                }
+                opened.group = g
+                after = opened
+            }
             let info = WorkerInfo(name: name, task: summary, worktree: worktree)
             info.joined = true
             let taken = Set(leadColumn.tabs(in: g).compactMap { $0.worker?.index })
@@ -538,6 +560,23 @@ enum Projects {
             deliverSoon()
             return ProjectTools.reply("You're now \"\(name)\", a worker in the project \"\(p.name)\"; the Lead (\(leadTab.customTitle ?? leadTab.title)) has been told what you're doing. Each time you finish a turn, Solanum sends it a report with your last message as the summary, so end turns with a short one: what you changed, how you checked it, what's left. Messages from it start with \"[From the Lead]\". tell_lead sends it something sooner; leave_project leaves.")
         }
+    }
+
+    /// The tab `want` names (its open_tab id, or its name) in `pane`'s window that could be made a Lead for it: running
+    /// Claude Code, not `pane`'s own, not a worker or in a project already. Tabs `pane` opened first.
+    private static func newLead(named want: String, for pane: TerminalView, in wc: TerminalWindowController) -> TabSession? {
+        let tabs = wc.allTabs.filter { t in
+            t !== pane.tab && t.worker == nil && t.group?.project == nil
+                && t.panes.contains { $0.agent?.kind == .claude || $0.terminal.currentBlock?.isAgentSession == true }
+        }
+        let mine = tabs.filter { $0.opener?.pane == pane.paneID }
+        for list in [mine, tabs] {
+            if let t = list.first(where: { $0.opener?.id.lowercased() == want || ($0.customTitle ?? $0.title).lowercased() == want }) { return t }
+        }
+        for list in [mine, tabs] {
+            if let t = list.first(where: { ($0.customTitle ?? $0.title).lowercased().contains(want) }) { return t }
+        }
+        return nil
     }
 
     /// leave_project: a worker that joined goes back to being a tab of its own; the Lead's told.
