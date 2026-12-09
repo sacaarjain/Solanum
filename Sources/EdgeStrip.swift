@@ -4,8 +4,9 @@ import AppKit
 // taking 14 points from the terminals instead of covering their top right: a dot for each agent running in Solanum (in
 // its state's color, ringed when it has news, half orange while what it left running runs), and under a rule, a bar
 // for what the focused pane's latest prompt changed (green and red in proportion to the lines added and removed) with
-// how many files. Pointing at it brings up a card with the details; clicking a dot goes to that agent's tab, clicking
-// the bar opens the files-changed panel, and clicking elsewhere on it opens the agents' list. News (an agent finishing
+// how many files. Pointing at it brings up a card with the details; clicking the dots (or below the bar) opens the
+// agents' list, as the pill did, and clicking the bar opens the files-changed panel. A click puts the card away, and it
+// stays away while either panel is open. News (an agent finishing
 // in another tab) brings the card up by itself for a few seconds, as the pill announced it.
 
 final class EdgeStripView: PageCanvas {
@@ -65,17 +66,19 @@ final class EdgeStripView: PageCanvas {
         // Room for the dots above the files' bar.
         let room = max(0, Int((r.height - 12 - 80) / Self.step))
         let shown = list.count > room ? max(0, room - 1) : list.count
-        for (i, e) in list.prefix(shown).enumerated() {
+        for e in list.prefix(shown) {
             let d = NSRect(x: cx - Self.dot / 2, y: y, width: Self.dot, height: Self.dot)
             if !measuring { drawDot(e, in: d) }
-            let row = NSRect(x: 0, y: y - (Self.step - Self.dot) / 2, width: r.width, height: Self.step)
-            if let pane = e.pane { hit(row, "agent.\(i)") { AgentsRunning.shared.go(to: pane) } }
             y += Self.step
         }
         if shown < list.count {
             // The rest, as a count.
             _ = text("+\(list.count - shown)", Self.countFont, th.dimText, x: 0, y: y - 3, width: Self.width + 2, align: .center)
             y += Self.step
+        }
+        // The dots, together: a click opens the agents' list (as the pill did), to pick one there.
+        if !list.isEmpty {
+            hit(NSRect(x: 0, y: 0, width: r.width, height: y - (Self.step - Self.dot) / 2), "agents") { [weak self] in self?.openList() }
         }
         if let pc = changes {
             if !list.isEmpty {
@@ -98,7 +101,10 @@ final class EdgeStripView: PageCanvas {
             let tw = PageCanvas.textWidth(n, Self.countFont)
             _ = text(n, Self.countFont, th.foreground, x: (cx - tw / 2).rounded(), y: bar.maxY + 4, width: tw + 2)
             let spot = NSRect(x: 0, y: bar.minY - 4, width: r.width, height: bar.height + 22)
-            hit(spot, "files") { [weak pc] in pc?.expand() }
+            hit(spot, "files") { [weak self, weak pc] in
+                self?.hideSummary()
+                pc?.expand()
+            }
             y = spot.maxY
         }
         // Anywhere else on it: the agents' list.
@@ -137,10 +143,15 @@ final class EdgeStripView: PageCanvas {
 
     // MARK: The card
 
+    /// A panel opened from the strip is up: the card keeps out of its way.
+    private var panelOpen: Bool {
+        windowController?.agentsPillIfMade?.expanded == true || pane?.promptChanges?.expanded == true
+    }
+
     private func showSummary() {
         hideSoon?.cancel()
         hideSoon = nil
-        guard let root = superview, !entries.isEmpty || changes != nil else { return hideSummary() }
+        guard let root = superview, !entries.isEmpty || changes != nil, !panelOpen else { return hideSummary() }
         if card.superview !== root || root.subviews.last !== card { root.addSubview(card, positioned: .above, relativeTo: nil) }
         summary.entries = entries
         summary.changes = changes
@@ -169,7 +180,7 @@ final class EdgeStripView: PageCanvas {
             guard let self else { return }
             self.hideSoon = nil
             // Still pointed at, or still announcing: it stays.
-            if self.hover != nil || (AgentsRunning.shared.announcing != nil && !self.entries.isEmpty) { return }
+            if !self.panelOpen, self.hover != nil || (AgentsRunning.shared.announcing != nil && !self.entries.isEmpty) { return }
             self.card.isHidden = true
         }
         hideSoon = work
