@@ -893,6 +893,14 @@ enum CoreSelfTest {
             check("projects: no option, nowhere to type", ProjectTools.pick("maybe", from: [("1", "Red"), ("2", "Blue")]) == nil)
             let told = ProjectReports.question(worker: "api", text: ["Which database?"], options: [("1", "Postgres"), ("2", "SQLite")])
             check("projects: the Lead's told the question", told.contains("\"api\" is asking") && told.contains("Which database?") && told.contains("2. SQLite") && told.contains("answer_worker"))
+            let acted = Data(("""
+            {"type":"user","message":{"content":"run the tests"}}
+            {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{}}]}}
+            {"type":"user","message":{"content":"[Solanum] tab-2 (qa runs) finished: npm test exited 0"}}
+            {"type":"assistant","message":{"content":[{"type":"text","text":"Already reported."}]}}
+            """ + "\n").utf8)
+            check("projects: a turn that only answered a notice didn't act", !ClaudeTranscript.lastTurnActed(acted)
+                  && ClaudeTranscript.lastTurnActed(Data(acted.split(separator: UInt8(ascii: "\n")).prefix(2).joined(separator: [UInt8(ascii: "\n")]))))
             check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["propose_plan", "start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "answer_worker", "tell_worker", "join_project", "leave_project", "tell_lead", "claim_files", "list_agents", "open_tab", "run_in_tab", "read_tab", "rename_tab", "close_tab"])
             // Workers' worktrees.
             let wtBrief = ProjectTools.brief(name: "docs", task: "x", project: "S", worktree: .init(branch: "solanum/docs", folder: "/r/.claude/worktrees/docs", base: "abc1234"))

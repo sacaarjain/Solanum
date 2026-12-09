@@ -764,9 +764,13 @@ enum Projects {
                 f.shortstat = sh("git diff --shortstat HEAD 2>/dev/null", in: dir, timeout: 10).out.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             if let id = session, let path = ClaudeSessions.transcript(id), let data = ClaudeTranscript.tail(of: path, bytes: 16 << 20) {
+                let last = ClaudeTranscript.lastExchange(data)
+                // A turn that only answered one of Solanum's own notices ("[Solanum] tab-2 finished…") with words, doing
+                // nothing: no report (the Lead had the last one; this would repeat it).
+                if then == nil, last.prompt?.hasPrefix("[Solanum]") == true, !ClaudeTranscript.lastTurnActed(data) { return }
                 if let u = ClaudeTranscript.usage(data) { (f.outputTokens, f.context) = (u.output, u.context) }
                 f.rampUp = ClaudeTranscript.rampUp(data)
-                f.summary = ClaudeTranscript.lastExchange(data).reply
+                f.summary = last.reply
             }
             let text = ProjectReports.text(f)
             DispatchQueue.main.async {

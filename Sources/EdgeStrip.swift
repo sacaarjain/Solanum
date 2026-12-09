@@ -129,10 +129,6 @@ final class EdgeStripView: PageCanvas {
             }
             y = spot.maxY
         }
-        // Anywhere else on it: the agents' list.
-        if !list.isEmpty, y < r.height {
-            hit(NSRect(x: 0, y: y, width: r.width, height: r.height - y), "list") { [weak self] in self?.openList() }
-        }
         return r.height
     }
 
@@ -178,6 +174,8 @@ final class EdgeStripView: PageCanvas {
         summary.entries = entries
         summary.here = pane
         summary.changes = changes
+        // What's pointed at comes first: the files' bar puts the files on top.
+        if hover != nil { summary.filesFirst = hover == "files" }
         card.isHidden = false
         for n in notices { n.card.isHidden = true }
         card.refreshCard()
@@ -190,6 +188,8 @@ final class EdgeStripView: PageCanvas {
         summary.entries = entries
         summary.here = pane
         summary.changes = changes
+        // What's pointed at comes first: the files' bar puts the files on top.
+        if hover != nil { summary.filesFirst = hover == "files" }
         let w: CGFloat = 310
         summary.frame.size.width = w
         let h = summary.measure()
@@ -320,6 +320,8 @@ final class EdgeStripView: PageCanvas {
 final class EdgeSummaryCanvas: PageCanvas {
     var entries: [AgentsRunning.Entry] = []
     weak var changes: PromptChangesController?
+    /// The files first, the agents under them (pointed at the files' bar); else the other way round.
+    var filesFirst = false
     /// The window's focused terminal: its agent's row is marked "here".
     weak var here: TerminalView?
     private static let font = NSFont.systemFont(ofSize: 12, weight: .medium)
@@ -335,21 +337,36 @@ final class EdgeSummaryCanvas: PageCanvas {
         let w = bounds.width
         let left = Self.inset + Self.pad, right = w - Self.inset - Self.pad
         var y: CGFloat = 8
-        if !entries.isEmpty {
-            let head = header("sparkles", AgentsRunning.label(entries.map(\.info.status)), y: y, left: left, right: right)
-            y = head.maxY + 2
+        let sections: [(CGFloat) -> CGFloat?] = filesFirst
+            ? [{ self.filesSection($0, left: left, right: right) }, { self.agentsSection($0, w: w, left: left, right: right) }]
+            : [{ self.agentsSection($0, w: w, left: left, right: right) }, { self.filesSection($0, left: left, right: right) }]
+        var drew = false
+        for section in sections {
+            // A rule between the two, when both have something.
+            let at = drew ? y + 12 : y
+            guard let end = section(at) else { continue }
+            if drew { line(y + 6, from: left, to: right, th.dimText.withAlphaComponent(0.25)) }
+            y = end
+            drew = true
         }
+        return y + 8
+    }
+
+    /// The agents: their heading and a row each; where it ends (nil with none).
+    private func agentsSection(_ y0: CGFloat, w: CGFloat, left: CGFloat, right: CGFloat) -> CGFloat? {
+        guard !entries.isEmpty else { return nil }
+        var y = header("sparkles", AgentsRunning.label(entries.map(\.info.status)), y: y0, left: left, right: right).maxY + 2
         for e in entries {
             let row = NSRect(x: Self.inset, y: y, width: w - Self.inset * 2, height: Self.rowH)
             drawRow(e, in: row, left: left, right: right)
             y = row.maxY
         }
+        return y
+    }
+
+    /// The files changed: a heading with the lines added and removed; where it ends (nil with none).
+    private func filesSection(_ y: CGFloat, left: CGFloat, right: CGFloat) -> CGFloat? {
         if let pc = changes {
-            if !entries.isEmpty {
-                y += 6
-                line(y, from: left, to: right, th.dimText.withAlphaComponent(0.25))
-                y += 6
-            }
             let files = pc.tracker.files
             let row = header("doc.text.magnifyingglass", files.count == 1 ? "1 file changed" : "\(files.count) files changed", y: y, left: left, right: right)
             let cy = AtlassianHeader.textY(Self.countFont, in: row)
@@ -357,9 +374,9 @@ final class EdgeSummaryCanvas: PageCanvas {
             let mw = PageCanvas.textWidth(minus, Self.countFont) + 2, pw = PageCanvas.textWidth(plus, Self.countFont) + 2
             _ = text(minus, Self.countFont, th.red, x: right - mw, y: cy, width: mw)
             _ = text(plus, Self.countFont, th.green, x: right - mw - 6 - pw, y: cy, width: pw)
-            y = row.maxY
+            return row.maxY
         }
-        return y + 8
+        return nil
     }
 
     /// A section's heading: its mark (as on the strip) and its words in small capitals; the row it takes.

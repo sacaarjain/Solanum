@@ -30,6 +30,22 @@ extension ClaudeTranscript {
         return (prompt, reply)
     }
 
+    /// Whether the last turn (since the last prompt) did anything: a tool call, rather than only words.
+    static func lastTurnActed(_ tail: Data) -> Bool {
+        var acted = false
+        for raw in tail.split(separator: UInt8(ascii: "\n")) {
+            guard let record = try? JSONSerialization.jsonObject(with: Data(raw)) as? [String: Any],
+                  let type = record["type"] as? String, record["isSidechain"] as? Bool != true else { continue }
+            if type == "user" {
+                if record["isMeta"] as? Bool != true, let t = text(of: record, kind: "text"), !t.hasPrefix("<") { acted = false }
+            } else if type == "assistant", let parts = (record["message"] as? [String: Any])?["content"] as? [[String: Any]],
+                      parts.contains(where: { $0["type"] as? String == "tool_use" }) {
+                acted = true
+            }
+        }
+        return acted
+    }
+
     /// A message's text: its content when that's a string, else its parts of `kind` joined (nil without any).
     private static func text(of record: [String: Any], kind: String) -> String? {
         guard let message = record["message"] as? [String: Any] else { return nil }
