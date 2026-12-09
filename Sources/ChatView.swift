@@ -2996,6 +2996,8 @@ final class ChatHeader: PageCanvas {
 
     override func render() -> CGFloat {
         guard let info = chat?.controller?.headerInfo else { return bounds.height }
+        // A shade darker than the conversation or terminal under it, so it reads as its own bar.
+        fill(bounds, NSColor.black.withAlphaComponent(th.isDark ? 0.16 : 0.05))
         let mid = bounds.height / 2
         var x: CGFloat = 18
         if info.lead {
