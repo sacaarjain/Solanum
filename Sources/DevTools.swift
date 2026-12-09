@@ -2385,6 +2385,7 @@ enum SnapshotHelper {
                         FileHandle.standardError.write("chat: plans=\(ctl.planState) workers=\(ctl.workerState) arming=\(ctl.arming ?? "-") input=\(ctl.view.input.string) model=\(ctl.modelLabel) mode=\(ctl.mode)\n".data(using: .utf8)!)
                     }
                     if action == "chat-send", let v = c.activeTab?.focusedPane.chat?.view { v.submit() }
+                    if action == "print-chat-fade", let v = c.activeTab?.focusedPane.chat?.view { FileHandle.standardError.write((v.devFade + "\n").data(using: .utf8)!) }
                     // print-edge, edge-hover:<agent.0|files|list|off>, edge-press:<id>: the edge strip (Pills go › Edge strip).
                     if action == "print-edge" { FileHandle.standardError.write((c.rootView.edgeStrip.devState + "\n").data(using: .utf8)!) }
                     if action.hasPrefix("edge-hover:") { let id = String(action.dropFirst(11)); c.rootView.edgeStrip.hover = id == "off" ? nil : id }

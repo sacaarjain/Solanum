@@ -987,7 +987,7 @@ final class TerminalView: NSView, TerminalDelegate {
         if chatShown { promptChanges?.bringToFront() }
         // The conversation starts under its header, and under the pills when they're over it.
         let overIt = promptChanges?.active == true && !Config.shared.pillsOnEdge
-        if let chat, chat.shown { chat.view.canvas.contentTop = top - ChatView.headerHeight + (overIt ? AgentsPill.height + 18 : 14) }
+        if let chat, chat.shown { chat.view.canvas.contentTop = top + (overIt ? AgentsPill.height + 18 : 14) }
         if let bar = lostBar {
             let w = min(bar.preferredWidth, bounds.width - 16)
             bar.frame = NSRect(x: max(8, bounds.width - w - 12), y: bounds.height - ConnectionLostBar.height - 10, width: w, height: ConnectionLostBar.height)

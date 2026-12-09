@@ -63,7 +63,8 @@ extension ChatCanvas {
         resize(stickToBottom: false)
         guard let f = turnFrames.first(where: { $0.id == id })?.rect, let sv = enclosingScrollView else { return }
         let visible = sv.contentSize.height
-        scroll(NSPoint(x: 0, y: max(0, min(f.minY - 24, frame.height - visible))))
+        // Clear of the header, which the conversation scrolls under.
+        scroll(NSPoint(x: 0, y: max(0, min(f.minY - 24 - ChatView.headerHeight, frame.height - visible))))
         needsDisplay = true
     }
 

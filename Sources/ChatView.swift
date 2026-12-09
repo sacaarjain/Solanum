@@ -854,6 +854,12 @@ final class ChatModeSwitch: NSView {
 final class ChatView: NSView, NSTextViewDelegate {
     weak var controller: ChatController?
     private let scroll = NSScrollView()
+    private let scrollFade = CAGradientLayer()
+    /// Dev aid: the fade under the header, as set.
+    var devFade: String {
+        let m = scroll.layer?.mask
+        return "fade: masked=\(m === scrollFade) scroll=\(Int(scroll.frame.height)) mask=\(Int(scrollFade.frame.height)) locations=\((scrollFade.locations ?? []).map { String(format: "%.3f", $0.doubleValue) })"
+    }
     let canvas = ChatCanvas()
     private let inputScroll = NSScrollView()
     let input = ChatInputView()
@@ -896,6 +902,15 @@ final class ChatView: NSView, NSTextViewDelegate {
         bar.chat = self
         addSubview(bar)
         header.chat = self
+        // The conversation runs up under the header, fading out as it goes: gone by the tab, a little of it showing
+        // toward the header's foot (a mask on the scroll view, set in layout).
+        scroll.wantsLayer = true
+        scrollFade.colors = [NSColor.black.withAlphaComponent(0).cgColor, NSColor.black.withAlphaComponent(0).cgColor,
+                             NSColor.black.cgColor, NSColor.black.cgColor]
+        // From the top down (a layer's y runs up).
+        scrollFade.startPoint = CGPoint(x: 0.5, y: 1)
+        scrollFade.endPoint = CGPoint(x: 0.5, y: 0)
+        scroll.layer?.mask = scrollFade
         addSubview(header)
         attachments.chat = self
         attachments.isHidden = true
@@ -951,7 +966,17 @@ final class ChatView: NSView, NSTextViewDelegate {
         input.textContainer?.widthTracksTextView = true
         let atBottom = canvas.isNearBottom
         header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: Self.headerHeight)
-        scroll.frame = NSRect(x: 0, y: Self.headerHeight, width: bounds.width, height: max(0, box.minY - 8 - Self.headerHeight))
+        // From the top: what's scrolled up passes under the header (the canvas starts its content below it).
+        scroll.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, box.minY - 8))
+        let scrollH = max(1, scroll.frame.height), hh = Self.headerHeight
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if scroll.layer?.mask !== scrollFade { scroll.layer?.mask = scrollFade }
+        scrollFade.frame = scroll.bounds
+        // Hidden under the top third of the header, then coming in, wholly there just past its foot.
+        scrollFade.locations = [0, NSNumber(value: Double(hh * 0.3 / scrollH)), NSNumber(value: Double((hh + 10) / scrollH)), 1]
+        CATransaction.commit()
+        scroll.scrollerInsets = NSEdgeInsets(top: Self.headerHeight, left: 0, bottom: 0, right: 0)
         canvas.frame.size.width = scroll.contentSize.width
         canvas.resize(stickToBottom: atBottom)
     }
@@ -1503,7 +1528,7 @@ final class ChatCanvas: PageCanvas {
     /// Turning by the busy line while there is one.
     private let spinnerView = ChatSpinner()
     /// Where the conversation starts: under what's over the pane's top right (the pills).
-    var contentTop: CGFloat = 14 { didSet { if contentTop != oldValue { resize(stickToBottom: isNearBottom) } } }
+    var contentTop: CGFloat = ChatView.headerHeight + 14 { didSet { if contentTop != oldValue { resize(stickToBottom: isNearBottom) } } }
     /// Tool groups opened (by item id), and tool calls showing their result (by call id).
     private var openGroups = Set<String>()
     private var openCalls = Set<String>()
@@ -3004,8 +3029,11 @@ final class ChatHeader: PageCanvas {
 
     override func render() -> CGFloat {
         guard let info = chat?.controller?.headerInfo else { return bounds.height }
-        // A shade darker than the conversation or terminal under it, so it reads as its own bar.
-        fill(bounds, Self.shade(th))
+        // A shade darker than the conversation or terminal under it, so it reads as its own bar: full by the tab (which
+        // takes the same shade), fading toward the conversation scrolling up under it.
+        let shade = Self.shade(th)
+        NSGradient(colors: [shade, shade, shade.withAlphaComponent(shade.alphaComponent * 0.35)], atLocations: [0, 0.4, 1], colorSpace: .sRGB)?
+            .draw(in: bounds, angle: 90)
         let mid = bounds.height / 2
         var x: CGFloat = 18
         if info.lead {
