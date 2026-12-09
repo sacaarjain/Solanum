@@ -228,29 +228,68 @@ final class EdgeStripView: PageCanvas {
         showNote()
     }
 
-    private func drop(where gone: (Notice) -> Bool) {
-        for n in notices where gone(n) { n.card.removeFromSuperview() }
+    /// Takes lines away: ones on screen slide back out to the right as they fade (`animated`), the rest just go.
+    private func drop(animated: Bool = false, where gone: (Notice) -> Bool) {
+        for n in notices where gone(n) {
+            let card = n.card
+            guard animated, !card.isHidden, card.superview != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+                card.removeFromSuperview()
+                continue
+            }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                card.animator().frame = card.frame.offsetBy(dx: Self.slide, dy: 0)
+                card.animator().alphaValue = 0
+            }, completionHandler: { card.removeFromSuperview() })
+        }
         notices.removeAll(where: gone)
     }
+
+    /// How far a line slides in from (and back out to), rightwards.
+    private static let slide: CGFloat = 48
 
     /// The news lines still due (not run out, their agent not since seen), stacked at the top right of the focused
     /// terminal under its header; while nothing else is up there (the card, a panel).
     private func showNote() {
         let now = Date()
-        drop { $0.pane == nil || $0.until <= now || $0.pane?.agentNote == nil }
+        drop(animated: true) { $0.pane == nil || $0.until <= now || $0.pane?.agentNote == nil }
         guard let root = superview, !isHidden, card.isHidden, !panelOpen, let host = pane, host.window != nil else {
             for n in notices { n.card.isHidden = true }
             return
         }
         let top = (host.chat?.headerInset ?? 0) + 10
         var y = top
+        let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         for n in notices {
             if n.card.superview !== root || root.subviews.last !== n.card { root.addSubview(n.card, positioned: .above, relativeTo: nil) }
             let w = min(n.line.preferredWidth, 360, host.bounds.width - 40)
-            n.card.frame = host.convert(NSRect(x: host.bounds.width - w - TerminalView.scrollbarStrip, y: y, width: w, height: AgentsPill.height), to: root)
-            n.card.isHidden = false
+            let to = host.convert(NSRect(x: host.bounds.width - w - TerminalView.scrollbarStrip, y: y, width: w, height: AgentsPill.height), to: root)
             n.card.refreshCard()
             n.line.needsDisplay = true
+            if n.card.isHidden, !still {
+                // Coming up: in from the right (from the strip), fading in.
+                n.card.frame = to.offsetBy(dx: Self.slide, dy: 0)
+                n.card.alphaValue = 0
+                n.card.isHidden = false
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.3
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.85, 0.25, 1)
+                    n.card.animator().frame = to
+                    n.card.animator().alphaValue = 1
+                }
+            } else if !n.card.frame.equalTo(to), !still {
+                // Moving up as one above it goes.
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.25
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.85, 0.25, 1)
+                    n.card.animator().frame = to
+                }
+            } else {
+                n.card.frame = to
+                n.card.isHidden = false
+                n.card.alphaValue = 1
+            }
             y += AgentsPill.height + 6
         }
     }
