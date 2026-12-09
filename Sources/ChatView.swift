@@ -34,8 +34,14 @@ final class ChatController {
         view.controller = self
         toggle.isHidden = true
         toggle.onPick = { [weak self] chat in
-            self?.chosen = chat
-            self?.show(chat)
+            guard let self else { return }
+            let was = self.shown
+            self.chosen = chat
+            // What's being written goes with a switch you make, to go on with it there (not when the chat opens by
+            // itself, as Solanum starts, when Claude Code's screen isn't a box being written in).
+            if chat != was, !chat { self.carryDraft(toChat: false) }
+            self.show(chat)
+            if chat != was, chat { self.carryDraft(toChat: true) }
         }
         termHeader.chat = view
         termHeader.isHidden = true
@@ -86,11 +92,7 @@ final class ChatController {
 
     func show(_ on: Bool) {
         guard let pane else { return }
-        let was = shown
         shown = on
-        // What's being written goes with the switch, to go on with it there: the chat's box into Claude Code's (its
-        // pictures as pictures), Claude Code's into the chat's.
-        if on != was { carryDraft(toChat: on) }
         toggle.chat = on
         view.isHidden = !on
         termHeader.isHidden = on || toggle.isHidden
@@ -293,7 +295,7 @@ final class ChatController {
     }
 
     /// Moves what's written between the chat's box and Claude Code's (not while it asks something on its screen).
-    private func carryDraft(toChat: Bool) {
+    func carryDraft(toChat: Bool) {
         guard let pane, pane.pty?.hasForegroundJob == true, pane.agent?.status != .waiting, pane.terminal.bracketedPaste else { return }
         if toChat {
             guard view.input.string.isEmpty else { return }
@@ -937,7 +939,12 @@ final class ChatView: NSView, NSTextViewDelegate {
         switch e.keyCode {
         case 125: suggestions.select((suggestions.selected + 1) % suggestions.items.count)
         case 126: suggestions.select((suggestions.selected + suggestions.items.count - 1) % suggestions.items.count)
-        case 36, 76, 48: acceptSuggestion(suggestions.selected)
+        case 36, 76, 48:
+            // Return on a command, with nothing else written, runs it (as in Claude Code's box); Tab only fills it in.
+            let pick = suggestions.items[suggestions.selected].insert
+            acceptSuggestion(suggestions.selected)
+            if e.keyCode != 48, pick.hasPrefix("/"), input.string.trimmingCharacters(in: .whitespaces) == pick { submit() }
+            return true
         case 53:
             dismissedAt = suggestions.range?.0
             suggestions.isHidden = true

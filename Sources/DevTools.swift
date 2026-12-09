@@ -2296,6 +2296,11 @@ enum SnapshotHelper {
                         case "copy-prompt": pane.copyBlockCommand(nil)
                         case "copy-response": pane.copyBlockOutput(nil)
                         case "find-next": pane.findNext(nil)
+                        case "return":
+                            if let v = pane.chat?.view, let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: c.window?.windowNumber ?? 0,
+                                                                                    context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) {
+                                v.input.keyDown(with: e)
+                            }
                         case "esc":
                             if let v = pane.chat?.view, let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: c.window?.windowNumber ?? 0,
                                                                                     context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
