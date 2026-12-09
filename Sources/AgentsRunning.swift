@@ -269,6 +269,8 @@ final class AgentsRunning {
         }
         announceEnd = end
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.announceTime, execute: end)
+        // The edge strips keep each piece of news as a line of its own (several at once stack).
+        if Config.shared.pillsOnEdge { for wc in windows { wc.rootView.edgeStrip.add(note, from: pane) } }
         setNeedsRefresh()
         return true
     }

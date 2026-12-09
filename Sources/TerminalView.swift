@@ -861,7 +861,8 @@ final class TerminalView: NSView, TerminalDelegate {
             Projects.agentStopped(self, status: a.status, worked: stoppedAt.timeIntervalSince(since))
             let threshold = Config.shared.notifyAfterSeconds
             let d = stoppedAt.timeIntervalSince(since)
-            guard threshold > 0, d >= threshold, !self.isWatched, let tab = self.tab else { return }
+            // A question needs you however long it took to come; a finish is news only after a while.
+            guard threshold > 0, d >= threshold || a.status == .waiting, !self.isWatched, let tab = self.tab else { return }
             // Your latest prompt and the start of Claude's answer, from its transcript (read off the main thread: it
             // can be long); else, over ssh or for another agent, the last prompt found on screen.
             let onScreen = self.terminal.currentBlock.flatMap { self.terminal.agentTurns(in: $0).last }

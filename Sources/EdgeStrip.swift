@@ -18,9 +18,16 @@ final class EdgeStripView: PageCanvas {
 
     private let card = FrostedCard()
     private let summary = EdgeSummaryCanvas()
-    /// News (an agent finishing, or asking something, in another tab): the pill's one line, beside that agent's dot.
-    private let noteCard = FrostedCard()
-    private let notePill = AgentsPill()
+    /// News (an agent finishing, or asking something, in another tab): the pill's one line each, stacked at the top right
+    /// of the focused terminal, under its header, each for a few seconds.
+    private struct Notice {
+        weak var pane: TerminalView?
+        let note: AgentsRunning.Note
+        let card: FrostedCard
+        let line: EdgeNoticeLine
+        let until: Date
+    }
+    private var notices: [Notice] = []
     private var hideSoon: DispatchWorkItem?
 
     override init(frame: NSRect) {
@@ -28,14 +35,7 @@ final class EdgeStripView: PageCanvas {
         usesCursorRects = true
         card.isHidden = true
         card.body.addSubview(summary)
-        noteCard.isHidden = true
-        noteCard.body.addSubview(notePill)
-        notePill.usesCursorRects = true
-        notePill.autoresizingMask = [.width, .height]
-        notePill.onClick = { [weak self] in
-            self?.noteCard.isHidden = true
-            if let a = AgentsRunning.shared.announcing { AgentsRunning.shared.go(to: a.pane) }
-        }
+
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -171,7 +171,7 @@ final class EdgeStripView: PageCanvas {
         summary.here = pane
         summary.changes = changes
         card.isHidden = false
-        noteCard.isHidden = true
+        for n in notices { n.card.isHidden = true }
         card.refreshCard()
         placeSummary()
         summary.needsDisplay = true
@@ -205,32 +205,66 @@ final class EdgeStripView: PageCanvas {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
-    /// The news, while it's announced and nothing else is up (the card, a panel): one line beside its agent's dot.
+    /// News from `pane` (AgentsRunning.announce): a line of its own, under any already up.
+    func add(_ note: AgentsRunning.Note, from pane: TerminalView) {
+        // A newer note from the same agent takes its line's place.
+        drop { $0.pane === pane }
+        let card = FrostedCard()
+        let line = EdgeNoticeLine()
+        line.note = note
+        line.pane = pane
+        line.usesCursorRects = true
+        line.autoresizingMask = [.width, .height]
+        line.onClick = { [weak self, weak pane] in
+            guard let pane else { return }
+            self?.drop { $0.pane === pane }
+            AgentsRunning.shared.go(to: pane)
+        }
+        card.body.addSubview(line)
+        card.isHidden = true
+        let until = Date().addingTimeInterval(AgentsRunning.announceTime)
+        notices.append(Notice(pane: pane, note: note, card: card, line: line, until: until))
+        DispatchQueue.main.asyncAfter(deadline: .now() + AgentsRunning.announceTime + 0.05) { [weak self] in self?.showNote() }
+        showNote()
+    }
+
+    private func drop(where gone: (Notice) -> Bool) {
+        for n in notices where gone(n) { n.card.removeFromSuperview() }
+        notices.removeAll(where: gone)
+    }
+
+    /// The news lines still due (not run out, their agent not since seen), stacked at the top right of the focused
+    /// terminal under its header; while nothing else is up there (the card, a panel).
     private func showNote() {
-        guard let root = superview, !isHidden, let a = AgentsRunning.shared.announcing, card.isHidden, !panelOpen else {
-            noteCard.isHidden = true
+        let now = Date()
+        drop { $0.pane == nil || $0.until <= now || $0.pane?.agentNote == nil }
+        guard let root = superview, !isHidden, card.isHidden, !panelOpen, let host = pane, host.window != nil else {
+            for n in notices { n.card.isHidden = true }
             return
         }
-        if noteCard.superview !== root || root.subviews.last !== noteCard { root.addSubview(noteCard, positioned: .above, relativeTo: nil) }
-        let i = entries.firstIndex { $0.pane === a.pane } ?? 0
-        let dotMid = 12 + CGFloat(i) * Self.step + Self.dot / 2
-        let w = min(notePill.preferredWidth, 360)
-        noteCard.frame = NSRect(x: frame.minX - w - 6, y: (frame.minY + dotMid - AgentsPill.height / 2).rounded(), width: w, height: AgentsPill.height)
-        noteCard.isHidden = false
-        noteCard.refreshCard()
-        notePill.needsDisplay = true
+        let top = (host.chat?.headerInset ?? 0) + 10
+        var y = top
+        for n in notices {
+            if n.card.superview !== root || root.subviews.last !== n.card { root.addSubview(n.card, positioned: .above, relativeTo: nil) }
+            let w = min(n.line.preferredWidth, 360, host.bounds.width - 40)
+            n.card.frame = host.convert(NSRect(x: host.bounds.width - w - TerminalView.scrollbarStrip, y: y, width: w, height: AgentsPill.height), to: root)
+            n.card.isHidden = false
+            n.card.refreshCard()
+            n.line.needsDisplay = true
+            y += AgentsPill.height + 6
+        }
     }
 
     func hideSummary() {
         hideSoon?.cancel()
         hideSoon = nil
         card.isHidden = true
-        if isHidden || panelOpen { noteCard.isHidden = true }
+        if isHidden || panelOpen { for n in notices { n.card.isHidden = true } }
     }
 
     /// Dev aid: what it shows, and whether the card's up.
     var devState: String {
-        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(entries.count) files=\(changes?.tracker.files.count ?? 0) card=\(!card.isHidden) note=\(!noteCard.isHidden) announcing=\(AgentsRunning.shared.announcing != nil) hover=\(hover ?? "-")"
+        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(entries.count) files=\(changes?.tracker.files.count ?? 0) card=\(!card.isHidden) notes=\(notices.filter { !$0.card.isHidden }.count) announcing=\(AgentsRunning.shared.announcing != nil) hover=\(hover ?? "-")"
     }
 }
 
@@ -322,5 +356,37 @@ final class EdgeSummaryCanvas: PageCanvas {
             x += 15
         }
         _ = text(e.title, isHere ? Self.hereFont : Self.font, th.foreground, x: x, y: ty, width: nameEnd - x)
+    }
+}
+
+/// One line of news: the pill's announcement for its note ("✓ Viewer finished · 4m", "? Viewer needs you"), on its
+/// state's color; a click goes there.
+final class EdgeNoticeLine: PageCanvas {
+    var note: AgentsRunning.Note?
+    weak var pane: TerminalView?
+    var onClick: (() -> Void)?
+    private static let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+
+    private var label: String {
+        guard let note, let pane else { return "" }
+        return AgentsPill.announcement(note, pane)
+    }
+
+    var preferredWidth: CGFloat { 34 + PageCanvas.textWidth(label, Self.font) + 14 }
+
+    override func tip(for id: String) -> String? { "Go to this agent's tab" }
+
+    override func render() -> CGFloat {
+        let r = bounds
+        guard let note else { return r.height }
+        let tint = note.status.color
+        fill(r, tint.withAlphaComponent(0.2), radius: PageCanvas.radius)
+        if hover == "notice" { fill(r, th.foreground.withAlphaComponent(0.08), radius: PageCanvas.radius) }
+        let badge = NSRect(x: 11, y: (r.midY - 8).rounded(), width: 16, height: 16)
+        fill(badge, tint, radius: 8)
+        symbol(note.status == .waiting ? "questionmark" : "checkmark", badge, .white, size: 9, weight: .heavy)
+        _ = text(label, Self.font, th.foreground, x: 34, y: AtlassianHeader.textY(Self.font, in: r), width: r.width - 34 - 10)
+        hit(r, "notice") { [weak self] in self?.onClick?() }
+        return r.height
     }
 }
