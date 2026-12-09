@@ -1491,7 +1491,7 @@ enum SnapshotHelper {
                     if action == "print-screen" {
                         let t = pane.terminal
                         let rows = (0..<t.rows).map { t.screen[$0].text() }.enumerated().filter { !$0.element.trimmingCharacters(in: .whitespaces).isEmpty }
-                        FileHandle.standardError.write(("screen (cursor row \(t.cursorY)):\n" + rows.map { "\($0.offset): \($0.element)" }.joined(separator: "\n") + "\n").data(using: .utf8)!)
+                        FileHandle.standardError.write(("screen (cursor row \(t.cursorY), alt \(t.usingAlt)):\n" + rows.map { "\($0.offset): \($0.element)" }.joined(separator: "\n") + "\n").data(using: .utf8)!)
                     }
                     if action == "print-turns" {
                         // The agent turns found, and each bottom line's first cell (its character and background).
