@@ -68,7 +68,11 @@ final class EdgeStripView: PageCanvas {
         let shown = list.count > room ? max(0, room - 1) : list.count
         for e in list.prefix(shown) {
             let d = NSRect(x: cx - Self.dot / 2, y: y, width: Self.dot, height: Self.dot)
-            if !measuring { drawDot(e, in: d) }
+            if !measuring {
+                drawDot(e, in: d)
+                // This tab's agent: a short tick at its left.
+                if e.pane != nil, e.pane === pane { fill(NSRect(x: d.minX - 5, y: d.minY, width: 2, height: d.height), th.accent, radius: 1) }
+            }
             y += Self.step
         }
         if shown < list.count {
@@ -154,6 +158,7 @@ final class EdgeStripView: PageCanvas {
         guard let root = superview, !entries.isEmpty || changes != nil, !panelOpen else { return hideSummary() }
         if card.superview !== root || root.subviews.last !== card { root.addSubview(card, positioned: .above, relativeTo: nil) }
         summary.entries = entries
+        summary.here = pane
         summary.changes = changes
         card.isHidden = false
         card.refreshCard()
@@ -164,8 +169,9 @@ final class EdgeStripView: PageCanvas {
     /// Left of the strip, level with its top.
     private func placeSummary() {
         summary.entries = entries
+        summary.here = pane
         summary.changes = changes
-        let w: CGFloat = 270
+        let w: CGFloat = 310
         summary.frame.size.width = w
         let h = summary.measure()
         let maxH = max(60, frame.height - 12)
@@ -204,6 +210,10 @@ final class EdgeStripView: PageCanvas {
 final class EdgeSummaryCanvas: PageCanvas {
     var entries: [AgentsRunning.Entry] = []
     weak var changes: PromptChangesController?
+    /// The window's focused terminal: its agent's row is marked "here".
+    weak var here: TerminalView?
+    private static let hereFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+    private static let chipFont = NSFont.systemFont(ofSize: 10, weight: .bold)
     private static let font = NSFont.systemFont(ofSize: 12, weight: .medium)
     private static let headFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
     private static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
@@ -230,12 +240,31 @@ final class EdgeSummaryCanvas: PageCanvas {
                 e.info.status.color.setFill()
                 NSBezierPath(ovalIn: d).fill()
             }
+            // The one in this tab: lit, and said so.
+            let isHere = e.pane != nil && e.pane === here
+            if isHere { fill(NSRect(x: 6, y: y - 3, width: w - 12, height: Self.rowH), th.accent.withAlphaComponent(0.16), radius: 6) }
             var status = e.info.status.label.replacingOccurrences(of: "…", with: "")
             if !e.tasks.isEmpty { status += " · \(e.tasks.count) running" }
-            let sw = min(PageCanvas.textWidth(status, Self.font) + 2, w * 0.45)
-            _ = text(status, Self.font, e.info.status == .waiting ? e.info.status.color : th.dimText, x: w - pad - sw, y: y, width: sw)
+            if isHere { status += " · here" }
+            let sw = min(PageCanvas.textWidth(status, Self.font) + 2, w * 0.4)
+            _ = text(status, Self.font, e.info.status == .waiting ? e.info.status.color : isHere ? th.foreground : th.dimText,
+                     x: w - pad - sw, y: y, width: sw)
+            var x = d.maxX + 8
+            let nameEnd = w - pad - sw - 8
+            // Its group: a small chip in the group's color, as on the tab bar (a dot for an unnamed one).
+            if let g = e.group, !g.name.isEmpty {
+                let cw = min(PageCanvas.textWidth(g.name, Self.chipFont) + 10, max(30, (nameEnd - x) * 0.4))
+                let chip = NSRect(x: x, y: (d.midY - 8).rounded(), width: cw, height: 16)
+                fill(chip, g.color.withAlphaComponent(0.88), radius: 5)
+                _ = text(g.name, Self.chipFont, g.color.luminance > 0.6 ? NSColor(white: 0.1, alpha: 1) : .white,
+                         x: chip.minX + 5, y: chip.minY + 2, width: cw - 10)
+                x = chip.maxX + 6
+            } else if let g = e.group {
+                fill(NSRect(x: x, y: d.midY - 4, width: 8, height: 8), g.color, radius: 4)
+                x += 14
+            }
             let name = e.note != nil ? "● " + e.title : e.title
-            _ = text(name, Self.font, th.foreground, x: d.maxX + 8, y: y, width: w - pad - sw - 8 - (d.maxX + 8))
+            _ = text(name, isHere ? Self.hereFont : Self.font, th.foreground, x: x, y: y, width: nameEnd - x)
             y += Self.rowH
         }
         if let pc = changes {
