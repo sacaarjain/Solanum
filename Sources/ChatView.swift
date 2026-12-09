@@ -924,13 +924,16 @@ final class ChatView: NSView, NSTextViewDelegate {
         needsLayout = true
     }
 
-    /// The list's pick in place of the word being typed.
+    /// The list's pick in place of the word being typed. A command with nothing else written runs at once (Return,
+    /// Tab or a click), opening what it opens (a menu shows over the box); a file just goes in.
     func acceptSuggestion(_ i: Int) {
         guard suggestions.items.indices.contains(i), let r = suggestions.range else { return }
-        input.insertText(suggestions.items[i].insert + " ", replacementRange: NSRange(location: r.0, length: r.1 - r.0))
+        let pick = suggestions.items[i].insert
+        input.insertText(pick + " ", replacementRange: NSRange(location: r.0, length: r.1 - r.0))
         suggestions.items = []
         suggestions.isHidden = true
         controller?.focusInput()
+        if pick.hasPrefix("/"), input.string.trimmingCharacters(in: .whitespaces) == pick, controller?.images.isEmpty ?? true { submit() }
     }
 
     /// Keys for the list while it's open: ↑ ↓ move, ⏎ or ⇥ takes the pick, Esc closes it.
@@ -939,12 +942,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         switch e.keyCode {
         case 125: suggestions.select((suggestions.selected + 1) % suggestions.items.count)
         case 126: suggestions.select((suggestions.selected + suggestions.items.count - 1) % suggestions.items.count)
-        case 36, 76, 48:
-            // Return on a command, with nothing else written, runs it (as in Claude Code's box); Tab only fills it in.
-            let pick = suggestions.items[suggestions.selected].insert
-            acceptSuggestion(suggestions.selected)
-            if e.keyCode != 48, pick.hasPrefix("/"), input.string.trimmingCharacters(in: .whitespaces) == pick { submit() }
-            return true
+        case 36, 76, 48: acceptSuggestion(suggestions.selected)
         case 53:
             dismissedAt = suggestions.range?.0
             suggestions.isHidden = true
