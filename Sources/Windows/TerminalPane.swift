@@ -194,7 +194,8 @@ final class TerminalPane: TerminalDelegate, Groupable {
         let home = ProcessInfo.processInfo.environment["USERPROFILE"]
         var exe = [UInt16](repeating: 0, count: 1024)
         _ = GetModuleFileNameW(nil, &exe, DWORD(exe.count))
-        let environment = ["TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "Solanum", "SOLANUM_ALIASES": AliasFile.scriptURL.path,
+        // Claude Code with its classic renderer (its full-screen one takes the screen from what Solanum adds for it).
+        let environment = ["TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "Solanum", "CLAUDE_CODE_NO_FLICKER": "0", "SOLANUM_ALIASES": AliasFile.scriptURL.path,
                            "SOLANUM_ASKPASS_EXE": String(decodingCString: exe, as: UTF16.self),
                            "SOLANUM_ASKPASS_PIPE": host.askpassPipeName, "SOLANUM_ASKPASS_TOKEN": askpassToken]
             .merging(Self.historyFile(historyID).map { ["SOLANUM_HISTFILE": $0] } ?? [:]) { a, _ in a }
