@@ -64,6 +64,33 @@ extension Projects {
         allTabs.filter { $0.opener?.pane == pane.paneID }.sorted { ($0.opener?.opened ?? .distantPast) < ($1.opener?.opened ?? .distantPast) }
     }
 
+    /// A coding agent (an Antigravity, a Codex, a Claude Code) started in `tab`, which a project's Lead opened: the tab
+    /// becomes one of the project's workers, as one that joined does (its report each time it finishes a turn,
+    /// tell_worker and answer_worker reach it, and letting it go leaves the tab). The Lead's told.
+    static func agentStarted(inOpened tab: TabSession) {
+        guard let lead = opener(of: tab), let leadTab = lead.tab, let p = leadTab.group?.project, p.leadPane == lead.paneID,
+              let g = leadTab.group, let column = leadTab.owner as? TabColumn, tab.owner === column else { return }
+        let others = column.tabs(in: g).compactMap { $0.worker?.name }
+        var name = ProjectTools.cleanName(tab.opener?.id.hasPrefix("tab-") == false ? tab.opener?.id ?? "" : tab.customTitle ?? tab.title)
+            ?? ProjectTools.cleanName(tab.customTitle ?? tab.title) ?? "worker"
+        if others.contains(name) { name = (2...99).map { "\(name)-\($0)" }.first { !others.contains($0) } ?? name }
+        let kind = tab.focusedPane.agent?.kind.name ?? "An agent"
+        let command = tab.focusedPane.terminal.currentBlock?.command ?? ""
+        let info = WorkerInfo(name: name, task: command.isEmpty ? "\(kind), started in a tab you opened" : "\(kind): \(command)")
+        info.joined = true
+        let taken = Set(column.tabs(in: g).compactMap { $0.worker?.index })
+        info.index = (1...ProjectTools.maxWorkers + 4).first { !taken.contains($0) } ?? 1
+        tab.group = g
+        tab.opener = nil
+        tab.worker = info
+        column.refreshTabBar()
+        AgentsRunning.shared.setNeedsRefresh()
+        startLive()
+        NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)
+        p.pending.append("[Solanum] \(kind), which you started in the tab \"\(tab.customTitle ?? tab.title)\", is now your worker \"\(name)\": each time it finishes a turn its report comes to you (what's on its screen, as it keeps no transcript Solanum reads), and tell_worker or answer_worker reach it. Discarding it lets it go, leaving its tab.")
+        deliverSoon()
+    }
+
     /// The pane that opened `tab`, if it's still there.
     static func opener(of tab: TabSession) -> TerminalView? {
         guard let id = tab.opener?.pane else { return nil }

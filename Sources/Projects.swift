@@ -744,12 +744,24 @@ enum Projects {
         }
     }
 
+    /// The last lines with something on them on `pane`'s screen above its cursor (box drawing left out), for an agent's
+    /// report when there's no transcript to read.
+    static func lastLines(of pane: TerminalView, count: Int = 14) -> String? {
+        let t = pane.terminal
+        let rows = (0..<min(t.rows, t.cursorY + 1)).map { t.screen[$0].text().trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.allSatisfy { "─│╭╮╰╯┃━ ".contains($0) } }
+        let text = rows.suffix(count).joined(separator: "\n")
+        return text.isEmpty ? nil : "(the end of its screen)\n" + text
+    }
+
     /// Makes a worker's report (git and its transcript read off the main thread) and queues it for the Lead.
     static func report(_ w: WorkerInfo, pane: TerminalView, project p: ProjectInfo, worked: TimeInterval, then: ((String) -> Void)? = nil) {
         let leadFolder = allPanes.first { $0.paneID == p.leadPane }?.currentDirectory
         if let id = session(of: pane) { w.session = id }
         let session = w.session
         let sharedFolder = pane.currentDirectory
+        // An agent other than Claude Code keeps no transcript Solanum reads: its summary is the end of its screen.
+        let screenSummary = pane.agent.map { $0.kind != .claude } == true ? lastLines(of: pane) : nil
         DispatchQueue.global(qos: .utility).async {
             var f = ProjectReports.Facts(name: w.name, worked: worked)
             if let wt = w.worktree {
@@ -763,7 +775,8 @@ enum Projects {
                 f.shared = true
                 f.shortstat = sh("git diff --shortstat HEAD 2>/dev/null", in: dir, timeout: 10).out.trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            if let id = session, let path = ClaudeSessions.transcript(id), let data = ClaudeTranscript.tail(of: path, bytes: 16 << 20) {
+            if let s = screenSummary { f.summary = s }
+            if screenSummary == nil, let id = session, let path = ClaudeSessions.transcript(id), let data = ClaudeTranscript.tail(of: path, bytes: 16 << 20) {
                 let last = ClaudeTranscript.lastExchange(data)
                 // A turn that only answered one of Solanum's own notices ("[Solanum] tab-2 finished…") with words, doing
                 // nothing: no report (the Lead had the last one; this would repeat it).

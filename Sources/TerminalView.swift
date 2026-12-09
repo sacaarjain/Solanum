@@ -844,6 +844,8 @@ final class TerminalView: NSView, TerminalDelegate {
     /// you're not watching gets a corner card, as a long command does. It counts as stopped only after a few
     /// seconds without working again, so pauses between an agent's steps don't each make a card.
     private func agentChanged(from old: AgentInfo?) {
+        // A coding agent started in a tab a project's Lead opened: it's one of its workers from now on.
+        if old == nil, agent != nil, let tab, tab.opener != nil, tab.worker == nil { Projects.agentStarted(inOpened: tab) }
         if agent?.status == .working {
             agentStopCheck?.cancel()
             agentStopCheck = nil
