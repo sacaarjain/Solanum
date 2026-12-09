@@ -1352,9 +1352,10 @@ final class ChatInputView: NSTextView {
         super.keyDown(with: e)
     }
 
-    /// A click in the box closes a picture's preview.
+    /// A click in the box closes a picture's preview, and lets go of the prompt picked in the conversation.
     override func mouseDown(with e: NSEvent) {
         if let p = chat?.preview, !p.isHidden { p.close() }
+        chat?.canvas.selectTurn(nil)
         super.mouseDown(with: e)
     }
 

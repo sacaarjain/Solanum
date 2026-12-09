@@ -1175,6 +1175,15 @@ enum SnapshotHelper {
                         let p = NSPoint(x: content.bounds.width * f[0], y: content.bounds.height * (1 - f[1]))
                         if let v = content.hitTest(p) {
                             FileHandle.standardError.write("click on \(type(of: v))\n".data(using: .utf8)!)
+                            // A text view tracks the press itself, waiting for the release from the queue: it's queued first.
+                            if v is NSTextView, let up = NSEvent.mouseEvent(with: .leftMouseUp, location: p, modifierFlags: [], timestamp: 0,
+                                                                            windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0),
+                               let down = NSEvent.mouseEvent(with: .leftMouseDown, location: p, modifierFlags: [], timestamp: 0,
+                                                             windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                                NSApp.postEvent(up, atStart: false)
+                                v.mouseDown(with: down)
+                                break
+                            }
                             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                                 if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
                                                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
