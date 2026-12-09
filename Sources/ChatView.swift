@@ -66,7 +66,12 @@ final class ChatController {
         if seen { claudeSeen = Date() }
         let claudeRunning = seen || (pane.pty?.hasForegroundJob == true && !toggle.isHidden
                                      && Date().timeIntervalSince(claudeSeen ?? .distantPast) < 3)
-        if toggle.isHidden == claudeRunning { pane.needsLayout = true; pane.needsDisplay = true }
+        if toggle.isHidden == claudeRunning {
+            pane.needsLayout = true
+            pane.needsDisplay = true
+            // The active tab over it takes the header's shade (or loses it).
+            (pane.window?.windowController as? TerminalWindowController)?.rootView.columns.forEach { $0.tabBar.needsDisplay = true }
+        }
         toggle.isHidden = !claudeRunning
         termHeader.isHidden = !claudeRunning || shown
         if !claudeRunning {
@@ -2994,10 +2999,13 @@ final class ChatHeader: PageCanvas {
         return NSImage(size: NSSize(width: ceil(size.width), height: ceil(size.height)), flipped: true) { r in s.draw(in: r); return true }
     }()
 
+    /// The header's shade over the pane's background (the active tab over it takes it too, so it runs up into the tab).
+    static func shade(_ th: Theme) -> NSColor { NSColor.black.withAlphaComponent(th.isDark ? 0.16 : 0.05) }
+
     override func render() -> CGFloat {
         guard let info = chat?.controller?.headerInfo else { return bounds.height }
         // A shade darker than the conversation or terminal under it, so it reads as its own bar.
-        fill(bounds, NSColor.black.withAlphaComponent(th.isDark ? 0.16 : 0.05))
+        fill(bounds, Self.shade(th))
         let mid = bounds.height / 2
         var x: CGFloat = 18
         if info.lead {

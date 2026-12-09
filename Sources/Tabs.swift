@@ -4093,6 +4093,11 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         let groupColor = tab.group?.color.color
         let path = NSBezierPath(roundedRect: r, xRadius: 7, yRadius: 7)
         if active && docked {
+            // Its top pane shows Claude Code's header: the header's shade runs up into the tab.
+            if tab.panes.first.map({ ($0.chat?.headerInset ?? 0) > 0 }) == true {
+                ChatHeader.shade(th).setFill()
+                dockPath(r, closed: true).fill()
+            }
             if !keyWindow {
                 th.background.withAlphaComponent(0.25).setFill()
                 dockPath(r, closed: true).fill()
