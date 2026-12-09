@@ -7,7 +7,7 @@ import AppKit
 // how many files. Pointing at it brings up a card with the details; clicking the dots (or below the bar) opens the
 // agents' list, as the pill did, and clicking the bar opens the files-changed panel. A click puts the card away, and it
 // stays away while either panel is open. News (an agent finishing
-// in another tab) brings the card up by itself for a few seconds, as the pill announced it.
+// in another tab) shows as the pill said it, one line beside that agent's dot, for a few seconds.
 
 final class EdgeStripView: PageCanvas {
     /// The strip's own width (it also takes the gap at the terminals' right).
@@ -18,6 +18,9 @@ final class EdgeStripView: PageCanvas {
 
     private let card = FrostedCard()
     private let summary = EdgeSummaryCanvas()
+    /// News (an agent finishing, or asking something, in another tab): the pill's one line, beside that agent's dot.
+    private let noteCard = FrostedCard()
+    private let notePill = AgentsPill()
     private var hideSoon: DispatchWorkItem?
 
     override init(frame: NSRect) {
@@ -25,6 +28,14 @@ final class EdgeStripView: PageCanvas {
         usesCursorRects = true
         card.isHidden = true
         card.body.addSubview(summary)
+        noteCard.isHidden = true
+        noteCard.body.addSubview(notePill)
+        notePill.usesCursorRects = true
+        notePill.autoresizingMask = [.width, .height]
+        notePill.onClick = { [weak self] in
+            self?.noteCard.isHidden = true
+            if let a = AgentsRunning.shared.announcing { AgentsRunning.shared.go(to: a.pane) }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -43,9 +54,8 @@ final class EdgeStripView: PageCanvas {
     func refresh() {
         guard !isHidden else { return hideSummary() }
         needsDisplay = true
-        if AgentsRunning.shared.announcing != nil, !entries.isEmpty { showSummary() }
-        else if hover == nil, !card.isHidden { scheduleHide() }
         if !card.isHidden { placeSummary() }
+        showNote()
     }
 
     override func tip(for id: String) -> String? { nil }
@@ -161,6 +171,7 @@ final class EdgeStripView: PageCanvas {
         summary.here = pane
         summary.changes = changes
         card.isHidden = false
+        noteCard.isHidden = true
         card.refreshCard()
         placeSummary()
         summary.needsDisplay = true
@@ -185,23 +196,41 @@ final class EdgeStripView: PageCanvas {
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.hideSoon = nil
-            // Still pointed at, or still announcing: it stays.
-            if !self.panelOpen, self.hover != nil || (AgentsRunning.shared.announcing != nil && !self.entries.isEmpty) { return }
+            // Still pointed at: it stays. Gone, news being announced comes back as its line.
+            if !self.panelOpen, self.hover != nil { return }
             self.card.isHidden = true
+            self.showNote()
         }
         hideSoon = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    /// The news, while it's announced and nothing else is up (the card, a panel): one line beside its agent's dot.
+    private func showNote() {
+        guard let root = superview, !isHidden, let a = AgentsRunning.shared.announcing, card.isHidden, !panelOpen else {
+            noteCard.isHidden = true
+            return
+        }
+        if noteCard.superview !== root || root.subviews.last !== noteCard { root.addSubview(noteCard, positioned: .above, relativeTo: nil) }
+        let i = entries.firstIndex { $0.pane === a.pane } ?? 0
+        let dotMid = 12 + CGFloat(i) * Self.step + Self.dot / 2
+        let w = min(notePill.preferredWidth, 360)
+        noteCard.frame = NSRect(x: frame.minX - w - 6, y: (frame.minY + dotMid - AgentsPill.height / 2).rounded(), width: w, height: AgentsPill.height)
+        noteCard.isHidden = false
+        noteCard.refreshCard()
+        notePill.needsDisplay = true
     }
 
     func hideSummary() {
         hideSoon?.cancel()
         hideSoon = nil
         card.isHidden = true
+        if isHidden || panelOpen { noteCard.isHidden = true }
     }
 
     /// Dev aid: what it shows, and whether the card's up.
     var devState: String {
-        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(entries.count) files=\(changes?.tracker.files.count ?? 0) card=\(!card.isHidden)"
+        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(entries.count) files=\(changes?.tracker.files.count ?? 0) card=\(!card.isHidden) note=\(!noteCard.isHidden) announcing=\(AgentsRunning.shared.announcing != nil) hover=\(hover ?? "-")"
     }
 }
 
@@ -212,75 +241,86 @@ final class EdgeSummaryCanvas: PageCanvas {
     weak var changes: PromptChangesController?
     /// The window's focused terminal: its agent's row is marked "here".
     weak var here: TerminalView?
+    private static let font = NSFont.systemFont(ofSize: 12, weight: .medium)
     private static let hereFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
     private static let chipFont = NSFont.systemFont(ofSize: 10, weight: .bold)
-    private static let font = NSFont.systemFont(ofSize: 12, weight: .medium)
     private static let headFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
     private static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
-    private static let rowH: CGFloat = 22
+    private static let rowH: CGFloat = 26
+    /// The rows' inset from the card's sides, and their content's from the rows' (so a lit row's color has a margin).
+    private static let inset: CGFloat = 6, pad: CGFloat = 8
 
     override func render() -> CGFloat {
         let w = bounds.width
-        let pad: CGFloat = 12
-        var y: CGFloat = 10
-        if let a = AgentsRunning.shared.announcing {
-            let tint = a.note.status.color
-            let band = NSRect(x: 6, y: y - 3, width: w - 12, height: Self.rowH + 2)
-            fill(band, tint.withAlphaComponent(0.18), radius: 6)
-            _ = text(AgentsPill.announcement(a.note, a.pane), Self.font, th.foreground, x: pad, y: y + 1, width: w - pad * 2)
-            y += Self.rowH + 6
-        }
+        let left = Self.inset + Self.pad, right = w - Self.inset - Self.pad
+        var y: CGFloat = 8
         if !entries.isEmpty {
-            _ = text(AgentsRunning.label(entries.map(\.info.status)).uppercased(), Self.headFont, th.dimText, x: pad, y: y, width: w - pad * 2)
-            y += 18
+            let head = NSRect(x: left, y: y, width: right - left, height: 20)
+            _ = text(AgentsRunning.label(entries.map(\.info.status)).uppercased(), Self.headFont, th.dimText,
+                     x: left, y: AtlassianHeader.textY(Self.headFont, in: head), width: head.width)
+            y = head.maxY + 2
         }
         for e in entries {
-            let d = NSRect(x: pad, y: (y + Self.rowH / 2 - 3.5).rounded() - 2, width: 7, height: 7)
-            if !measuring {
-                e.info.status.color.setFill()
-                NSBezierPath(ovalIn: d).fill()
-            }
-            // The one in this tab: lit, and said so.
-            let isHere = e.pane != nil && e.pane === here
-            if isHere { fill(NSRect(x: 6, y: y - 3, width: w - 12, height: Self.rowH), th.accent.withAlphaComponent(0.16), radius: 6) }
-            var status = e.info.status.label.replacingOccurrences(of: "…", with: "")
-            if !e.tasks.isEmpty { status += " · \(e.tasks.count) running" }
-            if isHere { status += " · here" }
-            let sw = min(PageCanvas.textWidth(status, Self.font) + 2, w * 0.4)
-            _ = text(status, Self.font, e.info.status == .waiting ? e.info.status.color : isHere ? th.foreground : th.dimText,
-                     x: w - pad - sw, y: y, width: sw)
-            var x = d.maxX + 8
-            let nameEnd = w - pad - sw - 8
-            // Its group: a small chip in the group's color, as on the tab bar (a dot for an unnamed one).
-            if let g = e.group, !g.name.isEmpty {
-                let cw = min(PageCanvas.textWidth(g.name, Self.chipFont) + 10, max(30, (nameEnd - x) * 0.4))
-                let chip = NSRect(x: x, y: (d.midY - 8).rounded(), width: cw, height: 16)
-                fill(chip, g.color.withAlphaComponent(0.88), radius: 5)
-                _ = text(g.name, Self.chipFont, g.color.luminance > 0.6 ? NSColor(white: 0.1, alpha: 1) : .white,
-                         x: chip.minX + 5, y: chip.minY + 2, width: cw - 10)
-                x = chip.maxX + 6
-            } else if let g = e.group {
-                fill(NSRect(x: x, y: d.midY - 4, width: 8, height: 8), g.color, radius: 4)
-                x += 14
-            }
-            let name = e.note != nil ? "● " + e.title : e.title
-            _ = text(name, isHere ? Self.hereFont : Self.font, th.foreground, x: x, y: y, width: nameEnd - x)
-            y += Self.rowH
+            let row = NSRect(x: Self.inset, y: y, width: w - Self.inset * 2, height: Self.rowH)
+            drawRow(e, in: row, left: left, right: right)
+            y = row.maxY
         }
         if let pc = changes {
             if !entries.isEmpty {
-                line(y + 2, from: pad, to: w - pad, th.dimText.withAlphaComponent(0.25))
-                y += 10
+                y += 6
+                line(y, from: left, to: right, th.dimText.withAlphaComponent(0.25))
+                y += 6
             }
+            let row = NSRect(x: Self.inset, y: y, width: w - Self.inset * 2, height: Self.rowH)
+            let ty = AtlassianHeader.textY(Self.font, in: row), cy = AtlassianHeader.textY(Self.countFont, in: row)
             let files = pc.tracker.files
-            let label = files.count == 1 ? "1 file changed" : "\(files.count) files changed"
-            _ = text(label, Self.font, th.foreground, x: pad, y: y, width: w * 0.6)
+            _ = text(files.count == 1 ? "1 file changed" : "\(files.count) files changed", Self.font, th.foreground, x: left, y: ty, width: (right - left) * 0.6)
             let plus = "+\(files.map(\.added).reduce(0, +))", minus = "−\(files.map(\.removed).reduce(0, +))"
             let mw = PageCanvas.textWidth(minus, Self.countFont) + 2, pw = PageCanvas.textWidth(plus, Self.countFont) + 2
-            _ = text(minus, Self.countFont, th.red, x: w - pad - mw, y: y + 1, width: mw)
-            _ = text(plus, Self.countFont, th.green, x: w - pad - mw - 6 - pw, y: y + 1, width: pw)
-            y += Self.rowH
+            _ = text(minus, Self.countFont, th.red, x: right - mw, y: cy, width: mw)
+            _ = text(plus, Self.countFont, th.green, x: right - mw - 6 - pw, y: cy, width: pw)
+            y = row.maxY
         }
-        return y + 6
+        return y + 8
+    }
+
+    /// One agent, everything on its row's middle: its dot (ringed with news), its group's chip, its tab's name, and
+    /// what it's doing on the right.
+    private func drawRow(_ e: AgentsRunning.Entry, in row: NSRect, left: CGFloat, right: CGFloat) {
+        let isHere = e.pane != nil && e.pane === here
+        if isHere { fill(row, th.accent.withAlphaComponent(0.16), radius: 6) }
+        let ty = AtlassianHeader.textY(Self.font, in: row)
+        let d = NSRect(x: left, y: (row.midY - 3.5).rounded(), width: 7, height: 7)
+        if !measuring {
+            e.info.status.color.setFill()
+            NSBezierPath(ovalIn: d).fill()
+            if e.note != nil {
+                e.info.status.color.withAlphaComponent(0.5).setStroke()
+                let ring = NSBezierPath(ovalIn: d.insetBy(dx: -2.5, dy: -2.5))
+                ring.lineWidth = 1.5
+                ring.stroke()
+            }
+        }
+        var status = e.info.status.label.replacingOccurrences(of: "…", with: "")
+        if !e.tasks.isEmpty { status += " · \(e.tasks.count) running" }
+        if isHere { status += " · here" }
+        let sw = min(PageCanvas.textWidth(status, Self.font) + 2, (right - left) * 0.42)
+        let statusColor = e.info.status == .waiting ? e.info.status.color : isHere ? th.foreground : th.dimText
+        _ = text(status, Self.font, statusColor, x: right - sw, y: ty, width: sw)
+        var x = d.maxX + 10
+        let nameEnd = right - sw - 10
+        // Its group: a small chip in the group's color, as on the tab bar (a dot for an unnamed one).
+        if let g = e.group, !g.name.isEmpty {
+            let cw = min(PageCanvas.textWidth(g.name, Self.chipFont) + 12, max(30, (nameEnd - x) * 0.4))
+            let chip = NSRect(x: x, y: (row.midY - 8.5).rounded(), width: cw, height: 17)
+            fill(chip, g.color.withAlphaComponent(0.88), radius: 5)
+            _ = text(g.name, Self.chipFont, g.color.luminance > 0.6 ? NSColor(white: 0.1, alpha: 1) : .white,
+                     x: chip.minX + 6, y: AtlassianHeader.textY(Self.chipFont, in: chip), width: cw - 12)
+            x = chip.maxX + 7
+        } else if let g = e.group {
+            fill(NSRect(x: x, y: (row.midY - 4).rounded(), width: 8, height: 8), g.color, radius: 4)
+            x += 15
+        }
+        _ = text(e.title, isHere ? Self.hereFont : Self.font, th.foreground, x: x, y: ty, width: nameEnd - x)
     }
 }
