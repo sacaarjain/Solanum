@@ -1622,6 +1622,8 @@ final class ChatCanvas: PageCanvas {
         // instead (the busy line coming or going, a question, a message turning solid).
         let delta = measured - before
         if before > 0, abs(delta) > 0.5, abs(delta) < 400, stickToBottom || measured < visibleH { glide(by: delta) }
+        // What's under the pointer, looked at again once it's moved there (a tooltip left behind goes).
+        if abs(delta) > 0.5 { DispatchQueue.main.asyncAfter(deadline: .now() + Self.glideTime + 0.05) { [weak self] in self?.refreshPointer() } }
     }
 
     // MARK: Gliding
