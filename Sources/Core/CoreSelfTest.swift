@@ -305,6 +305,12 @@ enum CoreSelfTest {
             check("agent turns", turns.count == 2 && turns[0].promptLine == 1 && turns[0].promptEnd == 2 && turns[0].end == 5
                   && t.agentPromptText(turns[0]) == "first question\nsecond line" && turns[1].end == 9,
                   turns.map { "\($0.promptLine)-\($0.promptEnd)-\($0.end)" }.joined(separator: " "))
+            // Its input box's top rule with something at its right end ("[Image #8] HUH") is still its top.
+            let (t2, _) = make(40, 30)
+            feed(t2, "\u{1b}]133;A\u{07}$ \u{1b}]133;B\u{07}claude\r\n\u{1b}]133;C\u{07}")
+            feed(t2, "\(shade)❯ hi\(plain)\r\n\r\n⏺ hello\r\n\r\n" + String(repeating: "─", count: 24) + " [Image #8] HUH\r\n❯ typing\r\n\(rule)\r\n  status line")
+            let turns2 = t2.blocks.last.map { t2.agentTurns(in: $0) } ?? []
+            check("agent turns: a rule with a note at its end", turns2.count == 1 && turns2[0].end == 3, turns2.map { "\($0.promptLine)-\($0.end)" }.joined(separator: " "))
             feed(t, "\u{1b}[2J\u{1b}[H")
             check("ED 2 keeps running block", t.currentBlock?.state == .running && t.currentBlock?.command == "claude")
         }

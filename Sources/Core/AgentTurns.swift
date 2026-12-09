@@ -39,10 +39,10 @@ extension Terminal {
     private func isInputBoxTop(_ a: Int) -> Bool {
         guard let l = line(abs: a), l.cells.first?.ch == 0x2500,
               let below = line(abs: a + 1), below.cells.first?.ch == 0x276F, below.cells[0].bg == 0 else { return false }
-        let n = l.trimmedLength
-        guard n >= min(20, cols / 2) else { return false }
-        for x in 0..<n where l.cells[x].ch != 0x2500 { return false }
-        return true
+        // A long rule from column 0; Claude Code may set something at its right end ("[Image #8] HUH", a hint), which
+        // doesn't make it anything else.
+        let run = l.cells.prefix { $0.ch == 0x2500 }.count
+        return run >= min(20, cols / 2) && (run == l.trimmedLength || run >= cols / 2)
     }
 
     /// Line range a block occupies that is still in the buffer.
