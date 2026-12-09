@@ -1559,12 +1559,16 @@ final class ChatCanvas: PageCanvas {
                 if editing != nil {
                     editing = nil
                     resending = nil
+                    turningSolid[it.id] = now
                     continue
                 }
                 if let i = pending.firstIndex(where: { ChatLog.sameMessage($0.text, t) }) ?? (pending.isEmpty || first ? nil : 0) {
                     let p = pending.remove(at: i)
                     queuedPending.remove(p.text)
-                    if !first, now.timeIntervalSince(p.at) < Self.entrance { appeared[it.id] = p.at; slideFrom[it.id] = 44 }
+                    // The greyed copy turns into it where it is (going on with its slide up if that's not over): sent just
+                    // now, even among what a new session's chat first reads.
+                    turningSolid[it.id] = now
+                    if now.timeIntervalSince(p.at) < Self.entrance { appeared[it.id] = p.at; slideFrom[it.id] = 44 }
                     continue
                 }
             }
@@ -1572,7 +1576,7 @@ final class ChatCanvas: PageCanvas {
             appeared[it.id] = now
         }
         if pending.isEmpty, resending == nil { pendingPictures = [:] }
-        if !appeared.isEmpty { animate() }
+        if !appeared.isEmpty || !turningSolid.isEmpty { animate() }
     }
 
     private func animate() {
@@ -1581,7 +1585,8 @@ final class ChatCanvas: PageCanvas {
             guard let self else { return t.invalidate() }
             let now = Date()
             self.appeared = self.appeared.filter { now.timeIntervalSince($0.value) < Self.entrance }
-            let moving = !self.appeared.isEmpty || self.pending.contains { now.timeIntervalSince($0.at) < Self.entrance }
+            self.turningSolid = self.turningSolid.filter { now.timeIntervalSince($0.value) < Self.turnTime }
+            let moving = !self.appeared.isEmpty || !self.turningSolid.isEmpty || self.pending.contains { now.timeIntervalSince($0.at) < Self.entrance }
             self.needsDisplay = true
             if !moving {
                 t.invalidate()
@@ -1978,8 +1983,8 @@ final class ChatCanvas: PageCanvas {
     /// A message of yours: its text in a bubble at the right, its pictures in rows under it (each previewed by a
     /// click when it's been sent); solid, or greyed and dashed while it's on its way (the same size either way, so it
     /// doesn't move when it turns solid). Where it was drawn.
-    private func messageBubble(_ t: String, pictures pics: [NSImage], data: [Data], id: String?, x: CGFloat, y: CGFloat, width w: CGFloat, faded: Bool) -> NSRect {
-        let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground.withAlphaComponent(faded ? 0.5 : 1))
+    private func messageBubble(_ t: String, pictures pics: [NSImage], data: [Data], id: String?, x: CGFloat, y: CGFloat, width w: CGFloat, solid: CGFloat) -> NSRect {
+        let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground.withAlphaComponent(0.5 + 0.5 * solid))
         let thumbH: CGFloat = 84, gap: CGFloat = 6
         let sizes = pics.map { NSSize(width: min(220, max(40, thumbH * $0.size.width / max(1, $0.size.height))), height: thumbH) }
         let picsW = sizes.isEmpty ? 0 : sizes.reduce(0) { $0 + $1.width } + gap * CGFloat(sizes.count - 1)
@@ -1989,18 +1994,7 @@ final class ChatCanvas: PageCanvas {
         let rows = picsW > tw ? Int(ceil(picsW / tw)) : (pics.isEmpty ? 0 : 1)
         let picsH = rows == 0 ? 0 : CGFloat(rows) * (thumbH + gap) + 4
         let r = NSRect(x: x + w - tw - 28, y: y, width: tw + 28, height: h + 20 + picsH)
-        if !faded {
-            bubble(r)
-        } else if visible(r.insetBy(dx: -1, dy: -1)) {
-            let p = NSBezierPath(roundedRect: r, xRadius: 14, yRadius: 14)
-            th.foreground.withAlphaComponent(0.05).setFill()
-            p.fill()
-            let dash: [CGFloat] = [4, 3]
-            p.setLineDash(dash, count: 2, phase: 0)
-            th.foreground.withAlphaComponent(0.25).setStroke()
-            p.lineWidth = 1
-            p.stroke()
-        }
+        bubble(r, solid: solid)
         drawAttributed(a, x: r.minX + 14, y: r.minY + 10, width: tw)
         var px = r.minX + 14, py = r.minY + 10 + h + 8
         for (n, (img, size)) in zip(pics, sizes).enumerated() {
@@ -2014,7 +2008,7 @@ final class ChatCanvas: PageCanvas {
                 let k = max(tr.width / img.size.width, tr.height / img.size.height)
                 let dw = img.size.width * k, dh = img.size.height * k
                 img.draw(in: NSRect(x: tr.midX - dw / 2, y: tr.midY - dh / 2, width: dw, height: dh), from: .zero, operation: .sourceOver,
-                         fraction: faded ? 0.5 : 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+                         fraction: 0.5 + 0.5 * solid, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
                 NSGraphicsContext.restoreGraphicsState()
                 let edge = NSBezierPath(roundedRect: tr.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
                 th.foreground.withAlphaComponent(hid != nil && hover == hid ? 0.5 : 0.15).setStroke()
@@ -2035,7 +2029,7 @@ final class ChatCanvas: PageCanvas {
     /// One on its way: greyed where it'll be (with its pictures), and under it what's happening, when it's anything
     /// but being sent (queued behind Claude's work, being edited).
     private func pendingBubble(_ t: String, x: CGFloat, y: CGFloat, width w: CGFloat, label: String? = nil, pictures given: [NSImage]? = nil) -> CGFloat {
-        let r = messageBubble(t, pictures: given ?? pendingPictures[t] ?? [], data: [], id: nil, x: x, y: y, width: w, faded: true)
+        let r = messageBubble(t, pictures: given ?? pendingPictures[t] ?? [], data: [], id: nil, x: x, y: y, width: w, solid: 0)
         guard let label else { return r.maxY }
         let lw = min(w, PageCanvas.textWidth(label, Self.smallFont) + 2)
         text(label, Self.smallFont, th.dimText, x: r.maxX - lw, y: r.maxY + 3, width: lw, align: .right)
@@ -2103,20 +2097,38 @@ final class ChatCanvas: PageCanvas {
     }
 
     /// A user's bubble: rounded, but for the corner by the right edge it comes from.
-    private func bubble(_ r: NSRect) {
+    /// Your message's bubble: `solid` 1 once sent (the accent's tint, a solid line, its bottom right corner pointed),
+    /// 0 while on its way (greyed, dashed, every corner round), and between as it turns from one to the other.
+    private func bubble(_ r: NSRect, solid s: CGFloat = 1) {
         guard visible(r.insetBy(dx: -1, dy: -1)) else { return }
         let p = NSBezierPath()
         p.move(to: NSPoint(x: r.midX, y: r.minY))
         p.appendArc(from: NSPoint(x: r.maxX, y: r.minY), to: NSPoint(x: r.maxX, y: r.maxY), radius: 14)
-        p.appendArc(from: NSPoint(x: r.maxX, y: r.maxY), to: NSPoint(x: r.minX, y: r.maxY), radius: 4)
+        p.appendArc(from: NSPoint(x: r.maxX, y: r.maxY), to: NSPoint(x: r.minX, y: r.maxY), radius: 14 - 10 * s)
         p.appendArc(from: NSPoint(x: r.minX, y: r.maxY), to: NSPoint(x: r.minX, y: r.minY), radius: 14)
         p.appendArc(from: NSPoint(x: r.minX, y: r.minY), to: NSPoint(x: r.maxX, y: r.minY), radius: 14)
         p.close()
-        th.accent.withAlphaComponent(th.isDark ? 0.2 : 0.13).setFill()
+        th.foreground.withAlphaComponent(0.05 * (1 - s)).blended(withFraction: s, of: th.accent.withAlphaComponent(th.isDark ? 0.2 : 0.13))?.setFill()
         p.fill()
-        th.accent.withAlphaComponent(0.35).setStroke()
+        if s < 1 {
+            // The dashes close up as it turns solid.
+            let dash: [CGFloat] = [4 + 3 * s * 6, 3 * (1 - s)]
+            p.setLineDash(dash, count: 2, phase: 0)
+        }
+        th.foreground.withAlphaComponent(0.25).blended(withFraction: s, of: th.accent.withAlphaComponent(0.35))?.setStroke()
         p.lineWidth = 1
         p.stroke()
+    }
+
+    /// Sent messages turning from their greyed copy into themselves: when each began.
+    private var turningSolid: [String: Date] = [:]
+    private static let turnTime: TimeInterval = 0.35
+
+    /// How far a message has turned solid (1: it has, or never had a greyed copy), eased.
+    private func solidness(_ id: String) -> CGFloat {
+        guard let at = turningSolid[id] else { return 1 }
+        let p = CGFloat(min(1, Date().timeIntervalSince(at) / Self.turnTime))
+        return 1 - pow(1 - p, 2)
     }
 
     private func draw(_ item: ChatItem, after previous: ChatItem.Kind?, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
@@ -2130,7 +2142,7 @@ final class ChatCanvas: PageCanvas {
             return r
         case .user(let t):
             // Yours: on a tint, at the right, its pictures under its text.
-            let r = messageBubble(t, pictures: pictures(item.id), data: sentImages[item.id] ?? [], id: item.id, x: x, y: y, width: w, faded: false)
+            let r = messageBubble(t, pictures: pictures(item.id), data: sentImages[item.id] ?? [], id: item.id, x: x, y: y, width: w, solid: solidness(item.id))
             messageRects.append((r, t))
             return r.maxY
         case .assistant(let t):
