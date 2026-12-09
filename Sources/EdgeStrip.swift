@@ -70,7 +70,7 @@ final class EdgeStripView: PageCanvas {
     override func render() -> CGFloat {
         let r = bounds
         // The strip's own column, centered in its width (which takes in the gap beside the terminals).
-        let cx = (r.minX + Self.width / 2 + 1).rounded()
+        let cx = (r.minX + Self.width / 2 + 3).rounded()
         let list = entries
         var y: CGFloat = 12
         // Room for the dots above the files' bar.
