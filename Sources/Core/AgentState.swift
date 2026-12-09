@@ -175,7 +175,17 @@ extension Terminal {
             let near = lines[max(0, i - 6)..<min(lines.count, i + 7)]
             if near.filter({ matches(Self.option, $0) }).count >= 2 { return .waiting }
         }
+        // Antigravity's menus aren't numbered: its hint under one says so ("↑/↓ Navigate · enter Confirm").
+        if lines.suffix(8).contains(where: { let l = $0.lowercased(); return l.contains("navigate") && l.contains("confirm") }) { return .waiting }
         if lines.contains(where: { matches(Self.spinnerLine, $0) || matches(Self.interruptHint, $0.lowercased()) }) { return .working }
+        // Antigravity working: a braille spinner leading a line ("⣽  Generating...", "⣟  Checking… 4s"), or its foot
+        // offering "esc to cancel" (it says "? for shortcuts" when idle).
+        if lines.contains(where: { l in
+            let t = l.drop { $0 == " " }
+            guard let c = t.unicodeScalars.first, (0x2801...0x28FF).contains(c.value) else { return false }
+            return t.dropFirst().first == " "
+        }) { return .working }
+        if let foot = lines.last?.trimmingCharacters(in: .whitespaces), foot.hasPrefix("esc to cancel") { return .working }
         if let first = title?.unicodeScalars.first, (0x2800...0x28FF).contains(first.value) { return .working }
         if lines.suffix(12).contains(where: { $0.contains("⎿") && $0.contains("API Error") }) { return .failed }
         return .done

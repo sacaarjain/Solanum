@@ -554,6 +554,19 @@ enum SelfTest {
                 feed(t, String(repeating: "line\r\n", count: 30))
                 check("agent status: an old question far above isn't live", t.agentScreenStatus() == .done)
             }
+            do {
+                // Antigravity's screens: working (a braille spinner, "esc to cancel" at its foot), idle, and a menu.
+                let rule = String(repeating: "─", count: 30)
+                let (w, _) = make(60, 12)
+                feed(w, "> write a story\r\n⣟  Constraint check indicates a strict... 1s\r\n\(rule)\r\n>\r\n\(rule)\r\nesc to cancel        auto · Gemini · medium")
+                check("agent status: Antigravity working", w.agentScreenStatus() == .working)
+                let (d, _) = make(60, 12)
+                feed(d, "  had simply found a better view.\r\n\(rule)\r\n>\r\n\(rule)\r\n? for shortcuts        auto · Gemini · medium")
+                check("agent status: Antigravity idle", d.agentScreenStatus() == .done)
+                let (m, _) = make(60, 12)
+                feed(m, "Do you trust the contents of this project?\r\n\r\n> Yes, I trust this folder\r\n  No, exit\r\n\r\n  ↑/↓ Navigate · enter Confirm")
+                check("agent status: Antigravity asking", m.agentScreenStatus() == .waiting)
+            }
             check("files: a change on disk changes the signature, even at the same size", {
                 let f = NSTemporaryDirectory() + "solanum-sig-\(UUID().uuidString).txt"
                 defer { try? FileManager.default.removeItem(atPath: f) }
