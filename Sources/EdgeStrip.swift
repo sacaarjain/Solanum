@@ -72,9 +72,14 @@ final class EdgeStripView: PageCanvas {
         // The strip's own column, centered in its width (which takes in the gap beside the terminals).
         let cx = (r.minX + Self.width / 2 + 3).rounded()
         let list = entries
-        var y: CGFloat = 12
-        // Room for the dots above the files' bar.
-        let room = max(0, Int((r.height - 12 - 80) / Self.step))
+        var y: CGFloat = 8
+        // The agents pill's mark over the dots, as the pill had it.
+        if !list.isEmpty {
+            if !measuring { symbol("sparkles", NSRect(x: cx - 7, y: y, width: 14, height: 14), th.accent, size: 10, weight: .semibold) }
+            y += 20
+        }
+        // Room for the dots above the files' bar (and its mark).
+        let room = max(0, Int((r.height - y - 100) / Self.step))
         let shown = list.count > room ? max(0, room - 1) : list.count
         for e in list.prefix(shown) {
             let d = NSRect(x: cx - Self.dot / 2, y: y, width: Self.dot, height: Self.dot)
@@ -99,6 +104,9 @@ final class EdgeStripView: PageCanvas {
                 fill(NSRect(x: cx - 3, y: y + 2, width: 6, height: 1), th.dimText.withAlphaComponent(0.5))
                 y += 11
             }
+            // The files-changed pill's mark over the bar, as the pill had it.
+            if !measuring { symbol("doc.text.magnifyingglass", NSRect(x: cx - 7, y: y, width: 14, height: 14), th.accent, size: 10, weight: .semibold) }
+            y += 20
             let files = pc.tracker.files
             let added = CGFloat(files.map(\.added).reduce(0, +)), removed = CGFloat(files.map(\.removed).reduce(0, +))
             let bar = NSRect(x: cx - 1.5, y: y, width: 3, height: 38)
@@ -114,7 +122,7 @@ final class EdgeStripView: PageCanvas {
             let n = "\(files.count)"
             let tw = PageCanvas.textWidth(n, Self.countFont)
             _ = text(n, Self.countFont, th.foreground, x: (cx - tw / 2).rounded(), y: bar.maxY + 4, width: tw + 2)
-            let spot = NSRect(x: 0, y: bar.minY - 4, width: r.width, height: bar.height + 22)
+            let spot = NSRect(x: 0, y: bar.minY - 24, width: r.width, height: bar.height + 42)
             hit(spot, "files") { [weak self, weak pc] in
                 self?.hideSummary()
                 pc?.expand()
