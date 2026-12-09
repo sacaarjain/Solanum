@@ -270,6 +270,25 @@ final class ChatController {
         refreshSoon()
     }
 
+    /// Just after a command: Claude Code's screen looked at often, so a menu it opens shows at once (for a few seconds).
+    func watchForMenu(_ tries: Int = 0, command: String? = nil) {
+        guard let pane else { return }
+        let s = view.suggestions
+        if let command, tries == 0 { s.loading = command; s.isHidden = false; view.needsLayout = true }
+        view.refreshQuestion(pane)
+        // Opened, or it printed something and nothing opened, or long enough: the box goes over to it, or away.
+        let printed = view.canvas.items.last.map { if case .output = $0.kind { return true } else { return false } } ?? false
+        if s.screenMenu != nil || tries >= 40 || (printed && tries > 3) {
+            if s.loading != nil {
+                s.loading = nil
+                s.isHidden = s.screenMenu == nil && s.items.isEmpty
+                view.needsLayout = true
+            }
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.watchForMenu(tries + 1) }
+    }
+
     func refreshSoon() {
         for d in [0.08, 0.2, 0.45] {
             DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in
@@ -294,6 +313,26 @@ final class ChatController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.pickMenuItem(text, steps: steps + 1) }
     }
 
+    /// The pictures behind each "[Image #N]" in what was in Claude Code's box: the files it keeps them in (or a copy
+    /// pasted here), to go with that text into the chat's box.
+    func claudePictures(in text: String) -> [(path: String, n: Int)] {
+        guard let pane, let pid = pane.pty?.foregroundPID, let cwd = PTYProcess.directory(of: pid),
+              let re = try? NSRegularExpression(pattern: #"\[Image #(\d+)\]"#) else { return [] }
+        var pictures: [(path: String, n: Int)] = []
+        for m in re.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let r = Range(m.range(at: 1), in: text), let n = Int(text[r]), !pictures.contains(where: { $0.n == n }) else { continue }
+            var retry = false
+            guard let found = ClaudeImages.lookup(n, pid: pid, cwd: cwd, retry: &retry) else { continue }
+            var path = found.url?.path
+            if path == nil, let tiff = found.image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("solanum-draft-\(n)-\(UUID().uuidString.prefix(6)).png")
+                if (try? png.write(to: url)) != nil { path = url.path }
+            }
+            if let path { pictures.append((path, n)) }
+        }
+        return pictures
+    }
+
     /// Moves what's written between the chat's box and Claude Code's (not while it asks something on its screen).
     func carryDraft(toChat: Bool) {
         guard let pane, pane.pty?.hasForegroundJob == true, pane.agent?.status != .waiting, pane.terminal.bracketedPaste else { return }
@@ -302,23 +341,7 @@ final class ChatController {
             let t = pane.terminal
             guard let text = ChatLog.promptBox((0..<t.rows).map { t.screen[$0].text() }, cursorRow: t.cursorY),
                   !text.hasPrefix("Press up to edit queued"), !text.hasPrefix("Try \"") else { return }
-            // Its pictures ("[Image #N]") with it: the files Claude Code keeps them in (or a copy pasted here).
-            var pictures: [(path: String, n: Int)] = []
-            if let pid = pane.pty?.foregroundPID, let cwd = PTYProcess.directory(of: pid),
-               let re = try? NSRegularExpression(pattern: #"\[Image #(\d+)\]"#) {
-                for m in re.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-                    guard let r = Range(m.range(at: 1), in: text), let n = Int(text[r]), !pictures.contains(where: { $0.n == n }) else { continue }
-                    var retry = false
-                    guard let found = ClaudeImages.lookup(n, pid: pid, cwd: cwd, retry: &retry) else { continue }
-                    var path = found.url?.path
-                    if path == nil, let tiff = found.image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("solanum-draft-\(n)-\(UUID().uuidString.prefix(6)).png")
-                        if (try? png.write(to: url)) != nil { path = url.path }
-                    }
-                    if let path { pictures.append((path, n)) }
-                }
-            }
-            restoreImages(pictures)
+            restoreImages(claudePictures(in: text))
             view.input.string = text
             view.textDidChange(Notification(name: NSText.didChangeNotification))
             pane.send(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
@@ -340,6 +363,8 @@ final class ChatController {
             guard let text = ChatLog.promptBox(rows, cursorRow: t.cursorY) else { return }
             self.view.canvas.takenBack(text)
             self.view.canvas.pending = []
+            // Its pictures come back with it, to go again when it's sent again.
+            self.restoreImages(self.claudePictures(in: text))
             self.view.input.string = text
             self.view.textDidChange(Notification(name: NSText.didChangeNotification))
             self.focusInput()
@@ -860,7 +885,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         attachments.frame = NSRect(x: box.minX + 8, y: box.minY + 6, width: box.width - 16, height: max(0, stripH - 6))
         inputScroll.frame = NSRect(x: box.minX + 8, y: box.minY + stripH, width: box.width - 16, height: ih)
         preview.place(above: attachments.frame, in: bounds)
-        let sh = suggestions.screenMenu.map { suggestions.menuHeight($0) } ?? CGFloat(min(suggestions.items.count, ChatSuggestions.maxRows)) * ChatSuggestions.rowH + 10
+        let sh = suggestions.screenMenu.map { suggestions.menuHeight($0) } ?? (suggestions.loading != nil ? 40 : CGFloat(min(suggestions.items.count, ChatSuggestions.maxRows)) * ChatSuggestions.rowH + 10)
         suggestions.frame = NSRect(x: box.minX, y: box.minY - sh - 6, width: min(box.width, suggestions.screenMenu == nil ? 620 : 680), height: sh)
         bar.frame = NSRect(x: box.minX + 6, y: box.maxY - barH, width: box.width - 12, height: barH - 4)
         input.frame.size.width = inputScroll.contentSize.width
@@ -919,7 +944,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         if items.map(\.insert) != suggestions.items.map(\.insert) { suggestions.selected = 0; suggestions.top = 0 }
         suggestions.items = items
         suggestions.range = range
-        suggestions.isHidden = items.isEmpty && suggestions.screenMenu == nil
+        suggestions.isHidden = items.isEmpty && suggestions.screenMenu == nil && suggestions.loading == nil
         suggestions.needsDisplay = true
         needsLayout = true
     }
@@ -1096,7 +1121,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         }
         if onScreen != suggestions.screenMenu {
             suggestions.screenMenu = onScreen
-            suggestions.isHidden = onScreen == nil && suggestions.items.isEmpty
+            suggestions.isHidden = onScreen == nil && suggestions.items.isEmpty && suggestions.loading == nil
             suggestions.needsDisplay = true
             needsLayout = true
             needsDisplay = true
@@ -1165,8 +1190,9 @@ final class ChatView: NSView, NSTextViewDelegate {
         let shown = typed.isEmpty ? text : typed
         let pics = images.compactMap { NSImage(contentsOfFile: $0) }
         if !pics.isEmpty { canvas.pendingPictures[shown] = pics }
-        // A command ("/mcp") isn't a message: nothing greyed waits for it.
+        // A command ("/mcp") isn't a message: nothing greyed waits for it; what it opens is looked for at once.
         if shown.hasPrefix("/"), !shown.contains("\n") {
+            controller?.watchForMenu(command: shown)
         } else if canvas.editingID != nil { canvas.resending = shown } else { canvas.addPending(shown) }
         canvas.resize(stickToBottom: true)
     }
@@ -2093,6 +2119,13 @@ final class ChatCanvas: PageCanvas {
         case .notice(let t):
             text(t, Self.smallFont, th.dimText, x: x, y: y, width: w, align: .center)
             return y + 18
+        case .output(let t):
+            // Under the command it came from, at the right, as Claude Code shows it ("⎿ Reconnected to solanum.").
+            let a = NSAttributedString(string: "⎿  " + t, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: th.dimText,
+                                                                      .paragraphStyle: { let p = NSMutableParagraphStyle(); p.alignment = .right; return p }()])
+            let h = drawAttributed(a, x: x + w * 0.2, y: y - 6, width: w * 0.8)
+            messageRects.append((NSRect(x: x + w * 0.2, y: y - 6, width: w * 0.8, height: h), t))
+            return y - 6 + h
         }
     }
 
@@ -2306,6 +2339,7 @@ final class ChatCanvas: PageCanvas {
             case .brief(let t): return "Brief: " + t
             case .solanum(let t): return t
             case .notice(let t): return "— " + t + " —"
+            case .output(let t): return "⎿ " + t
             case .plan(let p): return "Plan: " + p.workers.map { "\($0.name): \($0.task)" }.joined(separator: "\n") + (p.keep.isEmpty ? "" : "\nKept here: " + p.keep)
             case .started(let names): return "Started " + names.joined(separator: ", ")
             }
@@ -2926,6 +2960,8 @@ final class ChatSuggestions: PageCanvas {
     /// A menu Claude Code shows on its screen, drawn here instead (see ChatLog.screenMenu).
     var screenMenu: ChatLog.ScreenMenu?
     static let menuMaxRows = 12
+    /// A command just sent, while what it opens is on its way ("Opening /mcp…").
+    var loading: String? { didSet { needsDisplay = true } }
 
     /// The row under the pointer is the one picked (Return takes it), as in a menu.
     override var hover: String? {
@@ -3016,6 +3052,15 @@ final class ChatSuggestions: PageCanvas {
     override func render() -> CGFloat {
         if let m = screenMenu {
             drawMenu(m)
+            return bounds.height
+        }
+        if let l = loading {
+            let card = bounds.insetBy(dx: 0.5, dy: 0.5)
+            fill(card, th.background.mix(th.foreground, th.isDark ? 0.07 : 0.03).withAlphaComponent(1), radius: 10)
+            stroke(card, th.border, radius: 10)
+            let dots = String(repeating: ".", count: Int(Date().timeIntervalSinceReferenceDate * 3) % 3 + 1)
+            text("Opening " + l + dots, .systemFont(ofSize: 12.5), th.dimText, x: 14, y: 12, width: bounds.width - 28)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.33) { [weak self] in if self?.loading != nil { self?.needsDisplay = true } }
             return bounds.height
         }
         let card = bounds.insetBy(dx: 0.5, dy: 0.5)

@@ -95,6 +95,8 @@ struct ChatItem: Equatable {
         case solanum(String)
         /// "Interrupted", "Conversation compacted".
         case notice(String)
+        /// What a command run in Claude Code printed ("Reconnected to solanum."), under it.
+        case output(String)
         case plan(ChatPlan)
         /// The user started a plan from its card: its workers.
         case started([String])
@@ -317,6 +319,13 @@ final class ChatLog {
                 return true
             }
             items.append(ChatItem(id: id, kind: .notice("Interrupted")))
+            return true
+        }
+        if t.hasPrefix("<"), let out = Self.tag("local-command-stdout", in: t) ?? Self.tag("local-command-stderr", in: t) {
+            // What a command printed, under it (its escape codes left out).
+            let clean = out.replacingOccurrences(of: "\u{1b}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, clean != "(no content)" else { return false }
+            items.append(ChatItem(id: id, kind: .output(clean)))
             return true
         }
         if t.hasPrefix("<") {

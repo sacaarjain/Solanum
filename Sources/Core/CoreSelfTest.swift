@@ -1004,12 +1004,13 @@ enum CoreSelfTest {
                 case .brief(let t): return "brief:" + t
                 case .solanum(let t): return "solanum:" + t.prefix(9)
                 case .notice(let t): return "notice:" + t
+                case .output(let t): return "output:" + t
                 case .plan(let p): return "plan:" + p.workers.map(\.name).joined(separator: ",")
                 case .started(let n): return "started:" + n.joined(separator: ",")
                 }
             }
             check("chat: a transcript as a conversation", kinds == ["user:Fix the login.", "claude:Looking.", "tools:Read r/a.swift+0-0,Edit r/a.swift+3-2!", "claude:Done.",
-                                                                  "user:/clear", "solanum:[Solanum]"] && chatLog.withdrawn.count == 1, "\(kinds)")
+                                                                  "user:/clear", "output:x", "notice:Interrupted", "solanum:[Solanum]"], "\(kinds)")
             if case .tools(let calls)? = chatLog.items.dropFirst(2).first?.kind { check("chat: a tool's result", calls.first?.result == "1 import x") }
             // What an agent left running: long paths cut, the same command once with how many.
             let waitCmd = #"until grep -q "^RESULT" /private/tmp/claude-501/s/5614/scratchpad/full1.txt; do sleep 5; done"#
@@ -1060,6 +1061,11 @@ enum CoreSelfTest {
                              #"{"type":"user","uuid":"m2","parentUuid":"p0","message":{"content":"second try"}}"#,
                              #"{"type":"user","uuid":"m3","parentUuid":"m2","message":{"content":"and more"}}"#].joined(separator: "\n").utf8 + Data("\n".utf8)))
             check("chat: a message sent again takes the first's place", again.items.map(\.kind) == [.user("second try"), .user("and more")], "\(again.items.map(\.kind))")
+            // What a command printed, under it.
+            let outLog = ChatLog()
+            outLog.feed(Data((#"{"type":"user","uuid":"c1","message":{"content":"<command-name>/mcp</command-name>\n<command-message>mcp</command-message>\n<command-args></command-args>"}}"# + "\n"
+                              + #"{"type":"user","uuid":"c2","message":{"content":"<local-command-stdout>Reconnected to solanum.</local-command-stdout>"}}"# + "\n").utf8))
+            check("chat: a command's output", outLog.items.map(\.kind) == [.user("/mcp"), .output("Reconnected to solanum.")], "\(outLog.items.map(\.kind))")
             // A menu on Claude Code's screen (/mcp), read for the chat's box.
             let mcp = ChatLog.screenMenu(["❯ /mcp", "", "────────────────────", "  MCP servers", "  21 servers", "", "    User MCPs (/Users/me/.claude.json)",
                                           "  ❯ ✔ eziopath-mcp                 18 tools", "    ✔ sleeper                      16 tools", "", "    claude.ai",
