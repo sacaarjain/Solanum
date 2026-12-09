@@ -26,8 +26,9 @@ purple, and each planet theme is colored like its planet, with that planet besid
   the last window with its red button (closing its tabs one by one starts over, as does Restart Fresh), or are offered
   in the corner for a minute if you'd rather start fresh.
 - A corner notice when a long command finishes in a tab you're not looking at.
-- Updates itself: once a day it checks main in the repository it was built from and offers Update & Restart, which
-  builds main in a separate worktree (your checkout is never touched), installs it and restarts with your session.
+- Updates itself: once a day it checks the branch it was built from (main when that isn't on GitHub) in the repository
+  it was built from and offers Update & Restart, which builds that branch in a separate worktree (your checkout is
+  never touched), installs it and restarts with your session.
 
 **Claude Code**
 - Each prompt and its response is a turn: step through them (⌘↑ / ⌘↓), jump to one (⌘J), copy or collapse it.

@@ -2,8 +2,8 @@ import AppKit
 
 // Solanum updates itself from the repository it was built from. build.sh records that repository and the commit it
 // built in Info.plist (SolanumRepo, SolanumCommit). Once a day, and from Solanum › Check for Updates…, the updater
-// fetches origin/main there; when main has commits this build doesn't, a corner card lists them with an Update
-// button. Updating builds origin/main in a git worktree of that repository kept in Application Support, so the
+// fetches the branch it was built from there (SolanumBranch; main when origin hasn't got it); when that has commits
+// this build doesn't, a corner card lists them with an Update button. Updating builds that branch in a git worktree of that repository kept in Application Support, so the
 // checkout you work in (its branch, its uncommitted changes) is never touched, and installs it with build.sh. Solanum
 // only restarts into it when asked: Restart Now on the "ready" card or in Settings, or a restart of your own (⇧⌘R).
 // While an update waits (the cards dismissed), the flower in the tab bar shows a badge and Settings › System
@@ -41,7 +41,15 @@ final class Updater {
 
     let repo = (Bundle.main.object(forInfoDictionaryKey: "SolanumRepo") as? String).flatMap { $0.isEmpty ? nil : $0 }
     let built = (Bundle.main.object(forInfoDictionaryKey: "SolanumCommit") as? String).flatMap { $0.isEmpty ? nil : $0 }
-    /// Where updates are built: a worktree of the repository, on origin/main.
+    /// The branch it was built from (SolanumBranch): updates come from that branch on origin, or main when origin
+    /// hasn't got it, so a build of a branch isn't offered main in its place.
+    let branch = (Bundle.main.object(forInfoDictionaryKey: "SolanumBranch") as? String).flatMap { $0.isEmpty || $0 == "HEAD" ? nil : $0 } ?? "main"
+
+    /// Shell lines setting $b to the branch updates come from: this build's, if origin has it, else main.
+    private var pickBranch: String {
+        "b=\(shellQuote(branch)); git ls-remote --exit-code --heads origin \"$b\" >/dev/null 2>&1 || b=main"
+    }
+    /// Where updates are built: a worktree of the repository, on the branch updates come from.
     static var worktree: String {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Solanum/update").path
     }
@@ -100,7 +108,7 @@ final class Updater {
         return NSDictionary(contentsOfFile: app + "/Contents/Info.plist")?["SolanumCommit"] as? String
     }
 
-    /// Fetches origin/main and offers it if this build doesn't have it. `manual` (the menu, Settings) reports "up to
+    /// Fetches the branch updates come from and offers it if this build doesn't have it. `manual` (the menu, Settings) reports "up to
     /// date" and errors and shows the card again; `force` checks even if the daily check is off.
     func check(manual: Bool, force: Bool = false) {
         guard let repo, let built else {
@@ -117,11 +125,12 @@ final class Updater {
             return
         }
         checking = true
-        // The new commits on main, newest first ("unknown" when this build's commit isn't in the repository).
+        // The new commits on that branch, newest first ("unknown" when this build's commit isn't in the repository).
         let script = """
-            git fetch --quiet origin main || exit 3
-            git rev-parse origin/main
-            if git cat-file -e \(built)^{commit} 2>/dev/null; then git log --format='%h%x09%s' \(built)..origin/main; else echo unknown; fi
+            \(pickBranch)
+            git fetch --quiet origin "$b" || exit 3
+            git rev-parse "origin/$b"
+            if git cat-file -e \(built)^{commit} 2>/dev/null; then git log --format='%h%x09%s' \(built).."origin/$b"; else echo unknown; fi
             """
         GitRunner(dir: repo, remote: nil).run(script, timeout: 120) { [weak self] status, out, err in
             guard let self else { return }
@@ -138,7 +147,7 @@ final class Updater {
             guard !head.isEmpty, head != built, unknown || !commits.isEmpty else {
                 self.state = .idle
                 self.defaults.removeObject(forKey: Key.pending)
-                if manual { self.alert("Solanum is up to date", "This build (\(built.prefix(7))) has everything on main.") }
+                if manual { self.alert("Solanum is up to date", "This build (\(built.prefix(7))) has everything on \(self.branch).") }
                 return
             }
             self.state = .available(commits)
@@ -155,7 +164,7 @@ final class Updater {
 
     private func showAvailableCard(_ commits: [String]) {
         let n = commits.count
-        var lines = [n == 0 ? "main has moved on" : "\(n) new commit\(n == 1 ? "" : "s") on main"]
+        var lines = [n == 0 ? "\(branch) has moved on" : "\(n) new commit\(n == 1 ? "" : "s") on \(branch)"]
         lines += commits.prefix(3).map(Self.subject)
         if n > 3 { lines.append("and \(n - 3) more") }
         show(CornerNoticeView(title: "Solanum update", symbol: ("arrow.down.circle.fill", Config.shared.theme.accent), lines: lines,
@@ -174,7 +183,7 @@ final class Updater {
 
     // MARK: Updating
 
-    /// Builds origin/main in the worktree (made the first time) and installs it; `restart` then restarts into it,
+    /// Builds the branch updates come from in the worktree (made the first time) and installs it; `restart` then restarts into it,
     /// otherwise it waits for Restart Now or a restart of the user's own.
     func update(restart: Bool) {
         guard let repo, state != .building else { return }
@@ -189,17 +198,18 @@ final class Updater {
         let script = """
             exec >\(shellQuote(log.path)) 2>&1
             set -e
-            git fetch origin main
+            \(pickBranch)
+            git fetch origin "$b"
             git worktree prune
             if [ -e \(wt)/.git ]; then
-              git -C \(wt) checkout --quiet --detach --force origin/main
+              git -C \(wt) checkout --quiet --detach --force "origin/$b"
               git -C \(wt) clean -fdq
             else
               mkdir -p "$(dirname \(wt))"
-              git worktree add --detach \(wt) origin/main
+              git worktree add --detach \(wt) "origin/$b"
             fi
             cd \(wt)
-            ./build.sh
+            SOLANUM_BRANCH="$b" ./build.sh
             """
         GitRunner(dir: repo, remote: nil).run(script, timeout: 1800) { [weak self] status, _, _ in
             guard let self else { return }

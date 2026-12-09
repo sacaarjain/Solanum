@@ -141,10 +141,13 @@ cp Support/Bells.svg Support/Solanum.svg Support/QuantumMoon.png Support/Sleeper
 
 # Where this build came from, for Solanum's update check (Sources/Updater.swift): the repository (the main
 # checkout, also when building in a worktree) and the commit.
-REPO=""; COMMIT=""
+REPO=""; COMMIT=""; BRANCH="${SOLANUM_BRANCH:-}"
 if git rev-parse --git-dir >/dev/null 2>&1; then
   REPO="$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)"
   COMMIT="$(git rev-parse HEAD)"
+  # The branch, for updates to come from (the updater builds detached and says which, in SOLANUM_BRANCH).
+  [[ -n "$BRANCH" ]] || BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
+  [[ "$BRANCH" == HEAD ]] && BRANCH=""
 fi
 # Escaped for the plist, so a folder named like "R&D" doesn't break it.
 xml() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' <<<"$1"; }
@@ -169,6 +172,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
   <key>SolanumRepo</key><string>$(xml "$REPO")</string>
   <key>SolanumCommit</key><string>$COMMIT</string>
+  <key>SolanumBranch</key><string>$(xml "$BRANCH")</string>
   <!-- Listed under Finder's Open With for text files (Alternate rank: never made the default app). -->
   <key>CFBundleDocumentTypes</key>
   <array>
