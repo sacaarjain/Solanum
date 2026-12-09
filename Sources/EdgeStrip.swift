@@ -336,9 +336,7 @@ final class EdgeSummaryCanvas: PageCanvas {
         let left = Self.inset + Self.pad, right = w - Self.inset - Self.pad
         var y: CGFloat = 8
         if !entries.isEmpty {
-            let head = NSRect(x: left, y: y, width: right - left, height: 20)
-            _ = text(AgentsRunning.label(entries.map(\.info.status)).uppercased(), Self.headFont, th.dimText,
-                     x: left, y: AtlassianHeader.textY(Self.headFont, in: head), width: head.width)
+            let head = header("sparkles", AgentsRunning.label(entries.map(\.info.status)), y: y, left: left, right: right)
             y = head.maxY + 2
         }
         for e in entries {
@@ -352,10 +350,9 @@ final class EdgeSummaryCanvas: PageCanvas {
                 line(y, from: left, to: right, th.dimText.withAlphaComponent(0.25))
                 y += 6
             }
-            let row = NSRect(x: Self.inset, y: y, width: w - Self.inset * 2, height: Self.rowH)
-            let ty = AtlassianHeader.textY(Self.font, in: row), cy = AtlassianHeader.textY(Self.countFont, in: row)
             let files = pc.tracker.files
-            _ = text(files.count == 1 ? "1 file changed" : "\(files.count) files changed", Self.font, th.foreground, x: left, y: ty, width: (right - left) * 0.6)
+            let row = header("doc.text.magnifyingglass", files.count == 1 ? "1 file changed" : "\(files.count) files changed", y: y, left: left, right: right)
+            let cy = AtlassianHeader.textY(Self.countFont, in: row)
             let plus = "+\(files.map(\.added).reduce(0, +))", minus = "−\(files.map(\.removed).reduce(0, +))"
             let mw = PageCanvas.textWidth(minus, Self.countFont) + 2, pw = PageCanvas.textWidth(plus, Self.countFont) + 2
             _ = text(minus, Self.countFont, th.red, x: right - mw, y: cy, width: mw)
@@ -363,6 +360,15 @@ final class EdgeSummaryCanvas: PageCanvas {
             y = row.maxY
         }
         return y + 8
+    }
+
+    /// A section's heading: its mark (as on the strip) and its words in small capitals; the row it takes.
+    @discardableResult
+    private func header(_ mark: String, _ words: String, y: CGFloat, left: CGFloat, right: CGFloat) -> NSRect {
+        let head = NSRect(x: left, y: y, width: right - left, height: 22)
+        symbol(mark, NSRect(x: left - 2, y: head.minY, width: 14, height: head.height), th.accent, size: 10, weight: .semibold)
+        _ = text(words.uppercased(), Self.headFont, th.dimText, x: left + 17, y: AtlassianHeader.textY(Self.headFont, in: head), width: head.width - 17)
+        return head
     }
 
     /// One agent, everything on its row's middle: its dot (ringed with news), its group's chip, its tab's name, and
