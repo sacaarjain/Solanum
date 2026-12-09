@@ -2333,7 +2333,7 @@ enum SnapshotHelper {
                         let picked = canvas.selectedTurnID.flatMap { id in canvas.turnIDs.firstIndex(of: id).map { "\($0 + 1)" } } ?? "-"
                         let menu = NSMenuItem(title: "", action: #selector(TerminalView.selectPreviousBlock(_:)), keyEquivalent: "")
                         FileHandle.standardError.write("""
-                            chat-do \(what): turn=\(picked)/\(canvas.turnIDs.count) folded=\(canvas.collapsedTurns.count) finds=\(canvas.findMatches.count) \
+                            chat-do \(what): busy=\(String(reflecting: canvas.busy)) q=\(canvas.question != nil) sending=\(canvas.sendingNow.count) queued=\(canvas.queuedNow.count) items=\(canvas.items.count) turn=\(picked)/\(canvas.turnIDs.count) folded=\(canvas.collapsedTurns.count) finds=\(canvas.findMatches.count) \
                             bar=\(pane.searchBar.map { _ in "open" } ?? "-") prev-enabled=\(pane.validateMenuItem(menu))
 
                             """.data(using: .utf8)!)

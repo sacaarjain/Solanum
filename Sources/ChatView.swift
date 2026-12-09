@@ -289,6 +289,12 @@ final class ChatController {
             giveBack(d)
             return
         }
+        // Nothing to stop (Claude isn't working): Esc goes no further, since a second one in Claude Code opens its
+        // rewind menu.
+        // (Just after a message is sent counts as working: Claude Code has it, and may not show so yet.)
+        pane?.updateAgent()
+        let justSent = lastSent.map { Date().timeIntervalSince($0.at) < 3 } ?? false
+        guard pane?.agent?.status == .working || justSent else { return }
         pane?.send("\u{1b}")
         // Stopped: no busy line kept on waiting for a reply that isn't coming.
         view.stopped()
@@ -1553,6 +1559,9 @@ final class ChatCanvas: PageCanvas {
         }
         let first = seen.isEmpty, now = Date()
         var editing = first ? nil : editingID(in: old)
+        // What comes in is drawn as well as what was (the oldest isn't let go to keep to shownCount), so the height
+        // changes only where things change, at the foot, and nothing moves for the top going.
+        if !first { shownCount += items.filter { !seen.contains($0.id) }.count }
         for it in items where !seen.contains(it.id) {
             seen.insert(it.id)
             if case .user(let t) = it.kind {
