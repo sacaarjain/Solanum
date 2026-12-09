@@ -343,6 +343,24 @@ final class AgentRailView: PageCanvas {
         targets[id] = .opened(t)
         let r = NSRect(x: pad - 4 + indent, y: y, width: w - pad * 2 + 8 - indent, height: 24)
         markCurrent(r, current: t === activeTab, hovered: hover == id)
+        // A coding agent running in it (an Antigravity or Codex it started): shown as one, its mark and what it's doing.
+        if let a = t.agent {
+            let said: String
+            switch a.status {
+            case .working: said = "working"
+            case .waiting: said = "needs you"
+            case .done: said = "done"
+            case .failed: said = "failed"
+            }
+            let sw = min(PageCanvas.textWidth(said, Self.countFont) + 1, (r.width - 40) / 2)
+            let sx = r.maxX - 8 - sw
+            if !measuring { _ = a.draw(at: r.minX + 5, midY: y + 12) }
+            let nameX = r.minX + 5 + AgentInfo.markSide + 3 + 6 + 6
+            text(t.title, Self.lineFont, th.foreground, x: nameX, y: y + 4.5, width: sx - 8 - nameX)
+            text(said, Self.countFont, a.status == .waiting ? a.status.color : th.dimText, x: sx, y: y + 5, width: sw)
+            hit(r, id) { [weak self] in self?.go(id) }
+            return y + 26
+        }
         let (_, state) = t.openedState()
         let dot: NSColor, said: String
         let running = t.focusedPane.terminal.currentBlock.flatMap { $0.state == .running ? $0.duration : nil }
