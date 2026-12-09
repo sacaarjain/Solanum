@@ -1501,7 +1501,7 @@ enum SnapshotHelper {
                             guard let l = t.line(abs: a), let c = l.cells.first else { return "\(a): -" }
                             return "\(a): \(String(Character(Unicode.Scalar(c.ch) ?? " "))) bg=\(c.bg) len=\(l.trimmedLength) \(l.text().prefix(30))"
                         }
-                        FileHandle.standardError.write("turns: \(turns) last=\(t.lastAbs) cursor=\(t.cursorAbs) box=\(t.blocks.last.flatMap { t.agentInputBoxTop($0) }.map(String.init) ?? "-")\n\(rows.joined(separator: "\n"))\n".data(using: .utf8)!)
+                        FileHandle.standardError.write("turns: \(turns) agentBlock=\(t.blocks.last?.isAgentSession ?? false) selected=\(pane.selectedBlock?.command ?? "-") last=\(t.lastAbs) cursor=\(t.cursorAbs) box=\(t.blocks.last.flatMap { t.agentInputBoxTop($0) }.map(String.init) ?? "-")\n\(rows.joined(separator: "\n"))\n".data(using: .utf8)!)
                     }
                     if action == "print-agent-tail" {
                         let tail = (max(pane.terminal.firstAbs, pane.terminal.lastAbs - 30)...pane.terminal.lastAbs).compactMap { pane.terminal.line(abs: $0)?.text() }.filter { !$0.isEmpty }

@@ -442,7 +442,7 @@ enum Projects {
             out.append("lastAbs=\(t.lastAbs) cursorAbs=\(t.cursorAbs) cols=\(t.cols) rows=\(t.rows) alt=\(t.usingAlt)")
             for b in t.blocks.suffix(3) {
                 let turns = t.agentTurns(in: b)
-                out.append("block \(b.command.prefix(40)) state=\(b.state) prompt=\(b.promptLine) out=\(b.outputLine.map(String.init) ?? "-") end=\(b.endLine.map(String.init) ?? "-") restored=\(b.restored) box=\(t.agentInputBoxTop(b).map(String.init) ?? "-") turns=\(turns.suffix(3).map { "\($0.promptLine)-\($0.promptEnd)..\($0.end)" })")
+                out.append("block \(b.command.prefix(40)) state=\(b.state) agent=\(b.isAgentSession) prompt=\(b.promptLine) out=\(b.outputLine.map(String.init) ?? "-") end=\(b.endLine.map(String.init) ?? "-") restored=\(b.restored) box=\(t.agentInputBoxTop(b).map(String.init) ?? "-") turns=\(turns.suffix(3).map { "\($0.promptLine)-\($0.promptEnd)..\($0.end)" })")
             }
             for a in max(t.firstAbs, t.lastAbs - 16)...t.lastAbs {
                 guard let l = t.line(abs: a), let c = l.cells.first else { out.append("\(a): -"); continue }

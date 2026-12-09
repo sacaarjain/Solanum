@@ -806,6 +806,8 @@ final class TerminalView: NSView, TerminalDelegate {
     /// Claude Code on this Mac: its Chat | Terminal switch, and its chat when that's the view.
     func updateChat() {
         let claude = !exited && remote == nil && pty?.foregroundAgent == .claude && pty?.hasForegroundJob == true || devPretendingClaude
+        // The command it runs in is Claude Code's session, whatever it's called (an alias, a script).
+        if claude, let b = terminal.currentBlock, b.state == .running, !b.runsAgent { b.runsAgent = true; needsDisplay = true }
         if claude, chat == nil { chat = ChatController(pane: self); needsLayout = true }
         chat?.update(claudeRunning: claude)
     }

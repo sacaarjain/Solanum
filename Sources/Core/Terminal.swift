@@ -42,7 +42,10 @@ final class Block {
     var failed: Bool { state == .finished && (exitCode ?? 0) != 0 }
 
     /// True when the command launched an AI agent session (Claude Code), whose run time isn't meaningful.
-    var isAgentSession: Bool { Block.namesAgentSession(command) }
+    var isAgentSession: Bool { runsAgent || Block.namesAgentSession(command) }
+    /// Claude Code was seen running in it (set by the view): an alias or script that starts it ("c --resume …") is a
+    /// session too, though its command doesn't say so.
+    var runsAgent = false
 
     static func namesAgentSession(_ command: String) -> Bool {
         command.split(separator: " ").contains { word in
