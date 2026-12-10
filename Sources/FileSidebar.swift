@@ -732,8 +732,6 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     static let showsRepoBadges = true
 
     private func repoBadge(_ n: FileNode) -> SidebarRowView.RepoBadge? {
-        // Not shown yet: the badges (and a repository's outline) draw over long folder names. The bottom bar and Git
-        // Changes still list the repositories.
         guard Self.showsRepoBadges else { return nil }
         guard n.item.isDirectory, !repos.isEmpty else { return nil }
         if let r = repos[n.item.path] {
@@ -1101,9 +1099,11 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         for row in 0..<outline.numberOfRows {
             guard let n = node(at: row) else { continue }
             let name = ceil((n.item.name as NSString).size(withAttributes: [.font: font]).width)
-            // Room on the right for the git letter, plus the terminal glyph and open-file dot when shown.
+            // Room on the right for the git letter, plus the terminal glyph and open-file dot when shown. Not for a
+            // repository's badge: it fits itself into what room the name leaves (widening the column for it put the
+            // rows' outlines past the sidebar's edge).
             let m = marks(n)
-            let trailing: CGFloat = 26 + (m.terminal == .none ? 0 : 18) + (m.file == .inside ? 11 : 0) + (repoBadge(n).map { $0.width + 8 } ?? 0)
+            let trailing: CGFloat = 26 + (m.terminal == .none ? 0 : 18) + (m.file == .inside ? 11 : 0)
             // The cell's indent, then the icon (2 + 16 + 5) before the name.
             widest = max(widest, outline.frameOfCell(atColumn: 0, row: row).minX + 23 + name + trailing)
         }
@@ -1923,19 +1923,36 @@ final class SidebarRowView: NSTableRowView {
         static let font = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
         static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
 
-        /// What it says, in pieces with their colors.
-        func parts(_ th: Theme) -> [(String, NSFont, NSColor)] {
+        typealias Part = (String, NSFont, NSColor)
+
+        /// What it says, in pieces with their colors, the branch cut to `keep` characters at each end.
+        private func parts(_ th: Theme, keep: Int?) -> [Part] {
             if inside > 0 { return [("\(inside) \(worktrees ? "worktree" : "repo")\(inside == 1 ? "" : "s")", Self.font, th.dimText)] }
-            let name = branch.count > 18 ? String(branch.prefix(8)) + "…" + String(branch.suffix(8)) : branch
-            var out: [(String, NSFont, NSColor)] = [(name, Self.font, th.dimText)]
+            var out: [Part] = []
+            if let keep {
+                let name = branch.count > keep * 2 + 1 ? String(branch.prefix(keep)) + "…" + String(branch.suffix(keep)) : branch
+                out.append((name, Self.font, th.dimText))
+            }
             if changes > 0 { out.append(("●\(changes)", Self.countFont, GitTreeStatus.badge("M").color)) }
             if ahead > 0 { out.append(("↑\(ahead)", Self.countFont, th.accent)) }
             if behind > 0 { out.append(("↓\(behind)", Self.countFont, GitTreeStatus.badge("M").color)) }
             return out
         }
 
-        var width: CGFloat {
-            parts(Config.shared.theme).reduce(CGFloat(10)) { $0 + ceil(($1.0 as NSString).size(withAttributes: [.font: $1.1]).width) + 4 } - 4
+        /// What fits in `room` beside the folder's name: the branch shortened (its middle left out) or left out, the
+        /// counts kept; nil when not even they fit (the outline and the tooltip still say it's a repository). It had
+        /// been drawn over long names.
+        func parts(_ th: Theme, fitting room: CGFloat) -> [Part]? {
+            let keeps: [Int?] = inside > 0 ? [nil] : [8, 6, 4, 2, nil]
+            for k in keeps {
+                let p = parts(th, keep: k)
+                if !p.isEmpty, Self.width(p) <= room { return p }
+            }
+            return nil
+        }
+
+        static func width(_ parts: [Part]) -> CGFloat {
+            parts.reduce(CGFloat(10)) { $0 + ceil(($1.0 as NSString).size(withAttributes: [.font: $1.1]).width) + 4 } - 4
         }
 
         var tip: String {
@@ -2009,13 +2026,13 @@ final class SidebarRowView: NSTableRowView {
             x -= 11
         }
         repoRect = .zero
-        if let repo {
-            let w = repo.width
+        if let repo, let parts = repo.parts(th, fitting: x - 2 - (nameEnd + 8)) {
+            let w = RepoBadge.width(parts)
             let box = NSRect(x: x - w - 2, y: bounds.midY - 8, width: w, height: 16)
             th.foreground.withAlphaComponent(th.isDark ? 0.08 : 0.07).setFill()
             NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).fill()
             var tx = box.minX + 5
-            for (s, font, color) in repo.parts(th) {
+            for (s, font, color) in parts {
                 let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
                 let size = (s as NSString).size(withAttributes: attrs)
                 (s as NSString).draw(at: NSPoint(x: tx, y: bounds.midY - size.height / 2), withAttributes: attrs)
@@ -2023,6 +2040,13 @@ final class SidebarRowView: NSTableRowView {
             }
             repoRect = box
         }
+    }
+
+    /// Where the row's name ends.
+    private var nameEnd: CGFloat {
+        guard numberOfColumns > 0, let tf = (view(atColumn: 0) as? NSTableCellView)?.textField else { return 0 }
+        let f = convert(tf.bounds, from: tf)
+        return f.minX + min(f.width, ceil(tf.attributedStringValue.size().width))
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
