@@ -922,6 +922,15 @@ final class ChatView: NSView, NSTextViewDelegate {
         inputScroll.documentView = input
         inputScroll.clipsToBounds = true
         inputScroll.contentView.clipsToBounds = true
+        // Scrolled (the cursor moved up past its top, a line added above): drawn again around it, as typing does;
+        // what was drawn where it scrolled from stayed over the conversation until something else redrew it.
+        inputScroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: inputScroll.contentView, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.needsDisplay = true
+            self.canvas.setNeedsDisplay(self.canvas.visibleRect)
+            self.inputScroll.needsDisplay = true
+        }
         inputScroll.drawsBackground = false
         inputScroll.hasVerticalScroller = true
         inputScroll.autohidesScrollers = true
@@ -1030,7 +1039,11 @@ final class ChatView: NSView, NSTextViewDelegate {
         return "Message Claude…"
     }
 
-    func textViewDidChangeSelection(_ notification: Notification) { updateSuggestions() }
+    func textViewDidChangeSelection(_ notification: Notification) {
+        updateSuggestions()
+        // The cursor stays in view as it moves (↑ to a line scrolled out of the box above).
+        input.scrollRangeToVisible(input.selectedRange())
+    }
 
     /// The "/" or "@" list for the word at the cursor, or none.
     func updateSuggestions() {

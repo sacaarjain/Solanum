@@ -497,6 +497,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let view = top("View")
         _ = add(view, "Command Palette…", #selector(TerminalWindowController.showCommandPalette(_:)), "p", [.command, .shift])
         _ = add(view, "Toggle File Sidebar", #selector(TerminalWindowController.toggleFileSidebar(_:)), "b")
+        _ = add(view, "Switch Sidebar: Files / Agents", #selector(TerminalWindowController.toggleSidebarMode(_:)), "a", [.command, .control])
         _ = add(view, "Pin Sidebar Folder", #selector(TerminalWindowController.togglePinnedSidebarFolder(_:)), "b", [.command, .shift])
         _ = add(view, "Toggle Right Sidebar", #selector(TerminalWindowController.toggleRightSidebar(_:)), "b", [.command, .option])
         _ = add(view, "Refresh Tab", #selector(TerminalWindowController.refreshTab(_:)), "r")

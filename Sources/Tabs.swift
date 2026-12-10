@@ -2582,6 +2582,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
         updateFileChrome()
     }
 
+    /// ⌃⌘A: the sidebar from its files to its agents or back (shown, if it was hidden).
+    @objc func toggleSidebarMode(_ sender: Any?) {
+        let s = rootView.sidebar
+        s.mode = s.mode == .files ? .agents : .files
+        if !rootView.sidebarVisible { toggleFileSidebar(nil) }
+    }
+
     var hasRunningJobs: Bool { allTabs.contains { $0.hasRunningJobs } }
 
     // MARK: Actions
