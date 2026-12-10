@@ -2819,8 +2819,22 @@ final class ChatCanvas: PageCanvas {
     // MARK: Text
 
     func attributedHeight(_ a: NSAttributedString, width: CGFloat) -> CGFloat {
-        ceil(a.boundingRect(with: NSSize(width: max(1, width), height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height)
+        let key = HeightKey(text: a, width: width)
+        if let h = heights[key] { return h }
+        let h = ceil(a.boundingRect(with: NSSize(width: max(1, width), height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height)
+        if heights.count > 5000 { heights = [:] }
+        heights[key] = h
+        return h
     }
+
+    /// Heights worked out before, by text (its attributes too) and width: every pass lays out the whole conversation
+    /// (twice for a card, and again for the header's blur), and a long block took milliseconds each time (a worker's
+    /// report, its screen's last lines and all, made a scroll stutter).
+    private struct HeightKey: Hashable {
+        let text: NSAttributedString
+        let width: CGFloat
+    }
+    private var heights: [HeightKey: CGFloat] = [:]
 
     @discardableResult
     func drawAttributed(_ a: NSAttributedString, x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
@@ -2850,9 +2864,32 @@ final class ChatCanvas: PageCanvas {
                     NSRect(x: rect.minX + r.minX, y: rect.minY + r.minY, width: max(rect.width, 3), height: rect.height).fill()
                 }
             }
-            a.draw(with: r, options: [.usesLineFragmentOrigin, .usesFontLeading])
+            // Laid out once, and only the lines in the part being redrawn drawn: a.draw laid all of it out again on
+            // every pass.
+            let l = drawLayout(a, width: width)
+            let part = dirty.intersection(r).offsetBy(dx: -r.minX, dy: -r.minY)
+            let glyphs = l.lm.glyphRange(forBoundingRect: part, in: l.tc)
+            l.lm.drawBackground(forGlyphRange: glyphs, at: r.origin)
+            l.lm.drawGlyphs(forGlyphRange: glyphs, at: r.origin)
         }
         return h
+    }
+
+    /// Text laid out to draw, by text and width (as `heights`).
+    private var drawLayouts: [HeightKey: (storage: NSTextStorage, lm: NSLayoutManager, tc: NSTextContainer)] = [:]
+
+    private func drawLayout(_ a: NSAttributedString, width: CGFloat) -> (storage: NSTextStorage, lm: NSLayoutManager, tc: NSTextContainer) {
+        let key = HeightKey(text: a, width: width)
+        if let l = drawLayouts[key] { return l }
+        let storage = NSTextStorage(attributedString: a)
+        let lm = NSLayoutManager(), tc = NSTextContainer(size: NSSize(width: max(1, width), height: .greatestFiniteMagnitude))
+        tc.lineFragmentPadding = 0
+        lm.addTextContainer(tc)
+        storage.addLayoutManager(lm)
+        lm.ensureLayout(for: tc)
+        if drawLayouts.count > 400 { drawLayouts = [:] }
+        drawLayouts[key] = (storage, lm, tc)
+        return (storage, lm, tc)
     }
 }
 

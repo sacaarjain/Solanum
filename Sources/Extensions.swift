@@ -488,7 +488,8 @@ class PageCanvas: NSView {
     private var pressed: String?
     /// True while only measuring: nothing is drawn.
     private(set) var measuring = false
-    private var dirty: NSRect = .infinite
+    /// The part being redrawn (everything, outside a draw).
+    private(set) var dirty: NSRect = .infinite
     private var imageObserver: NSObjectProtocol?
 
     override var isFlipped: Bool { true }
