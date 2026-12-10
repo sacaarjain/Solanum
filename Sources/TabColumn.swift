@@ -84,7 +84,8 @@ final class TabColumn: NSObject, TabOwner {
 
     func select(index: Int) {
         guard tabs.indices.contains(index) else { return }
-        tabs[index].group?.collapsed = false
+        // A project's group stays collapsed: the tab gone into shows beside its Lead (see hiddenInGroup).
+        if let g = tabs[index].group, g.project == nil { g.collapsed = false }
         content.subviews.forEach { $0.removeFromSuperview() }
         activeIndex = index
         let tab = tabs[index]
@@ -262,9 +263,9 @@ final class TabColumn: NSObject, TabOwner {
     /// Collapsing hides a group's tabs; if the active tab is among them, the nearest visible tab takes over.
     func setCollapsed(_ g: TabGroup, _ collapsed: Bool) {
         g.collapsed = collapsed
-        if collapsed, let active = activeTab, active.group === g {
+        if collapsed, let active = activeTab, active.group === g, active.hiddenInGroup {
             let order = tabs.indices.sorted { abs($0 - activeIndex) < abs($1 - activeIndex) }
-            if let i = order.first(where: { tabs[$0].group?.collapsed != true }) {
+            if let i = order.first(where: { !tabs[$0].hiddenInGroup }) {
                 select(index: i)
             } else {
                 insertTab(cwd: nil, at: tabs.count, group: nil)
@@ -505,7 +506,7 @@ final class TabColumn: NSObject, TabOwner {
         var i = activeIndex
         for _ in 1..<tabs.count {
             i = (i + d + tabs.count) % tabs.count
-            if tabs[i].group?.collapsed != true { return select(index: i) }
+            if !tabs[i].hiddenInGroup { return select(index: i) }
         }
     }
 

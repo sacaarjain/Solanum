@@ -162,6 +162,16 @@ enum DividerBand {
 }
 
 /// One tab: a tree of terminal panes, and the files opened in it (shown above the terminal).
+extension TabSession {
+    /// Out of sight in its collapsed group. A project's group keeps its Lead out to click into, and the tab you're in
+    /// (a worker's, gone into from the Lead) out beside it, rather than opening the group again.
+    var hiddenInGroup: Bool {
+        guard let g = group, g.collapsed else { return false }
+        guard let p = g.project else { return true }
+        return p.lead !== self && (owner as? TabColumn)?.activeTab !== self
+    }
+}
+
 final class TabSession: NSObject {
     let root = PaneRootView()
     /// What the window shows for this tab: the open files on top, `root` (the terminal) below.
@@ -3493,7 +3503,7 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         for t in c.tabs {
             if let g = t.group, g !== prev { chipSpace += chipWidth(g) + 6 }
             prev = t.group
-            if t.group?.collapsed != true { visible += 1 }
+            if !t.hiddenInGroup { visible += 1 }
         }
         flowerRect = showsFlower ? CGRect(x: bounds.width - 38, y: (bounds.height - 26) / 2, width: 26, height: 26) : .null
         var rightLimit = showsFlower ? flowerRect.minX - 6 : bounds.width - 6
@@ -3543,7 +3553,7 @@ final class TabBarView: NSView, NSTextFieldDelegate {
                 x += cw + 6
             }
             prev = t.group
-            if t.group?.collapsed == true {
+            if t.hiddenInGroup {
                 tabRects.append(.null)
             } else {
                 tabRects.append(CGRect(x: x, y: y, width: w, height: h))
@@ -3616,7 +3626,7 @@ final class TabBarView: NSView, NSTextFieldDelegate {
             // A tab in a collapsed group is tucked under its chip, its group's tabs end to end as they'd show, the last
             // just left of the chip's right edge: closing slides them in under it together, opening out again.
             if r.isNull, let g = t.group, let chip = chips.first(where: { $0.group === g })?.rect {
-                let mates = c.tabs.filter { $0.group === g }
+                let mates = c.tabs.filter { $0.group === g && $0.hiddenInGroup }
                 let k = mates.firstIndex { $0 === t } ?? 0
                 r = CGRect(x: chip.maxX - CGFloat(mates.count - k) * (foldWidth + 4), y: (bounds.height - 28) / 2, width: foldWidth, height: 28)
                 foldedNow.insert(ObjectIdentifier(t))
