@@ -2018,8 +2018,17 @@ final class TerminalPane: TerminalDelegate, Groupable {
         let z = shown.map { $0.max() ?? -1 } ?? min(last - top, terminal.rows - 1)
         guard a <= z else { return }
         let m = canvas.metrics, s = Float(GetDpiForWindow(hwnd)) / 96
-        let x = canvas.contentX - 4 * s, y = canvas.contentY + Float(a) * m.cellHeight - 2 * s
-        let w = Float(terminal.cols) * m.cellWidth + 8 * s, h = Float(z - a + 1) * m.cellHeight + 4 * s
+        // Rows above a growing picture strip are drawn higher by it (ImageTokens.Lift): the outline goes with them, its
+        // top with the prompt's text and its bottom where the rows below stay, so it takes in the strip.
+        let lifts = imageChips.lifts
+        func rowTop(_ r: Int) -> Float {
+            let y = canvas.contentY + Float(r) * m.cellHeight
+            return lifts.isEmpty ? y : y - Float(ImageTokens.stripShift(top: Double(y), lifts))
+        }
+        if let area = canvas.terminalArea { sol_canvas_push_clip(canvas.raw, area.x - 8 * s, area.y, area.width + 16 * s, area.height) }
+        defer { if canvas.terminalArea != nil { sol_canvas_pop_clip(canvas.raw) } }
+        let x = canvas.contentX - 4 * s, y = rowTop(a) - 2 * s
+        let w = Float(terminal.cols) * m.cellWidth + 8 * s, h = rowTop(z) + m.cellHeight + 2 * s - y
         sol_canvas_fill_rounded(canvas.raw, x, y, w, h, 6 * s, TerminalPalette.accent, 0.09)
         sol_canvas_stroke_rounded(canvas.raw, x + 0.5, y + 0.5, w - 1, h - 1, 6 * s, TerminalPalette.accent, 0.85, max(1, s.rounded()))
         // A prompt's place among its session's, "Prompt 3 of 7": set into Claude Code's divider line above the prompt at
@@ -2036,15 +2045,18 @@ final class TerminalPane: TerminalDelegate, Groupable {
             } == true
             if isDivider {
                 // The line's cells under the label give way to the background, with a little room either side.
-                let rowY = canvas.contentY + Float(dividerRow) * m.cellHeight
+                let rowY = rowTop(dividerRow)
                 let textX = (x + w - tw - 8 * s).rounded()
                 sol_canvas_backdrop_rect(canvas.raw, textX - 8 * s, rowY, x + w - textX + 8 * s, m.cellHeight, TerminalPalette.background)
                 sol_canvas_draw_label(canvas.raw, textX, rowY, tw + 2, m.cellHeight, units, Int32(units.count), pixels, 1, TerminalPalette.accent, 1)
                 return
             }
             let ph = (pixels * 1.45).rounded(), pw = (tw + 14 * s).rounded()
-            let above = (y - 2 * s - ph).rounded(), px = (x + w - (above >= 0 ? 0 : 6 * s) - pw).rounded()
-            let py = above >= 0 ? above : (canvas.contentY + Float(a) * m.cellHeight + (m.cellHeight - ph) / 2).rounded()
+            // Room above means within the terminal (the label would be cut off over the tab bar).
+            let areaTop = canvas.terminalArea?.y ?? 0
+            let room = (y - 2 * s - ph).rounded()
+            let above = room >= areaTop ? room : -1, px = (x + w - (above >= 0 ? 0 : 6 * s) - pw).rounded()
+            let py = above >= 0 ? above : (rowTop(a) + (m.cellHeight - ph) / 2).rounded()
             if above < 0 {
                 sol_canvas_fill_rounded(canvas.raw, px, py, pw, ph, ph / 2, TerminalPalette.background, 0.85)
                 sol_canvas_fill_rounded(canvas.raw, px, py, pw, ph, ph / 2, TerminalPalette.accent, 0.14)
