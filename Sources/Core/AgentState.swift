@@ -170,10 +170,14 @@ extension Terminal {
         func matches(_ re: NSRegularExpression?, _ l: String) -> Bool {
             re?.firstMatch(in: l, range: NSRange(l.startIndex..., in: l)) != nil
         }
-        // A menu: the highlighted option plus at least one more numbered option within a few lines.
+        // A menu: the highlighted option plus at least one more numbered option within a few lines, and the keys to
+        // answer it said under it ("Esc to cancel", "Enter to select", an option "… (esc)"). A numbered list in a
+        // message or a reply ("❯ 1. …" in the box, "● 1. …") has no such hint.
         for (i, l) in lines.enumerated() where matches(Self.selectedOption, l) {
             let near = lines[max(0, i - 6)..<min(lines.count, i + 7)]
-            if near.filter({ matches(Self.option, $0) }).count >= 2 { return .waiting }
+            let below = lines[i..<min(lines.count, i + 12)].map { $0.lowercased() }
+            let keys = below.contains { $0.contains("esc") || $0.contains("enter to") || $0.contains("to navigate") || $0.contains("to select") }
+            if keys, near.filter({ matches(Self.option, $0) }).count >= 2 { return .waiting }
         }
         // Antigravity's menus aren't numbered: its hint under one says so ("↑/↓ Navigate · enter Confirm").
         if lines.suffix(8).contains(where: { let l = $0.lowercased(); return l.contains("navigate") && l.contains("confirm") }) { return .waiting }

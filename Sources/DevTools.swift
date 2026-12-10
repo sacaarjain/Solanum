@@ -549,7 +549,7 @@ enum SelfTest {
             do {
                 // A question near the top of a tall screen counts, as it does at the bottom; old menus further up don't.
                 let (t, _) = make(40, 50)
-                feed(t, "Trust this folder?\r\n❯ 1. Yes\r\n  2. No\r\n")
+                feed(t, "Trust this folder?\r\n❯ 1. Yes\r\n  2. No\r\n\r\nEnter to confirm · Esc to cancel\r\n")
                 check("agent status: question at the top of a tall screen", t.agentScreenStatus() == .waiting)
                 feed(t, String(repeating: "line\r\n", count: 30))
                 check("agent status: an old question far above isn't live", t.agentScreenStatus() == .done)
@@ -566,6 +566,9 @@ enum SelfTest {
                 let (m, _) = make(60, 12)
                 feed(m, "Do you trust the contents of this project?\r\n\r\n> Yes, I trust this folder\r\n  No, exit\r\n\r\n  ↑/↓ Navigate · enter Confirm")
                 check("agent status: Antigravity asking", m.agentScreenStatus() == .waiting)
+                let (n, _) = make(60, 12)
+                feed(n, "❯ 1. read the file\r\n  2. fix the bug\r\n  3. run the tests\r\n\(rule)\r\n? for shortcuts")
+                check("agent status: a numbered list in the box isn't a question", n.agentScreenStatus() == .done)
             }
             check("files: a change on disk changes the signature, even at the same size", {
                 let f = NSTemporaryDirectory() + "solanum-sig-\(UUID().uuidString).txt"
