@@ -196,7 +196,11 @@ final class ChatController {
     func send(parts: [Part], submit: Bool = true) -> Bool {
         guard let pane, pane.terminal.bracketedPaste else { return false }
         pane.updateAgent()
-        if pane.agent?.status == .waiting { return false }
+        if pane.agent?.status == .waiting {
+            guard submit else { return false }
+            closeQuestion { [weak self] in _ = self?.send(parts: parts, submit: submit) }
+            return true
+        }
         var at = 0.0
         for p in parts {
             switch p {
@@ -260,7 +264,28 @@ final class ChatController {
     func send(_ text: String) -> Bool {
         guard let pane, pane.terminal.bracketedPaste else { return false }
         pane.updateAgent()
-        if pane.agent?.status == .waiting { return false }
+        sentAsAnswer = false
+        if pane.agent?.status == .waiting {
+            // What's typed answers the question when it can: an option by its number or words, or your own words where
+            // it takes them ("Type something else", "tell Claude what to do differently").
+            if let q = ChatLog.question((0..<pane.terminal.rows).map { pane.terminal.screen[$0].text() }),
+               let picked = ProjectTools.pick(text, from: q.options.map { ($0.key, $0.label) }) {
+                sentAsAnswer = true
+                answer(q.options[picked.index].key)
+                if let words = picked.typeIn {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak pane] in
+                        guard let pane else { return }
+                        if pane.terminal.bracketedPaste { pane.sendPaste(words) } else { pane.send(words) }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak pane] in pane?.send("\r") }
+                    }
+                }
+                refreshSoon()
+                return true
+            }
+            // A menu with nothing to type into (/model): it's closed, and this goes as a message.
+            closeQuestion { [weak self] in _ = self?.send(text) }
+            return true
+        }
         if text.hasPrefix("/"), !text.contains("\n") {
             pane.send(text)
             pressReturn(after: 0.25)
@@ -280,6 +305,24 @@ final class ChatController {
         let arrow = to > from ? "\u{1b}[B" : "\u{1b}[A"
         pane.send(String(repeating: arrow, count: abs(to - from)))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak pane] in pane?.send("\r") }
+    }
+
+    /// The last thing sent answered the question on screen (it isn't a message of its own).
+    private(set) var sentAsAnswer = false
+
+    /// A message sent while Claude Code shows a menu it can't answer: Esc first (the menu closes), then the message,
+    /// once it's gone.
+    private func closeQuestion(then send: @escaping () -> Void, tries: Int = 0) {
+        guard let pane else { return }
+        if tries == 0 { pane.send("\u{1b}") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak pane] in
+            guard let self, let pane else { return }
+            pane.updateAgent()
+            if pane.agent?.status != .waiting { return send() }
+            // Still up after a while: once more, then give up (the message stays unsent).
+            if tries == 6 { pane.send("\u{1b}") }
+            if tries < 12 { self.closeQuestion(then: send, tries: tries + 1) }
+        }
     }
 
     /// Esc: stops what Claude is doing.
@@ -1261,6 +1304,11 @@ final class ChatView: NSView, NSTextViewDelegate {
         historyIndex = nil
         needsLayout = true
         needsDisplay = true
+        // An answer to the question on screen: no message of its own to wait for.
+        if controller?.sentAsAnswer == true {
+            canvas.resize(stickToBottom: true)
+            return
+        }
         // Greyed until Claude Code takes it (queued while it works), sliding up from the box.
         // Sent again after being taken back to edit: into its greyed bubble, in place; else a new greyed one.
         let shown = typed.isEmpty ? text : typed
@@ -2753,9 +2801,14 @@ final class ChatCanvas: PageCanvas {
                 }
                 y += 4
             }
-            let link = "Or answer in the terminal"
+            // Words of your own go in where the question takes them (typed in the box below and sent).
+            let ownWords = ProjectTools.pick("\u{1}", from: q.options.map { ($0.0, $0.1) })?.typeIn != nil
+            let lead = ownWords ? "Or type your own answer below, or " : "Or "
+            let link = "answer in the terminal"
             if draw {
-                let lr = NSRect(x: x + 20, y: y - 4, width: PageCanvas.textWidth(link, Self.smallFont) + 2, height: 18)
+                let lw = PageCanvas.textWidth(lead, Self.smallFont)
+                text(lead, Self.smallFont, th.dimText, x: x + 20, y: y - 4, width: lw + 2)
+                let lr = NSRect(x: x + 20 + lw, y: y - 4, width: PageCanvas.textWidth(link, Self.smallFont) + 2, height: 18)
                 text(link, Self.smallFont, hover == "terminal" ? th.foreground : th.dimText, x: lr.minX, y: lr.minY, width: lr.width)
                 hit(lr, "terminal") { c?.showTerminal() }
             }
