@@ -2848,16 +2848,33 @@ enum MarkdownLite {
         var y = y0
         var lines = s.components(separatedBy: "\n")[...]
         var paragraph: [String] = []
+        // The space above a block, from what's on either side of it: most above a heading, least under one and
+        // between the items of one list or quote, a paragraph's worth otherwise.
+        enum Block { case none, paragraph, heading, list, quote, other }
+        var last = Block.none
+        func begin(_ b: Block) {
+            switch (last, b) {
+            case (.none, _): break
+            case (.heading, _): y += 8
+            case (_, .heading): y += 22
+            case (.list, .list), (.quote, .quote): y += 6
+            case (.paragraph, .list): y += 10
+            default: y += 14
+            }
+            last = b
+        }
         func flush() {
             guard !paragraph.isEmpty else { return }
+            begin(.paragraph)
             let a = inline(paragraph.joined(separator: "\n"), font: body, color: th.foreground)
-            y += (measuring ? canvas.attributedHeight(a, width: w) : canvas.drawAttributed(a, x: x, y: y, width: w)) + 8
+            y += measuring ? canvas.attributedHeight(a, width: w) : canvas.drawAttributed(a, x: x, y: y, width: w)
             paragraph = []
         }
         while let line = lines.popFirst() {
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.hasPrefix("```") {
                 flush()
+                begin(.other)
                 var code: [String] = []
                 while let l = lines.popFirst(), !l.trimmingCharacters(in: .whitespaces).hasPrefix("```") { code.append(l) }
                 // Long lines wrap (at any character) rather than run off the box.
@@ -2869,38 +2886,42 @@ enum MarkdownLite {
                     canvas.drawAttributed(a, x: x + 10, y: y + 7, width: w - 20)
                     canvas.copyable(r, text: code.joined(separator: "\n"), table: false)
                 }
-                y += r.height + 8
+                y += r.height
             } else if t.isEmpty {
                 flush()
             } else if let level = t.firstIndex(where: { $0 != "#" }).map({ t.distance(from: t.startIndex, to: $0) }), level > 0, level <= 6, t.dropFirst(level).hasPrefix(" ") {
                 flush()
+                begin(.heading)
                 let size: CGFloat = level == 1 ? 18 : level == 2 ? 16 : 14.5
                 let a = inline(String(t.dropFirst(level + 1)), font: .systemFont(ofSize: size, weight: .semibold), color: th.foreground)
-                y += 2
-                y += (measuring ? canvas.attributedHeight(a, width: w) : canvas.drawAttributed(a, x: x, y: y, width: w)) + 6
+                y += measuring ? canvas.attributedHeight(a, width: w) : canvas.drawAttributed(a, x: x, y: y, width: w)
             } else if t == "---" || t == "***" {
                 flush()
-                if !measuring { canvas.fill(NSRect(x: x, y: y + 6, width: w, height: 1), th.foreground.withAlphaComponent(0.15)) }
-                y += 14
+                begin(.other)
+                if !measuring { canvas.fill(NSRect(x: x, y: y + 4, width: w, height: 1), th.foreground.withAlphaComponent(0.15)) }
+                y += 9
             } else if let m = listMarker(line) {
                 flush()
+                begin(.list)
                 let indent = CGFloat(m.depth) * 16
                 let a = inline(m.text, font: body, color: th.foreground)
                 if !measuring { canvas.text(m.marker, body, th.dimText, x: x + indent, y: y, width: 22) }
                 let tx = x + indent + (m.marker.count > 1 ? 22 : 14)
-                y += (measuring ? canvas.attributedHeight(a, width: w - (tx - x)) : canvas.drawAttributed(a, x: tx, y: y, width: w - (tx - x))) + 4
+                y += (measuring ? canvas.attributedHeight(a, width: w - (tx - x)) : canvas.drawAttributed(a, x: tx, y: y, width: w - (tx - x)))
             } else if t.hasPrefix(">") {
                 flush()
+                begin(.quote)
                 let a = inline(String(t.dropFirst()).trimmingCharacters(in: .whitespaces), font: body, color: th.dimText)
                 let h = canvas.attributedHeight(a, width: w - 14)
                 if !measuring {
                     canvas.fill(NSRect(x: x, y: y, width: 3, height: h), th.foreground.withAlphaComponent(0.2), radius: 1.5)
                     canvas.drawAttributed(a, x: x + 12, y: y, width: w - 14)
                 }
-                y += h + 4
+                y += h
             } else if t.hasPrefix("|") {
                 // A table: its rows in columns, the first row bold; a cell too wide for its column ends in "…".
                 flush()
+                begin(.other)
                 var rows: [[String]] = []
                 var next: Substring? = line[...]
                 while let l = next {
@@ -2920,13 +2941,12 @@ enum MarkdownLite {
                     let md = ([header, header.map { _ in "---" }] + rows.dropFirst()).map { "| " + $0.joined(separator: " | ") + " |" }
                     canvas.copyable(NSRect(x: x, y: top, width: min(w, tableWidth(rows, width: w)), height: y - top), text: md.joined(separator: "\n"), table: true)
                 }
-                y += 8
             } else {
                 paragraph.append(line)
             }
         }
         flush()
-        return max(18, y - y0 - 4)
+        return max(18, y - y0 + 4)
     }
 
     /// Monospaced text that wraps at any character.
