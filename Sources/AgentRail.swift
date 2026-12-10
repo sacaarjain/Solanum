@@ -193,7 +193,7 @@ final class AgentRailView: PageCanvas {
             targets[id] = .pane(by)
             let a = Self.agent(by)
             y = row(id: id, name: byTab.title, right: nil, status: a?.status.label.capitalizedFirst ?? "Its agent isn't running",
-                    dot: a?.status.color ?? th.dimText, tasks: tasks(of: by), y: y, pad: pad, width: w)
+                    dot: a?.status.color ?? th.dimText, mark: a?.kind, tasks: tasks(of: by), y: y, pad: pad, width: w)
             y = openedRows(by, y: y, pad: pad, width: w) + 6
             // Not a place to start a project from: that's its agent's tab.
             if !tab.panes.contains(where: { Self.agent($0) != nil }) { return y + 8 }
@@ -205,7 +205,7 @@ final class AgentRailView: PageCanvas {
                 guard let a = Self.agent(pane) else { continue }
                 let id = "agent.\(pane.paneID)"
                 targets[id] = .pane(pane)
-                y = row(id: id, name: tab.title, right: nil, status: a.status.label.capitalizedFirst, dot: a.status.color,
+                y = row(id: id, name: tab.title, right: nil, status: a.status.label.capitalizedFirst, dot: a.status.color, mark: a.kind,
                         tasks: tasks(of: pane), y: y, pad: pad, width: w, current: true)
                 y = openedRows(pane, y: y, pad: pad, width: w)
             }
@@ -257,7 +257,7 @@ final class AgentRailView: PageCanvas {
             let id = "lead.\(lp.paneID)"
             targets[id] = .pane(lp)
             let (s, c) = leadStatus(p, lp)
-            y = row(id: id, name: "Lead", right: nil, status: s, dot: c, tasks: tasks(of: lp), y: y, pad: pad, width: w, current: lp.tab === activeTab)
+            y = row(id: id, name: "Lead", right: nil, status: s, dot: c, mark: Self.agent(lp)?.kind, tasks: tasks(of: lp), y: y, pad: pad, width: w, current: lp.tab === activeTab)
             for pane in lp.tab?.panes ?? [lp] { y = openedRows(pane, y: y, pad: pad, width: w) }
         }
 
@@ -274,7 +274,7 @@ final class AgentRailView: PageCanvas {
                 } else {
                     right = [(Self.elapsed(info.started), th.dimText)]
                 }
-                y = row(id: id, name: info.name, right: right, status: s, dot: c, tasks: tasks(of: pane), y: y, pad: pad, width: w, current: t === activeTab)
+                y = row(id: id, name: info.name, right: right, status: s, dot: c, mark: Self.agent(pane)?.kind, tasks: tasks(of: pane), y: y, pad: pad, width: w, current: t === activeTab)
                 for p in t.panes { y = openedRows(p, y: y, pad: pad, width: w) }
             }
         }
@@ -395,7 +395,7 @@ final class AgentRailView: PageCanvas {
 
     /// A row: its dot and name, what's on the right (lines changed, or how long), its state under them, then what it left
     /// running. The y after it.
-    private func row(id: String, name: String, right: [(String, NSColor)]?, status: String, dot: NSColor, tasks: [AgentTask],
+    private func row(id: String, name: String, right: [(String, NSColor)]?, status: String, dot: NSColor, mark: AgentKind? = nil, tasks: [AgentTask],
                      y y0: CGFloat, pad: CGFloat, width w: CGFloat, current: Bool = false) -> CGFloat {
         // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
         let lines = TaskLines.group(tasks.map { ($0.shown, $0.started) }).map { $0.shown() }
@@ -413,7 +413,13 @@ final class AgentRailView: PageCanvas {
                 x += PageCanvas.textWidth(s, Self.countFont)
             }
         }
-        text(name, Self.nameFont, th.foreground, x: pad + 16, y: y0 + 4, width: w - pad * 2 - 16 - rightW - 6)
+        // Its agent's mark (Claude, Codex, Antigravity…) after the dot, the name after it.
+        var nameX = pad + 16
+        if let mark {
+            if !measuring { mark.drawMark(in: NSRect(x: nameX, y: y0 + 6.5, width: 13, height: 13)) }
+            nameX += 18
+        }
+        text(name, Self.nameFont, th.foreground, x: nameX, y: y0 + 4, width: w - pad - nameX - rightW - 6)
         text(status, Self.lineFont, th.dimText, x: pad + 16, y: y0 + 21, width: w - pad * 2 - 16)
         var ty = y0 + 38
         for l in lines {
