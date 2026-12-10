@@ -4,9 +4,8 @@ import AppKit
 // taking 14 points from the terminals instead of covering their top right: a dot for each agent running in Solanum (in
 // its state's color, ringed when it has news, half orange while what it left running runs), and under a rule, a bar
 // for what the focused pane's latest prompt changed (green and red in proportion to the lines added and removed) with
-// how many files. Pointing at it brings up a card with the details; clicking the dots (or below the bar) opens the
-// agents' list, as the pill did, and clicking the bar opens the files-changed panel. A click puts the card away, and it
-// stays away while either panel is open. News (an agent finishing
+// how many files and, sideways under it, the lines added and removed. Clicking the dots opens the agents' list, as the
+// pill did, and clicking the bar opens the files-changed panel, each just left of the strip. News (an agent finishing
 // in another tab) shows as the pill said it, one line beside that agent's dot, for a few seconds.
 
 final class EdgeStripView: PageCanvas {
@@ -60,13 +59,6 @@ final class EdgeStripView: PageCanvas {
 
     override func tip(for id: String) -> String? { nil }
 
-    override var hover: String? {
-        didSet {
-            guard hover != oldValue else { return }
-            if hover != nil { showSummary() } else { scheduleHide() }
-        }
-    }
-
     override func render() -> CGFloat {
         let r = bounds
         // The strip's own column, centered in its width (which takes in the gap beside the terminals).
@@ -79,7 +71,7 @@ final class EdgeStripView: PageCanvas {
             y += 20
         }
         // Room for the dots above the files' bar (and its mark).
-        let room = max(0, Int((r.height - y - 100) / Self.step))
+        let room = max(0, Int((r.height - y - (changes == nil ? 100 : 170)) / Self.step))
         let shown = list.count > room ? max(0, room - 1) : list.count
         for e in list.prefix(shown) {
             let d = NSRect(x: cx - Self.dot / 2, y: y, width: Self.dot, height: Self.dot)
@@ -120,9 +112,27 @@ final class EdgeStripView: PageCanvas {
                 NSGraphicsContext.restoreGraphicsState()
             }
             let n = "\(files.count)"
+            // Centered by its ink (a "1" sits right of its advance's middle), as the sideways numbers under it are.
             let tw = PageCanvas.textWidth(n, Self.countFont)
-            _ = text(n, Self.countFont, th.foreground, x: (cx - tw / 2).rounded(), y: bar.maxY + 4, width: tw + 2)
-            let spot = NSRect(x: 0, y: bar.minY - 24, width: r.width, height: bar.height + 42)
+            _ = text(n, Self.countFont, th.foreground, x: cx - Self.ink(NSAttributedString(string: n, attributes: [.font: Self.countFont])).midX, y: bar.maxY + 4, width: tw + 2)
+            // Under the count, sideways (read top to bottom): the lines added, then removed.
+            let plus = NSAttributedString(string: "+\(Int(added))", attributes: [.font: Self.countFont, .foregroundColor: th.green])
+            let minus = NSAttributedString(string: " −\(Int(removed))", attributes: [.font: Self.countFont, .foregroundColor: th.red])
+            let both = NSMutableAttributedString(attributedString: plus)
+            both.append(minus)
+            let top = bar.maxY + 20
+            if !measuring, let ctx = NSGraphicsContext.current?.cgContext {
+                ctx.saveGState()
+                // Turned a quarter clockwise, the line's baseline is `ascender` left of where it starts: its ink's
+                // middle (across the strip) goes on the strip's center line, a point right, where the count looks centered.
+                ctx.translateBy(x: cx + 1 + Self.countFont.ascender - Self.ink(both).midY, y: top)
+                ctx.rotate(by: .pi / 2)
+                plus.draw(at: .zero)
+                minus.draw(at: NSPoint(x: plus.size().width, y: 0))
+                ctx.restoreGState()
+            }
+            let runLength = ceil(plus.size().width + minus.size().width)
+            let spot = NSRect(x: 0, y: bar.minY - 24, width: r.width, height: top + runLength + 4 - (bar.minY - 24))
             hit(spot, "files") { [weak self, weak pc] in
                 self?.hideSummary()
                 pc?.expand()
@@ -130,6 +140,11 @@ final class EdgeStripView: PageCanvas {
             y = spot.maxY
         }
         return r.height
+    }
+
+    /// The ink of `s` as drawn on one line: x from where it starts, y up from its baseline.
+    private static func ink(_ s: NSAttributedString) -> CGRect {
+        CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(s), .useGlyphPathBounds)
     }
 
     private func drawDot(_ e: AgentsRunning.Entry, in d: NSRect) {

@@ -146,7 +146,8 @@ extension Terminal {
     /// "  ⎿  Added 2 lines", "  ⎿  Wrote 7 lines to …", "  ⎿  Updated a.swift +1 −1", "  ⎿  Deleted a.swift -11": a change to
     /// a file went through.
     private func isAgentEditSummary(_ a: Int) -> Bool {
-        guard let l = line(abs: a) else { return false }
+        // Its first character, before making the whole line's text (this runs over every line of a session's block).
+        guard let l = line(abs: a), l.cells.first(where: { $0.ch != 0x20 && $0.ch != 0 })?.ch == 0x23BF else { return false }
         let t = l.text().trimmingCharacters(in: .whitespaces)
         guard t.hasPrefix("⎿"), l.cells.prefix(2).allSatisfy({ $0.ch == 0x20 || $0.ch == 0 }) else { return false }
         let rest = t.dropFirst().trimmingCharacters(in: .whitespaces)

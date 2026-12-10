@@ -16,7 +16,7 @@ final class ChatController {
     let termHeader = ChatHeader()
     private(set) var shown = false
     /// Chosen with the switch for the session running now (else the setting decides).
-    private var chosen: Bool?
+    var chosen: Bool?
     private var session: String?
     private var path: String?
     private var offset: UInt64 = 0
@@ -851,53 +851,30 @@ final class ChatController {
     }
 }
 
-/// The Chat | Terminal switch over a pane running Claude Code.
-final class ChatModeSwitch: NSView {
+/// The Chat | Terminal switch over a pane running Claude Code (see SlidingSwitch).
+final class ChatModeSwitch: SlidingSwitch {
     static let width: CGFloat = 140
     static let height: CGFloat = 26
-    var chat = false { didSet { needsDisplay = true } }
+    var chat: Bool {
+        get { selected == 0 }
+        set { selected = newValue ? 0 : 1 }
+    }
     var onPick: ((Bool) -> Void)?
-    private static let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
 
-    override var isFlipped: Bool { true }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let th = Config.shared.theme
-        let bg = NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7)
-        th.background.withAlphaComponent(0.85).setFill()
-        bg.fill()
-        th.foreground.withAlphaComponent(0.08).setFill()
-        bg.fill()
-        let half = bounds.width / 2
-        for (i, title) in ["Chat", "Terminal"].enumerated() {
-            let r = NSRect(x: CGFloat(i) * half, y: 0, width: half, height: bounds.height)
-            let on = (i == 0) == chat
-            if on {
-                th.foreground.withAlphaComponent(th.isDark ? 0.18 : 0.13).setFill()
-                let pill = r.insetBy(dx: 2, dy: 2)
-                NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
-            }
-            let p = NSMutableParagraphStyle()
-            p.alignment = .center
-            let h = Self.font.ascender - Self.font.descender
-            (title as NSString).draw(in: NSRect(x: r.minX, y: r.midY - h / 2 - 1, width: r.width, height: h + 2),
-                                     withAttributes: [.font: Self.font, .foregroundColor: on ? th.foreground : th.dimText, .paragraphStyle: p])
-        }
+    init() {
+        super.init(titles: ["Chat", "Terminal"], font: .systemFont(ofSize: 12, weight: .semibold), backed: true)
+        onPickIndex = { [weak self] i in self?.onPick?(i == 0) }
+        selected = 1
     }
 
-    override func mouseDown(with e: NSEvent) {
-        let p = convert(e.locationInWindow, from: nil)
-        onPick?(p.x < bounds.width / 2)
-    }
-
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 /// The chat: the conversation, scrolled, and the box to type in under it.
 final class ChatView: NSView, NSTextViewDelegate {
     weak var controller: ChatController?
     private let scroll = NSScrollView()
-    private let backdrop = ChatHeaderBackdrop()
+    let backdrop = ChatHeaderBackdrop()
     /// Dev aid: the blurred band under the header.
     var devFade: String {
         "backdrop: \(Int(backdrop.frame.height)) image=\(backdrop.image.map { "\(Int($0.size.width))x\(Int($0.size.height))" } ?? "none")"
@@ -935,7 +912,16 @@ final class ChatView: NSView, NSTextViewDelegate {
         input.isAutomaticDashSubstitutionEnabled = false
         input.delegate = self
         input.chat = self
+        // Grows with what's typed, and the box scrolls (only what's in it shows: views no longer clip what's drawn
+        // past their edges by default, so a long message's lines drew up over the conversation).
+        input.isVerticallyResizable = true
+        input.isHorizontallyResizable = false
+        input.autoresizingMask = [.width]
+        input.minSize = NSSize(width: 0, height: 0)
+        input.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
         inputScroll.documentView = input
+        inputScroll.clipsToBounds = true
+        inputScroll.contentView.clipsToBounds = true
         inputScroll.drawsBackground = false
         inputScroll.hasVerticalScroller = true
         inputScroll.autohidesScrollers = true
@@ -1007,6 +993,8 @@ final class ChatView: NSView, NSTextViewDelegate {
         input.frame.size.width = inputScroll.contentSize.width
         input.textContainer?.containerSize = NSSize(width: inputScroll.contentSize.width, height: .greatestFiniteMagnitude)
         input.textContainer?.widthTracksTextView = true
+        // The box's height just changed with what's typed: the line being written stays in view.
+        if window?.firstResponder === input { input.scrollRangeToVisible(input.selectedRange()) }
         let atBottom = canvas.isNearBottom
         header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: Self.headerHeight)
         // Under the header: what's scrolled up out of view shows in the header, blurred (the backdrop), never itself.
@@ -1739,7 +1727,7 @@ final class ChatCanvas: PageCanvas {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return super.draw(dirtyRect) }
         ctx.saveGState()
         // What's above the view may have changed with it: the header's blur of it follows.
-        if !drawingBackdrop { backdrop?.refreshSoon() }
+        if !drawingBackdrop { backdrop?.contentDrew() }
         let off = glideOffset
         if off != 0 {
             ctx.translateBy(x: 0, y: off)
@@ -1756,7 +1744,7 @@ final class ChatCanvas: PageCanvas {
     private var drawingBackdrop = false
 
     /// Scrolled: what's just above the view changed, for the header's blur of it.
-    func scrolled() { backdrop?.refreshSoon() }
+    func scrolled() { backdrop?.scrolled() }
 
     /// The `height` of the conversation just above what's in view (and `pad` around it, for the blur's edges), drawn as
     /// it is; and how far down the picture the view's top is. nil at the very top, with nothing above.
@@ -2277,9 +2265,9 @@ final class ChatCanvas: PageCanvas {
             if fromLead {
                 return note(title: "From the Lead", star: true, body: body, x: x, y: y, width: w)
             }
-            let notices = ChatCards.tabNotices(body)
+            let notices = parsedNotices(body)
             if !notices.isEmpty { return drawTabNotices(notices, id: item.id, x: cx, y: y, width: cw) }
-            let report = ChatCards.report(body)
+            let report = parsedReport(body)
             if report.workers.isEmpty { return note(title: nil, star: false, body: body, x: cx, y: y, width: cw) }
             return drawReport(report, id: item.id, x: cx, y: y, width: cw)
         case .plan(let plan):
@@ -2632,6 +2620,24 @@ final class ChatCanvas: PageCanvas {
 
     /// Workers' reports: for each, its branch and lines, the facts (files, commits, whether it merges, tokens), its
     /// last message, and Merge, Diff, Open thread (or what became of it).
+    /// Solanum's notices and reports, parsed once (each pass parsed every one in the conversation again).
+    private var noticesCache: [String: [ChatCards.TabNotice]] = [:]
+    private var reportCache: [String: ChatCards.Report] = [:]
+    private func parsedNotices(_ body: String) -> [ChatCards.TabNotice] {
+        if let n = noticesCache[body] { return n }
+        let n = ChatCards.tabNotices(body)
+        if noticesCache.count > 2000 { noticesCache = [:] }
+        noticesCache[body] = n
+        return n
+    }
+    private func parsedReport(_ body: String) -> ChatCards.Report {
+        if let r = reportCache[body] { return r }
+        let r = ChatCards.report(body)
+        if reportCache.count > 2000 { reportCache = [:] }
+        reportCache[body] = r
+        return r
+    }
+
     private func drawReport(_ report: ChatCards.Report, id: String, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
         let c = chat?.controller
         let inner = w - 40
@@ -2896,7 +2902,23 @@ final class ChatCanvas: PageCanvas {
 /// Markdown as Claude writes it, drawn simply: paragraphs, headings, lists, quotes, rules and fenced code, with bold,
 /// italics, inline code and links within lines.
 enum MarkdownLite {
+    /// Parsed before, by text, font, color and theme: every pass of the chat (each frame of a scroll, and again for the
+    /// header's blur) went through every message's markdown again.
+    private struct InlineKey: Hashable { let s: String, font: NSFont, color: NSColor, theme: String }
+    private static var inlineCache: [InlineKey: NSAttributedString] = [:]
+
     static func inline(_ s: String, font: NSFont, color: NSColor) -> NSAttributedString {
+        let key = InlineKey(s: s, font: font, color: color, theme: Config.shared.themeName)
+        if let a = inlineCache[key] { return a }
+        let a = parseInline(s, font: font, color: color)
+        // A theme being edited changes its colors under the same name: not kept.
+        if ThemeLibrary.draft != nil { return a }
+        if inlineCache.count > 4000 { inlineCache = [:] }
+        inlineCache[key] = a
+        return a
+    }
+
+    private static func parseInline(_ s: String, font: NSFont, color: NSColor) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let parsed = (try? NSAttributedString(markdown: s, options: .init(allowsExtendedAttributes: false, interpretedSyntax: .inlineOnlyPreservingWhitespace,
                                                                          failurePolicy: .returnPartiallyParsedIfPossible)))
@@ -3066,25 +3088,44 @@ enum MarkdownLite {
         let th = Config.shared.theme
         let body = NSFont.systemFont(ofSize: 13), bold = NSFont.systemFont(ofSize: 13, weight: .semibold)
         let n = rows.map(\.count).max() ?? 0
-        var widths = (0..<n).map { c in rows.enumerated().map { i, r in c < r.count ? PageCanvas.textWidth(r[c], i == 0 ? bold : body) : 0 }.max() ?? 0 }
-        widths = widths.map { min($0, 360) + 16 }
+        // Each column as wide as its widest cell when they all fit; otherwise the narrow ones keep theirs and the wide
+        // ones share the rest by how wide they'd be. Cells wrap (they were cut short with "…").
+        let natural = (0..<n).map { c in (rows.enumerated().map { i, r in c < r.count ? PageCanvas.textWidth(r[c], i == 0 ? bold : body) : 0 }.max() ?? 0) + 16 }
+        var widths = natural
+        if natural.reduce(0, +) > w {
+            var fixed = Set<Int>()
+            while true {
+                let wide = (0..<n).filter { !fixed.contains($0) }
+                let room = w - fixed.reduce(0) { $0 + natural[$1] }
+                let fair = room / CGFloat(max(1, wide.count))
+                let fits = wide.filter { natural[$0] <= fair }
+                if fits.isEmpty {
+                    let sum = wide.reduce(0) { $0 + natural[$1] }
+                    for c in wide { widths[c] = max(40, room * natural[c] / max(1, sum)) }
+                    break
+                }
+                fixed.formUnion(fits)
+            }
+        }
         let total = widths.reduce(0, +)
-        if total > w { widths = widths.map { $0 * w / total } }
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byWordWrapping
         var y = y0
         for (i, r) in rows.enumerated() {
-            var cx = x
+            // As text that can be selected and found.
+            let cells = r.prefix(n).enumerated().map { c, cell in
+                NSAttributedString(string: cell, attributes: [.font: i == 0 ? bold : body, .paragraphStyle: p,
+                                                              .foregroundColor: th.foreground.withAlphaComponent(i == 0 ? 1 : 0.9)])
+            }
+            let rowH = max(24, (cells.enumerated().map { c, a in canvas.attributedHeight(a, width: max(1, widths[c] - 12)) }.max() ?? 0) + 8)
             if !measuring {
-                // As text that can be selected and found (one line, cut short with "…").
-                let p = NSMutableParagraphStyle()
-                p.lineBreakMode = .byTruncatingTail
-                for (c, cell) in r.enumerated() where c < n {
-                    let a = NSAttributedString(string: cell, attributes: [.font: i == 0 ? bold : body, .paragraphStyle: p,
-                                                                          .foregroundColor: th.foreground.withAlphaComponent(i == 0 ? 1 : 0.9)])
+                var cx = x
+                for (c, a) in cells.enumerated() {
                     canvas.drawAttributed(a, x: cx, y: y + 3, width: max(1, widths[c] - 12))
                     cx += widths[c]
                 }
             }
-            y += 24
+            y += rowH
             if !measuring { canvas.fill(NSRect(x: x, y: y - 1, width: min(w, total), height: 1), th.foreground.withAlphaComponent(i == 0 ? 0.2 : 0.07)) }
         }
         return y
@@ -3623,6 +3664,37 @@ final class ChatHeaderBackdrop: NSView {
     private var pending = false
     private static let radius: CGFloat = 9
     private static let context = CIContext(options: [.useSoftwareRenderer: false])
+    /// How much more of the conversation than the header's height is taken: the active tab over it shows the rest,
+    /// so the blur runs on up into the tab rather than stopping at the header's top.
+    private static let intoTab: CGFloat = 48
+    /// Taken this much further above and below too, so a scroll can slide the picture along with the conversation
+    /// every frame, and it's made again only once the scroll stops (or goes past this).
+    private static let margin: CGFloat = 240
+    /// Where the conversation was scrolled to when the picture was made.
+    private var madeAt: CGFloat = 0
+    /// How far it's scrolled since: the picture moves up as much.
+    private var shift: CGFloat { canvas.map { $0.visibleRect.minY - madeAt } ?? 0 }
+    private var lastScroll: CFTimeInterval = 0
+    private var settle: DispatchWorkItem?
+
+    /// Scrolled: the picture slides with it; made again once the scrolling stops, or sooner if it's run out.
+    func scrolled() {
+        lastScroll = CACurrentMediaTime()
+        if image == nil || abs(shift) > Self.margin - 20 { refreshSoon() }
+        needsDisplay = true
+        tabNeedsDisplay()
+        settle?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.refreshSoon() }
+        settle = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    /// The conversation drew: what's above may have changed (not while scrolling, when it's what came into view;
+    /// the picture's made again once that stops).
+    func contentDrew() {
+        guard CACurrentMediaTime() - lastScroll > 0.2 else { return }
+        refreshSoon()
+    }
 
     override var isFlipped: Bool { true }
 
@@ -3637,17 +3709,24 @@ final class ChatHeaderBackdrop: NSView {
     func refreshSoon() {
         guard !pending else { return }
         pending = true
-        DispatchQueue.main.async { [weak self] in
-            self?.pending = false
-            self?.refresh()
+        // Each refresh draws the conversation above the view again and blurs it: no more than about 8 a second
+        // (a scroll asked for one every frame, doubling the cost of drawing it).
+        let wait = max(0, 0.12 - CACurrentMediaTime() + lastRefresh)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self else { return }
+            self.pending = false
+            self.lastRefresh = CACurrentMediaTime()
+            self.refresh()
         }
     }
+    private var lastRefresh: CFTimeInterval = 0
 
     private func refresh() {
-        let pad = Self.radius * 2
-        guard let canvas, let (rep, top) = canvas.abovePicture(height: bounds.height, pad: pad), let cg = rep.cgImage else {
+        let pad = Self.radius * 2 + Self.margin
+        guard let canvas, let (rep, top) = canvas.abovePicture(height: bounds.height + Self.intoTab, pad: pad), let cg = rep.cgImage else {
             image = nil
             needsDisplay = true
+            tabNeedsDisplay()
             return
         }
         let input = CIImage(cgImage: cg)
@@ -3655,9 +3734,27 @@ final class ChatHeaderBackdrop: NSView {
         let blur = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputImageKey: input.clampedToExtent(), kCIInputRadiusKey: Self.radius * scale])
         guard let out = blur?.outputImage?.cropped(to: input.extent), let blurred = Self.context.createCGImage(out, from: input.extent) else { return }
         image = NSImage(cgImage: blurred, size: rep.size)
+        madeAt = canvas.visibleRect.minY
         // The view's top meets the header's foot.
         inset = top - bounds.height
         needsDisplay = true
+        tabNeedsDisplay()
+    }
+
+    /// The tab bars over it draw the top of the picture (see `drawAbove`).
+    private func tabNeedsDisplay() {
+        (window?.windowController as? TerminalWindowController)?.rootView.columns.forEach { $0.tabBar.needsDisplay = true }
+    }
+
+    /// The picture's part above the header, drawn in `view` (the tab bar) within `path`: the blur going on up into the
+    /// active tab.
+    func drawAbove(in view: NSView, within path: NSBezierPath) {
+        guard let image, window != nil, !isHidden, superview?.isHidden == false else { return }
+        let r = view.convert(convert(NSRect(x: 0, y: -inset - shift, width: bounds.width, height: image.size.height), to: nil), from: nil)
+        NSGraphicsContext.saveGraphicsState()
+        path.addClip()
+        image.draw(in: r, from: .zero, operation: .sourceOver, fraction: 0.85, respectFlipped: true, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -3666,7 +3763,7 @@ final class ChatHeaderBackdrop: NSView {
         // anything past its foot (views don't clip what they draw to themselves by default any more).
         NSBezierPath(rect: bounds).addClip()
         // What was just above the view, its foot at the header's.
-        image.draw(in: NSRect(x: 0, y: -inset, width: bounds.width, height: image.size.height), from: .zero, operation: .sourceOver,
+        image.draw(in: NSRect(x: 0, y: -inset - shift, width: bounds.width, height: image.size.height), from: .zero, operation: .sourceOver,
                    fraction: 0.85, respectFlipped: true, hints: nil)
     }
 }

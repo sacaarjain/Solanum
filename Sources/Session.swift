@@ -23,6 +23,8 @@ struct PaneState: Codable {
     var history: String?
     /// The pane's id (SOLANUM_PANE_ID), kept so the tabs its agent opened, and its project, still know it.
     var id: String?
+    /// Claude Code was shown as the chat (true) or in the terminal (false): restored that way.
+    var chat: Bool?
 }
 
 indirect enum PaneNode: Codable {
@@ -296,7 +298,8 @@ extension TabSession {
                 : running == nil && waiting != nil ? t.restoredFrom?.agentSession : nil
             return .pane(PaneState(cwd: t.currentDirectory, text: text?.isEmpty == false ? text : nil,
                                    agent: running?.command ?? waiting, agentSession: session,
-                                   ssh: ssh, remoteCwd: ssh == nil ? nil : t.browseDirectory, history: t.historyID, id: t.paneID))
+                                   ssh: ssh, remoteCwd: ssh == nil ? nil : t.browseDirectory, history: t.historyID, id: t.paneID,
+                                   chat: running == .claude ? t.chatShown : waiting != nil ? t.restoredFrom?.chat : nil))
         }
         if let s = v as? PaneSplitView {
             let children = s.arrangedSubviews.compactMap(node)

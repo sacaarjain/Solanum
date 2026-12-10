@@ -153,12 +153,23 @@ enum ThemeLibrary {
     static let defaultName = ThemeSpecs.defaultName
 
     /// Themes loaded from ~/.config/solanum/themes/*.json
-    static private(set) var custom: [Theme] = []
+    static private(set) var custom: [Theme] = [] { didSet { looked = nil } }
 
     /// Solanum's themes and the user's own first, VS Code's below.
     static var all: [Theme] { [solanumDefault] + outerWilds + custom + vsCode }
 
+    /// The last theme looked up, by name: Config.theme is asked thousands of times a frame (every color drawn), and
+    /// each lookup went through every theme there is.
+    private static var looked: (name: String, theme: Theme)?
+
     static func theme(named name: String) -> Theme {
+        if let l = looked, l.name == name { return l.theme }
+        let t = lookUp(name)
+        looked = (name, t)
+        return t
+    }
+
+    private static func lookUp(_ name: String) -> Theme {
         let t = all.first { $0.name.caseInsensitiveCompare(name) == .orderedSame } ?? builtIn.first { $0.name == defaultName } ?? builtIn[0]
         // A custom theme being edited shows its unsaved colors everywhere (under its saved name, until saved).
         if let d = draft, d.file != nil, d.file == t.file {
@@ -170,7 +181,7 @@ enum ThemeLibrary {
     }
 
     /// Settings' theme editor's unsaved changes to a custom theme (see `ThemeEditor.Model`); nil when there are none.
-    static var draft: Theme?
+    static var draft: Theme? { didSet { looked = nil } }
 
     static func loadCustomThemes(from dir: URL) {
         custom = []

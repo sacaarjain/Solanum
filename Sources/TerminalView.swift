@@ -808,7 +808,12 @@ final class TerminalView: NSView, TerminalDelegate {
         let claude = !exited && remote == nil && pty?.foregroundAgent == .claude && pty?.hasForegroundJob == true || devPretendingClaude
         // The command it runs in is Claude Code's session, whatever it's called (an alias, a script).
         if claude, let b = terminal.currentBlock, b.state == .running, !b.runsAgent { b.runsAgent = true; needsDisplay = true }
-        if claude, chat == nil { chat = ChatController(pane: self); needsLayout = true }
+        if claude, chat == nil {
+            chat = ChatController(pane: self)
+            // Restored: in the chat or the terminal, as it was when Solanum quit (whatever new sessions open in).
+            chat?.chosen = restoredFrom?.chat
+            needsLayout = true
+        }
         chat?.update(claudeRunning: claude)
     }
 

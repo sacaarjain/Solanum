@@ -727,7 +727,7 @@ class PageCanvas: NSView {
     @discardableResult
     func text(_ s: String, _ font: NSFont, _ color: NSColor, x: CGFloat, y: CGFloat, width: CGFloat, align: NSTextAlignment = .left) -> CGFloat {
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: Self.para(align)]
-        let w = min(width, ceil((s as NSString).size(withAttributes: [.font: font]).width))
+        let w = min(width, Self.textWidth(s, font))
         let h = ceil(font.ascender - font.descender + font.leading) + 1
         let r = NSRect(x: x, y: y, width: max(0, width), height: h)
         if visible(r) { (s as NSString).draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs) }
@@ -749,7 +749,17 @@ class PageCanvas: NSView {
         return ceil(bound.height)
     }
 
-    static func textWidth(_ s: String, _ font: NSFont) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: font]).width) }
+    /// Measured once for each string and font (text() asks for every string it draws, every pass).
+    static func textWidth(_ s: String, _ font: NSFont) -> CGFloat {
+        let key = WidthKey(s: s, font: font)
+        if let w = widths[key] { return w }
+        let w = ceil((s as NSString).size(withAttributes: [.font: font]).width)
+        if widths.count > 20000 { widths = [:] }
+        widths[key] = w
+        return w
+    }
+    private struct WidthKey: Hashable { let s: String, font: NSFont }
+    private static var widths: [WidthKey: CGFloat] = [:]
 
     func fill(_ r: NSRect, _ color: NSColor, radius: CGFloat = 0) {
         guard visible(r) else { return }
@@ -826,11 +836,23 @@ class PageCanvas: NSView {
 
     func symbol(_ name: String, _ r: NSRect, _ color: NSColor, size: CGFloat = 12, weight: NSFont.Weight = .medium) {
         guard visible(r) else { return }
-        let cfg = NSImage.SymbolConfiguration(pointSize: size, weight: weight).applying(.init(paletteColors: [color]))
-        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) else { return }
+        guard let img = Self.symbolImage(name, color, size: size, weight: weight) else { return }
         let s = img.size
         img.draw(in: NSRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height), from: .zero,
                  operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
+    /// Made once for each name, color, size and weight: making it took longer than drawing it, on every pass.
+    private struct SymbolKey: Hashable { let name: String, color: NSColor, size: CGFloat, weight: CGFloat }
+    private static var symbols: [SymbolKey: NSImage] = [:]
+    static func symbolImage(_ name: String, _ color: NSColor, size: CGFloat, weight: NSFont.Weight) -> NSImage? {
+        let key = SymbolKey(name: name, color: color, size: size, weight: weight.rawValue)
+        if let img = symbols[key] { return img }
+        let cfg = NSImage.SymbolConfiguration(pointSize: size, weight: weight).applying(.init(paletteColors: [color]))
+        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) else { return nil }
+        if symbols.count > 500 { symbols = [:] }
+        symbols[key] = img
+        return img
     }
 
     enum ButtonStyle { case primary, secondary, plain, danger }

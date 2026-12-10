@@ -563,7 +563,7 @@ final class PromptChangesController {
     /// Top right of the pane, under `top` (the find bar, when it's open).
     /// Over whatever was added to the pane after it (the chat), so it shows and takes clicks there.
     func bringToFront() {
-        guard let pane, pane.subviews.last !== panel else { return }
+        guard edgeStrip == nil, let pane, pane.subviews.last !== panel else { return }
         pane.addSubview(pillCard, positioned: .above, relativeTo: nil)
         pane.addSubview(panel, positioned: .above, relativeTo: nil)
     }
@@ -579,8 +579,21 @@ final class PromptChangesController {
         let w = min(560, max(320, bounds.width * 0.5), bounds.width - inset - right)
         let h = max(120, min(panel.contentHeight, bounds.height - top - inset * 2))
         let shown = NSRect(x: bounds.width - w - right, y: top + inset, width: w, height: h)
-        if expanded && !morphing { panel.frame = shown }
         targetFrame = shown
+        // From the edge strip: just left of it in the window, over whatever pane is there (an editor's, too).
+        if let strip = edgeStrip {
+            let ew = min(560, max(320, strip.frame.minX * 0.4))
+            let eh = max(120, min(panel.contentHeight, strip.frame.height - 12))
+            targetFrame = NSRect(x: strip.frame.minX - ew - 6, y: strip.frame.minY + 6, width: ew, height: eh)
+        }
+        if expanded && !morphing { panel.frame = targetFrame }
+    }
+
+    /// The window's edge strip, when the pills are on it and it's shown: the panel opens beside it, in the window.
+    private var edgeStrip: EdgeStripView? {
+        guard Config.shared.pillsOnEdge, let strip = (pane?.window?.windowController as? TerminalWindowController)?.rootView.edgeStrip,
+              strip.superview != nil, !strip.isHidden else { return nil }
+        return strip
     }
 
     /// Growing out of the pill or shrinking back into it.
@@ -598,7 +611,7 @@ final class PromptChangesController {
         let g = PromptChangesGhost(frame: frame, picture: picture)
         ghost?.removeFromSuperview()
         ghost = g
-        pane?.addSubview(g, positioned: .above, relativeTo: panel)
+        (panel.superview ?? pane)?.addSubview(g, positioned: .above, relativeTo: panel)
         return g
     }
 
@@ -613,7 +626,10 @@ final class PromptChangesController {
         panel.refit()
         pane.needsLayout = true
         pane.layoutSubtreeIfNeeded()
-        let from = pillCard.frame, to = targetFrame
+        // In the window beside the edge strip, or in the pane.
+        let host: NSView = edgeStrip?.superview ?? pane
+        if panel.superview !== host { host.addSubview(panel, positioned: .above, relativeTo: nil) }
+        let from = host.convert(pillCard.frame, from: pane), to = targetFrame
         panel.frame = to
         panel.isHidden = false
         panel.alphaValue = 0
@@ -675,7 +691,7 @@ final class PromptChangesController {
         morphing = true
         let g = makeGhost(at: panel.frame, picture: picture())
         panel.alphaValue = 0
-        let into = pillCard.frame
+        let into = (panel.superview ?? pane).map { $0.convert(pillCard.frame, from: pane) } ?? pillCard.frame
         pillCard.isHidden = !(active && !tracker.files.isEmpty) || Config.shared.pillsOnEdge
         pillCard.alphaValue = 0
         DispatchQueue.main.async { [weak self] in
@@ -710,7 +726,7 @@ final class PromptChangesController {
                 if !self.morphing { self.panel.canvas.pointerMoved(to: e.locationInWindow) }
                 return e
             }
-            if !self.panel.frame.contains(pane.convert(e.locationInWindow, from: nil)) { self.collapse() }
+            if !self.panel.frame.contains((self.panel.superview ?? pane).convert(e.locationInWindow, from: nil)) { self.collapse() }
             return e
         }
     }

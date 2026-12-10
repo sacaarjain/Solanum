@@ -131,8 +131,52 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
             guard mode != oldValue else { return }
             if showsModeSwitch, !Headless.active { UserDefaults.standard.set(mode.rawValue, forKey: "solanum.sidebar.mode") }
             applyMode()
+            slideIn(agents: mode == .agents)
         }
     }
+
+    /// Switched while on screen: Agents comes in from the right, pushing the files out to the left; Files from the left,
+    /// as if both were on one strip. Moved on their layers, so the sidebar laying itself out meanwhile (the agents'
+    /// list refreshes often) can't cut it short, as it did moving their frames.
+    private func slideIn(agents: Bool) {
+        guard window != nil, showsModeSwitch, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        layoutSubtreeIfNeeded()
+        let files: [NSView] = [scroll, subtitleLabel] + buttons
+        let incoming = agents ? [railScroll] : files, outgoing = agents ? files : [railScroll]
+        let shift = (agents ? 1 : -1) * bounds.width
+        slideGeneration += 1
+        let generation = slideGeneration
+        clipsToBounds = true
+        for v in files + [railScroll] {
+            v.wantsLayer = true
+            v.layer?.removeAnimation(forKey: "slide")
+        }
+        outgoing.forEach { $0.isHidden = false }
+        func move(_ v: NSView, from: CGFloat, to: CGFloat, hold: Bool) {
+            let a = CABasicAnimation(keyPath: "transform.translation.x")
+            a.fromValue = from
+            a.toValue = to
+            a.duration = 0.3
+            a.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.85, 0.25, 1)
+            if hold {
+                a.fillMode = .forwards
+                a.isRemovedOnCompletion = false
+            }
+            v.layer?.add(a, forKey: "slide")
+        }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            // A later switch has its own ending.
+            guard let self, self.slideGeneration == generation else { return }
+            outgoing.forEach { $0.layer?.removeAnimation(forKey: "slide") }
+            self.applyMode()
+        }
+        incoming.forEach { move($0, from: shift, to: 0, hold: false) }
+        outgoing.forEach { move($0, from: 0, to: -shift, hold: true) }
+        CATransaction.commit()
+    }
+    private var slideGeneration = 0
+
     /// The left sidebar has the switch; the right one is files only.
     var showsModeSwitch = true { didSet { if !showsModeSwitch { mode = .files }; applyMode() } }
     private let modeSwitch = SidebarModeSwitch()
@@ -477,7 +521,9 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if let r = renaming, control === r.field {
             switch selector {
-            case #selector(insertNewline(_:)): endInlineRename(commit: true, refocus: true)
+            case #selector(insertNewline(_:)):
+                checkName()
+                if nameTaken { NSSound.beep() } else { endInlineRename(commit: true, refocus: true) }
             case #selector(cancelOperation(_:)): endInlineRename(commit: false, refocus: true)
             default: return false
             }
@@ -1401,51 +1447,63 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         refresh(nil)
     }
 
-    /// Asks for a name in a sheet; `done` is called only for a non-empty, slash-free name.
-    private func askName(_ title: String, initial: String, button: String, _ done: @escaping (String) -> Void) {
-        guard let w = window else { return }
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.addButton(withTitle: button)
-        alert.addButton(withTitle: "Cancel")
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-        field.stringValue = initial
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-        alert.beginSheetModal(for: w) { resp in
-            let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard resp == .alertFirstButtonReturn, !name.isEmpty, !name.contains("/"), name != ".", name != ".." else { return }
-            done(name)
+    @objc func newFile(_ sender: Any?) { startCreating(folder: false) }
+    @objc func newFolder(_ sender: Any?) { startCreating(folder: true) }
+
+    /// A new file or folder, as in VS Code: an empty row at the top of the folder it goes in (opened first), named in
+    /// place as a rename is. Return makes it (a file then opens); Escape, clicking away or no name takes the row away.
+    private var creating: (dir: String, folder: Bool)?
+
+    private func startCreating(folder: Bool) {
+        guard renaming == nil, creating == nil, let dir = destinationFolder(targets) else { return }
+        let parent = targets.first.flatMap { $0.item.isDirectory ? $0 : $0.parent }
+        let add = { [weak self] in
+            guard let self, self.renaming == nil else { return }
+            let n = FileNode(FileItem(name: "", path: FilePaths.join(dir, ".solanum-new"), isDirectory: folder), parent: parent)
+            if let parent { parent.shown.insert(n, at: 0) } else { self.shownRoot.insert(n, at: 0) }
+            self.outline.insertItems(at: [0], inParent: parent, withAnimation: .effectFade)
+            self.creating = (dir, folder)
+            self.beginInlineRename(n)
         }
-        // Select the name without its extension, as Finder does.
-        DispatchQueue.main.async {
-            let stem = (initial as NSString).deletingPathExtension
-            field.currentEditor()?.selectedRange = NSRange(location: 0, length: (stem.isEmpty ? initial : stem).utf16.count)
+        guard let parent, !outline.isItemExpanded(parent) else { return add() }
+        if parent.children == nil {
+            loadChildren(parent) { [weak self] in
+                self?.outline.expandItem(parent)
+                add()
+            }
+        } else {
+            outline.expandItem(parent)
+            add()
         }
     }
 
-    @objc func newFile(_ sender: Any?) {
-        guard let dir = destinationFolder(targets) else { return }
-        askName("New File", initial: "", button: "Create") { [weak self] name in
-            guard let self else { return }
-            let path = FilePaths.join(dir, name)
-            self.fs.perform(.makeFile(path)) { error in
-                if let error { return self.fail("Couldn't create the file", error) }
-                self.refreshShowing(dir)
-                self.onOpenFile?(self.fs, path)
-            }
-        }
+    /// The names already in the folder being named in (renaming or making): one of those is shown red and isn't taken.
+    private var takenNames: Set<String> = []
+    /// What's typed is one of them.
+    private var nameTaken = false
+
+    /// Whether `name` is taken in the folder, other than by the item being renamed (on this Mac, whatever its case, as
+    /// its disk mostly doesn't tell cases apart).
+    private func isTaken(_ name: String, except own: String) -> Bool {
+        guard !name.isEmpty else { return false }
+        if fs.isRemote { return name != own && takenNames.contains(name) }
+        let folded = name.lowercased()
+        return folded != own.lowercased() && takenNames.contains { $0.lowercased() == folded }
     }
 
-    @objc func newFolder(_ sender: Any?) {
-        guard let dir = destinationFolder(targets) else { return }
-        askName("New Folder", initial: "", button: "Create") { [weak self] name in
-            guard let self else { return }
-            self.fs.perform(.makeDirectory(FilePaths.join(dir, name))) { error in
-                if let error { return self.fail("Couldn't create the folder", error) }
-                self.refreshShowing(dir)
-            }
-        }
+    /// Red while what's typed is taken.
+    private func checkName() {
+        guard let r = renaming else { return }
+        let name = r.field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        nameTaken = isTaken(name, except: r.node.item.name)
+        let th = Config.shared.theme
+        r.field.textColor = nameTaken ? th.red : th.foreground
+        r.field.layer?.borderColor = (nameTaken ? th.red : th.accent).cgColor
+        r.field.toolTip = nameTaken ? "A file or folder “\(name)” is already here. Choose a different name." : nil
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        if let r = renaming, (obj.object as? NSTextField) === r.field { checkName() }
     }
 
     /// Refreshes, keeping `dir` open so a newly created item is visible.
@@ -1505,6 +1563,13 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         let fill = field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -20)
         fill.isActive = true
         renaming = (n, field, fill)
+        takenNames = []
+        nameTaken = false
+        names(in: creating?.dir ?? FilePaths.parent(n.item.path)) { [weak self] names in
+            guard let self, self.renaming?.node === n else { return }
+            self.takenNames = names
+            self.checkName()
+        }
         window?.makeFirstResponder(field)
         let stem = n.item.isDirectory ? n.item.name : (n.item.name as NSString).deletingPathExtension
         field.currentEditor()?.selectedRange = NSRange(location: 0, length: (stem.isEmpty ? n.item.name : stem).utf16.count)
@@ -1522,8 +1587,35 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         field.drawsBackground = false
         field.layer?.borderWidth = 0
         field.delegate = nil
+        field.toolTip = nil
+        let taken = isTaken(name, except: n.item.name)
+        let usable = !name.isEmpty && !name.contains("/") && name != "." && name != ".." && !taken
+        if let c = creating {
+            creating = nil
+            // The row was only for naming: gone, and the real one comes with the folder's listing.
+            let parent = n.parent
+            if let i = (parent?.shown ?? shownRoot).firstIndex(where: { $0 === n }) {
+                if let parent { parent.shown.remove(at: i) } else { shownRoot.remove(at: i) }
+                outline.removeItems(at: [i], inParent: parent, withAnimation: .effectFade)
+            }
+            if commit, usable {
+                let path = FilePaths.join(c.dir, name)
+                fs.perform(c.folder ? .makeDirectory(path) : .makeFile(path)) { [weak self] error in
+                    guard let self else { return }
+                    if let error { return self.fail(c.folder ? "Couldn't create the folder" : "Couldn't create the file", error) }
+                    self.selectAfterRefresh = path
+                    self.refreshShowing(c.dir)
+                    if !c.folder { self.onOpenFile?(self.fs, path) }
+                }
+            }
+            if reloadAfterRename {
+                reloadAfterRename = false
+                refreshVisible()
+            }
+            return
+        }
         let dir = FilePaths.parent(n.item.path)
-        if commit, name != n.item.name, !name.isEmpty, !name.contains("/"), name != ".", name != ".." {
+        if commit, name != n.item.name, usable {
             let to = FilePaths.join(dir, name)
             field.stringValue = name
             fs.perform(.move(n.item.path, to: to)) { [weak self] error in
@@ -2107,43 +2199,129 @@ final class PassThroughLabel: NSTextField {
 }
 
 
-/// The sidebar's switch between its files and its agents: two words on the title row, the one shown on a tint.
-final class SidebarModeSwitch: NSView {
+/// The sidebar's switch between its files and its agents, on the title row (see SlidingSwitch).
+final class SidebarModeSwitch: SlidingSwitch {
     static let width: CGFloat = 104
-    var mode: FileSidebarView.Mode = .files { didSet { needsDisplay = true } }
+    var mode: FileSidebarView.Mode {
+        get { selected == 0 ? .files : .agents }
+        set { selected = newValue == .files ? 0 : 1 }
+    }
     var onPick: ((FileSidebarView.Mode) -> Void)?
-    private static let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+
+    init() {
+        super.init(titles: ["Files", "Agents"], font: .systemFont(ofSize: 11, weight: .semibold), backed: false)
+        onPickIndex = { [weak self] i in self?.onPick?(i == 0 ? .files : .agents) }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+/// Two words side by side, the one picked on a thumb that slides over to the other when it's picked, and can be
+/// dragged across (let go, it settles on the nearer). The sidebar's Files | Agents and the chat's Chat | Terminal: the
+/// same shape, its corners the panes' cards' and the thumb's just inside them.
+class SlidingSwitch: NSView {
+    let titles: [String]
+    let font: NSFont
+    /// Drawn over something busy (the terminal): the theme's background under its tint.
+    let backed: Bool
+    var onPickIndex: ((Int) -> Void)?
+    var selected = 0 { didSet { if selected != oldValue { slide() } } }
+    /// Where the thumb is: 0 over the first word, 1 over the second.
+    private var thumb: CGFloat = 0
+    private var drag: (startX: CGFloat, thumbAt: CGFloat, moved: Bool)?
+    private var timer: Timer?
+    private var from: CGFloat = 0, started: CFTimeInterval = 0
+
+    init(titles: [String], font: NSFont, backed: Bool) {
+        self.titles = titles
+        self.font = font
+        self.backed = backed
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
+    private var cellWidth: CGFloat { bounds.width / CGFloat(max(1, titles.count)) }
 
-    private func rects() -> [(FileSidebarView.Mode, String, NSRect)] {
-        let half = bounds.width / 2
-        return [(.files, "Files", NSRect(x: 0, y: 0, width: half, height: bounds.height)),
-                (.agents, "Agents", NSRect(x: half, y: 0, width: half, height: bounds.height))]
+    /// To the word picked: gliding, once it's on screen.
+    private func slide() {
+        let target = CGFloat(selected)
+        guard window != nil, drag == nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, thumb != target else {
+            timer?.invalidate()
+            timer = nil
+            if drag == nil { thumb = target }
+            needsDisplay = true
+            return
+        }
+        from = thumb
+        started = CACurrentMediaTime()
+        guard timer == nil else { return }
+        let t = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] t in
+            guard let self else { return t.invalidate() }
+            let p = min(1, (CACurrentMediaTime() - self.started) / 0.24)
+            let eased = 1 - pow(1 - p, 3)
+            self.thumb = self.from + (CGFloat(self.selected) - self.from) * CGFloat(eased)
+            self.needsDisplay = true
+            if p >= 1 {
+                t.invalidate()
+                self.timer = nil
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let th = Config.shared.theme
-        th.foreground.withAlphaComponent(0.06).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
-        for (m, title, r) in rects() {
-            let on = m == mode
-            if on {
-                th.foreground.withAlphaComponent(th.isDark ? 0.16 : 0.12).setFill()
-                let pill = r.insetBy(dx: 2, dy: 2)
-                NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
-            }
-            let p = NSMutableParagraphStyle()
-            p.alignment = .center
-            let attrs: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: on ? th.foreground : th.dimText, .paragraphStyle: p]
-            let h = Self.font.ascender - Self.font.descender
-            (title as NSString).draw(in: NSRect(x: r.minX, y: r.midY - h / 2 - 1, width: r.width, height: h + 2), withAttributes: attrs)
+        let r = Cards.radius
+        let bg = NSBezierPath(roundedRect: bounds, xRadius: r, yRadius: r)
+        if backed {
+            th.background.withAlphaComponent(0.85).setFill()
+            bg.fill()
+        }
+        th.foreground.withAlphaComponent(backed ? 0.08 : 0.06).setFill()
+        bg.fill()
+        let w = cellWidth
+        let pill = NSRect(x: thumb * w, y: 0, width: w, height: bounds.height).insetBy(dx: 2, dy: 2)
+        th.foreground.withAlphaComponent(th.isDark ? 0.17 : 0.12).setFill()
+        NSBezierPath(roundedRect: pill, xRadius: r - 2, yRadius: r - 2).fill()
+        let p = NSMutableParagraphStyle()
+        p.alignment = .center
+        let h = font.ascender - font.descender
+        for (i, title) in titles.enumerated() {
+            // Lit as the thumb comes under it.
+            let lit = max(0, 1 - abs(thumb - CGFloat(i)))
+            let color = th.dimText.blended(withFraction: lit, of: th.foreground) ?? th.foreground
+            (title as NSString).draw(in: NSRect(x: CGFloat(i) * w, y: bounds.midY - h / 2 - 1, width: w, height: h + 2),
+                                     withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: p])
         }
     }
 
     override func mouseDown(with e: NSEvent) {
-        let p = convert(e.locationInWindow, from: nil)
-        if let hit = rects().first(where: { $0.2.contains(p) }) { onPick?(hit.0) }
+        timer?.invalidate()
+        timer = nil
+        drag = (convert(e.locationInWindow, from: nil).x, thumb, false)
+    }
+
+    override func mouseDragged(with e: NSEvent) {
+        guard var d = drag else { return }
+        let x = convert(e.locationInWindow, from: nil).x
+        if abs(x - d.startX) > 3 { d.moved = true }
+        drag = d
+        guard d.moved else { return }
+        thumb = min(max(d.thumbAt + (x - d.startX) / cellWidth, 0), CGFloat(titles.count - 1))
+        needsDisplay = true
+    }
+
+    override func mouseUp(with e: NSEvent) {
+        guard let d = drag else { return }
+        drag = nil
+        let x = convert(e.locationInWindow, from: nil).x
+        let i = d.moved ? Int(thumb.rounded()) : min(titles.count - 1, max(0, Int(x / cellWidth)))
+        if i != selected { onPickIndex?(i) }
+        // Back to (or on to) what's picked, from wherever it was let go.
+        slide()
     }
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }

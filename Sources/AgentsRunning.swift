@@ -367,6 +367,7 @@ final class AgentsPillController {
         let old = pane
         pane = host
         let shown = host != nil
+        let relayout = moved || changed || shown != self.shown
         if changed || shown != self.shown {
             if abs(pill.preferredWidth - card.frame.width) > 1, !card.isHidden { animateWidth = true }
             if let a = AgentsRunning.shared.announcing, a.note.at != pulsedAt { pulsedAt = a.note.at; pulse() }
@@ -379,7 +380,7 @@ final class AgentsPillController {
         card.isHidden = !shown || expanded || Config.shared.pillsOnEdge
         // The terminal it's over places it (and moves its files-changed pill under it); the one it left moves its own back up.
         if moved { old?.needsLayout = true }
-        host?.needsLayout = true
+        if relayout { host?.needsLayout = true }
     }
 
     /// Where the pill ends in `pane`'s terms, while it's over it (its files-changed pill goes under it).
@@ -411,9 +412,17 @@ final class AgentsPillController {
             card.frame = frame
         }
         let pw = min(400, max(300, bounds.width * 0.4), bounds.width - inset - right)
+        // Measured only while it's open (expand opens it after this has run): every terminal layout measured it.
+        guard expanded else { return }
         list.frame.size.width = pw
-        let h = max(80, min(list.measure() + 12, bounds.height - top - inset * 2))
+        let listH = list.measure() + 12
+        let h = max(80, min(listH, bounds.height - top - inset * 2))
         targetFrame = pane.convert(NSRect(x: bounds.width - pw - right, y: top + inset, width: pw, height: h), to: root)
+        // From the edge strip: just left of it, over whatever pane is there (an editor's, too).
+        if Config.shared.pillsOnEdge, let strip = (root as? WindowRootView)?.edgeStrip, strip.superview != nil, !strip.isHidden {
+            let eh = max(80, min(listH, strip.frame.height - 12))
+            targetFrame = NSRect(x: strip.frame.minX - pw - 6, y: strip.frame.minY + 6, width: pw, height: eh)
+        }
         if expanded && !morphing { panel.frame = targetFrame }
     }
 

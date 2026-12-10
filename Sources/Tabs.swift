@@ -3464,11 +3464,8 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         return min(160, ceil(w) + 18) + projectDotsWidth(g)
     }
 
-    /// A project's chip ends with a dot for each of its tabs, Lead first, in its agent's color (grey when none runs).
-    private func projectDots(_ g: TabGroup) -> [NSColor] {
-        guard g.project != nil, let c = controller else { return [] }
-        return c.tabs(in: g).map { $0.agent?.status.color ?? NSColor(white: 0.6, alpha: 0.7) }
-    }
+    /// A project's chip had a dot for each of its tabs; no longer shown (each tab shows its own agent's state).
+    private func projectDots(_ g: TabGroup) -> [NSColor] { [] }
 
     private func projectDotsWidth(_ g: TabGroup) -> CGFloat {
         let n = projectDots(g).count
@@ -4104,7 +4101,9 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         let path = NSBezierPath(roundedRect: r, xRadius: 7, yRadius: 7)
         if active && docked {
             // Its top pane shows Claude Code's header: the header's shade runs up into the tab.
-            if tab.panes.first.map({ ($0.chat?.headerInset ?? 0) > 0 }) == true {
+            if let top = tab.panes.first, (top.chat?.headerInset ?? 0) > 0 {
+                // The chat's blur of what's scrolled up under its header, going on up here.
+                if top.chatShown { top.chat?.view.backdrop.drawAbove(in: self, within: dockPath(r, closed: true)) }
                 ChatHeader.shade(th).setFill()
                 dockPath(r, closed: true).fill()
             }
@@ -4283,7 +4282,9 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         }
         Config.shared.theme.foreground.withAlphaComponent(0.18).setFill()
         // One before the first tab, too, unless it starts on the card's edge.
-        if let first = shown.first, !quiet(first.i), cardEdge.map({ abs(first.r.minX - $0) >= 0.5 }) ?? true {
+        // (Not when a group's chip comes before it: the chip has the line before it, or starts the strip.)
+        if let first = shown.first, !quiet(first.i), cardEdge.map({ abs(first.r.minX - $0) >= 0.5 }) ?? true,
+           !(c.tabs[first.i].group != nil && c.tabs.firstIndex(where: { $0.group === c.tabs[first.i].group }) == first.i) {
             // On the tab's own left edge: just outside it would be clipped off the start of the strip.
             NSRect(x: first.r.minX.rounded(), y: first.r.midY - 8, width: 1, height: 16).fill()
         }
@@ -4293,6 +4294,16 @@ final class TabBarView: NSView, NSTextFieldDelegate {
             if quiet(t.i) || next.map({ quiet($0.i) }) == true { continue }
             let x = next.map { ((t.r.maxX + $0.r.minX) / 2).rounded() } ?? t.r.maxX + 2
             NSRect(x: x - 0.5, y: t.r.midY - 8, width: 1, height: 16).fill()
+        }
+        // One before each group's chip, unless it starts the strip or a tab beside it (the one before it, or the
+        // group's first) is set apart already: that tab's own edge is the divide.
+        for chip in chips where chip.group !== lifted {
+            guard let i = c.tabs.firstIndex(where: { $0.group === chip.group }), i > 0 else { continue }
+            // The tabs showing either side of it (a collapsed group's hidden tabs don't count).
+            let before = (0..<i).last { !tabRects[$0].isNull }, after = (i..<c.tabs.count).first { !tabRects[$0].isNull && c.tabs[$0].group === chip.group }
+            if before.map(quiet) == true || after.map(quiet) == true { continue }
+            let r = shownRect(ObjectIdentifier(chip.group)) ?? chip.rect
+            NSRect(x: (r.minX - 3).rounded() - 0.5, y: r.midY - 8, width: 1, height: 16).fill()
         }
     }
 
