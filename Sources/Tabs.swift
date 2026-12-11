@@ -2596,6 +2596,21 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
         if !rootView.sidebarVisible { toggleFileSidebar(nil) }
     }
 
+    /// ⌃` (⌃⇧` back): through the project the tab you're in belongs to, its Lead then each worker in turn.
+    @objc func nextInProject(_ sender: Any?) { stepInProject(1) }
+    @objc func previousInProject(_ sender: Any?) { stepInProject(-1) }
+
+    private func stepInProject(_ by: Int) {
+        let column = focused
+        guard let tab = column.activeTab, let g = tab.group, let p = g.project else { return NSSound.beep() }
+        let members = column.tabs(in: g).filter { $0 === p.lead || $0.worker != nil }
+        let ordered = members.filter { $0 === p.lead } + members.filter { $0 !== p.lead }
+        guard ordered.count > 1 else { return NSSound.beep() }
+        let at = ordered.firstIndex { $0 === tab } ?? 0
+        let next = ordered[(at + by + ordered.count) % ordered.count]
+        if let i = column.tabs.firstIndex(of: next) { column.select(index: i) }
+    }
+
     var hasRunningJobs: Bool { allTabs.contains { $0.hasRunningJobs } }
 
     // MARK: Actions
