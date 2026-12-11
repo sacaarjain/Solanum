@@ -329,6 +329,9 @@ final class TerminalView: NSView, TerminalDelegate {
     var fullRedrawPending = true
     /// Typed (with ↩) once the shell shows its first prompt, e.g. `ssh host` for a tab opened from the hosts menu.
     var pendingCommand: String?
+    /// An agent typed the command now running (run_in_tab, open_tab): its finishing is the agent's to see, not news
+    /// for you, so no corner card for it.
+    var agentSentCommand = false
     /// False: `pendingCommand` is only typed, waiting for Return.
     var pendingCommandRuns = true
     /// The ssh session here lost its connection and nothing's been decided yet: where it was, how to log back in, and
@@ -1140,8 +1143,10 @@ final class TerminalView: NSView, TerminalDelegate {
         }
         tab?.paneTitleChanged(self)
         CommandHistory.shared.record(block.command)
+        let byAgent = agentSentCommand
+        if !block.command.isEmpty { agentSentCommand = false }
         let threshold = Config.shared.notifyAfterSeconds
-        guard threshold > 0, let d = block.duration, d >= threshold else { return }
+        guard threshold > 0, !byAgent, let d = block.duration, d >= threshold else { return }
         guard !isWatched, let tab else { return }
         let ok = (block.exitCode ?? 0) == 0
         let th = Config.shared.theme

@@ -56,6 +56,8 @@ struct TabState: Codable {
     var pinnedFolder: String?
     var pinnedHost: String?
     var pinnedSSH: String?
+    /// The sidebar's Files or Agents while this tab was active ("files" / "agents"), shown again on returning to it.
+    var sidebar: String?
 }
 
 extension TabState {
@@ -261,6 +263,7 @@ extension TabSession {
                  pinnedFolder: pinnedFolder.flatMap { $0.fs.isRemote && pinHost?.hostLabel == nil ? nil : $0.path },
                  pinnedHost: pinHost?.hostLabel,
                  pinnedSSH: pinHost.map { $0.sshArgs ?? "" })
+        state.sidebar = sidebarMode?.rawValue
         if let w = worker {
             state.worker = WorkerState(name: w.name, task: w.task, branch: w.worktree?.branch, folder: w.worktree?.folder, base: w.worktree?.base,
                                        claims: w.claims.isEmpty ? nil : w.claims, session: w.session, index: w.index, joined: w.joined ? true : nil)

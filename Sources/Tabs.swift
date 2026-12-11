@@ -192,6 +192,9 @@ final class TabSession: NSObject {
     var openFolders: [String: Set<String>] = [:]
     /// Where the sidebar was while this tab was active (see `FileSidebarView.applyTabPlace`).
     var sidebarPlace: (fs: FileSystem, root: String, followed: String?)?
+    /// The sidebar's Files or Agents while this tab was active, shown again on returning to it (nil: not chosen yet,
+    /// so it keeps what's showing).
+    var sidebarMode: FileSidebarView.Mode?
 
     /// Where this tab's files are for the sidebar and status bar: a file tab whose terminal hasn't started yet
     /// browses its file's folder (on the ssh host it came from); otherwise the focused pane's folder.
@@ -2388,6 +2391,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
             sidebar.onPinChanged = { pinned in column()?.activeTab?.pinnedFolder = pinned }
             sidebar.onOpenFoldersChanged = { folders in column()?.activeTab?.openFolders = folders }
             sidebar.onPlaceChanged = { fs, root, followed in column()?.activeTab?.sidebarPlace = (fs, root, followed) }
+            sidebar.onModeChanged = { mode in column()?.activeTab?.sidebarMode = mode }
             sidebar.onActivity = { [weak self, weak sidebar] text in
                 guard let self, let sidebar else { return }
                 (i == 0 ? self.rootView.statusBar : self.rootView.rightStatusBar).setTransfer(text, from: sidebar)
@@ -2464,6 +2468,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
         let connecting = tab.browseRemote.map { !$0.isReady } ?? false
         sidebar.setTab(name: tab.customTitle, folder: connecting ? nil : tab.browseDirectory, home: fs.home)
         sidebar.setEditorFile(tab.editor?.path, fs: tab.editor?.fs)
+        if switched, sidebar.showsModeSwitch {
+            if let m = tab.sidebarMode { sidebar.applyTabMode(m) } else { tab.sidebarMode = sidebar.mode }
+        }
         if switched {
             sidebar.applyTabOpenFolders(tab.openFolders)
             if tab.pinnedFolder == nil, !connecting {

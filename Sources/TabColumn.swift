@@ -75,8 +75,16 @@ final class TabColumn: NSObject, TabOwner {
     }
 
     /// Starts a tab that isn't showing: its terminals are laid out at the size they'd have, which starts their shells.
-    func startInBackground(_ tab: TabSession) {
-        guard tab !== activeTab else { return }
+    func startInBackground(_ tab: TabSession, tries: Int = 20) {
+        guard tab !== activeTab, tab.focusedPane.hasStarted == false else { return }
+        // Before the window has its size (just restored, or full screen still coming in) there's no room to start a
+        // shell in: try again shortly, rather than leave it waiting until the tab's shown.
+        guard content.bounds.width > 50, content.bounds.height > 30 else {
+            if tries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak tab] in
+                if let self, let tab, tab.owner === self { self.startInBackground(tab, tries: tries - 1) }
+            } }
+            return
+        }
         tab.view.frame = content.bounds
         tab.view.needsLayout = true
         tab.view.layoutSubtreeIfNeeded()
@@ -448,6 +456,7 @@ final class TabColumn: NSObject, TabOwner {
         }
         // The pinned folder: on this Mac, or on an ssh host, waiting (with the tab's files there) for a connection to
         // it; once the tab's logged in there, the pin moves to that session (see `repinAfterReconnect`).
+        t.sidebarMode = ts.sidebar.flatMap(FileSidebarView.Mode.init(rawValue:))
         if let pin = ts.pinnedFolder {
             if let host = ts.pinnedHost {
                 let key = host + "\n" + (ts.pinnedSSH ?? "")

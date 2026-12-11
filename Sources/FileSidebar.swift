@@ -130,9 +130,24 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         didSet {
             guard mode != oldValue else { return }
             if showsModeSwitch, !Headless.active { UserDefaults.standard.set(mode.rawValue, forKey: "solanum.sidebar.mode") }
+            if showsModeSwitch { onModeChanged?(mode) }
             applyMode()
-            slideIn(agents: mode == .agents)
+            if !switchingTab { slideIn(agents: mode == .agents) }
         }
+    }
+    /// Told when Files or Agents is chosen, to keep it with the active tab (see `applyTabMode`).
+    var onModeChanged: ((Mode) -> Void)?
+    private var switchingTab = false
+
+    /// The tab gone to's own Files or Agents, put straight in place (the slide is for choosing one).
+    func applyTabMode(_ m: Mode) {
+        guard m != mode else { return }
+        switchingTab = true
+        defer { switchingTab = false }
+        slideGeneration += 1
+        for v in [scroll, subtitleLabel, railScroll] + buttons { v.layer?.removeAnimation(forKey: "slide") }
+        mode = m
+        modeSwitch.mode = m
     }
 
     /// Switched while on screen: Agents comes in from the right, pushing the files out to the left; Files from the left,

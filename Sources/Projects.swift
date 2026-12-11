@@ -24,6 +24,8 @@ final class ProjectInfo {
     var pending: [String] = []
     /// When the Lead last finished a turn.
     var leadStoppedAt: Date?
+    /// When reports were last pasted into the Lead (see `deliver`).
+    var deliveredAt: Date?
     var leadSession: String?
     /// What the Lead last handed its workers (start_workers' handoff), and their setup and environment.
     var handoff = ""
@@ -559,7 +561,7 @@ enum Projects {
             NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)
             let place = worktree.map { "on its own branch \($0.branch), in \(FilePaths.abbreviate($0.folder, home: NSHomeDirectory())) (worker_diff and merge_worker work on it)" }
                 ?? "in \(FilePaths.abbreviate(ask.here, home: NSHomeDirectory()))" + (ask.here == ask.leadFolder ? ", your folder" : "")
-            p.pending.append("[Solanum] \"\(name)\" joined your project as a worker, \(place). What it says it's doing:\n\(summary)\n(It keeps its own conversation. tell_worker messages it; its report comes each time it finishes a turn. Merging or discarding it lets it go, leaving its tab, folder and branch.)")
+            p.pending.append("[Solanum] \"\(name)\" joined your project as a worker, \(place). What it says it's doing:\n\(summary)\n(It keeps its own conversation. tell_worker messages it; its report comes each time it finishes a turn. Merging or discarding it lets it go, leaving its tab, folder and branch; discard_worker with close: true also ends its session and closes its tab.)")
             deliverSoon()
             return ProjectTools.reply("You're now \"\(name)\", a worker in the project \"\(p.name)\"; the Lead (\(leadTab.customTitle ?? leadTab.title)) has been told what you're doing. Each time you finish a turn, Solanum sends it a report with your last message as the summary, so end turns with a short one: what you changed, how you checked it, what's left. Messages from it start with \"[From the Lead]\". tell_lead sends it something sooner; leave_project leaves.")
         }
@@ -821,6 +823,14 @@ enum Projects {
     static func deliver(_ p: ProjectInfo) {
         guard !p.pending.isEmpty, let lead = allPanes.first(where: { $0.paneID == p.leadPane }), !lead.exited else { return }
         lead.updateAgent()
+        // A turn too short to be seen working (a quick "noted" to the last batch: its spinner gone before the
+        // once-a-second look) never reports its end, and everything after it waited for the Lead's next long turn. So
+        // after a paste: nothing typed since, the Enter taken, and Claude Code idle and quiet for a few seconds (it
+        // animates the whole time it's working) count as that turn over.
+        if p.leadStoppedAt == nil, let d = p.deliveredAt, lead.lastKeyAt < d, lead.lastOutputAt > d.addingTimeInterval(0.4),
+           lead.agent?.status == .done, Date().timeIntervalSince(lead.lastOutputAt) >= 4 {
+            p.leadStoppedAt = lead.lastOutputAt
+        }
         let ok = lead.pty?.hasForegroundJob == true && ProjectReports.canDeliver(
             leadDone: lead.agent?.status == .done, bracketed: lead.terminal.bracketedPaste,
             quietFor: Date().timeIntervalSince(lead.lastOutputAt), lastKey: lead.lastKeyAt, stoppedAt: p.leadStoppedAt)
@@ -829,6 +839,7 @@ enum Projects {
         p.pending = []
         // It's working on them now: the next batch waits for this turn to end.
         p.leadStoppedAt = nil
+        p.deliveredAt = Date()
         lead.sendPaste(text)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak lead] in lead?.send("\r") }
     }
@@ -1062,10 +1073,17 @@ enum Projects {
         switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
         if found.worker.joined {
             // It came on its own: let go, its tab, folder and branch left as they are.
+            let close = req.args["close"] as? Bool ?? false
             return onMain {
                 guard let g = found.tab.group else { return ProjectTools.reply("\(found.worker.name) isn't in the project any more.") }
                 release(found.tab, from: g, in: found.column)
-                return ProjectTools.reply("Let \(found.worker.name) go: it joined on its own, so its tab, folder and branch stay as they are (nothing was thrown away).")
+                if close {
+                    found.tab.terminateAll()
+                    found.column.tabDidClose(found.tab)
+                    AgentsRunning.shared.setNeedsRefresh()
+                    return ProjectTools.reply("Closed \(found.worker.name)'s tab and ended its session. It joined on its own, so its folder and branch stay as they are.")
+                }
+                return ProjectTools.reply("Let \(found.worker.name) go: it joined on its own, so its tab, folder and branch stay as they are (nothing was thrown away). To end its session and close its tab too, discard_worker it again with close: true.")
             }
         }
         guard let wt = found.worker.worktree, let lead = found.leadFolder else {

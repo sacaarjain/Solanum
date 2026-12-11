@@ -87,7 +87,7 @@ extension Projects {
         AgentsRunning.shared.setNeedsRefresh()
         startLive()
         NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)
-        p.pending.append("[Solanum] \(kind), which you started in the tab \"\(tab.customTitle ?? tab.title)\", is now your worker \"\(name)\": each time it finishes a turn its report comes to you (what's on its screen, as it keeps no transcript Solanum reads), and tell_worker or answer_worker reach it. Discarding it lets it go, leaving its tab.")
+        p.pending.append("[Solanum] \(kind), which you started in the tab \"\(tab.customTitle ?? tab.title)\", is now your worker \"\(name)\": each time it finishes a turn its report comes to you (what's on its screen, as it keeps no transcript Solanum reads), and tell_worker or answer_worker reach it. Discarding it lets it go, leaving its tab; discard_worker with close: true ends it and closes its tab.")
         deliverSoon()
     }
 
@@ -176,7 +176,7 @@ extension Projects {
             let new = column.insertTab(cwd: cwd, at: min(at, column.tabs.count), group: group, select: focus)
             if !title.isEmpty { new.customTitle = title }
             new.opener = TabOpener(pane: pane.paneID, id: id)
-            if !command.isEmpty { new.focusedPane.pendingCommand = command }
+            if !command.isEmpty { new.focusedPane.pendingCommand = command; new.focusedPane.agentSentCommand = true }
             if !focus { column.startInBackground(new) }
             column.refreshTabBar()
             changed()
@@ -208,11 +208,20 @@ extension Projects {
             let name = t.opener?.id ?? t.title
             if p.exited { return ProjectTools.reply("\(name)'s shell has ended; close it and open another.", error: true) }
             if req.args["input"] as? Bool ?? false {
+                p.agentSentCommand = true
                 type(command, into: p)
                 return ProjectTools.reply("Typed into \(name). read_tab \(name) to see what it did.")
             }
             if p.pendingCommand != nil || !p.hasStarted {
-                if p.pendingCommand == nil { p.pendingCommand = command; return ProjectTools.reply("\(name)'s shell is starting; it runs that once it's ready.") }
+                if p.pendingCommand == nil {
+                    p.pendingCommand = command
+                    p.agentSentCommand = true
+                    // A tab restored at its prompt hasn't started its shell (that waits for it to be shown): start it
+                    // now, or the command waited until someone looked.
+                    (t.owner as? TabColumn)?.startInBackground(t)
+                    return ProjectTools.reply("\(name)'s shell is starting; it runs that once it's ready.")
+                }
+                (t.owner as? TabColumn)?.startInBackground(t)
                 return ProjectTools.reply("\(name) is still starting its first command; try again once it runs (read_tab).", error: true)
             }
             let running = (p.terminal.currentBlock?.state == .running) || p.pty?.hasForegroundJob == true
@@ -220,6 +229,7 @@ extension Projects {
                 let what = p.terminal.currentBlock.map(\.command).flatMap { $0.isEmpty ? nil : $0 } ?? p.pty?.foregroundProcessName ?? "a command"
                 return ProjectTools.reply("\(name) is still running \(what). Wait for it, type into it with input: true, or open another tab.", error: true)
             }
+            p.agentSentCommand = true
             type(command, into: p)
             changed()
             return ProjectTools.reply("Running in \(name): \(command). read_tab \(name) for its output.")
