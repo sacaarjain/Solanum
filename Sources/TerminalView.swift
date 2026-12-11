@@ -429,6 +429,14 @@ final class TerminalView: NSView, TerminalDelegate {
         p.onExit = { [weak self] in self?.processExited() }
         pty = p
         p.start()
+        // A project's Lead, back after a restart: its workers come back with it (each resumes its agent), rather than
+        // each waiting for its tab to be shown.
+        if let tab, let g = tab.group, let project = g.project, project.leadPane == paneID {
+            DispatchQueue.main.async { [weak tab] in
+                guard let column = tab?.owner as? TabColumn else { return }
+                for t in column.tabs(in: g) where t.worker != nil { column.startInBackground(t) }
+            }
+        }
         // Without shell integration there's no prompt mark to wait for, so it goes in as typeahead.
         if !Config.shared.shellIntegration, let c = pendingCommand {
             pendingCommand = nil
