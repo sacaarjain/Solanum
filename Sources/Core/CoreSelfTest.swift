@@ -1043,6 +1043,8 @@ enum CoreSelfTest {
                   == [#"▸ 3× until grep -q "^RESULT" …/full1.txt; do sleep 5; done · 26m"#, "▸ npm run dev · 26m"]
                   && TaskLines.compact("cat /tmp/x ~/a/b/c/d.txt ./a/b/c/d/e.txt") == "cat /tmp/x ~/a/b/c/d.txt ./a/b/c/d/e.txt",
                   "\(taskLines.map { $0.shown(now: taskT0.addingTimeInterval(26 * 60)) }) \(TaskLines.compact("cat /tmp/x ~/a/b/c/d.txt ./a/b/c/d/e.txt"))")
+            // What a stopped agent still waits on, and the words for it (AgentWaits).
+            AgentHold.selfTest { check($0, $1, $2) }
             // Messages sent while Claude works: queued (not its own notes), one taken mid-turn shows as yours, the
             // rest go when a turn of their own starts.
             let queueLog = ChatLog()

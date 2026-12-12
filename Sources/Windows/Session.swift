@@ -32,6 +32,8 @@ struct SavedSession: Codable {
         var history: String?
         /// The folder its sidebar was pinned to, on this PC: it comes back pinned there.
         var pinned: String?
+        /// Its sidebar's Files or Agents ("files", "agents"), shown again on returning to it.
+        var sidebar: String?
         /// Claude Code was shown as the chat (true) or in the terminal (false): restored that way.
         var chat: Bool?
     }

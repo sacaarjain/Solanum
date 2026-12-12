@@ -230,6 +230,7 @@ final class TerminalWindow {
         applyBackdrop()
         AppSettings.shared.onChange.append { [weak self] in self?.settingsChanged() }
         KeepAwake.onChange.append { [weak self] in self?.updateSteam(); self?.invalidate() }
+        ProjectBook.onChange.append { [weak self] in self?.projectBookChanged() }
         // WSL's distributions, for the shell menus, once known.
         Shells.findWSL(post: { [weak self] work in self?.runOnWindowThread(work) }, done: {})
         Self.windows[created] = self
@@ -1064,7 +1065,7 @@ final class TerminalWindow {
         var chrome = WindowChrome(canvas: target, layout: layout, tabs: panes.map(\.tabTitle), activeTab: activeIndex)
         if layout.dropGap != nil, let g = dragGhost { chrome.dropGhost = (g.title, g.glyph) }
         chrome.tabIcons = panes.map { p -> TabIcon in
-            if let agent = p.agent { return .agent(agent) }
+            if let agent = p.agentShown { return .agent(agent) }
             if !p.showsTerminal, p.editors.indices.contains(p.activeEditor) {
                 return .file(p.editors[p.activeEditor].glyph, name: p.editors[p.activeEditor].fileName)
             }
@@ -1073,6 +1074,8 @@ final class TerminalWindow {
             if t.blocks.last(where: { $0.state == .finished })?.failed == true { return .dot(running: false) }
             return .prompt
         }
+        // A stopped agent still waiting on something: a ring for its dot (see AgentHold).
+        chrome.tabHolds = panes.map(\.hold)
         chrome.hovered = hovered
         chrome.pressed = pressed
         chrome.shell = panes.isEmpty ? nil : activePane.shell
@@ -1493,8 +1496,8 @@ final class TerminalWindow {
                 if !TerminalPalette.stepFade() { KillTimer(hwnd, Self.themeTimer) }
                 invalidate()
             } else if wParam == WPARAM(Self.promptPanelTimer) {
-                let more = promptPanel.tick()
-                if !agentsPill.tick() && !more { KillTimer(hwnd, Self.promptPanelTimer) }
+                let more = promptPanel.tick(), gliding = left.tickSwitch()
+                if !agentsPill.tick() && !more && !gliding { KillTimer(hwnd, Self.promptPanelTimer) }
                 invalidate()
             } else if wParam == WPARAM(Self.readingTimer) {
                 readingTick()
@@ -1665,6 +1668,8 @@ final class TerminalWindow {
             } else if let palette {
                 palette.scroll(by: Int16(truncatingIfNeeded: (wParam >> 16) & 0xFFFF) > 0 ? -2 : 2)
                 invalidate()
+            } else if part == .leftSidebar, left.mode == .agents {
+                _ = agentRail.wheel(x: x, y: y, delta: notch * 60 * scale)
             } else if part == .leftSidebar || part == .rightSidebar {
                 let sidebar = part == .leftSidebar ? left : right, up = Int16(truncatingIfNeeded: (wParam >> 16) & 0xFFFF) > 0
                 // Shift+wheel scrolls sideways, as everywhere in Windows.
@@ -1793,6 +1798,10 @@ final class TerminalWindow {
         }
         if menu == nil, palette == nil, let hand = agentsPill.wantsHand(x: px, y: py) ?? promptPanel.wantsHand(x: px, y: py) {
             SetCursor(LoadCursorW(nil, hand ? Win.handCursor : Win.arrowCursor))
+            return 1
+        }
+        if menu == nil, palette == nil, dialog == nil, left.isVisible, left.mode == .agents, agentRail.contains(x: px, y: py) {
+            SetCursor(LoadCursorW(nil, agentRail.wantsHand(x: px, y: py) ? Win.handCursor : Win.arrowCursor))
             return 1
         }
         // What's on top decides, not what's under it: a menu shows the arrow; the palette, the I-beam over the field it's
@@ -2397,7 +2406,12 @@ final class TerminalWindow {
             if case .sidebarTab(let id, let isLeft)? = naming?.target, isLeft == (sidebar === left), id == pane?.id {
                 view.titleField = (naming!.field, naming!.placeholder)
             }
+            // The left one switches between its files and its agents (the Agents side, under its title row).
+            view.showsModeSwitch = sidebar === left
             view.draw()
+            if sidebar === left && left.mode == .agents {
+                agentRail.draw(on: target, area: SidebarModeSwitch.rail(SidebarLayout(area: area, scale: scale)), scale: scale, window: self, active: pane)
+            }
             sol_canvas_pop_clip(target.raw)
             sol_canvas_fill_rect(target.raw, edge, visible.y, 1, visible.height, TerminalPalette.foreground, 0.10)
         }
@@ -2518,10 +2532,11 @@ final class TerminalWindow {
     }
 
     private func saveSidebarPlace(to pane: TerminalPane) {
-        pane.sidebarPlace = SidebarPlace(tree: left.tree.place, pinned: left.pinned, followed: left.followed)
+        pane.sidebarPlace = SidebarPlace(tree: left.tree.place, pinned: left.pinned, followed: left.followed, mode: left.mode)
     }
 
-    /// Puts the left sidebar where this tab had it. A tab that hasn't had it yet starts unpinned, following its terminal.
+    /// Puts the left sidebar where this tab had it. A tab that hasn't had it yet starts unpinned, following its terminal,
+    /// on Files or Agents as the sidebar is (its own once it's left).
     private func restoreSidebarPlace(from pane: TerminalPane) {
         guard let place = pane.sidebarPlace else {
             left.pinned = nil
@@ -2531,7 +2546,25 @@ final class TerminalWindow {
         left.pinned = place.pinned
         left.followed = place.followed
         left.tree.restore(place.tree)
+        // Its own Files or Agents, put straight in place (the glide is for choosing one).
+        if let mode = place.mode { left.setMode(mode) }
     }
+
+    /// Files or Agents picked on the left sidebar's switch (shown, if it was hidden): kept with the tab it shows.
+    func setSidebarMode(_ mode: SidebarMode) {
+        if !left.isVisible { toggleSidebar(left) }
+        guard mode != left.mode else { return }
+        left.mode = mode
+        if !panes.isEmpty { saveSidebarPlace(to: leftActivePane) }
+        agentRail.leave()
+        _ = SetTimer(hwnd, Self.promptPanelTimer, 16, nil)
+        invalidate()
+    }
+
+    var sidebarMode: SidebarMode { left.mode }
+    var leftSidebarVisible: Bool { left.isVisible }
+    /// For tests: shows the left sidebar (or hides it).
+    func showLeftSidebarForTest(_ on: Bool) { if left.isVisible != on { toggleSidebar(left) } }
 
     private func toggleSidebar(_ sidebar: FileSidebar) {
         // The right sidebar is the right column's: there's none without a split.
@@ -2918,6 +2951,8 @@ final class TerminalWindow {
         }
         if terminalHasMouse { return false }
         guard part == .leftSidebar || part == .rightSidebar else {
+            agentRail.leave()
+            if left.hoveredSwitch { left.hoveredSwitch = false; invalidate() }
             if left.hoveredRow != nil || right.hoveredRow != nil || left.hoveredButton != nil || right.hoveredButton != nil || left.hoveredTitle || right.hoveredTitle {
                 [left, right].forEach { $0.hoveredRow = nil; $0.hoveredButton = nil; $0.hoveredTitle = false }
                 invalidate()
@@ -2926,6 +2961,22 @@ final class TerminalWindow {
         }
         let sidebar = part == .leftSidebar ? left : right
         let l = sidebarLayout(sidebar)
+        // The left one's Files | Agents switch, and the Agents side under it in place of the tree.
+        if sidebar === left {
+            let onSwitch = SidebarModeSwitch.rect(l).contains(x, y)
+            if onSwitch != left.hoveredSwitch { left.hoveredSwitch = onSwitch; invalidate() }
+            if onSwitch {
+                if message == Win.WM_LBUTTONDOWN || message == Win.WM_LBUTTONDBLCLK { setSidebarMode(SidebarModeSwitch.mode(atX: x, l)) }
+                return true
+            }
+            if left.mode == .agents, !l.title.contains(x, y) {
+                if message == Win.WM_MOUSEMOVE { setHovered(part, nonClient: false) }
+                if left.hoveredTitle { left.hoveredTitle = false; invalidate() }
+                _ = agentRail.mouse(message, x: x, y: y)
+                return true
+            }
+            agentRail.leave()
+        }
         let button = SidebarButton.allCases.first { l.button($0.rawValue).contains(x, y) }
         let visible = l.visibleRow(atY: y)
         let index = visible.map { $0 + sidebar.tree.scrollTop }
@@ -3511,6 +3562,8 @@ final class TerminalWindow {
             // tab comes back on this PC).
             let pinned = pane === leftOwner ? left.pinned : pane.sidebarPlace?.pinned
             if let pinned, !AnyPath.isUnix(pinned) { tab.pinned = pinned }
+            // Its sidebar's Files or Agents.
+            tab.sidebar = (pane === leftOwner ? left.mode : pane.sidebarPlace?.mode)?.rawValue
             // Its files on this PC, and their previews, and the Extensions page, as on the Mac (an ssh host's, and git's
             // pages, aren't kept).
             var pages: [SavedSession.Page] = [], active: Int?
@@ -3573,6 +3626,12 @@ final class TerminalWindow {
             if let pinned = tab.pinned, let restored = panes.last, FileManager.default.fileExists(atPath: pinned, isDirectory: &isFolder), isFolder.boolValue {
                 restored.sidebarPlace = SidebarPlace(tree: FileTree.Place(root: pinned), pinned: pinned, followed: nil)
                 if restored === leftOwner { restoreSidebarPlace(from: restored) }
+            }
+            // On Files or Agents, as it was.
+            if let mode = tab.sidebar.flatMap(SidebarMode.init(rawValue:)), let restored = panes.last {
+                if restored.sidebarPlace == nil { restored.sidebarPlace = SidebarPlace() }
+                restored.sidebarPlace?.mode = mode
+                if restored === leftOwner { left.setMode(mode) }
             }
             panes.last?.group = tab.group.flatMap { groups.indices.contains($0) ? groups[$0] : nil }
             // Its files come back above its terminal, those that are still there, the one that was showing showing; a
@@ -4200,9 +4259,13 @@ final class TerminalWindow {
     // MARK: - Agents running
 
     /// Over the focused terminal: the pill on in Settings, and the tab showing its terminal.
+    /// Not in a window showing the Agents side, which lists them itself, as on the Mac.
     var showsAgentsPill: Bool {
-        AppSettings.shared.agentsPill && !panes.isEmpty && (activePane.showsTerminal || activePane.editors.isEmpty)
+        AppSettings.shared.agentsPill && !panes.isEmpty && (activePane.showsTerminal || activePane.editors.isEmpty) && !showsAgentsSide
     }
+
+    /// The left sidebar is out, on its Agents side.
+    var showsAgentsSide: Bool { left.isVisible && left.mode == .agents }
 
     private(set) lazy var agentsPill: AgentsPill = {
         let p = AgentsPill()
@@ -4222,6 +4285,70 @@ final class TerminalWindow {
     func agentsChanged() {
         agentsShownSignature = ""
         invalidate()
+    }
+
+    // MARK: - The Agents side and projects
+
+    /// The left sidebar's Agents side (see AgentRail).
+    private(set) lazy var agentRail: AgentRail = {
+        let r = AgentRail()
+        r.invalidate = { [weak self] in self?.invalidate() }
+        r.ask = { [weak self] in self?.ask($0) }
+        r.showDiff = { [weak self] text, name in self?.showDiff(text, of: name) }
+        return r
+    }()
+
+    /// A worker's changes (worker_diff's reply) as a page in the tab you're in: a file of its own in Solanum's temporary
+    /// folder, so it reads and colors as any diff.
+    private func showDiff(_ text: String, of name: String) {
+        guard !panes.isEmpty else { return }
+        let folder = WindowsPath.join(NSTemporaryDirectory(), "Solanum-diffs")
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let path = WindowsPath.join(folder, name + ".diff")
+        guard (try? text.write(toFile: path, atomically: true, encoding: .utf8)) != nil else { return fileProblem() }
+        showFile(path, in: leftActivePane)
+    }
+
+    /// The projects seen last, for knowing when one starts.
+    private var knownProjects: Set<ObjectIdentifier> = []
+    /// Tabs already put on Agents for being in a project.
+    private var shownAgents: Set<ObjectIdentifier> = []
+
+    /// A project started, ended, or its workers' facts changed: drawn again. One starting here shows the Agents side, if
+    /// the sidebar's out, as on the Mac.
+    private func projectBookChanged() {
+        let now = Set(ProjectBook.projects.map(ObjectIdentifier.init))
+        let started = ProjectBook.projects.filter { !knownProjects.contains(ObjectIdentifier($0)) }
+        knownProjects = now
+        if left.isVisible, !panes.isEmpty, started.contains(where: { p in panes.contains { $0 === p.lead } }), left.mode != .agents {
+            setSidebarMode(.agents)
+        }
+        // Its Lead's and workers' tabs here show Agents too, each the first time it's seen in a project (as the Mac's
+        // worker tabs, made without being shown, take the Agents showing); a choice made in one afterwards is its own.
+        if left.isVisible {
+            for p in ProjectBook.projects {
+                let members = [p.lead].compactMap { $0 } + p.workers.compactMap(\.pane)
+                for t in members where panes.contains(where: { $0 === t }) && !shownAgents.contains(ObjectIdentifier(t)) {
+                    shownAgents.insert(ObjectIdentifier(t))
+                    if t === leftOwner { continue }
+                    if t.sidebarPlace == nil { t.sidebarPlace = SidebarPlace() }
+                    t.sidebarPlace?.mode = .agents
+                }
+            }
+        }
+        agentsShownSignature = ""
+        invalidate()
+    }
+
+    /// Ctrl+` (Ctrl+Shift+` back): through the project the tab you're in belongs to, its Lead then each worker in turn.
+    func stepInProject(_ by: Int) {
+        guard !panes.isEmpty else { return }
+        let tab = activePane
+        guard let p = ProjectBook.project(of: tab) ?? ProjectBook.project(for: tab.group) else { _ = MessageBeep(UINT(0x30)); return }
+        let members = panes.filter { t in t === p.lead || p.workers.contains { $0.pane === t } }
+        guard let next = ProjectCycle.step(members, lead: { $0 === p.lead }, current: { $0 === tab }, by: by),
+              let i = panes.firstIndex(where: { $0 === next }) else { _ = MessageBeep(UINT(0x30)); return }
+        selectTab(i)
     }
 
     // MARK: - Search in Project Folder
@@ -6361,7 +6488,29 @@ final class TerminalWindow {
     }
 
     private func showGroupMenu(_ group: TabGroup, at x: Float, y: Float) {
-        var items = [MenuItem(title: "Rename Group…") { [weak self] in self?.beginNaming(.group(group), text: group.name) }, .separator]
+        var items: [MenuItem] = []
+        if let p = ProjectBook.project(for: group) {
+            // The project's tabs, Lead first, each with what its agent is doing (a ring's color for one still waiting):
+            // picking one shows it.
+            items.append(.header("Project \(p.name)"))
+            let tabs = panes.filter { $0.group === group }
+            for t in tabs.filter({ $0 === p.lead }) + tabs.filter({ $0 !== p.lead }) {
+                let worker = p.workers.first { $0.pane === t }
+                let role = t === p.lead ? "Lead" : worker?.name ?? t.tabTitle
+                let hold = t.hold
+                let state = hold?.label ?? t.agentShown?.status.label ?? "No agent running"
+                let mins = worker.map { Int(Date().timeIntervalSince($0.started) / 60) }
+                let detail = state + (mins.map { $0 > 0 ? " · \($0)m" : "" } ?? "")
+                var item = MenuItem(title: role, swatch: hold?.rgb ?? t.agentShown?.status.rgb ?? 0x8E8E93, detail: detail) { [weak self, weak t] in
+                    guard let self, let t, let i = self.panes.firstIndex(where: { $0 === t }) else { return }
+                    self.selectTab(i)
+                }
+                if t === p.lead { item.icon = 0xE734 }
+                items.append(item)
+            }
+            items.append(.separator)
+        }
+        items += [MenuItem(title: "Rename Group…") { [weak self] in self?.beginNaming(.group(group), text: group.name) }, .separator]
         for color in TabGroupColor.allCases {
             items.append(MenuItem(title: color.title, isChecked: group.color == color, swatch: color.rgb) { [weak self] in
                 group.color = color
@@ -6535,7 +6684,7 @@ final class TerminalWindow {
                           ("Open a Link", "Ctrl+Click")]),
         ("Pages", [("Close the page with the keyboard", "Ctrl+W"), ("Back to the terminal", "Click it"),
                    ("Next sub-tab", "Alt+Right"), ("Previous sub-tab", "Alt+Left")]),
-        ("View", [("Toggle File Sidebar", "Ctrl+B"), ("Toggle Right Sidebar (split)", "Ctrl+Alt+B"), ("Pin Sidebar Folder", "Ctrl+Shift+B"), ("Scroll Back a Page", "Shift+PageUp"), ("Scroll Forward a Page", "Shift+PageDown")]),
+        ("View", [("Toggle File Sidebar", "Ctrl+B"), ("Next in Project", "Ctrl+`"), ("Previous in Project", "Ctrl+Shift+`"), ("Toggle Right Sidebar (split)", "Ctrl+Alt+B"), ("Pin Sidebar Folder", "Ctrl+Shift+B"), ("Scroll Back a Page", "Shift+PageUp"), ("Scroll Forward a Page", "Shift+PageDown")]),
         ("Window", [("Next Tab", "Ctrl+Tab"), ("Previous Tab", "Ctrl+Shift+Tab"), ("Go to Tab 1 to 9", "Ctrl+1"), ("Close Window", "Alt+F4")]),
     ]
 
@@ -6587,6 +6736,11 @@ final class TerminalWindow {
             PaletteItem(title: "Add Tab to New Group", category: "Shell", shortcut: "Ctrl+Alt+G") { [weak self] in self.map { $0.addToNewGroup([$0.activePane]) } },
             PaletteItem(title: "Remove Tab from Group", category: "Shell") { [weak self] in self.map { $0.removeFromGroup([$0.activePane]) } },
             PaletteItem(title: "Toggle File Sidebar", category: "View", shortcut: "Ctrl+B") { [weak self] in self.map { $0.toggleSidebar($0.left) } },
+            PaletteItem(title: left.mode == .agents ? "Show Files in Sidebar" : "Show Agents in Sidebar", category: "View") { [weak self] in
+                self.map { $0.setSidebarMode($0.left.mode == .agents && $0.left.isVisible ? .files : .agents) }
+            },
+            PaletteItem(title: "Next in Project", category: "View", shortcut: "Ctrl+`") { [weak self] in self?.stepInProject(1) },
+            PaletteItem(title: "Previous in Project", category: "View", shortcut: "Ctrl+Shift+`") { [weak self] in self?.stepInProject(-1) },
             PaletteItem(title: "Pin Sidebar Folder", category: "View", shortcut: "Ctrl+Shift+B") { [weak self] in self.map { $0.togglePin($0.left) } },
             PaletteItem(title: "Show Hidden Files", category: "View") { [weak self] in self.map { $0.toggleHidden($0.left) } },
             PaletteItem(title: "Collapse All Folders", category: "View") { [weak self] in
@@ -7104,6 +7258,12 @@ final class TerminalWindow {
             return true
         }
         if palette != nil { return paletteKey(key, ctrl: ctrl, shift: shift, alt: alt) }
+        // Ctrl+` (Ctrl+Shift+` back): through the project the tab you're in belongs to, its Lead then each worker in turn,
+        // as the Mac's ⌃` (VK_OEM_3: the key left of 1 on a US keyboard). Outside a project it beeps.
+        if ctrl && !alt && key == 0xC0 {
+            stepInProject(shift ? -1 : 1)
+            return true
+        }
         // Ctrl+B and Ctrl+Alt+B show and hide the sidebars, and Ctrl+Shift+B pins the left one to its folder.
         if ctrl && key == 0x42 {
             if alt {

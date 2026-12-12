@@ -327,17 +327,7 @@ final class AgentsRunning {
     /// "waiting on workers".
     static func label(_ entries: [Entry]) -> String { label(entries.map(\.info.status), holds: entries.map(\.hold)) }
 
-    static func label(_ statuses: [AgentStatus], holds: [AgentHold?]) -> String {
-        let waiting = statuses.filter { $0 == .waiting }.count
-        let working = statuses.filter { $0 == .working }.count
-        let running = holds.filter { if case .command? = $0 { return true }; return false }.count
-        let onWorkers = holds.filter { if case .workers? = $0 { return true }; return false }.count
-        let done = statuses.count - waiting - working - running - onWorkers
-        let parts = [(waiting, waiting == 1 ? "needs you" : "need you"), (working, "working"), (running, running == 1 ? "running a command" : "running commands"),
-                     (onWorkers, "waiting on workers"), (done, "done")].filter { $0.0 > 0 }
-        if parts.count == 1, let only = parts.first { return "\(only.0) agent\(only.0 == 1 ? "" : "s") \(only.1)" }
-        return parts.map { "\($0.0) \($0.1)" }.joined(separator: " · ")
-    }
+    static func label(_ statuses: [AgentStatus], holds: [AgentHold?]) -> String { AgentSummary.label(statuses, holds: holds) }
 
     /// Dev aid: what's counted, and where the pills show.
     var devState: String {

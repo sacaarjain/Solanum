@@ -5,27 +5,12 @@ import AppKit
 // waiting (a ring rather than a filled dot), and its status says what it's waiting on. Commands that keep running until
 // they're stopped (dev servers, watchers, see CommandKind) don't count: nothing waits for them to end.
 
-enum AgentHold: Equatable {
-    /// Waiting on a command it started: what it runs and since when.
-    case command(String, since: Date)
-    /// A Lead waiting on its workers (by name), or on their reports reaching it (no names).
-    case workers([String])
-
+// The enum itself, its words and the logic are Core's (AgentWaits.swift), shared with Windows; here, its colors.
+extension AgentHold {
     var color: NSColor {
         switch self {
         case .command: return .systemOrange
         case .workers: return .systemTeal
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .command(let c, let since):
-            let m = Int(Date().timeIntervalSince(since) / 60)
-            return "Waiting on \(TaskLines.compact(c))" + (m > 0 ? " · \(m)m" : "")
-        case .workers(let names):
-            if names.isEmpty { return "Reports coming in" }
-            return "Waiting on " + (names.count <= 2 ? names.joined(separator: " and ") : "\(names.count) workers")
         }
     }
 }
@@ -36,19 +21,17 @@ extension TerminalView {
         guard let a = agent, a.status == .done, !exited else { return nil }
         if let c = waitedCommand { return .command(c.command, since: c.since) }
         guard let tab, let g = tab.group, let p = g.project, p.leadPane == paneID, let column = tab.owner as? TabColumn else { return nil }
-        let busy = column.tabs(in: g).compactMap { t -> String? in
+        let workers = column.tabs(in: g).compactMap { t -> (name: String, busy: Bool)? in
             guard let w = t.worker, !t.focusedPane.exited, let s = t.focusedPane.agent?.status else { return nil }
-            return s == .working || s == .waiting || t.focusedPane.waitedCommand != nil ? w.name : nil
+            return (w.name, s == .working || s == .waiting || t.focusedPane.waitedCommand != nil)
         }
-        if !busy.isEmpty { return .workers(busy) }
-        return p.pending.isEmpty ? nil : .workers([])
+        return AgentHold.lead(workers: workers, pending: p.pending.count)
     }
 
     /// The oldest command this pane's agent started that's still running and will end: one of its background tasks,
     /// or what runs in a tab it opened.
     var waitedCommand: (command: String, since: Date)? {
-        var found: [(command: String, since: Date)] = AgentsRunning.shared.tasks(of: self)
-            .filter { !CommandKind.keepsRunning($0.command) }.map { ($0.command, $0.started) }
+        var found: [(command: String, since: Date)] = AgentsRunning.shared.tasks(of: self).map { ($0.command, $0.started) }
         for t in Projects.opened(by: self) {
             let p = t.focusedPane
             guard !p.exited else { continue }
@@ -58,7 +41,7 @@ extension TerminalView {
                 found.append((b.command, Date().addingTimeInterval(-(b.duration ?? 0))))
             }
         }
-        return found.min { $0.since < $1.since }
+        return AgentHold.waited(found)
     }
 }
 
