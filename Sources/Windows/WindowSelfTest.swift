@@ -2435,6 +2435,13 @@ enum WindowSelfTest {
         steps.append(Step(name: "agents-ui: clicking it goes to that tab", action: {
             if let t = uiOpened, let r = window.agentRail.testRect("opened.\(t.id)") { window.click(r) }
         }, done: { uiOpened != nil && window.activePane === uiOpened }))
+        steps.append(Step(name: "agents-ui: and its row goes when it closes", action: {
+            if let t = uiOpened, let i = window.panes.firstIndex(where: { $0 === t }) { window.closeTab(i) }
+        }, done: {
+            guard let t = uiOpened, !window.panes.contains(where: { $0 === t }) else { return false }
+            window.redrawNowForTest()
+            return ProjectBook.opened(by: uiTabs[0]).isEmpty && !window.agentRail.statuses.keys.contains("opened.\(t.id)")
+        }))
         steps.append(Step(name: "agents-ui: the group's chip lists the project", action: {
             // (Back in the group, its chip in view: the tab opened last is at the strip's far end.)
             window.selectTab(window.panes.firstIndex { $0 === uiTabs[1] } ?? 0)
