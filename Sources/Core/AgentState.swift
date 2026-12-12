@@ -195,3 +195,19 @@ extension Terminal {
         return .done
     }
 }
+
+enum CommandKind {
+    private static let watching = try? NSRegularExpression(pattern: #"(--watch\b|\s-w\b|\bwatch\b|\btail\s+-[fF]\b|\blogs\s+-f\b)"#)
+    private static let finite = try? NSRegularExpression(pattern: #"\b(tests?|jest|vitest|pytest|playwright|cypress|mocha|rspec|xcodebuild|build|check|lint|eslint|tsc|make|selftest|ci)\b"#)
+    private static let lasting = try? NSRegularExpression(pattern: #"\b(serve|server|dev|start|bootrun|up|preview|nodemon|storybook|runserver|vite|http\.server|ngrok|tunnel)\b"#)
+
+    /// Whether `command` keeps running until it's stopped (a dev server, a watcher, a log tail): an agent that left
+    /// one going isn't waiting on it. Tests, builds and checks end, and so (it's assumed) does anything not recognized.
+    static func keepsRunning(_ command: String) -> Bool {
+        let s = command.lowercased()
+        func has(_ re: NSRegularExpression?) -> Bool { re?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+        if has(watching) { return true }
+        if has(finite) { return false }
+        return has(lasting)
+    }
+}

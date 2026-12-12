@@ -4176,7 +4176,7 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         let titleW = min(room, ceil((title as NSString).size(withAttributes: attrs).width))
 
         if let agent = tab.agent {
-            agent.draw(at: r.minX + pad, midY: r.midY)
+            agent.draw(at: r.minX + pad, midY: r.midY, hold: tab.agentHold)
         } else if bell {
             let config = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold).applying(.init(paletteColors: [th.yellow]))
             if let img = NSImage(systemSymbolName: "bell.fill", accessibilityDescription: "Bell")?.withSymbolConfiguration(config) {
@@ -4729,10 +4729,11 @@ final class TabBarView: NSView, NSTextFieldDelegate {
             items.append(.header("Project \(p.name)"))
             for t in c.tabs(in: g) {
                 let role = t === p.lead ? "Lead" : t.worker?.name ?? (t.customTitle ?? t.title)
-                let state = t.agent?.status.label ?? (t.worker != nil ? "No agent running" : "No agent running")
+                let hold = t.agentHold
+                let state = hold?.label ?? t.agent?.status.label ?? "No agent running"
                 let mins = t.worker.map { Int(Date().timeIntervalSince($0.started) / 60) }
                 let detail = state + (mins.map { $0 > 0 ? " · \($0)m" : "" } ?? "")
-                items.append(.item(role, symbol: t === p.lead ? "star" : nil, detail: detail, color: t.agent?.status.color ?? .systemGray) { [weak c] in
+                items.append(.item(role, symbol: t === p.lead ? "star" : nil, detail: detail, color: hold?.color ?? t.agent?.status.color ?? .systemGray) { [weak c] in
                     guard let c, let i = c.tabs.firstIndex(of: t) else { return }
                     c.select(index: i)
                 })
@@ -4892,7 +4893,7 @@ final class TabBarView: NSView, NSTextFieldDelegate {
             needsDisplay = true
         }
         if idx != hoverIndex, !hf {
-            toolTip = idx.flatMap { i in controller.flatMap { $0.tabs.indices.contains(i) ? $0.tabs[i].agent?.summary : nil } }
+            toolTip = idx.flatMap { i in controller.flatMap { $0.tabs.indices.contains(i) ? $0.tabs[i].agentSummary : nil } }
         }
         if idx != hoverIndex || hc != hoverClose || hp != hoverPlus || hch != hoverChip {
             hoverIndex = idx

@@ -1389,5 +1389,10 @@ enum CoreSelfTest {
                                    + "diff --git a/x.txt b/x.txt\ndeleted file mode 100644\n--- a/x.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n")
         check("bitbucket: a pull request's diff, file by file", files.count == 3 && files[0].added == 1 && files[0].removed == 1 && files[0].lines[1].old == 1
               && files[0].lines[3].new == 2 && files[1].isBinary && files[2].newPath == nil && files[2].path == "x.txt" && files[2].removed == 1, String(describing: files))
+        let lasting = ["npx vite --host 127.0.0.1", "./start-local.sh", "npm run dev", "vitest --watch", "tail -f log.txt", "docker compose up", "./gradlew bootRun"]
+        let ending = ["npx playwright test e2e", "swift build", "npm test", "npx vitest run", "pytest -x", "sleep 20", "./build.sh --no-install"]
+        check("commands: servers and watchers keep running, tests and builds end",
+              lasting.allSatisfy(CommandKind.keepsRunning) && !ending.contains(where: CommandKind.keepsRunning),
+              (lasting.filter { !CommandKind.keepsRunning($0) } + ending.filter(CommandKind.keepsRunning)).joined(separator: "; "))
     }
 }

@@ -827,7 +827,8 @@ enum Projects {
         // once-a-second look) never reports its end, and everything after it waited for the Lead's next long turn. So
         // after a paste: nothing typed since, the Enter taken, and Claude Code idle and quiet for a few seconds (it
         // animates the whole time it's working) count as that turn over.
-        if p.leadStoppedAt == nil, let d = p.deliveredAt, lead.lastKeyAt < d, lead.lastOutputAt > d.addingTimeInterval(0.4),
+        // The same for a Lead restored after a restart, idle from the start, so never seen to stop: nothing typed since.
+        if p.leadStoppedAt == nil, case let d = p.deliveredAt ?? .distantPast, lead.lastKeyAt <= d, lead.lastOutputAt > d.addingTimeInterval(0.4),
            lead.agent?.status == .done, Date().timeIntervalSince(lead.lastOutputAt) >= 4 {
             p.leadStoppedAt = lead.lastOutputAt
         }

@@ -148,17 +148,8 @@ final class EdgeStripView: PageCanvas {
     }
 
     private func drawDot(_ e: AgentsRunning.Entry, in d: NSRect) {
-        let color = e.info.status.color
-        color.setFill()
-        NSBezierPath(ovalIn: d).fill()
-        // Stopped, but with background tasks running: its right half in the working color.
-        if !e.tasks.isEmpty, e.info.status != .working {
-            NSGraphicsContext.saveGraphicsState()
-            NSBezierPath(rect: NSRect(x: d.midX, y: d.minY, width: d.width / 2, height: d.height)).addClip()
-            AgentStatus.working.color.setFill()
-            NSBezierPath(ovalIn: d).fill()
-            NSGraphicsContext.restoreGraphicsState()
-        }
+        let color = e.color
+        e.drawDot(in: d)
         // Unseen news: a ring around it.
         if e.note != nil {
             color.withAlphaComponent(0.45).setStroke()
@@ -370,7 +361,7 @@ final class EdgeSummaryCanvas: PageCanvas {
     /// The agents: their heading and a row each; where it ends (nil with none).
     private func agentsSection(_ y0: CGFloat, w: CGFloat, left: CGFloat, right: CGFloat) -> CGFloat? {
         guard !entries.isEmpty else { return nil }
-        var y = header("sparkles", AgentsRunning.label(entries.map(\.info.status)), y: y0, left: left, right: right).maxY + 2
+        var y = header("sparkles", AgentsRunning.label(entries), y: y0, left: left, right: right).maxY + 2
         for e in entries {
             let row = NSRect(x: Self.inset, y: y, width: w - Self.inset * 2, height: Self.rowH)
             drawRow(e, in: row, left: left, right: right)
@@ -411,20 +402,19 @@ final class EdgeSummaryCanvas: PageCanvas {
         let ty = AtlassianHeader.textY(Self.font, in: row)
         let d = NSRect(x: left, y: (row.midY - 3.5).rounded(), width: 7, height: 7)
         if !measuring {
-            e.info.status.color.setFill()
-            NSBezierPath(ovalIn: d).fill()
+            e.drawDot(in: d)
             if e.note != nil {
-                e.info.status.color.withAlphaComponent(0.5).setStroke()
+                e.color.withAlphaComponent(0.5).setStroke()
                 let ring = NSBezierPath(ovalIn: d.insetBy(dx: -2.5, dy: -2.5))
                 ring.lineWidth = 1.5
                 ring.stroke()
             }
         }
-        var status = e.info.status.label.replacingOccurrences(of: "…", with: "")
-        if !e.tasks.isEmpty { status += " · \(e.tasks.count) running" }
+        var status = e.label.replacingOccurrences(of: "…", with: "")
+        if !e.tasks.isEmpty, e.hold == nil { status += " · \(e.tasks.count) running" }
         if isHere { status += " · here" }
         let sw = min(PageCanvas.textWidth(status, Self.font) + 2, (right - left) * 0.42)
-        let statusColor = e.info.status == .waiting ? e.info.status.color : isHere ? th.foreground : th.dimText
+        let statusColor = e.info.status == .waiting ? e.info.status.color : e.hold != nil ? e.color : isHere ? th.foreground : th.dimText
         _ = text(status, Self.font, statusColor, x: right - sw, y: ty, width: sw)
         var x = d.maxX + 10
         let nameEnd = right - sw - 10

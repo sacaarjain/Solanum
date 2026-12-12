@@ -137,6 +137,7 @@ final class AgentRailView: PageCanvas {
         case .failed:
             return ("Stopped with an error", a.status.color)
         case .done:
+            if let h = pane.hold { return (h.label, h.color) }
             var s = w.live.commits > 0 ? "Ready to review" : "Done"
             if case .uncommitted(let files)? = w.lastMerge, w.live.commits > 0 {
                 s += " · commit your changes to \(files.count == 1 ? files[0] : "\(files.count) files") first"
@@ -163,12 +164,10 @@ final class AgentRailView: PageCanvas {
                 return w.name
             }
             if !asking.isEmpty { return (asking.joined(separator: ", ") + (asking.count == 1 ? " needs you" : " need you"), AgentStatus.waiting.color) }
-            if !p.info.pending.isEmpty { return ("\(p.info.pending.count) report\(p.info.pending.count == 1 ? "" : "s") to read", a.status.color) }
-            let busy = p.column.tabs(in: p.group).compactMap { t -> String? in
-                guard let w = t.worker, Self.agent(t.focusedPane)?.status == .working else { return nil }
-                return w.name
-            }
-            return (busy.isEmpty ? "Done" : "Waiting on " + busy.joined(separator: ", "), a.status.color)
+            if let pane, case .command? = pane.hold, let h = pane.hold { return (h.label, h.color) }
+            if !p.info.pending.isEmpty { return ("\(p.info.pending.count) report\(p.info.pending.count == 1 ? "" : "s") to read", AgentHold.workers([]).color) }
+            if let h = pane?.hold, case .workers(let names) = h, !names.isEmpty { return ("Waiting on " + names.joined(separator: ", "), h.color) }
+            return ("Done", a.status.color)
         }
     }
 
@@ -291,7 +290,8 @@ final class AgentRailView: PageCanvas {
                 let r = NSRect(x: pad - 4, y: y, width: w - pad * 2 + 8, height: 24)
                 markCurrent(r, current: t === activeTab, hovered: hover == id)
                 symbol("terminal", NSRect(x: pad, y: y, width: 14, height: 24), th.dimText, size: 10)
-                text(t.title, Self.lineFont, th.foreground, x: pad + 20, y: y + 4, width: w - pad * 2 - 24)
+                // Its lowercase centered on the icon (as the rows above center theirs on their dots).
+                text(t.title, Self.lineFont, th.foreground, x: pad + 20, y: AtlassianHeader.textY(Self.lineFont, in: r) + 0.5, width: w - pad * 2 - 24)
                 hit(r, id) { [weak self] in self?.go(id) }
                 y += 26
             }
