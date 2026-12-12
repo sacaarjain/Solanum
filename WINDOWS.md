@@ -141,6 +141,17 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
 - **Theme icons:** `ThemeIcon` (the theme's "icon": a planet, the flower, none, or a picture in the themes folder).
   GIF frames are composed by `sol_canvas_load_image_frames` and play while shown. Picking the Quantum Moon as the icon
   brings its tricks.
+- **The chat view:** Claude Code in a tab as a conversation, as on the Mac (`ChatController.swift` and the other
+  `Chat*.swift`). It reads the session's transcript (`%USERPROFILE%\.claude\projects\<folder>\<session>.jsonl`,
+  the session from `ClaudeImages.session`) with Core's `ChatLog`, and types into the same Claude Code: a message is
+  pasted, then Return; a slash command typed; a question's buttons press its option; Shift+Tab and `/model` for the
+  mode and model. The header with the Chat | Terminal switch takes the top of the tab while Claude Code runs (in
+  either view, so switching doesn't resize the terminal); `TerminalWindow.area(for:)` leaves it out. Each item is laid
+  out once as ops (`ChatOp`) for its width and state and kept, and text widths are kept by piece, so a long chat draws
+  as cheaply as a short one. The rules that don't draw (wrapping, tables' columns, the box's editing) are Core's
+  `ChatText` and `ChatInputText`; `ChatSample` is the transcript the window test (`chat view:`) and the Mac's
+  `chat-transcript:` snapshot both show. The cards' buttons go through `Projects.call`. Not yet: selecting text in the
+  conversation, pictures in the box, Undo on a plan's Started card, and the turn commands (Ctrl+Up and Down, folding).
 - **Diagnostics:** off unless turned on from the palette for a day (`diagnostics-until`), or with SOLANUM_DIAGNOSTICS=1.
   The log goes to `%LOCALAPPDATA%\Solanum\Logs`: slow ssh, big files' windows, freezes over 2 s, and crashes as
   module+offset, plus at the next launch what Windows Error Reporting kept. `--diagnostics-probe` checks it.

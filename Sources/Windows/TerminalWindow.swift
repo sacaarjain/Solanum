@@ -304,8 +304,24 @@ final class TerminalWindow {
         }
     }
 
-    /// Where a tab's terminal is drawn: its column, under any pages open above it.
-    func area(for pane: TerminalPane) -> UIRect { editorSplit(for: pane).terminal }
+    /// Where a tab's terminal is drawn: its column, under any pages open above it and the chat's header while Claude
+    /// Code runs there (see ChatHeader).
+    func area(for pane: TerminalPane) -> UIRect {
+        let r = editorSplit(for: pane).terminal, h = min(pane.chat.headerHeight(scale), r.height)
+        return UIRect(x: r.x, y: r.y + h, width: r.width, height: r.height - h)
+    }
+
+    /// The chat's header over a tab: the strip above its terminal area.
+    func chatHeaderArea(for pane: TerminalPane) -> UIRect {
+        let r = editorSplit(for: pane).terminal
+        return UIRect(x: r.x, y: r.y, width: r.width, height: min(pane.chat.headerHeight(scale), r.height))
+    }
+
+    /// Claude Code started or stopped in a tab: its header came or went, and the terminal under it is sized again.
+    func chatHeaderChanged() {
+        resizePanes()
+        invalidate()
+    }
 
     private func grid(for area: UIRect) -> (cols: Int, rows: Int) {
         let m = canvas.metrics
@@ -765,6 +781,11 @@ final class TerminalWindow {
             guard let self else { return }
             self.openMenu(items, x: r.x, y: r.maxY + 4 * self.scale, above: false)
         }
+        pane.showChatMenu = { [weak self] items, r, above in
+            guard let self else { return }
+            self.openMenu(items, x: r.x, y: above ? r.y - 4 * self.scale : r.maxY + 4 * self.scale, above: above, minWidth: 160 * self.scale)
+        }
+        pane.pickFilesForChat = { [weak self] in self?.pickOneFile(title: "Attach a File").map { [$0] } }
         pane.onRemoteChange = { [weak self, weak pane] in
             guard let self, let pane, self.visiblePanes.contains(where: { $0 === pane }) else { return }
             if pane === self.leftActivePane { self.left.followed = nil }
@@ -3485,6 +3506,7 @@ final class TerminalWindow {
                                        resume: pane.resumeCommand ?? pane.resumeOnShow)
             if let shell = pane.shell, shell != Shells.defaultShell { tab.shell = shell.id }
             tab.history = pane.historyID
+            tab.chat = pane.chat.saved
             // Its sidebar's pin: the sidebar's own for the tab it's showing, else what the tab kept (a host's isn't kept: the
             // tab comes back on this PC).
             let pinned = pane === leftOwner ? left.pinned : pane.sidebarPlace?.pinned
@@ -3545,6 +3567,7 @@ final class TerminalWindow {
             guard addPane(cwd: folder, restoring: tab.text, column: tab.column, shell: Shells.option(tab.shell), history: tab.history) else { continue }
             panes.last?.customTitle = tab.title
             panes.last?.resumeOnShow = tab.resume
+            panes.last?.chat.restored = tab.chat
             // Pinned to a folder that's still there: the sidebar comes back on it.
             var isFolder: ObjCBool = false
             if let pinned = tab.pinned, let restored = panes.last, FileManager.default.fileExists(atPath: pinned, isDirectory: &isFolder), isFolder.boolValue {
@@ -4092,7 +4115,10 @@ final class TerminalWindow {
     /// Draws a tab's pages (strip and active page), its terminal, and the line between.
     private func drawColumn(_ pane: TerminalPane, on target: Canvas, snapshot: Bool) {
         let split = editorSplit(for: pane)
-        if split.showsTerminal || pane.editors.isEmpty {
+        if (split.showsTerminal || pane.editors.isEmpty) && pane.chat.shown {
+            // Claude Code as a chat, in place of its terminal.
+            pane.chat.draw(on: target, in: area(for: pane), scale: scale, focused: snapshot ? pane === activePane : pane === activePane && pane.focused && !pane.editorFocused)
+        } else if split.showsTerminal || pane.editors.isEmpty {
             if snapshot {
                 target.terminalArea = area(for: pane)
                 var renderer = TerminalRenderer(canvas: target, terminal: pane.terminal)
@@ -4108,6 +4134,7 @@ final class TerminalWindow {
             ScrollBars.draw(id: "terminal:\(pane.id)", on: target, track: area(for: pane), axis: .vertical, total: m.total, visible: m.visible,
                             offset: m.top, scale: scale) { [weak pane] in pane?.scroll(toTop: $0) }
         }
+        if split.showsTerminal || pane.editors.isEmpty { pane.chat.drawHeader(on: target, in: chatHeaderArea(for: pane), scale: scale) }
         guard let editor = split.editor, let strip = editorStrip(for: pane, on: target) else { return }
         sol_canvas_backdrop_rect(target.raw, editor.x, editor.y, editor.width, editor.height, TerminalPalette.background)
         let held = stripPress.flatMap { $0.dragging && $0.pane === pane ? $0 : nil }

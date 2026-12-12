@@ -1,0 +1,719 @@
+import Foundation
+
+// The chat view on Windows, as the Mac's (ChatView.swift there): Claude Code in a tab shown as a conversation instead
+// of its terminal. Chat and Terminal are two views of one session: the chat is drawn from the session's transcript as
+// it's written (Core's ChatLog), and what's typed in it goes to that same Claude Code in the terminal (pasted, then
+// Return), so switching (the Chat | Terminal switch over the tab) loses nothing. A question Claude Code asks on its
+// screen is a card with its options as buttons, which press that option in the terminal. Settings › Claude Code ›
+// "Open Claude Code as a chat" makes it the view each new session starts in.
+//
+// This file has the session and what's sent; ChatConversation.swift lays out and draws the conversation and its cards,
+// ChatBox.swift the box to type in, ChatHeader.swift the bar over the tab with the switch. Their drawing-free rules
+// (wrapping, tables, the box's editing) are Core's ChatText and ChatInputText.
+
+extension AppSettings {
+    /// Settings › Claude Code › "Open Claude Code as a chat": the view each new Claude Code session starts in.
+    var claudeChat: Bool { file.bool("claude-chat", false) }
+}
+
+/// One tab's chat: its state, the transcript it follows, and what it sends to Claude Code.
+final class ChatController {
+    private(set) weak var pane: TerminalPane?
+    /// Claude Code runs in the tab: the header and its switch show over it (in either view, so switching doesn't resize
+    /// the terminal and make Claude Code redraw).
+    private(set) var running = false
+    /// The conversation shows in place of the terminal.
+    private(set) var shown = false
+    /// Chosen with the switch for the session running now (else the setting decides).
+    var chosen: Bool?
+    /// The view a restored tab was in, for when its Claude Code starts again.
+    var restored: Bool?
+    /// What the session file keeps: the view Claude Code was shown in, while it runs; else what's still to restore.
+    var saved: Bool? { running ? shown : restored }
+    private var claudeSeen = Date.distantPast
+
+    private var session: String?
+    private var path: String?
+    private var offset: UInt64 = 0
+    private(set) var log = ChatLog()
+    private var reading = false
+    private var checkedSessionAt = Date.distantPast
+    private var followedAt = Date.distantPast
+    /// For tests: a transcript to show, as if Claude Code ran here; and its state.
+    var devPath: String?
+    var devStatus: AgentStatus?
+
+    init(pane: TerminalPane) { self.pane = pane }
+
+    // MARK: Conversation state (drawn by ChatConversation.swift)
+
+    var items: [ChatItem] = []
+    var itemsVersion = -1
+    var openGroups = Set<String>()
+    var openCalls = Set<String>()
+    var fullResults = Set<String>()
+    var fullSummaries = Set<String>()
+    /// A long session's latest items; earlier ones on asking.
+    var shownCount = 150
+    /// What became of a plan started or kept from its card, by its id; of a worker merged or thrown away, by its name.
+    var planState: [String: String] = [:]
+    var workerState: [String: String] = [:]
+    /// A Discard pressed once, waiting for the second press.
+    var arming: String?
+    /// Sent from here and not yet in the transcript: greyed where they'll be.
+    var pending: [(text: String, at: Date)] = []
+    /// A question Claude Code asks on its screen, its busy line, and a menu it shows (/model, /mcp).
+    var question: (text: [String], options: [(key: String, label: String)])?
+    var busy: String?
+    var screenMenu: ChatLog.ScreenMenu?
+    /// The session's model (from its transcript) and one just picked, until Claude answers with it; its permission mode
+    /// and usage, from its status line.
+    var model: String?
+    var pickedModel: String?
+    var mode = "default"
+    var usage: ChatLog.Usage?
+    private var modeTarget: String?
+
+    /// Scrolled up from the end by this much (pixels), and where it's gliding to.
+    var fromBottom: Float = 0
+    var scrollTarget: Float = 0
+    var lastContent: Float = 0
+    var lastView: Float = 0
+    var gliding = false
+    /// Under the pointer, and what can be clicked where, as last drawn.
+    var hover: String?
+    var hits: [(id: String, rect: UIRect)] = []
+    /// Items as laid out, by id: kept until what they show or the width changes.
+    var layouts: [String: (kind: ChatItem.Kind, key: String, ops: [ChatOp], height: Float)] = [:]
+    /// Where things were drawn last, for the mouse.
+    var area = UIRect(x: 0, y: 0, width: 0, height: 0)
+    var boxRect = UIRect(x: 0, y: 0, width: 0, height: 0)
+    var listRect: UIRect?
+    var scale: Float = 1
+    /// The last frame's painter, to measure the box's text between frames (keys, clicks).
+    var paintForInput: ChatPaint?
+    /// The header's switch, as last drawn.
+    var headerRect: UIRect?
+    var headerHits: [(id: String, rect: UIRect)] = []
+
+    // MARK: The box (ChatBox.swift)
+
+    var input = ChatInputText()
+    var suggestions: [ChatComplete.Suggestion] = []
+    var suggestionRange: (Int, Int)?
+    var suggestionSelected = 0
+    var suggestionTop = 0
+    var dismissedAt: Int?
+    var boxScroll = 0
+    var historyIndex: Int?
+    var draft = ""
+    var selectingInBox = false
+    var pendingSurrogate: UInt16?
+    var commandsCache: (dir: String, at: Date, list: [ChatComplete.Suggestion])?
+    var filesCache: (dir: String, at: Date, list: [String])?
+    var loadingFiles = false
+
+    func invalidate() { if let pane { pane.host?.paneChanged(pane) } }
+
+    /// Runs `work` on the window's thread after `delay` seconds.
+    func later(_ delay: Double, _ work: @escaping () -> Void) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let host = self?.pane?.host else { return }
+            host.runOnWindowThreadPublic(work)
+        }
+    }
+
+    var status: AgentStatus? { devStatus ?? pane?.agent?.status }
+
+    // MARK: Projects adapter (win-projects)
+
+    // TODO(win-projects): after merging solanum/win-projects, switch these to what it adds, and nothing else here
+    // changes: `keys` → `pane?.sendKeys(text)`, `paste` → `pane?.sendPaste(text)`, and at launch (main.swift) set
+    //     Projects.showsPlanCard = { pane in pane.chat.shown }
+    // so propose_plan's reply says the plan is a card in the chat. (The plan card reads the plan from the transcript,
+    // as the Mac's does; ProjectBook.plan(for:) isn't needed for it.)
+
+    /// Keys typed into Claude Code's terminal, as they are ("\r", "\u{1b}", "/model opus").
+    func keys(_ text: String) { pane?.typeIntoShell(text) }
+
+    /// Text pasted into Claude Code's box (bracketed, so it isn't run as it arrives).
+    func paste(_ text: String) { pane?.pasteText(text) }
+
+    // MARK: The switch
+
+    /// Ten times a second, from the tab's tick: the header while Claude Code runs here, and the chat when it's wanted.
+    func update() {
+        guard let pane else { return }
+        let seen = pane.agent?.kind == .claude || devPath != nil
+        // A moment when something else has the foreground doesn't take the header away (it'd move everything under it
+        // up and back): gone once it's been missing a few seconds.
+        if seen { claudeSeen = Date() }
+        let now = seen || (running && Date().timeIntervalSince(claudeSeen) < 3)
+        if now != running {
+            running = now
+            pane.host?.chatHeaderChanged()
+            if now, chosen == nil, let r = restored { chosen = r }
+            restored = nil
+        }
+        guard running else {
+            if shown { show(false) }
+            chosen = nil
+            session = nil
+            return
+        }
+        let want = chosen ?? AppSettings.shared.claudeChat
+        if want != shown { show(want) }
+        if shown {
+            if Date().timeIntervalSince(followedAt) >= 0.5 { follow() }
+            refreshScreen()
+            if status != .waiting { readMode() }
+        }
+    }
+
+    func show(_ on: Bool) {
+        shown = on
+        thumbTarget = on ? 0 : 1
+        slideThumb()
+        if on { follow() }
+        invalidate()
+    }
+
+    /// The switch picked: Chat or Terminal. What's being written goes with it, to go on with it there.
+    func pick(chat: Bool) {
+        let was = shown
+        chosen = chat
+        if chat != was, !chat { carryDraft(toChat: false) }
+        show(chat)
+        if chat != was, chat { carryDraft(toChat: true) }
+    }
+
+    /// Where the switch's thumb is: 0 over Chat, 1 over Terminal, gliding to its target.
+    var thumb: Float = 1
+    private var thumbTarget: Float = 1
+    private var thumbFrom: Float = 1
+    private var thumbStarted = Date.distantPast
+
+    private func slideThumb() {
+        guard thumb != thumbTarget else { return }
+        thumbFrom = thumb
+        thumbStarted = Date()
+        stepThumb()
+    }
+
+    private func stepThumb() {
+        let p = Float(min(1, Date().timeIntervalSince(thumbStarted) / 0.24))
+        let eased = 1 - pow(1 - p, 3)
+        thumb = thumbFrom + (thumbTarget - thumbFrom) * eased
+        invalidate()
+        if p < 1 { later(1.0 / 60) { [weak self] in self?.stepThumb() } }
+    }
+
+    func showTerminal() { pick(chat: false) }
+
+    // MARK: Following the transcript
+
+    /// Where a Claude Code session's transcript is: %USERPROFILE%\.claude\projects\<folder>\<session>.jsonl.
+    static func transcript(_ id: String) -> String? {
+        guard !id.isEmpty, id.allSatisfy({ $0.isHexDigit || $0 == "-" }) else { return nil }
+        let home = ProcessInfo.processInfo.environment["USERPROFILE"] ?? NSHomeDirectory()
+        let projects = home + "\\.claude\\projects"
+        let fm = FileManager.default
+        return ((try? fm.contentsOfDirectory(atPath: projects)) ?? []).lazy.map { projects + "\\" + $0 + "\\" + id + ".jsonl" }.first { fm.fileExists(atPath: $0) }
+    }
+
+    /// Reads what's been added to the session's transcript (off the window's thread), starting over when the session
+    /// is another one (a /clear, say).
+    func follow() {
+        guard let pane, !reading else { return }
+        followedAt = Date()
+        let worker = ProjectBook.worker(pane) != nil
+        if let dev = devPath, path != dev {
+            session = "dev"
+            path = dev
+            offset = 0
+            log = ChatLog(isWorker: worker)
+        }
+        if devPath == nil, Date().timeIntervalSince(checkedSessionAt) > 2 || session == nil {
+            checkedSessionAt = Date()
+            if let id = ClaudeImages.session(under: pane.shellProcessID), id != session {
+                session = id
+                path = nil
+                offset = 0
+                log = ChatLog(isWorker: worker)
+                setItems([], version: -1)
+            }
+        }
+        guard let id = session else { return }
+        reading = true
+        let start = offset, known = path, log = self.log
+        DispatchQueue.global().async { [weak self] in
+            let p = known ?? Self.transcript(id)
+            var next = start
+            if let p, let h = FileHandle(forReadingAtPath: p) {
+                defer { try? h.close() }
+                let size = (try? h.seekToEnd()) ?? 0
+                if size < start { next = 0 }
+                if size > next {
+                    try? h.seek(toOffset: next)
+                    let data = h.readDataToEndOfFile()
+                    log.feed(data)
+                    next += UInt64(data.count)
+                }
+            }
+            let items = log.items, version = log.version, m = log.model
+            guard let host = self?.pane?.host else { self?.reading = false; return }
+            host.runOnWindowThreadPublic {
+                guard let self else { return }
+                self.reading = false
+                guard log === self.log else { return }
+                self.path = p
+                self.offset = next
+                if let m, m != self.model {
+                    self.model = m
+                    self.pickedModel = nil
+                }
+                self.setItems(items, version: version)
+            }
+        }
+    }
+
+    /// For tests: the transcript read at once, on this thread.
+    func readNow() {
+        guard let p = devPath, let data = FileManager.default.contents(atPath: p) else { return }
+        log = ChatLog(isWorker: false)
+        log.feed(data)
+        path = p
+        session = "dev"
+        offset = UInt64(data.count)
+        model = log.model
+        setItems(log.items, version: log.version)
+    }
+
+    func setItems(_ list: [ChatItem], version: Int) {
+        guard version != itemsVersion else { return }
+        itemsVersion = version
+        items = list
+        // What was sent from here is in the transcript now: its greyed copy goes.
+        let mine = list.suffix(12).compactMap { item -> String? in if case .user(let t) = item.kind { return t } else { return nil } }
+        pending.removeAll { p in mine.contains { ChatLog.sameMessage($0, p.text) } || Date().timeIntervalSince(p.at) > 30 }
+        invalidate()
+    }
+
+    // MARK: Claude Code's screen
+
+    var screenRows: [String] {
+        guard let t = pane?.terminal else { return [] }
+        return (0..<t.rows).map { t.screen[$0].text() }
+    }
+
+    /// Its question (a permission, a choice), its busy line, its menu and its mode, as its screen shows them now.
+    func refreshScreen() {
+        guard let pane, devPath == nil || devStatus != nil else { return }
+        let rows = screenRows, t = pane.terminal
+        var q: (text: [String], options: [(key: String, label: String)])?
+        var menu: ChatLog.ScreenMenu?
+        if status == .waiting {
+            if let found = ChatLog.question(rows) { q = (found.text, found.options.map { ($0.key, $0.label) }) }
+            else { menu = ChatLog.screenMenu(rows) }
+        }
+        var b: String?
+        if status == .working {
+            let near = (max(0, t.cursorY - 10)..<min(t.rows, t.cursorY + 2)).map { rows[$0].trimmingCharacters(in: .whitespaces) }
+            b = near.last { $0.contains("esc to interrupt") || ($0.contains("…") && $0.contains("(")) }.map(ChatCards.busy) ?? "Working…"
+        }
+        let qText = q.map { $0.text + $0.options.map { $0.key + $0.label } }
+        let oldText = question.map { $0.text + $0.options.map { $0.key + $0.label } }
+        if qText != oldText || b != busy || menu != screenMenu {
+            question = q
+            busy = b
+            screenMenu = menu
+            invalidate()
+        }
+    }
+
+    func readMode() {
+        guard let t = pane?.terminal, devPath == nil else { return }
+        let rows = (max(0, t.cursorY - 3)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
+        let u = ChatLog.usage(rows), m = ChatLog.permissionMode(rows)
+        if u != usage || m != mode {
+            usage = u
+            mode = m
+            invalidate()
+        }
+    }
+
+    // MARK: Sending
+
+    /// A message's Return on its way: Esc before it's pressed takes the message back (see interrupt).
+    private var sendGeneration = 0
+    private(set) var returnPending = false
+    /// The last message sent from the chat, and when: Esc gives it back to edit.
+    var lastSent: (text: String, at: Date)?
+
+    private func pressReturn(after delay: Double) {
+        returnPending = true
+        let g = sendGeneration
+        later(delay) { [weak self] in
+            guard let self, self.sendGeneration == g else { return }
+            self.returnPending = false
+            self.keys("\r")
+        }
+    }
+
+    /// What's typed in the chat, sent to Claude Code: pasted, then Return. A slash command is typed instead, as Claude
+    /// Code reads commands only from what's typed. While it asks a question, what's typed answers it when it can.
+    @discardableResult
+    func send(_ text: String, submit: Bool = true) -> Bool {
+        guard pane != nil, devPath == nil || devStatus != nil else { return false }
+        if status == .waiting, submit {
+            if let q = ChatLog.question(screenRows), let picked = ProjectTools.pick(text, from: q.options.map { ($0.key, $0.label) }) {
+                answer(q.options[picked.index].key)
+                if let words = picked.typeIn {
+                    later(0.6) { [weak self] in
+                        self?.paste(words)
+                        self?.later(0.3) { self?.keys("\r") }
+                    }
+                }
+                return true
+            }
+            // A menu with nothing to type into (/model): it's closed, and this goes as a message.
+            closeQuestion { [weak self] in self?.send(text, submit: submit) }
+            return true
+        }
+        if text.hasPrefix("/"), !text.contains("\n") {
+            keys(text)
+            if submit { pressReturn(after: 0.25) }
+            return true
+        }
+        paste(text)
+        if submit { pressReturn(after: 0.2) }
+        return true
+    }
+
+    /// The box's message sent: greyed where it'll be until Claude Code has it.
+    func submit() {
+        let text = input.trimmed
+        guard !text.isEmpty else { return }
+        if let m = screenMenu, !m.items.isEmpty { return keys("\r") }
+        guard send(text) else { return }
+        if !text.hasPrefix("/") { pending.append((text, Date())) }
+        lastSent = (text, Date())
+        historyIndex = nil
+        input = ChatInputText()
+        boxScroll = 0
+        fromBottom = 0
+        scrollTarget = 0
+        updateSuggestions()
+        invalidate()
+    }
+
+    /// An option of the question on screen, pressed in the terminal: its number, or for a menu without numbers, the
+    /// arrow keys to it and Return.
+    func answer(_ key: String) {
+        let parts = key.split(separator: ":")
+        guard parts.count == 3, parts[0] == "nav", let from = Int(parts[1]), let to = Int(parts[2]) else { return keys(key) }
+        keys(String(repeating: to > from ? "\u{1b}[B" : "\u{1b}[A", count: abs(to - from)))
+        later(0.15) { [weak self] in self?.keys("\r") }
+    }
+
+    /// A message sent while Claude Code shows a menu it can't answer: Esc first, then the message once it's gone.
+    private func closeQuestion(then send: @escaping () -> Void, tries: Int = 0) {
+        if tries == 0 { keys("\u{1b}") }
+        later(0.15) { [weak self] in
+            guard let self else { return }
+            if self.status != .waiting { return send() }
+            if tries == 6 { self.keys("\u{1b}") }
+            if tries < 12 { self.closeQuestion(then: send, tries: tries + 1) }
+        }
+    }
+
+    /// Esc: a message whose Return hasn't gone yet comes back to edit; else Claude stops, and a message it hadn't begun
+    /// on comes back from its box to this one.
+    func interrupt() {
+        if returnPending, let d = lastSent {
+            sendGeneration += 1
+            returnPending = false
+            let lines = d.text.split(separator: "\n", omittingEmptySubsequences: false).count
+            keys(String(repeating: "\u{15}", count: lines * 2 + 2))
+            giveBack(d.text)
+            return
+        }
+        let justSent = lastSent.map { Date().timeIntervalSince($0.at) < 3 } ?? false
+        guard status == .working || justSent else { return }
+        keys("\u{1b}")
+        busy = nil
+        takeBackPromptBox(after: 0.8)
+        invalidate()
+    }
+
+    private func giveBack(_ text: String) {
+        pending.removeAll { ChatLog.sameMessage($0.text, text) }
+        input.set(text)
+        lastSent = nil
+        updateSuggestions()
+        invalidate()
+    }
+
+    /// What's in Claude Code's box (a message put back there, a queue pulled back), moved to this one.
+    private func takeBackPromptBox(after delay: Double) {
+        later(delay) { [weak self] in
+            guard let self, let pane = self.pane, self.input.isEmpty else { return }
+            guard let text = ChatLog.promptBox(self.screenRows, cursorRow: pane.terminal.cursorY), !text.hasPrefix("Try \""), !text.hasPrefix("Press up to edit") else {
+                if let d = self.lastSent, Date().timeIntervalSince(d.at) < 8 { self.giveBack(d.text) }
+                return
+            }
+            self.pending = []
+            self.input.set(text)
+            self.updateSuggestions()
+            // Cleared there (Ctrl+U clears a line before the cursor), so sending it doesn't add it twice.
+            keys(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
+            self.invalidate()
+        }
+    }
+
+    /// ↑ in an empty box while messages wait in Claude Code's queue: they come back to edit, as ↑ in its own box does.
+    func pullQueued() {
+        pending = []
+        keys("\u{1b}[A")
+        takeBackPromptBox(after: 0.4)
+    }
+
+    /// Switching with something written: it goes with it, to the terminal's box or from it.
+    private func carryDraft(toChat: Bool) {
+        guard let pane, devPath == nil, pane.agent?.kind == .claude, status != .waiting else { return }
+        if toChat {
+            guard input.isEmpty, let text = ChatLog.promptBox(screenRows, cursorRow: pane.terminal.cursorY),
+                  !text.hasPrefix("Press up to edit queued"), !text.hasPrefix("Try \"") else { return }
+            input.set(text)
+            keys(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
+        } else {
+            guard !input.isEmpty else { return }
+            send(input.text, submit: false)
+            input = ChatInputText()
+        }
+    }
+
+    // MARK: Model and mode
+
+    var modelLabel: String { pickedModel ?? model.map(ChatLog.modelName) ?? "Model" }
+
+    /// /model <alias>, typed into Claude Code.
+    func setModel(_ alias: String, label: String) {
+        guard send("/model " + alias) else { return }
+        pickedModel = label
+        invalidate()
+    }
+
+    /// Presses Shift+Tab (which cycles Claude Code's modes) until its status line shows `target`, a few times at most.
+    func setMode(_ target: String) {
+        guard mode != target else { return }
+        modeTarget = target
+        func step(_ left: Int) {
+            guard modeTarget == target else { return }
+            readMode()
+            if mode == target || left == 0 { modeTarget = nil; return }
+            keys("\u{1b}[Z")
+            later(0.35) { step(left - 1) }
+        }
+        step(5)
+    }
+
+    // MARK: Who this is
+
+    /// For the header: the Lead, a worker (and its branch), or Claude Code in its folder.
+    var headerInfo: (lead: Bool, worker: Bool, name: String, branch: String?) {
+        guard let pane else { return (false, false, "Claude Code", nil) }
+        let branch = pane.git.map { $0.branch }.flatMap { $0.isEmpty ? nil : $0 }
+        if let w = ProjectBook.worker(pane)?.worker { return (false, true, w.name, w.worktree?.branch ?? branch) }
+        if ProjectBook.led(by: pane) != nil { return (true, false, "Lead", branch) }
+        let cwd = pane.terminal.cwd ?? ""
+        let folder = cwd.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? ""
+        return (false, false, folder.isEmpty ? "Claude Code" : folder, branch)
+    }
+
+    var workerName: String? { pane.flatMap { ProjectBook.worker($0)?.worker.name } }
+
+    // MARK: Cards
+
+    /// The workers still in this Lead's project.
+    var liveWorkers: Set<String> { Set(pane.flatMap { ProjectBook.led(by: $0)?.workers.map(\.name) } ?? []) }
+
+    func workerPane(_ name: String) -> TerminalPane? {
+        pane.flatMap { ProjectBook.led(by: $0)?.workers.first { $0.name == name }?.pane }
+    }
+
+    /// Solanum's word to the Lead, as the Mac's Projects.tell: typed into its Claude Code.
+    private func tell(_ text: String) { send(text) }
+
+    private func plan(_ id: String) -> ChatPlan? {
+        items.lazy.compactMap { item -> ChatPlan? in if case .plan(let p) = item.kind, p.id == id { return p } else { return nil } }.first
+    }
+
+    func startPlan(_ plan: ChatPlan) {
+        guard let pane else { return }
+        let n = plan.workers.count
+        planState[plan.id] = "Starting \(n) worker\(n == 1 ? "" : "s")…"
+        invalidate()
+        Projects.call("start_workers", plan.startArguments, for: pane) { [weak self] text, failed in
+            guard let self else { return }
+            self.planState[plan.id] = failed ? "Couldn't start: " + text : "Started"
+            self.invalidate()
+            if failed {
+                self.tell("[Solanum] The user pressed Start on your plan's card, but the workers couldn't start: \(text)")
+            } else {
+                var msg = "[Solanum] The user started your plan from its card. \(text)"
+                if !plan.keep.isEmpty { msg += "\nWhat you kept: \(plan.keep)" }
+                self.tell(msg)
+            }
+        }
+    }
+
+    func keepPlan(_ plan: ChatPlan) {
+        planState[plan.id] = "Kept here"
+        invalidate()
+        tell("[Solanum] The user pressed \"Keep it all here\" on your plan's card: do all of it yourself, without workers.")
+    }
+
+    func editPlan() {
+        input.set("Change the plan: ")
+        updateSuggestions()
+        invalidate()
+    }
+
+    enum ReportAction { case diff, merge, discard }
+
+    func act(_ action: ReportAction, on name: String) {
+        guard let pane else { return }
+        switch action {
+        case .diff:
+            // Its changes since it started, as a patch, opened over the chat.
+            Projects.call("worker_diff", ["name": name], for: pane) { [weak self] text, failed in
+                guard let self, let pane = self.pane else { return }
+                let temp = ProcessInfo.processInfo.environment["TEMP"] ?? NSTemporaryDirectory()
+                let file = temp + (temp.hasSuffix("\\") ? "" : "\\") + "solanum-\(name).diff"
+                let body = failed || text.isEmpty ? "# \(name): \(text.isEmpty ? "nothing changed yet" : text)\n" : text
+                guard (try? body.write(toFile: file, atomically: true, encoding: .utf8)) != nil else { return }
+                pane.host?.showFile(file, in: pane)
+            }
+        case .merge:
+            workerState[name] = "Merging…"
+            invalidate()
+            Projects.call("merge_worker", ["name": name], for: pane) { [weak self] text, failed in
+                guard let self else { return }
+                self.workerState[name] = failed ? "Not merged (the Lead's been told why)" : "Merged"
+                self.invalidate()
+                self.tell("[Solanum] The user pressed Merge on \(name)'s report. " + (failed ? "It couldn't be merged: " : "") + text)
+            }
+        case .discard:
+            guard arming == name else {
+                arming = name
+                invalidate()
+                later(5) { [weak self] in if self?.arming == name { self?.arming = nil; self?.invalidate() } }
+                return
+            }
+            arming = nil
+            workerState[name] = "Discarding…"
+            invalidate()
+            Projects.call("discard_worker", ["name": name], for: pane) { [weak self] text, failed in
+                guard let self else { return }
+                self.workerState[name] = failed ? "Not discarded" : "Discarded"
+                self.invalidate()
+                self.tell("[Solanum] The user pressed Discard on \(name)'s report. " + text)
+            }
+        }
+    }
+
+    func openThread(_ name: String) {
+        guard let p = workerPane(name) else { return }
+        p.host?.goTo(p)
+    }
+
+    // MARK: Clicks
+
+    /// What a click on something with an id does.
+    func perform(_ id: String) {
+        func after(_ prefix: String) -> String? { id.hasPrefix(prefix) ? String(id.dropFirst(prefix.count)) : nil }
+        if id == "earlier" { shownCount += 150 }
+        else if id == "bottom" { scroll(by: -scrollTarget) }
+        else if let g = after("group.") { if openGroups.contains(g) { openGroups.remove(g) } else { openGroups.insert(g) } }
+        else if let c = after("call.") { if openCalls.contains(c) { openCalls.remove(c) } else { openCalls.insert(c) } }
+        else if id.hasPrefix("notice.") { if openCalls.contains(id) { openCalls.remove(id) } else { openCalls.insert(id) } }
+        else if let c = after("all.") { fullResults.insert(c) }
+        else if let k = after("more.") { fullSummaries.insert(k) }
+        else if let p = after("plan.start.") { plan(p).map(startPlan) }
+        else if let p = after("plan.keep.") { plan(p).map(keepPlan) }
+        else if after("plan.edit.") != nil { editPlan() }
+        else if let n = after("merge.") { act(.merge, on: n) }
+        else if let n = after("diff.") { act(.diff, on: n) }
+        else if let n = after("discard.") { act(.discard, on: n) }
+        else if let n = after("thread.") { openThread(n) }
+        else if let k = after("answer.") { answer(k) }
+        else if id == "terminal" || id == "switch.terminal" { showTerminal() }
+        else if id == "switch.chat" { pick(chat: true) }
+        else if let i = after("pick.").flatMap({ Int($0) }) { acceptSuggestion(i) }
+        else if let i = after("menu.").flatMap({ Int($0) }), let m = screenMenu, m.items.indices.contains(i) { pickMenuItem(m.items[i].text) }
+        else if id == "send" { submit() }
+        else if id == "stop" { interrupt() }
+        else if id == "model" { modelMenu() }
+        else if id == "mode" { modeMenu() }
+        else if id == "attach" { attachMenu() }
+        invalidate()
+    }
+
+    /// One of Claude Code's menu items, picked with a click: its ❯ moved to it a step at a time, then Return.
+    func pickMenuItem(_ text: String, steps: Int = 0) {
+        guard pane != nil, steps < 80, let m = ChatLog.screenMenu(screenRows), let at = m.items.firstIndex(where: \.selected),
+              let to = m.items.firstIndex(where: { $0.text == text && !$0.header }) else { return }
+        if at == to { return keys("\r") }
+        keys(to > at ? "\u{1b}[B" : "\u{1b}[A")
+        later(0.05) { [weak self] in self?.pickMenuItem(text, steps: steps + 1) }
+    }
+
+    private var menuAnchor: UIRect { hits.last { $0.id == "model" }?.rect ?? boxRect }
+
+    private func modelMenu() {
+        guard let pane else { return }
+        let current = modelLabel.lowercased()
+        var items = [("Opus", "opus"), ("Sonnet", "sonnet"), ("Haiku", "haiku")].map { label, alias in
+            MenuItem(title: label, isChecked: current.hasPrefix(alias), run: { [weak self] in self?.setModel(alias, label: label) })
+        }
+        items.append(.separator)
+        items.append(MenuItem(title: "Other… (/model)", run: { [weak self] in
+            self?.input.set("/model ")
+            self?.updateSuggestions()
+            self?.invalidate()
+        }))
+        pane.showChatMenu(items, hits.last { $0.id == "model" }?.rect ?? boxRect, true)
+    }
+
+    private func modeMenu() {
+        guard let pane else { return }
+        // The ones Shift+Tab cycles through (auto mode where Claude Code offers it).
+        let items = ["default", "acceptEdits", "plan", "auto"].map { m in
+            MenuItem(title: ChatLog.modeName(m), isChecked: mode == m, run: { [weak self] in self?.setMode(m) })
+        }
+        pane.showChatMenu(items, hits.last { $0.id == "mode" }?.rect ?? boxRect, true)
+    }
+
+    /// Files go with a message as @mentions (Claude Code reads them); a picture on the clipboard is pasted into Claude
+    /// Code's own box from the terminal, as Windows has no file path for it.
+    private func attachMenu() {
+        guard let pane else { return }
+        let items = [MenuItem(title: "Files…", run: { [weak self] in self?.attachFiles() })]
+        pane.showChatMenu(items, hits.last { $0.id == "attach" }?.rect ?? boxRect, true)
+    }
+
+    private func attachFiles() {
+        guard let pane, let picked = pane.pickFilesForChat(), !picked.isEmpty else { return }
+        let base = (pane.terminal.cwd ?? "").replacingOccurrences(of: "/", with: "\\")
+        let mentions = picked.map { path -> String in
+            let p = path.replacingOccurrences(of: "/", with: "\\")
+            let rel = !base.isEmpty && p.lowercased().hasPrefix(base.lowercased() + "\\") ? String(p.dropFirst(base.count + 1)) : p
+            return "@" + (rel.contains(" ") ? "\"\(rel)\"" : rel)
+        }
+        let before = input.text.isEmpty || input.text.hasSuffix(" ") || input.text.hasSuffix("\n") ? "" : " "
+        input.insert(before + mentions.joined(separator: " ") + " ")
+        updateSuggestions()
+        invalidate()
+    }
+}
