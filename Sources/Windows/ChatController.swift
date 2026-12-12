@@ -306,6 +306,8 @@ final class ChatController {
         session = "dev"
         offset = UInt64(data.count)
         model = log.model
+        // A new log counts its versions from the start again: what it has replaces what's shown, whatever its number.
+        itemsVersion = Int.min
         setItems(log.items, version: log.version)
     }
 
