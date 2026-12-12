@@ -338,6 +338,10 @@ enum ShellIntegration {
         env["TERM_PROGRAM_VERSION"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
         env["LANG"] = env["LANG"] ?? "en_US.UTF-8"
         env["SOLANUM_INTEGRATION_DIR"] = dir.path
+        // Claude Code with its classic renderer: its full-screen one ("flicker-free", the alt screen) takes the whole
+        // screen and scrolls itself, so nothing Solanum adds for it works there (prompts, turns, pictures, the chat).
+        // The shell integration sets it again after the user's profile, in case that sets otherwise.
+        env["CLAUDE_CODE_NO_FLICKER"] = "0"
         // Silence macOS bash's "default shell is now zsh" notice on every new tab.
         env["BASH_SILENCE_DEPRECATION_WARNING"] = "1"
         for k in ["TERM_SESSION_ID", "ITERM_SESSION_ID", "INSIDE_EMACS", "__CFBundleIdentifier", "XPC_SERVICE_NAME", "SOLANUM_BASH_LOGIN"] {
@@ -516,6 +520,9 @@ enum ShellIntegration {
         __solanum_postcmd() {
             case "$PS1" in *'133;A'*) ;; *) PS1='\[\033]133;A\007\]'"$PS1" ;; esac
             case "$PS1" in *'133;B'*) ;; *) PS1="$PS1"'\[\033]133;B\007\]' ;; esac
+            # Claude Code with its classic renderer, once, after the profile (which may set otherwise): its full-screen
+            # one takes the screen, so none of what Solanum adds for it (prompts, turns, pictures, the chat) works.
+            [ -n "$__solanum_classic" ] || { export CLAUDE_CODE_NO_FLICKER=0; __solanum_classic=1; }
             __solanum_ready=1
         }
 
@@ -597,6 +604,8 @@ enum ShellIntegration {
     _solanum_post() {
         [[ "$PS1" == *'133;A'* ]] || PS1=$'%{\e]133;A\a%}'"$PS1"
         [[ "$PS1" == *'133;B'* ]] || PS1="$PS1"$'%{\e]133;B\a%}'
+        # Claude Code with its classic renderer, once, after .zshrc (see the bash integration's __solanum_postcmd).
+        [[ -n "$_solanum_classic" ]] || { export CLAUDE_CODE_NO_FLICKER=0; typeset -g _solanum_classic=1; }
     }
     _solanum_preexec() {
         _solanum_running=1
