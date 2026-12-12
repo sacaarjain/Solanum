@@ -230,7 +230,7 @@ final class TerminalWindow {
         applyBackdrop()
         AppSettings.shared.onChange.append { [weak self] in self?.settingsChanged() }
         KeepAwake.onChange.append { [weak self] in self?.updateSteam(); self?.invalidate() }
-        ProjectBook.onChange.append { [weak self] in self?.projectsChanged() }
+        ProjectBook.onChange.append { [weak self] in self?.projectBookChanged() }
         // WSL's distributions, for the shell menus, once known.
         Shells.findWSL(post: { [weak self] work in self?.runOnWindowThread(work) }, done: {})
         Self.windows[created] = self
@@ -4287,7 +4287,7 @@ final class TerminalWindow {
 
     /// A project started, ended, or its workers' facts changed: drawn again. One starting here shows the Agents side, if
     /// the sidebar's out, as on the Mac.
-    private func projectsChanged() {
+    private func projectBookChanged() {
         let now = Set(ProjectBook.projects.map(ObjectIdentifier.init))
         let started = ProjectBook.projects.filter { !knownProjects.contains(ObjectIdentifier($0)) }
         knownProjects = now

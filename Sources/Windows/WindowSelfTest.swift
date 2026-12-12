@@ -2398,12 +2398,12 @@ enum WindowSelfTest {
         }, done: { window.activePane === uiTabs[2] }))
         steps.append(Step(name: "agents-ui: each tab keeps its own Files or Agents", action: {
             // The project's tabs show Agents; one outside it, picked to Files, keeps Files on coming back to it.
-            if let i = window.panes.firstIndex(where: { !uiTabs.contains($0) }) { window.selectTab(i) }
+            if let i = window.panes.firstIndex(where: { p in !uiTabs.contains { $0 === p } }) { window.selectTab(i) }
             window.setSidebarMode(.files)
             window.selectTab(window.panes.firstIndex { $0 === uiTabs[2] } ?? 0)
         }, done: {
             guard window.sidebarMode == .agents else { return false }
-            if let i = window.panes.firstIndex(where: { !uiTabs.contains($0) }) { window.selectTab(i) }
+            if let i = window.panes.firstIndex(where: { p in !uiTabs.contains { $0 === p } }) { window.selectTab(i) }
             return window.sidebarMode == .files
         }))
         var uiPagesBefore = 0
