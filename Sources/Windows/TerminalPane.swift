@@ -845,6 +845,8 @@ final class TerminalPane: TerminalDelegate, Groupable {
             runningAgent = kind
             failedAgent = nil
             next = AgentInfo(kind: kind, status: terminal.agentScreenStatus())
+            // The command it runs in is Claude Code's session, whatever it's called (an alias, a script), as on the Mac.
+            if kind == .claude, let b = terminal.currentBlock, b.state == .running, !b.runsAgent { b.runsAgent = true }
         } else {
             if let r = runningAgent {
                 runningAgent = nil
@@ -1947,7 +1949,8 @@ final class TerminalPane: TerminalDelegate, Groupable {
 
     /// What a command printed, or what Claude said to a prompt.
     private func outputText(_ b: Block) -> String {
-        guard let o = b.outputLine, let e = b.endLine, e >= o else { return "" }
+        // One still running (a dev server) has printed up to the prompt's line or the screen's end.
+        guard let o = b.outputLine, let e = terminal.outputEnd(of: b), e >= o else { return "" }
         return text(lines: o, e)
     }
 
@@ -1981,7 +1984,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
 
     /// Ctrl+Alt+R, as the Mac's Option-Command-R: runs the picked (or last) command again, at a prompt.
     func rerunStop() {
-        guard atPrompt, let b = targetBlock, !b.command.isEmpty else { return }
+        guard atPrompt, let b = targetBlock, b.state == .finished, !b.command.isEmpty else { return }
         selectedStop = nil
         input(Array((b.command.replacingOccurrences(of: "\n", with: "\r") + "\r").utf8))
     }
@@ -2114,7 +2117,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
         if let t = terminal.agentTurn(containing: line) {
             let stop = BlockStop.turn(line: t.promptLine)
             selectedStop = selectedStop == stop ? nil : stop
-        } else if let b = terminal.blockContaining(line), b.state == .finished {
+        } else if let b = terminal.blockContaining(line), BlockActions.pickable(b) {
             if case .block(let id, _)? = selectedStop, id == b.id { selectedStop = nil } else { selectedStop = .block(id: b.id, line: b.promptLine) }
         } else {
             selectedStop = nil
@@ -2474,7 +2477,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
         let on = blockButtons.first { $0.rect.contains(x, y) }
         let key = on.map { "\($0.block):\($0.part)" }
         if message == Win.WM_MOUSEMOVE, !selecting {
-            let under = terminal.usingAlt ? nil : terminal.blockContaining(line).flatMap { $0.state == .finished ? $0.id : nil }
+            let under = terminal.usingAlt ? nil : terminal.blockContaining(line).flatMap { BlockActions.pickable($0) ? $0.id : nil }
             // Over its buttons the command stays the one hovered.
             let hovered = on?.block ?? under
             if hovered != hoveredBlock || key != hoveredBlockButton {
@@ -2657,7 +2660,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
     /// Ctrl+Shift+E, as the Mac's Shift-Command-E: the picked command's output (or the last's) hidden or shown again.
     @discardableResult
     func toggleCollapse() -> Bool {
-        guard !terminal.usingAlt, let b = targetBlock, b.hasOutput else { return false }
+        guard !terminal.usingAlt, let b = targetBlock, b.state == .finished, b.hasOutput else { return false }
         b.collapsed.toggle()
         selectedStop = .block(id: b.id, line: b.promptLine)
         updateHidden()

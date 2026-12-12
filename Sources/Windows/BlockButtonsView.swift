@@ -37,7 +37,7 @@ struct BlockButtonsView {
                 sol_canvas_draw_label(canvas.raw, edge - tw - 2 * s, y, tw + 2, m.cellHeight, units, Int32(units.count), px, 1, color, 1)
                 edge -= tw + 12 * s
             }
-            guard hovered == b.id || copied == b.id, BlockActions.offersButtons(b) else { continue }
+            guard hovered == b.id || copied == b.id, BlockActions.offersButtons(b, outputEnd: terminal.outputEnd(of: b)) else { continue }
             let isCopied = copied == b.id
             let h = CodeBoxView.pillSize("Copy output", copied: isCopied, canvas: canvas, scale: s).height
             let y = canvas.contentY + Float(r) * m.cellHeight + (m.cellHeight - h) / 2
