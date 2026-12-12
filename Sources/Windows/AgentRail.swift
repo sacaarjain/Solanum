@@ -55,6 +55,7 @@ final class AgentRail {
     func draw(on canvas: Canvas, area: UIRect, scale: Float, window: TerminalWindow, active: TerminalPane?) {
         hits = []
         statuses = [:]
+        showsOpened = false
         self.area = area
         let paint = Paint(p: PanelPaint(canvas: canvas, scale: scale), measuring: false)
         sol_canvas_push_clip(canvas.raw, area.x, area.y, area.width, area.height)
@@ -82,12 +83,29 @@ final class AgentRail {
         // Not a project's tab: its own agent, if one's running, and the offer to make it a project.
         let pad = 12 * s
         let agent = active.agentShown.flatMap { $0.status == .failed ? nil : $0 }
+        // Opened by an agent: that agent first, with the tabs it opened (this one lit).
+        if let by = Self.opener(of: active), by !== active {
+            y = section(d, "OPENED BY", y: y, area: area)
+            let a = by.agentShown
+            y = row(d, id: "opener", name: by.tabTitle, right: nil, status: a.map { by.hold?.label ?? $0.status.label } ?? "Its agent isn't running",
+                    tint: a.map { st in by.hold.map { .hold($0) } ?? .status(st.status) } ?? .dim, mark: a?.kind,
+                    tasks: AgentsRunning.shared.tasks(of: by), y: y, area: area, current: false) { [weak self] in self?.go(by) }
+            y = openedRows(d, by, y: y, area: area, active: active) + 6 * s
+            // Not a place to start a project from: that's its agent's tab.
+            if agent == nil { return y + 8 * s - top }
+        }
         if let agent {
             y = section(d, "THIS TAB", y: y, area: area)
             let hold = active.hold
             let status = hold?.label ?? agent.status.label
             y = row(d, id: "agent", name: active.tabTitle, right: nil, status: status, tint: hold.map { .hold($0) } ?? .status(agent.status),
                     mark: agent.kind, tasks: AgentsRunning.shared.tasks(of: active), y: y, area: area, current: true) { [weak self] in self?.go(active) }
+            y = openedRows(d, active, y: y, area: area, active: active)
+            y += 6 * s
+        } else if !ProjectBook.opened(by: active).isEmpty {
+            // Tabs opened from here by an agent that's since ended.
+            y = section(d, "TABS OPENED FROM HERE", y: y, area: area)
+            for t in ProjectBook.opened(by: active) { y = openedRow(d, t, y: y, area: area, indent: 0, active: active) }
             y += 6 * s
         }
         y += 8 * s
@@ -147,6 +165,7 @@ final class AgentRail {
             let (text, tint) = AgentRailStatus.lead(status: lead.agentShown?.status, asking: asking, hold: lead.hold, pending: p.pending.count)
             y = row(d, id: "lead", name: "Lead", right: nil, status: text, tint: tint, mark: lead.agentShown?.kind,
                     tasks: AgentsRunning.shared.tasks(of: lead), y: y, area: area, current: lead === active) { [weak self] in self?.go(lead) }
+            y = openedRows(d, lead, y: y, area: area, active: active)
         }
 
         if !workers.isEmpty {
@@ -163,12 +182,17 @@ final class AgentRail {
                         tasks: pane.map { AgentsRunning.shared.tasks(of: $0) } ?? [], y: y, area: area, current: pane === active) { [weak self] in
                     if let pane { self?.go(pane) }
                 }
+                if let pane { y = openedRows(d, pane, y: y, area: area, active: active) + 4 * s }
                 y = buttons(d, w, lead: p.lead, y: y, area: area)
             }
         }
 
         // The project's other tabs.
-        let rest = tabs.filter { t in t !== p.lead && !workers.contains { $0.pane === t } }
+        // (Not ones listed under the agent that opened them.)
+        let listed = [p.lead].compactMap { $0 } + workers.compactMap(\.pane)
+        let rest = tabs.filter { t in
+            t !== p.lead && !workers.contains { $0.pane === t } && !(Self.opener(of: t).map { o in listed.contains { $0 === o } } ?? false)
+        }
         if !rest.isEmpty {
             y = section(d, "TABS", y: y, area: area)
             for t in rest {
@@ -196,6 +220,95 @@ final class AgentRail {
         }
     }
 
+    /// Where the last row's dot was drawn (the tabs its agent opened hang from it).
+    private var lastDot: Float = 0
+    /// Tabs agents opened are listed (their commands' states move on, so it's drawn again every few seconds).
+    private(set) var showsOpened = false
+
+    /// The agent's pane that opened `tab` (open_tab), in any window.
+    static func opener(of tab: TerminalPane) -> TerminalPane? {
+        guard let o = ProjectBook.opener(of: tab) else { return nil }
+        return TerminalWindow.allWindows.lazy.flatMap(\.allPanes).first { $0.paneID == o.pane }
+    }
+
+    /// The tabs `pane`'s agent opened, under its row: a line down from under its dot, curving into each. The y after them.
+    private func openedRows(_ d: Paint, _ pane: TerminalPane, y y0: Float, area: UIRect, active: TerminalPane) -> Float {
+        let list = ProjectBook.opened(by: pane)
+        guard !list.isEmpty else { return y0 }
+        let s = d.s, x = area.x + 12 * s + 5.5 * s, r = 6 * s, h = 26 * s
+        var y = y0 + 2 * s
+        if !d.measuring {
+            let c = d.p.canvas.raw, color = d.fg
+            let lastMid = y + Float(list.count - 1) * h + h / 2
+            let down: [Float] = [x, lastDot + 12 * s, x, lastMid - r]
+            down.withUnsafeBufferPointer { sol_canvas_stroke_polyline(c, $0.baseAddress, 2, 0, color, 0.3, 1.25 * s) }
+            for i in list.indices {
+                let mid = y + Float(i) * h + h / 2
+                // A quarter circle from the line into the row, then on to its icon.
+                var xy: [Float] = []
+                for k in 0...6 {
+                    let a = Float(k) / 6 * .pi / 2
+                    xy += [x + r - r * cos(a), mid - r + r * sin(a)]
+                }
+                xy += [x + 11 * s, mid]
+                xy.withUnsafeBufferPointer { sol_canvas_stroke_polyline(c, $0.baseAddress, Int32(xy.count / 2), 0, color, 0.3, 1.25 * s) }
+            }
+        }
+        for t in list { y = openedRow(d, t, y: y, area: area, indent: 20 * s, active: active) }
+        return y + 4 * s
+    }
+
+    /// A tab an agent opened: its name, and on the right a dot in its state's color with what's running there (and for
+    /// how long) or how it ended; a coding agent in it, its mark and what it's doing.
+    private func openedRow(_ d: Paint, _ t: TerminalPane, y: Float, area: UIRect, indent: Float, active: TerminalPane) -> Float {
+        showsOpened = true
+        let s = d.s, pad = 12 * s
+        let id = "opened.\(t.id)"
+        let r = UIRect(x: area.x + pad - 4 * s + indent, y: y, width: area.width - pad * 2 + 8 * s - indent, height: 24 * s)
+        markCurrent(d, r, current: t === active, hovered: hover == id)
+        let said: String, dot: UInt32, dotAlpha: Float, saidColor: UInt32?
+        if let a = t.agentShown {
+            switch a.status {
+            case .working: said = "working"
+            case .waiting: said = "needs you"
+            case .done: said = "done"
+            case .failed: said = "failed"
+            }
+            dot = a.status.rgb
+            dotAlpha = 1
+            saidColor = a.status == .waiting ? a.status.rgb : nil
+        } else {
+            let running = t.terminal.currentBlock.flatMap { $0.state == .running && !$0.command.isEmpty ? $0 : nil }
+            let last = t.terminal.blocks.last { $0.state == .finished && !$0.command.isEmpty && !$0.restored }
+            let state = OpenedTabState.of(pending: t.pendingCommand != nil, running: running != nil, runningFor: running?.duration,
+                                          lastExit: last.map { $0.exitCode ?? 0 })
+            said = state.said
+            switch state {
+            case .running, .starting: dot = AgentStatus.working.rgb; dotAlpha = 1
+            case .ok: dot = TerminalPalette.ansi[2]; dotAlpha = 1
+            case .failed: dot = TerminalPalette.ansi[1]; dotAlpha = 1
+            case .idle: dot = d.fg; dotAlpha = 0.4
+            }
+            if case .failed = state { saidColor = TerminalPalette.ansi[1] } else { saidColor = nil }
+        }
+        statuses[id] = said
+        let sw = min(d.p.width(said, pixels: 11, semibold: true) + 2 * s, (r.width - 40 * s) / 2)
+        let sx = r.maxX - 8 * s - sw
+        let nameX = r.x + 24 * s
+        if !d.measuring {
+            if let a = t.agentShown {
+                AgentMarks.draw(a.kind, on: d.p.canvas, in: UIRect(x: r.x + 5 * s, y: y + 5.5 * s, width: 13 * s, height: 13 * s), scale: s)
+            } else {
+                d.p.icon(EditorItem.Glyph.terminal, UIRect(x: r.x + 5 * s, y: y, width: 14 * s, height: r.height), pixels: 10, alpha: 0.55)
+            }
+            sol_canvas_fill_ellipse(d.p.canvas.raw, sx - 8 * s, y + 12 * s, 3 * s, 3 * s, dot, dotAlpha)
+        }
+        d.text(t.tabTitle, UIRect(x: nameX, y: y, width: max(0, sx - 14 * s - nameX), height: r.height), pixels: 11.5)
+        d.text(said, UIRect(x: sx, y: y, width: sw, height: r.height), pixels: 11, semibold: true, color: saidColor, alpha: saidColor == nil ? 0.55 : 1)
+        hit(r, id) { [weak self] in self?.go(t) }
+        return y + 26 * s
+    }
+
     /// A row: its dot (a ring while it waits on something) and its agent's mark and name, what's on the right (lines
     /// changed, or how long), its state under them, then what it left running. The y after it.
     private func row(_ d: Paint, id: String, name: String, right: [(String, UInt32)]?, status: String, tint: AgentRailStatus.Tint, mark: AgentKind?,
@@ -207,6 +320,7 @@ final class AgentRail {
         let r = UIRect(x: x0 + pad - 4 * s, y: y0, width: w - pad * 2 + 8 * s, height: h)
         markCurrent(d, r, current: current, hovered: hover == id)
         statuses[id] = status
+        lastDot = y0 + 10 * s
         if !d.measuring {
             let cx = x0 + pad + 5.5 * s, cy = y0 + 13.5 * s
             switch tint {
@@ -352,7 +466,8 @@ final class AgentRail {
 
     private func tip(_ id: String) -> String? {
         if id.hasPrefix("worker.") { return "Go to this worker's tab" }
-        if id == "lead" || id == "agent" || id.hasPrefix("tab.") { return "Go to this tab" }
+        if id == "lead" || id == "agent" || id == "opener" || id.hasPrefix("tab.") { return "Go to this tab" }
+        if id.hasPrefix("opened.") { return "Go to this tab, which its agent opened" }
         if id.hasPrefix("diff.") { return "Its changes, as a page here" }
         if id.hasPrefix("merge.") { return "Merge its branch into the Lead's checkout" }
         if id.hasPrefix("discard.") { return "Stop it and throw its work away" }

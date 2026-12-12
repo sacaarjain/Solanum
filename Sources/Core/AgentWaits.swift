@@ -195,6 +195,43 @@ enum ProjectFold {
     static func status(_ all: [AgentStatus]) -> AgentStatus? { all.min { AgentSummary.order($0) < AgentSummary.order($1) } }
 }
 
+/// A tab an agent opened (open_tab), as the Agents side lists it under that agent: what its command is doing.
+enum OpenedTabState: Equatable {
+    /// Its command is waiting for the shell's first prompt.
+    case starting
+    /// Running, for this long (when known).
+    case running(TimeInterval?)
+    case ok
+    case failed(Int)
+    /// At its prompt, nothing run yet.
+    case idle
+
+    /// From the tab's facts: a command still to send, the one running and for how long, the last one's exit code.
+    static func of(pending: Bool, running: Bool, runningFor: TimeInterval?, lastExit: Int?) -> OpenedTabState {
+        if pending { return .starting }
+        if running { return .running(runningFor) }
+        guard let lastExit else { return .idle }
+        return lastExit == 0 ? .ok : .failed(lastExit)
+    }
+
+    /// "running 12s", "starting", "done", "exit 1", "idle".
+    var said: String {
+        switch self {
+        case .starting: return "starting"
+        case .running(let d): return d.map { "running " + Self.short($0) } ?? "running"
+        case .ok: return "done"
+        case .failed(let code): return "exit \(code)"
+        case .idle: return "idle"
+        }
+    }
+
+    /// How long, briefly: 12s, 4m, 1h 5m.
+    static func short(_ d: TimeInterval) -> String {
+        let s = max(0, Int(d))
+        return s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m" : "\(s / 3600)h \(s % 3600 / 60)m"
+    }
+}
+
 extension AgentHold {
     static func selfTest(_ check: (String, Bool, String) -> Void) {
         let t0 = Date(timeIntervalSince1970: 5000)
@@ -225,6 +262,12 @@ extension AgentHold {
         let back = ProjectCycle.step(Array(names.prefix(3)), lead: { $0 == "lead" }, current: { $0 == "lead" }, by: -1)
         check("projects: going through one, Lead first", next == "lead" && back == "w2"
               && ProjectCycle.step(names.prefix(3).map { $0 }, lead: { $0 == "lead" }, current: { $0 == "other" }, by: 1) == nil, "\(String(describing: next)) \(String(describing: back))")
+        check("opened tabs: what their commands are doing",
+              OpenedTabState.of(pending: true, running: false, runningFor: nil, lastExit: 0).said == "starting"
+              && OpenedTabState.of(pending: false, running: true, runningFor: 75, lastExit: nil).said == "running 1m"
+              && OpenedTabState.of(pending: false, running: false, runningFor: nil, lastExit: 2).said == "exit 2"
+              && OpenedTabState.of(pending: false, running: false, runningFor: nil, lastExit: 0).said == "done"
+              && OpenedTabState.of(pending: false, running: false, runningFor: nil, lastExit: nil).said == "idle", "")
         let folded = ProjectFold.fold([.worker(1), .none, .lead(1), .worker(1), .worker(2)])
         check("projects: the pill folds one into its Lead", folded.map(\.index) == [1, 2, 4] && folded[1].workers == [0, 3]
               && ProjectFold.place("Solanum", workers: 2) == "Solanum · Lead + 2 workers" && ProjectFold.status([.done, .working, .waiting]) == .waiting,
