@@ -152,7 +152,7 @@ enum ProjectsSelfTest {
             }),
             ("projects: project_status lists the worker, with what was waiting", {
                 probe.ask("project_status", [:], for: lead)
-            }, { probe.says("From \"w1\": halfway there") && probe.says("- w1:") && probe.says("(you're its Lead)") }),
+            }, { probe.says("From \"w1\": halfway there") && probe.says("- w1 (files: mine/**):") && probe.says("(you're its Lead)") }),
             ("projects: list_agents answers", {
                 probe.ask("list_agents", [:], for: lead)
             }, { probe.reply?.error == false }),
