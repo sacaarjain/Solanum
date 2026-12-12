@@ -251,8 +251,22 @@ extension ChatController {
             b.text(t, x: (w - tw) / 2, y: 0, width: tw + 2, pixels: ChatLook.small * s, color: ChatLook.dim)
             return 18 * s
         case .output(let t):
-            // Under the command it came from, at the right, as Claude Code shows it.
-            return b.mono("⎿  " + t, x: w * 0.2, y: -4 * s, width: w * 0.8, color: ChatLook.dim, maxLines: 30) - 4 * s
+            // Under the command it came from, at the right: Claude Code's "⎿" turned around, at the edge under the command's
+            // bubble, and the text beside it, moved over as one block so its lines still line up with each other.
+            let hook = 18 * s, from = b.mark
+            let h = b.mono(t, x: w * 0.2, y: -4 * s, width: w * 0.8 - hook, color: ChatLook.dim, maxLines: 30) - 4 * s
+            let lines = Array(b.ops[from...])
+            let right = lines.map { op -> Float in
+                if case let .mono(t, x, _, _, _, _) = op { return x + Float(t.count) * b.p.cellWidth } else { return 0 }
+            }.max() ?? 0
+            let dx = max(0, w - hook - right)
+            b.replace(from: from, with: lines.map { op in
+                if case let .mono(t, x, y, c, a, bold) = op { return .mono(t, x: x + dx, y: y, color: c, alpha: a, bold: bold) } else { return op }
+            })
+            let line = max(1, (1.2 * s).rounded()), edge = w - 4 * s, foot = -4 * s + b.p.cellHeight * 0.58
+            b.fill(UIRect(x: edge - line, y: -6 * s, width: line, height: foot + 6 * s), ChatLook.dim, 1, radius: 0)
+            b.fill(UIRect(x: edge - 8 * s, y: foot - line, width: 8 * s, height: line), ChatLook.dim, 1, radius: 0)
+            return h
         }
     }
 

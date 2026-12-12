@@ -2295,10 +2295,18 @@ final class ChatCanvas: PageCanvas {
             text(t, Self.smallFont, th.dimText, x: x, y: y, width: w, align: .center)
             return y + 18
         case .output(let t):
-            // Under the command it came from, at the right, as Claude Code shows it ("⎿ Reconnected to solanum.").
-            let a = NSAttributedString(string: "⎿  " + t, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: th.dimText,
+            // Under the command it came from, at the right: Claude Code's "⎿" turned around, at the edge under the command's
+            // bubble, and the text beside it.
+            let hook: CGFloat = 18
+            let a = NSAttributedString(string: t, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: th.dimText,
                                                                       .paragraphStyle: { let p = NSMutableParagraphStyle(); p.alignment = .right; return p }()])
-            let h = drawAttributed(a, x: x + w * 0.2, y: y - 6, width: w * 0.8)
+            let h = drawAttributed(a, x: x + w * 0.2, y: y - 6, width: w * 0.8 - hook)
+            if !measuring {
+                let edge = x + w - 4, foot = y + 3
+                th.dimText.setFill()
+                NSRect(x: edge - 1.2, y: y - 8, width: 1.2, height: foot - y + 8).fill()
+                NSRect(x: edge - 8, y: foot - 1.2, width: 8, height: 1.2).fill()
+            }
             messageRects.append((NSRect(x: x + w * 0.2, y: y - 6, width: w * 0.8, height: h), t))
             return y - 6 + h
         }

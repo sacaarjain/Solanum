@@ -3464,6 +3464,19 @@ enum WindowSelfTest {
             print("    keys \(chat.devKeys)")
             return Array(chat.devKeys.prefix(2)) == ["\u{1b}[B", "\r"]
         }))
+        steps.append(Step(name: "chat view: what a command printed sits under it, at the right", action: {
+            addLine(#"{"type":"user","uuid":"s-c1","message":{"content":"<command-name>/mcp</command-name><command-args></command-args>"}}"#)
+            addLine(#"{"type":"user","uuid":"s-c2","message":{"content":"<local-command-stdout>Reconnected to solanum.</local-command-stdout>"}}"#)
+            chat.devRows = emptyBox
+            chat.readNow()
+        }, done: {
+            chat.refreshScreen()
+            window.redrawNowForTest()
+            guard let p = chat.placedPieces.first(where: { $0.id == "s-c2" }), let paint = chat.paintForInput else { return false }
+            let right = p.ops.compactMap { op -> Float? in if case let .mono(t, x, _, _, _, _) = op { return x + Float(t.count) * paint.cellWidth } else { return nil } }.max() ?? 0
+            let width = chat.conversationRect.width - 32 * paint.s
+            return abs(right - (width - 18 * paint.s)) < 2 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-output.png") } ?? true)
+        }))
         // A page with no menu to read: shown as it is, every key its own, and gone once the prompt's back.
         steps.append(Step(name: "chat view: a command's page shows over the box as it is", action: {
             chat.devRows = ["❯ /config", "", "────────────────────", "   Status   Config   Usage", "", "   Auto-compact        true", "   Theme               dark", "", "   Space to change"]
