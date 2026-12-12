@@ -2417,7 +2417,42 @@ enum WindowSelfTest {
             (window.agentRail.replyForTest("w1") != nil || window.activePane.editors.count > uiPagesBefore)
                 && window.agentRail.testHits.contains("merge.w2") && window.agentRail.testHits.contains("discard.w1")
         }))
+        // A tab the Lead opens (open_tab, as its Claude Code would call it) shows under it, with what its command did.
+        var uiOpened: TerminalPane?, uiOpenReply = "", uiCloseDetail = ""
+        steps.append(Step(name: "agents-ui: a tab the Lead opens shows under it", action: {
+            window.selectTab(window.panes.firstIndex { $0 === uiTabs[0] } ?? 0)
+            Projects.call("open_tab", ["command": "echo hi"], for: uiTabs[0]) { reply, failed in uiOpenReply = (failed ? "failed: " : "") + reply }
+        }, done: {
+            window.redrawNowForTest()
+            uiOpened = ProjectBook.opened(by: uiTabs[0]).first
+            guard let t = uiOpened else { return false }
+            let said = uiStatus("opened.\(t.id)")
+            if said != "done" { return false }
+            print("    \(uiOpenReply.prefix(120)) → \(said)")
+            return !window.agentRail.statuses.keys.contains("tab.\(t.id)")
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-opened.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: clicking it goes to that tab", action: {
+            if let t = uiOpened, let r = window.agentRail.testRect("opened.\(t.id)") { window.click(r) }
+        }, done: { uiOpened != nil && window.activePane === uiOpened }))
+        steps.append(Step(name: "agents-ui: and its row goes when it closes", action: {
+            if let t = uiOpened, let i = window.panes.firstIndex(where: { $0 === t }) { window.closeTab(i) }
+        }, done: {
+            guard let t = uiOpened else { return false }
+            // Gone, the Lead's tab again, its Agents side drawn (the tab after the closed one may show its files).
+            if !window.panes.contains(where: { $0 === t }), window.activePane !== uiTabs[0] {
+                window.selectTab(window.panes.firstIndex { $0 === uiTabs[0] } ?? 0)
+            }
+            window.redrawNowForTest()
+            let open = window.panes.contains { $0 === t }, listed = ProjectBook.opened(by: uiTabs[0]).count, row = window.agentRail.statuses["opened.\(t.id)"]
+            let detail = "tab open \(open), opened by the Lead \(listed), row \(row ?? "-")"
+            if detail != uiCloseDetail { uiCloseDetail = detail; print("    \(detail)") }
+            return !open && listed == 0 && row == nil
+        }))
         steps.append(Step(name: "agents-ui: the group's chip lists the project", action: {
+            // (Its chip in view, whichever way the strip scrolls: the tab before the group, else its first.)
+            let lead = window.panes.firstIndex { $0 === uiTabs[0] } ?? 0
+            window.selectTab(max(lead - 1, 0))
             if let first = window.panes.firstIndex(where: { $0 === uiTabs[0] }), let r = window.chipRect(first) { window.rightClick(r) }
         }, done: {
             let t = window.menuTitles
@@ -2456,7 +2491,7 @@ enum WindowSelfTest {
             _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
             uiTabs.forEach { $0.agentForTest = nil }
             if let p = uiProject { ProjectBook.remove(p) }
-            for t in uiTabs { if let i = window.panes.firstIndex(where: { $0 === t }) { window.closeTab(i) } }
+            for t in uiTabs + [uiOpened].compactMap({ $0 }) { if let i = window.panes.firstIndex(where: { $0 === t }) { window.closeTab(i) } }
             window.setSidebarMode(.files)
             window.showLeftSidebarForTest(uiLeftWasShown)
         }, done: { window.panes.count == uiBefore && ProjectBook.projects.isEmpty }))

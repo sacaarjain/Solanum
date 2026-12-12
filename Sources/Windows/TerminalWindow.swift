@@ -1548,6 +1548,11 @@ final class TerminalWindow {
                 if notices.tick() { invalidate() }
                 AgentsRunning.shared.refresh()
                 Projects.tick()
+                // Tabs agents opened, listed on the Agents side: their commands' states move on (in tabs not showing).
+                if showsAgentsSide, agentRail.showsOpened, Date().timeIntervalSince(railRedrawnAt) >= 2 {
+                    railRedrawnAt = Date()
+                    invalidate()
+                }
                 if AgentsRunning.shared.signature != agentsShownSignature {
                     agentsShownSignature = AgentsRunning.shared.signature
                     invalidate()
@@ -4451,6 +4456,8 @@ final class TerminalWindow {
 
     /// The projects seen last, for knowing when one starts.
     private var knownProjects: Set<ObjectIdentifier> = []
+    /// When the Agents side was last drawn again for the tabs agents opened.
+    private var railRedrawnAt = Date.distantPast
     /// Tabs already put on Agents for being in a project.
     private var shownAgents: Set<ObjectIdentifier> = []
 

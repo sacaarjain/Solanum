@@ -171,7 +171,7 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   started that will end, teal for a Lead on busy workers or reports to come, on its tab, the Agents side, the group
   chip's menu (which lists a project's tabs) and the agents pill, whose summary counts them apart ("1 agent waiting on
   workers"). The pill folds a project into its Lead's entry ("Lead + 2 workers") and hides in a window showing the
-  Agents side. The tabs an agent opened will count once the engine sets `AgentHolds.opened`. The edge strip
+  Agents side. The tabs an agent opened (open_tab) hang under it on the Agents side, as the Mac's do: each tab's name and what its command is doing (starting, running 12s, done, exit 1, or its own agent's state; Core's `OpenedTabState`), a click going there; the tab you're in, if an agent opened it, shows that agent first. They count toward its hold too. The edge strip
   (`pill-placement = edge`) isn't on Windows yet.
 - **Projects** (the Mac's Projects.swift and AgentTabs.swift): Claude Code in a tab calls Solanum's tools through
   `Solanum.exe --mcp solanum` (registered with "Projects: Let Claude Code Start Workers" in the palette, or first use of
@@ -196,8 +196,6 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
     when it's free, questions, tell_worker, merging, claims, project_status, the tab tools and their notices, projects
     kept across a restart with workers resuming when their Lead does) is as on the Mac. The window test's "projects:"
     section runs the relay and the tools with `Projects.devWorkerCommand` in place of Claude Code.
-  workers"). The pill folds a project into its Lead's entry ("Lead + 2 workers") and, over the terminal, hides in a window showing the
-  Agents side. The tabs an agent opened will count once the engine sets `AgentHolds.opened`.
 - **The edge strip** (Settings › Pills go › Edge strip, `pill-placement = edge`), as on the Mac (`EdgeStrip.swift`): the
   terminals give 14 points at their right to a strip with a dot for each agent (rings as above, ringed again with news)
   and, under a rule, a green and red bar for the focused tab's latest prompt's changes with how many files and, sideways
