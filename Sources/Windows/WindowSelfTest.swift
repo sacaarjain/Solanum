@@ -2486,6 +2486,12 @@ enum WindowSelfTest {
                 && window.agentsPill.testRect("agents") == nil
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-strip.png") } ?? true)
         }))
+        steps.append(Step(name: "edge: the files' bar, its lines added and removed sideways", action: {
+            window.edgeStrip.filesForTest = [ChangedFile(path: "src/api.ts", added: 42, removed: 7), ChangedFile(path: "README.md", added: 3, removed: 0)]
+        }, done: {
+            window.redrawNowForTest()
+            return window.edgeStrip.testRect("files") != nil && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-files.png") } ?? true)
+        }))
         steps.append(Step(name: "edge: pointing at it shows the details beside it", action: {
             if let r = window.edgeStrip.testRect("agents") { window.hover(r) }
         }, done: {
@@ -2510,6 +2516,7 @@ enum WindowSelfTest {
         }))
         steps.append(Step(name: "edge: and back over the terminal", action: {
             AppSettings.shared.remove("pill-placement")
+            window.edgeStrip.filesForTest = nil
             AgentsRunning.shared.setTasksForTest([], for: edgeTabs[0])
             edgeTabs.forEach { $0.agentForTest = nil; $0.agentNote = nil }
             for t in edgeTabs { if let i = window.panes.firstIndex(where: { $0 === t }) { window.closeTab(i) } }

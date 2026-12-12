@@ -171,6 +171,11 @@ void sol_canvas_pop_opacity(SolCanvas *canvas);
 void sol_canvas_draw_label(SolCanvas *canvas, float x, float y, float width, float height, const uint16_t *text, int32_t length,
                            float pixels, int32_t semibold, uint32_t color, float alpha);
 float sol_canvas_measure_label(SolCanvas *canvas, const uint16_t *text, int32_t length, float pixels, int32_t semibold);
+/// A label turned a quarter clockwise, read top to bottom: laid out as `sol_canvas_draw_label` would in a `width` by
+/// `height` box, then turned about that box's top left corner, which goes at (`x`, `y`). So it runs down from `y` and
+/// takes the strip from `x - height` to `x` (its top faces right).
+void sol_canvas_draw_label_turned(SolCanvas *canvas, float x, float y, float width, float height, const uint16_t *text,
+                                  int32_t length, float pixels, int32_t semibold, uint32_t color, float alpha);
 
 /// Text in the interface font, wrapped to `width`. Returns the height it takes; draws nothing when measuring.
 float sol_canvas_paragraph(SolCanvas *canvas, float x, float y, float width, const uint16_t *text, int32_t length, float pixels,

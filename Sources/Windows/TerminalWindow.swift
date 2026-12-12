@@ -4372,7 +4372,7 @@ final class TerminalWindow {
             let top = find.maxY - 2 * scale
             terminal = UIRect(x: terminal.x, y: top, width: terminal.width, height: max(0, terminal.maxY - top))
         }
-        let files = AppSettings.shared.filesChangedPill && promptPanel.shows(over: pane) ? pane.promptChanges.files : nil
+        let files = edgeStrip.filesForTest ?? (AppSettings.shared.filesChangedPill && promptPanel.shows(over: pane) ? pane.promptChanges.files : nil)
         edgeStrip.draw(on: target, strip: layout.edgeStrip, terminal: terminal, scale: scale, here: pane, files: files,
                        panelOpen: agentsPill.expanded || promptPanel.expanded)
     }

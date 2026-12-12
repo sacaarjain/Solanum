@@ -1410,6 +1410,17 @@ void sol_canvas_draw_label(SolCanvas *canvas, float x, float y, float width, flo
                              D2D1::RectF(x, y, x + width, y + height), canvas->brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
+void sol_canvas_draw_label_turned(SolCanvas *canvas, float x, float y, float width, float height, const uint16_t *text,
+                                  int32_t length, float pixels, int32_t semibold, uint32_t rgb, float alpha) {
+    if (length <= 0 || width <= 0) return;
+    D2D1_MATRIX_3X2_F before;
+    canvas->target->GetTransform(&before);
+    // Direct2D's angles go clockwise on the screen (y runs down).
+    canvas->target->SetTransform(D2D1::Matrix3x2F::Rotation(90.0f) * D2D1::Matrix3x2F::Translation(x, y) * before);
+    sol_canvas_draw_label(canvas, 0, 0, width, height, text, length, pixels, semibold, rgb, alpha);
+    canvas->target->SetTransform(before);
+}
+
 float sol_canvas_measure_label(SolCanvas *canvas, const uint16_t *text, int32_t length, float pixels, int32_t semibold) {
     auto *format = canvas->labelFormat(pixels, semibold);
     if (!format || length <= 0) return 0;

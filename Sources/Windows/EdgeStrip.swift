@@ -6,7 +6,7 @@ import WinSDK
 // on the Mac (EdgeStrip.swift there), taking 14 points from the terminals instead of covering their top right: a dot for
 // each agent running in Solanum (in its state's color, a ring while it's stopped but still waiting, ringed again when it
 // has news, half orange while what it left running runs), and under a rule, a bar for what the focused tab's latest
-// prompt changed (green and red in proportion to the lines added and removed) with how many files and, read down it,
+// prompt changed (green and red in proportion to the lines added and removed) with how many files and, sideways under it,
 // the lines added and removed. Clicking the dots opens the agents' list, as the pill did, and clicking the bar opens the
 // files-changed panel, each just left of the strip. Pointing at it shows the details in a card beside it. News (an
 // agent finishing in another tab) shows as the pill said it, one line each at the top right of the focused terminal,
@@ -110,16 +110,15 @@ final class EdgeStrip {
             y = bar.maxY + 4 * s
             p.label("\(files.count)", UIRect(x: r.x - 2 * s, y: y, width: r.width + 4 * s, height: 12 * s), pixels: 9, semibold: true)
             y += 16 * s
-            // Under the count, read down the strip: the lines added, then removed, a character to a line (Windows'
-            // labels don't turn sideways).
-            for (text, color) in [("+\(Int(added))", TerminalPalette.ansi[2]), ("−\(Int(removed))", TerminalPalette.ansi[1])] {
-                for ch in text {
-                    let u = Array(String(ch).utf16), w = sol_canvas_measure_label(c, u, Int32(u.count), 9 * s, 1)
-                    sol_canvas_draw_label(c, cx - w / 2, y, w + 2, 10 * s, u, Int32(u.count), 9 * s, 1, color, 1)
-                    y += 9 * s
-                }
-                y += 4 * s
+            // Under the count, sideways (read top to bottom), as on the Mac: the lines added, then removed, on one line
+            // turned a quarter clockwise and centered across the strip.
+            let lineHeight = 12 * s
+            for (text, color) in [("+\(Int(added))", TerminalPalette.ansi[2]), (" −\(Int(removed))", TerminalPalette.ansi[1])] {
+                let u = Array(text.utf16), w = sol_canvas_measure_label(c, u, Int32(u.count), 9 * s, 1).rounded(.up)
+                sol_canvas_draw_label_turned(c, cx + lineHeight / 2, y, w + 2, lineHeight, u, Int32(u.count), 9 * s, 1, color, 1)
+                y += w
             }
+            y += 4 * s
             hits.append((UIRect(x: r.x, y: top - 4 * s, width: r.width, height: y - top + 4 * s), "files", { [weak self] in self?.openFiles() }))
         }
         // Pointed at: the details beside it. Otherwise, the news.
@@ -309,5 +308,7 @@ final class EdgeStrip {
     var testHits: [String] { hits.map(\.id) }
     func testRect(_ id: String) -> UIRect? { hits.last { $0.id == id }?.rect }
     var cardShown: Bool { cardRect != nil }
+    /// The window test's stand-in for the focused tab's changed files (a stand-in agent has no tracker).
+    var filesForTest: [ChangedFile]?
     var noticeCount: Int { notices.count }
 }
