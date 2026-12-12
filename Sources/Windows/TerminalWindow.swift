@@ -980,10 +980,16 @@ final class TerminalWindow {
         activate(i)
     }
 
-    /// The next tab (or the one before) that isn't out of sight in a collapsed group.
+    /// The next tab (or the one before) of the column with the keyboard, passing over those out of sight in a collapsed
+    /// group and projects' workers, which Ctrl+` goes to. It stays put when there's no other.
     private func stepTab(_ d: Int) {
-        let hidden = hiddenTabs, n = panes.count
-        if let i = (1..<max(n, 1)).lazy.map({ (self.activeIndex + d * $0 + n * n) % n }).first(where: { !hidden.contains($0) }) { selectTab(i) }
+        guard !panes.isEmpty else { return }
+        let hidden = hiddenTabs
+        let stops = panes.indices.filter { i in
+            i == activeIndex || (panes[i].column == activePane.column && !hidden.contains(i) && ProjectBook.worker(panes[i]) == nil)
+        }
+        guard let at = stops.firstIndex(of: activeIndex) else { return }
+        selectTab(stops[(at + d + stops.count) % stops.count])
     }
 
     /// The `n`th tab of the column with the keyboard (Ctrl+1 to 9).
@@ -4490,21 +4496,8 @@ final class TerminalWindow {
     private(set) lazy var agentRail: AgentRail = {
         let r = AgentRail()
         r.invalidate = { [weak self] in self?.invalidate() }
-        r.ask = { [weak self] in self?.ask($0) }
-        r.showDiff = { [weak self] text, name in self?.showDiff(text, of: name) }
         return r
     }()
-
-    /// A worker's changes (worker_diff's reply) as a page in the tab you're in: a file of its own in Solanum's temporary
-    /// folder, so it reads and colors as any diff.
-    private func showDiff(_ text: String, of name: String) {
-        guard !panes.isEmpty else { return }
-        let folder = WindowsPath.join(NSTemporaryDirectory(), "Solanum-diffs")
-        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-        let path = WindowsPath.join(folder, name + ".diff")
-        guard (try? text.write(toFile: path, atomically: true, encoding: .utf8)) != nil else { return fileProblem() }
-        showFile(path, in: leftActivePane)
-    }
 
     /// The projects seen last, for knowing when one starts.
     private var knownProjects: Set<ObjectIdentifier> = []
@@ -7514,10 +7507,9 @@ final class TerminalWindow {
             selectTab(inColumn: Int(key) - 0x31)
             return true
         }
-        let hidden = hiddenTabs
-        let column = panes.indices.filter { panes[$0].column == activePane.column && ($0 == activeIndex || !hidden.contains($0)) }
-        if ctrl && !alt && key == Win.VK_TAB && column.count > 1, let at = column.firstIndex(of: activeIndex) {
-            selectTab(column[(at + (shift ? column.count - 1 : 1)) % column.count])
+        // A column's only tab leaves Ctrl+Tab to the terminal.
+        if ctrl && !alt && key == Win.VK_TAB && panes.filter({ $0.column == activePane.column }).count > 1 {
+            stepTab(shift ? -1 : 1)
             return true
         }
         if let editor = activePane.focusedPanel as? FileEditorPanel, alt && !ctrl {

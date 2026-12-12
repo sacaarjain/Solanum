@@ -2406,17 +2406,24 @@ enum WindowSelfTest {
             if let i = window.panes.firstIndex(where: { p in !uiTabs.contains { $0 === p } }) { window.selectTab(i) }
             return window.sidebarMode == .files
         }))
-        var uiPagesBefore = 0
-        steps.append(Step(name: "agents-ui: a worker's Diff runs the Lead's tool", action: {
+        steps.append(Step(name: "agents-ui: workers' rows have no buttons under them", action: {
             window.selectTab(window.panes.firstIndex { $0 === uiTabs[1] } ?? 0)
-            window.redrawNowForTest()
-            uiPagesBefore = window.activePane.editors.count
-            if let r = window.agentRail.testRect("diff.w1") { window.click(r) }
         }, done: {
-            // Its reply under the row (until the engine's in, that projects aren't there yet), or its diff as a page.
-            (window.agentRail.replyForTest("w1") != nil || window.activePane.editors.count > uiPagesBefore)
-                && window.agentRail.testHits.contains("merge.w2") && window.agentRail.testHits.contains("discard.w1")
+            window.redrawNowForTest()
+            let hits = window.agentRail.testHits
+            return hits.contains("worker.w1") && hits.contains("worker.w2")
+                && !hits.contains { id in ["diff.", "merge.", "discard."].contains { id.hasPrefix($0) } }
         }))
+        // Each lands somewhere else than where it started, so a key that did nothing fails too.
+        steps.append(Step(name: "agents-ui: Ctrl+Tab from a worker goes on to the next tab that isn't one", action: {
+            _ = window.keyDown(Win.VK_TAB, shift: false, ctrl: true, alt: false)
+        }, done: { uiTabs[0].group?.collapsed == false && window.activePane === uiTabs[3] }))
+        steps.append(Step(name: "agents-ui: Ctrl+Shift+Tab passes over the workers, back to the Lead", action: {
+            _ = window.keyDown(Win.VK_TAB, shift: true, ctrl: true, alt: false)
+        }, done: { window.activePane === uiTabs[0] }))
+        steps.append(Step(name: "agents-ui: and Ctrl+Tab from the Lead passes over them too", action: {
+            _ = window.keyDown(Win.VK_TAB, shift: false, ctrl: true, alt: false)
+        }, done: { window.activePane === uiTabs[3] }))
         // A tab the Lead opens (open_tab, as its Claude Code would call it) shows under it, with what its command did.
         var uiOpened: TerminalPane?, uiOpenReply = "", uiCloseDetail = ""
         steps.append(Step(name: "agents-ui: a tab the Lead opens shows under it", action: {

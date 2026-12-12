@@ -164,9 +164,9 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   to the word picked (Show Agents in Sidebar in the palette). Each tab keeps its own, kept in the session (`sidebar`),
   and a project starting in a window whose sidebar is out shows Agents, on its Lead's and workers' tabs too. The Agents side (`AgentRail.swift`) follows the
   tab shown: a project's Lead and workers, each with its state in the Mac's words (Core's `AgentRailStatus`), lines
-  changed, what it left running, and Diff, Merge and Discard, which run the Lead's worker_diff, merge_worker and
-  discard_worker through `Projects.call` (the diff opens as a `.diff` page; Discard asks first); then the project's other
-  tabs. A plain tab offers New Project Here, which asks the engine for `new_project_here`. An agent that's stopped but
+  changed and what it left running; then the project's other tabs. Ctrl+Tab (and the palette's Next and Previous Tab)
+  passes over workers, the project's group folded or not, and over tabs hidden in a folded group, staying in the column with the
+  keyboard while split; Ctrl+` goes between a Lead and its workers. A plain tab offers New Project Here, which asks the engine for `new_project_here`. An agent that's stopped but
   still waiting (Core's `AgentHold`, in `AgentWaits.swift` with the Mac) has a ring for its dot, orange on a command it
   started that will end, teal for a Lead on busy workers or reports to come, on its tab, the Agents side, the group
   chip's menu (which lists a project's tabs) and the agents pill, whose summary counts them apart ("1 agent waiting on
