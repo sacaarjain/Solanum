@@ -141,6 +141,9 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   Ctrl+R and Command History see them all.
 - **Big files:** files over 16 MB and logs over 1 MB open read-only, at their end, and fetch 64 KB pieces as you scroll
   (`FileEditorPanel.pager`). Line numbers appear once the lines before the window are counted, on the host for ssh.
+- **Sharing a theme** (`ThemeShare.swift`): Share Theme… in Settings › Appearance (and on a theme's right-click menu) packs one of
+  your own with Core's `ThemeMarketplace.package` and, after asking, opens a pull request with `gh` (`shareScript`, in Git for
+  Windows' sh); without `gh` signed in, the folder goes to Downloads and the repository's upload page opens.
 - **Theme icons:** `ThemeIcon` (the theme's "icon": a planet, the flower, none, or a picture in the themes folder).
   GIF frames are composed by `sol_canvas_load_image_frames` and play while shown. Picking the Quantum Moon as the icon
   brings its tricks.

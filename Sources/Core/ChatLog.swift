@@ -180,9 +180,13 @@ final class ChatLog {
                 case "text": if let t = p["text"] as? String, prompt(t, id: id, meta: r["isMeta"] as? Bool == true) { changed = true; queued = [] }
                 case "tool_result":
                     guard let tid = p["tool_use_id"] as? String, let (i, j) = toolAt[tid], case .tools(var calls) = items[i].kind else { continue }
-                    calls[j].result = Self.resultText(p["content"])
+                    // Reports a Lead picked up by asking how its project's doing: shown as those pasted in to it are, rather
+                    // than left in the call's result.
+                    let split = calls[j].name.hasSuffix("__project_status") ? ProjectReports.reports(inStatus: Self.wholeText(p["content"])) : nil
+                    calls[j].result = split.map { Self.cut($0.rest) } ?? Self.resultText(p["content"])
                     calls[j].failed = p["is_error"] as? Bool == true
                     items[i].kind = .tools(calls)
+                    if let split { items.append(ChatItem(id: tid + ".reports", kind: .solanum(split.reports))) }
                     changed = true
                 default: continue
                 }
@@ -378,17 +382,15 @@ final class ChatLog {
         return String(s[a.upperBound..<b.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func resultText(_ content: Any?) -> String {
-        let s: String
-        if let str = content as? String {
-            s = str
-        } else if let parts = content as? [[String: Any]] {
-            s = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
-        } else {
-            s = ""
-        }
-        return s.count > 4000 ? String(s.prefix(4000)) + "\n…" : s
+    private static func resultText(_ content: Any?) -> String { cut(wholeText(content)) }
+
+    private static func wholeText(_ content: Any?) -> String {
+        if let s = content as? String { return s }
+        guard let parts = content as? [[String: Any]] else { return "" }
+        return parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
     }
+
+    private static func cut(_ s: String) -> String { s.count > 4000 ? String(s.prefix(4000)) + "\n…" : s }
 
     /// An edit's lines: added and removed (a new file's all added).
     static func editLines(_ name: String, _ input: [String: Any]) -> (Int, Int) {

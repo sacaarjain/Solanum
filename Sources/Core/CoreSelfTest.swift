@@ -1060,6 +1060,20 @@ enum CoreSelfTest {
             check("chat: a queued message taken mid-turn", queueLog.queued == ["also this"] && queueLog.items.map(\.kind) == [.user("wym failure?")],
                   "\(queueLog.queued) \(queueLog.items.map(\.kind))")
             queueLog.feed(Data((#"{"type":"user","uuid":"u","message":{"content":"also this"}}"# + "\n" + q("enqueue", "later") + q("dequeue", nil)).utf8))
+            // Reports picked up by project_status: on their own, as ones pasted in are.
+            let statusLog = ChatLog()
+            let picked = ProjectReports.message(["docs finished its turn (6 min).\nAll done."])
+            func recordLine(_ o: [String: Any]) -> Data { ((try? JSONSerialization.data(withJSONObject: o)) ?? Data()) + Data("\n".utf8) }
+            func askStatus(_ id: String, _ text: String) {
+                statusLog.feed(recordLine(["type": "assistant", "uuid": "a" + id, "message": ["content": [["type": "tool_use", "id": id, "name": "mcp__solanum__project_status", "input": [String: Any]()]]]]))
+                statusLog.feed(recordLine(["type": "user", "uuid": "r" + id, "message": ["content": [["type": "tool_result", "tool_use_id": id, "content": [["type": "text", "text": text]]]]]]))
+            }
+            let plainStatus = "Project \"p\" (you're its Lead):\n- docs: done"
+            askStatus("t1", picked + "\n\n" + plainStatus)
+            askStatus("t2", plainStatus)
+            check("chat: reports picked up by project_status", statusLog.items.count == 3 && statusLog.items[1].kind == .solanum(picked)
+                  && [0, 2].allSatisfy { i in if case .tools(let c) = statusLog.items[i].kind { return c.first?.result == plainStatus } else { return false } },
+                  "\(statusLog.items.map(\.kind))")
             check("chat: a new turn takes the queue", queueLog.queued.isEmpty && queueLog.items.count == 2, "\(queueLog.queued)")
             // Solanum's notices about tabs an agent opened, pasted (Claude Code wraps a paste in <pasted_content>).
             let noticeLog = ChatLog()

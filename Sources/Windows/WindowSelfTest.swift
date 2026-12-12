@@ -563,6 +563,23 @@ enum WindowSelfTest {
         let json = ##"{"name": "Mine", "background": "#101010", "foreground": "#EEEEEE", "accent": "#FF0000", "ansi": ["#000000"]}"##
         results.check("theme: from a Mac theme file", ThemeColors.spec(fromJSON: Data(json.utf8))?.name == "Mine")
         var settingsFile = SettingsFile(text: "# hello\ntheme = Hourglass\nfont-size = 14\nmac-only = keep me\ncursor-blink = no\n")
+        // A theme packed to share: its picture under a plain name, named so in its theme.json, with its author.
+        let shareDir = NSTemporaryDirectory() + "solanum-share-test"
+        try? FileManager.default.createDirectory(atPath: shareDir, withIntermediateDirectories: true)
+        let sharePicture = WindowsPath.join(shareDir, "My Photo.PNG"), shareFile = URL(fileURLWithPath: WindowsPath.join(shareDir, "mine.json"))
+        try? Data([1, 2, 3]).write(to: URL(fileURLWithPath: sharePicture))
+        var shareSpec = ThemeSpec(name: "Sea & Sky", bg: "#102030", fg: "#E0E8F0", accent: "#40A0E0", ansi: ThemeSpecs.outerWilds[0].ansi)
+        shareSpec.image = ThemeImage(file: sharePicture)
+        try? ThemeFiles.json(shareSpec).write(to: shareFile)
+        let packedTheme = ThemeShare.pack(shareSpec, file: shareFile, author: "ann", in: WindowsPath.join(shareDir, "out"))
+        let packedJSON = packedTheme.flatMap { FileManager.default.contents(atPath: WindowsPath.join($0.folder, "theme.json")) }
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        results.check("settings: a theme packed to share", packedTheme?.id == "sea-sky" && packedJSON?["author"] as? String == "ann"
+                      && packedJSON?["background-image"] as? String == "background.png"
+                      && packedTheme.map { FileManager.default.fileExists(atPath: WindowsPath.join($0.folder, "background.png")) } == true)
+        try? FileManager.default.removeItem(atPath: sharePicture)
+        results.check("settings: not without its picture", ThemeShare.pack(shareSpec, file: shareFile, author: "ann", in: WindowsPath.join(shareDir, "out")) == nil)
+        try? FileManager.default.removeItem(atPath: shareDir)
         results.check("settings: reads the file", settingsFile["theme"] == "Hourglass" && settingsFile.number("font-size", 11, in: 6...40) == 14 && !settingsFile.bool("cursor-blink", true))
         results.check("settings: numbers kept in range", settingsFile.number("font-size", 11, in: 6...12) == 12)
         settingsFile["font-size"] = "15"
@@ -3374,7 +3391,7 @@ enum WindowSelfTest {
             chat.devStatus = .done
             (chat.devRows, chat.devKeys) = (emptyBox, [])
             chat.busy = nil
-            pane.type("/mcp")
+            for unit in "/mcp".utf16 { chat.typed(unit) }
             _ = window.keyDown(Win.VK_RETURN, shift: false, ctrl: false, alt: false)
             menuOpening = chat.opening == "/mcp"
             chat.devRows = ["❯ /mcp", "", "────────────────────", "  MCP servers", "  2 servers", "", "    User MCPs",
@@ -3388,7 +3405,11 @@ enum WindowSelfTest {
             chat.devKeys = []
             _ = window.keyDown(Win.VK_DOWN, shift: false, ctrl: false, alt: false)
             _ = window.keyDown(Win.VK_RETURN, shift: false, ctrl: false, alt: false)
-        }, done: { chat.devKeys == ["\u{1b}[B", "\r"] }))
+        }, done: {
+            // (The command's own Return may come after them.)
+            print("    keys \(chat.devKeys)")
+            return Array(chat.devKeys.prefix(2)) == ["\u{1b}[B", "\r"]
+        }))
         steps.append(Step(name: "chat view: (done)", action: {
             (chat.devRows, chat.devStatus, chat.screenMenu) = (nil, nil, nil)
             chat.devPath = nil

@@ -144,7 +144,7 @@ final class ExtensionsPanel: ColumnPanel {
 
     private func drawThemes(_ p: PanelPaint, canvas: Canvas, a: UIRect, x: Float, y y0: Float, width w: Float, s: Float) {
         var y = y0
-        let about = Array("Themes people have shared. Install one and it's with your others, on Windows and on the Mac alike. To share one of yours, use Share Theme… in Solanum's Settings on the Mac, or open a pull request at github.com/\(ThemeMarketplace.repository).".utf16)
+        let about = Array("Themes people have shared. Install one and it's with your others, on Windows and on the Mac alike. To share one of yours, switch to it and use Share Theme… in Settings › Appearance.".utf16)
         y += sol_canvas_paragraph(canvas.raw, x, y, min(w, 720 * s), about, Int32(about.count), 12.5 * s, 0, TerminalPalette.foreground, 0.55, 0) + 20 * s
         switch load {
         case .idle, .loading:

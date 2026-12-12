@@ -724,7 +724,8 @@ final class SettingsWindow {
                            control: toggle("theme-icon") { s.themeIcon })]),
                 .links([("Open Themes Folder", { Self.openThemesFolder() }),
                         ("Open Config File", { if let url = AppSettings.fileURL { _ = wide(url.path).withUnsafeBufferPointer { ShellExecuteW(nil, nil, $0.baseAddress, nil, nil, 1) } } }),
-                        ("Import Theme…", { [weak self] in self?.importTheme() })]),
+                        ("Import Theme…", { [weak self] in self?.importTheme() }),
+                        (sharing ? "Sharing…" : "Share Theme…", { [weak self] in self?.shareTheme(AppSettings.shared.theme) })]),
                 .note("New Theme copies the one you're using and opens it in the editor, where every color changes as you pick it; "
                       + "the pencil on your own themes opens it again. Each is a JSON file in the themes folder, and a Mac theme file "
                       + "works here as it is, as does a Windows Terminal color scheme or a VS Code color theme. Right-click a theme for more."),
@@ -1911,6 +1912,7 @@ final class SettingsWindow {
                         wide("/select,\"\(custom.path)\"").withUnsafeBufferPointer { ShellExecuteW(nil, nil, exe.baseAddress, $0.baseAddress, nil, 1) }
                     }
                 })
+                items.append(MenuItem(title: "Share Theme…") { [weak self] in self?.shareTheme(spec) })
                 items.append(.separator)
                 items.append(MenuItem(title: "Delete Theme") { ThemeFiles.delete(spec.name) })
             } else {
@@ -2148,6 +2150,37 @@ final class SettingsWindow {
             _ = MessageBeep(UINT(bitPattern: -1))
         }
         invalidate()
+    }
+
+    /// A theme of yours on its way to the marketplace.
+    private var sharing = false
+
+    /// Proposes one of your own themes to the marketplace (see ThemeShare), after asking: it's public.
+    private func shareTheme(_ spec: ThemeSpec) {
+        guard !sharing else { return }
+        guard let file = AppSettings.shared.customThemeFiles[spec.name] else {
+            return ask(DialogModel(title: "Pick one of your own themes to share",
+                                   message: "\u{201C}\(spec.name)\u{201D} comes with Solanum. Make one with New Theme, or import one, then switch to it and share it from here.",
+                                   primary: "OK", cancel: "Close") {})
+        }
+        ask(DialogModel(title: "Share \u{201C}\(spec.name)\u{201D}?",
+                        message: "Its colors and pictures go to github.com/\(ThemeMarketplace.repository) as a public pull request from your GitHub account. "
+                            + "Once it's merged, anyone can install it. Share only pictures you may share.",
+                        primary: "Share") { [weak self] in
+            self?.sharing = true
+            self?.invalidate()
+            ThemeShare.share(spec, file: file) { r in
+                guard let self else { return }
+                self.sharing = false
+                if let folder = r.folder {
+                    _ = wide("explorer.exe").withUnsafeBufferPointer { exe in
+                        wide("/select,\"\(folder)\"").withUnsafeBufferPointer { ShellExecuteW(nil, nil, exe.baseAddress, $0.baseAddress, nil, 1) }
+                    }
+                }
+                if let url = r.url { _ = wide(url).withUnsafeBufferPointer { ShellExecuteW(nil, nil, $0.baseAddress, nil, nil, 1) } }
+                self.ask(DialogModel(title: r.title, message: r.message, primary: "OK", cancel: "Close") {})
+            }
+        })
     }
 
     private static func openThemesFolder() {

@@ -211,6 +211,13 @@ enum ProjectReports {
         return parts.joined(separator: "\n\n")
     }
 
+    /// What project_status gave a Lead, in two: the reports and notes that were waiting for it (as `message` puts them,
+    /// which come first), and the status itself. nil when none were waiting.
+    static func reports(inStatus text: String) -> (reports: String, rest: String)? {
+        guard text.hasPrefix("[Solanum]"), let r = text.range(of: "\n\nProject \"", options: .backwards) else { return nil }
+        return (String(text[..<r.lowerBound]), String(text[r.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     /// Whether a report can be pasted into the Lead now: Claude Code there finished its turn (not working, not asking
     /// something, where a paste would be taken as the answer), has been quiet a moment, and the user hasn't typed into
     /// it since (they'd be writing a prompt, which the report would join).
