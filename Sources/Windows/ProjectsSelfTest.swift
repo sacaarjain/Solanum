@@ -9,14 +9,19 @@ enum ProjectsSelfTest {
     final class Probe {
         var reply: (text: String, error: Bool)?
         var asking = false
+        /// Each call's number: an answer to one asked before the latest is dropped.
+        private var asked = 0
 
         func ask(_ tool: String, _ args: [String: Any], for pane: TerminalPane?) {
-            guard let pane, !asking else { return }
+            guard let pane else { return }
+            asked += 1
+            let n = asked
             asking = true
             reply = nil
             Projects.call(tool, args, for: pane) { [weak self] text, error in
-                self?.reply = (text, error)
-                self?.asking = false
+                guard let self, n == self.asked else { return }
+                self.reply = (text, error)
+                self.asking = false
             }
         }
 
@@ -95,15 +100,16 @@ enum ProjectsSelfTest {
             ("projects: read_tab reads what it printed", {
                 probe.reply = nil
             }, {
-                probe.until("opened-ok", "read_tab", ["tab": "probe"], for: lead)
+                // Its output on a line of its own (the header names the command while it's still to run).
+                probe.until("\nopened-ok", "read_tab", ["tab": "probe"], for: lead)
             }),
             ("projects: run_in_tab runs more in it", {
-                probe.ask("run_in_tab", ["tab": "probe", "command": "echo again-ok"], for: lead)
-            }, { probe.says("Running in tab-") }),
+                probe.reply = nil
+            }, { probe.until("Running in tab-", "run_in_tab", ["tab": "probe", "command": "echo again-ok"], for: lead) }),
             ("projects: and read_tab sees that too", {
                 probe.reply = nil
             }, {
-                probe.until("again-ok", "read_tab", ["tab": "probe", "last_command": true], for: lead)
+                probe.until("\nagain-ok", "read_tab", ["tab": "probe", "last_command": true], for: lead)
             }),
             ("projects: a tab the Lead didn't open isn't its to read", {
                 probe.ask("read_tab", ["tab": "w1"], for: lead)
