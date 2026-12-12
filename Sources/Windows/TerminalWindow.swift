@@ -3710,6 +3710,9 @@ final class TerminalWindow {
         if let i = panes.firstIndex(where: { $0 === pane }) { closeTab(i) }
     }
 
+    /// What would be saved now: for tests.
+    func savedSessionForTest() -> SavedSession { currentSession() }
+
     /// A project's facts changed: the tab strip again.
     func projectsChanged() {
         settleTabScroll(showingActive: false)

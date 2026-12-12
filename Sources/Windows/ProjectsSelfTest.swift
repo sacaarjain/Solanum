@@ -53,6 +53,8 @@ enum ProjectsSelfTest {
         let chatFile = NSTemporaryDirectory() + "solanum-plan-\(GetCurrentProcessId()).jsonl"
         var repoReady = false, committed = false
         var repoLead: TerminalPane?
+        var hookExit: [Int32?] = [nil, nil]
+        var hookErr = [Data(), Data()]
         func result(_ id: Int) -> [String: Any]? { relayLines().first { ($0["id"] as? Int) == id }?["result"] as? [String: Any] }
 
         return [
@@ -85,7 +87,7 @@ enum ProjectsSelfTest {
             }),
             ("projects: start_workers makes a group with a worker tab, in the background", {
                 Projects.devWorkerCommand = "echo worker-started"
-                probe.ask("start_workers", ["workers": [["name": "w1", "task": "Say hello."]], "worktrees": false], for: lead)
+                probe.ask("start_workers", ["workers": [["name": "w1", "task": "Say hello.", "files": ["mine/**"]]], "worktrees": false], for: lead)
             }, {
                 guard let lead, probe.says("This tab is now the Lead of the project"), let p = ProjectBook.led(by: lead), let g = p.group,
                       let w = p.workers.first?.pane else { return false }
@@ -95,6 +97,30 @@ enum ProjectsSelfTest {
             ("projects: the worker's command runs in its tab, its brief in a file", {}, {
                 guard let worker else { return false }
                 return worker.logicalText.contains("worker-started") && worker.logicalText.contains("solanum-briefs")
+            }),
+            ("projects: --claim-check, through the pipe, refuses a sharing worker's edit outside its files and allows one inside", {
+                guard let worker, let folder = lead?.terminal.cwd else { return }
+                for (n, file) in ["other\\x.txt", "mine\\a.txt"].enumerated() {
+                    let input = NSTemporaryDirectory() + "solanum-hook-\(GetCurrentProcessId())-\(n).json"
+                    let call: [String: Any] = ["tool_name": "Edit", "tool_input": ["file_path": folder + "\\" + file], "cwd": folder]
+                    try? JSONSerialization.data(withJSONObject: call).write(to: URL(fileURLWithPath: input))
+                    let cmd = ProcessInfo.processInfo.environment["ComSpec"] ?? #"C:\Windows\System32\cmd.exe"#
+                    let hook = HiddenProcess(executable: cmd, arguments: ["/d", "/c", Projects.executable, "--claim-check", "<", input],
+                                             extraEnvironment: ["SOLANUM_SOCKET": Projects.pipeName, "SOLANUM_PANE_ID": worker.paneID])
+                    hook?.onError = { d in lock.lock(); hookErr[n].append(d); lock.unlock() }
+                    hook?.onExit = { code in lock.lock(); hookExit[n] = code; lock.unlock() }
+                }
+            }, {
+                lock.lock()
+                defer { lock.unlock() }
+                return hookExit[0] == 2 && String(decoding: hookErr[0], as: UTF8.self).contains("isn't one of your files") && hookExit[1] == 0
+            }),
+            ("projects: the saved session keeps the project, its Lead and its worker", {}, {
+                guard let lead, let worker, let data = try? JSONEncoder().encode(window.savedSessionForTest()),
+                      let saved = try? JSONDecoder().decode(SavedSession.self, from: data) else { return false }
+                let w = saved.tabs.first { $0.id == worker.paneID }
+                let project = saved.groups.compactMap(\.project).first
+                return w?.worker?.name == "w1" && w?.worker?.claims == ["mine/**"] && project.map { saved.tabs.indices.contains($0.leadTab) && saved.tabs[$0.leadTab].id == lead.paneID } == true
             }),
             ("projects: open_tab opens a tab beside the Lead, running its command", {
                 probe.ask("open_tab", ["title": "probe", "command": "echo opened-ok"], for: lead)
