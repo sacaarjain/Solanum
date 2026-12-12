@@ -2418,7 +2418,7 @@ enum WindowSelfTest {
                 && window.agentRail.testHits.contains("merge.w2") && window.agentRail.testHits.contains("discard.w1")
         }))
         // A tab the Lead opens (open_tab, as its Claude Code would call it) shows under it, with what its command did.
-        var uiOpened: TerminalPane?, uiOpenReply = ""
+        var uiOpened: TerminalPane?, uiOpenReply = "", uiCloseDetail = ""
         steps.append(Step(name: "agents-ui: a tab the Lead opens shows under it", action: {
             window.selectTab(window.panes.firstIndex { $0 === uiTabs[0] } ?? 0)
             Projects.call("open_tab", ["command": "echo hi"], for: uiTabs[0]) { reply, failed in uiOpenReply = (failed ? "failed: " : "") + reply }
@@ -2438,13 +2438,17 @@ enum WindowSelfTest {
         steps.append(Step(name: "agents-ui: and its row goes when it closes", action: {
             if let t = uiOpened, let i = window.panes.firstIndex(where: { $0 === t }) { window.closeTab(i) }
         }, done: {
-            guard let t = uiOpened, !window.panes.contains(where: { $0 === t }) else { return false }
+            guard let t = uiOpened else { return false }
             window.redrawNowForTest()
-            return ProjectBook.opened(by: uiTabs[0]).isEmpty && !window.agentRail.statuses.keys.contains("opened.\(t.id)")
+            let open = window.panes.contains { $0 === t }, listed = ProjectBook.opened(by: uiTabs[0]).count, row = window.agentRail.statuses["opened.\(t.id)"]
+            let detail = "tab open \(open), opened by the Lead \(listed), row \(row ?? "-")"
+            if detail != uiCloseDetail { uiCloseDetail = detail; print("    \(detail)") }
+            return !open && listed == 0 && row == nil
         }))
         steps.append(Step(name: "agents-ui: the group's chip lists the project", action: {
-            // (Back in the group, its chip in view: the tab opened last is at the strip's far end.)
-            window.selectTab(window.panes.firstIndex { $0 === uiTabs[1] } ?? 0)
+            // (Its chip in view, whichever way the strip scrolls: the tab before the group, else its first.)
+            let lead = window.panes.firstIndex { $0 === uiTabs[0] } ?? 0
+            window.selectTab(max(lead - 1, 0))
             if let first = window.panes.firstIndex(where: { $0 === uiTabs[0] }), let r = window.chipRect(first) { window.rightClick(r) }
         }, done: {
             let t = window.menuTitles
