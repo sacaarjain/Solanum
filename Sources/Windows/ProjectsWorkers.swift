@@ -777,9 +777,9 @@ extension Projects {
     /// keeps the conversation), since a session only loads the tools it had when it started. A tab at a shell prompt
     /// starts Claude Code; only a tab busy with something else gets a new tab beside it. Solanum's MCP server is
     /// registered with Claude Code first, if it isn't.
-    static func newProjectHere(_ window: TerminalWindow) {
+    static func newProjectHere(_ window: TerminalWindow, pane picked: TerminalPane? = nil) {
         guard !window.panes.isEmpty else { return }
-        let pane = window.activePane
+        let pane = picked ?? window.activePane
         guard pane.sshArguments == nil else {
             TerminalWindow.postNotice(NoticeRules.Card(title: "Projects", mark: .failed, lines: ["Projects run Claude Code on this PC; this tab is on an ssh host."]), about: pane)
             return

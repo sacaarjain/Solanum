@@ -213,7 +213,6 @@ enum Projects {
     /// Something about the projects changed: the Agents side, tab strips and pills redraw.
     static func changed() {
         ProjectBook.changed()
-        AgentsRunning.shared.setNeedsRefresh()
         for w in TerminalWindow.allWindows { w.projectsChanged() }
     }
 
@@ -400,6 +399,12 @@ enum Projects {
     /// A call to one of the tools, made for `pane` (from its chat's buttons rather than its Claude Code), off the
     /// window's thread; `done` gets its answer on the window's thread.
     static func call(_ tool: String, _ args: [String: Any], for pane: TerminalPane, done: @escaping (String, Bool) -> Void) {
+        // Not one of Claude's tools: the Agents side's New Project Here, for a plain tab.
+        if tool == "new_project_here" {
+            guard let window = pane.host, ProjectBook.project(of: pane) == nil else { return done("This tab is already in a project.", true) }
+            newProjectHere(window, pane: pane)
+            return done("This tab is becoming a project, with its Claude Code as the Lead.", false)
+        }
         guard let req = ProjectTools.Request(ProjectTools.request(tool: tool, args: args, pane: pane.paneID, ancestors: []).dropLast()) else {
             return done("Solanum couldn't do that.", true)
         }
