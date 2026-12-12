@@ -2861,6 +2861,58 @@ enum WindowSelfTest {
             pane.feedForTest("\u{1b}[2J\u{1b}[H")
         }, done: { true }))
 
+        // The chat view: Core's sample transcript shown as the chat in a tab of its own, as if Claude Code ran there (no
+        // Claude Code is needed: the chat reads the file, and what it would send goes nowhere). Its snapshots (chat.png,
+        // chat-slash.png) are compared with the Mac's of the same transcript.
+        let chatFile = NSTemporaryDirectory() + "solanum-chat-\(GetCurrentProcessId()).jsonl"
+        var chatBefore = 0
+        var chat: ChatController { pane.chat }
+        func chatHit(_ id: String) -> UIRect? { chat.hits.last { $0.id == id }?.rect }
+        steps.append(Step(name: "chat view: a tab for it", action: {
+            try? ChatSample.transcript.write(toFile: chatFile, atomically: true, encoding: .utf8)
+            chatBefore = window.activeIndex
+            window.newTab()
+        }, done: { window.activeIndex != chatBefore && pane.atPrompt }))
+        steps.append(Step(name: "chat view: the transcript as a conversation, under the header and its switch", action: {
+            chat.devPath = chatFile
+            chat.chosen = true
+            chat.update()
+            chat.readNow()
+            chat.invalidate()
+        }, done: {
+            chat.shown && chat.running && chat.items.count == 5 && window.area(for: pane).y > window.chatHeaderArea(for: pane).y
+                && chat.headerHits.count == 2 && chatHit("plan.start.s-p1") != nil && chatHit("send") != nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: a tool group opens with a click", action: {
+            if let r = chat.hits.last(where: { $0.id.hasPrefix("group.") })?.rect { window.click(r) }
+        }, done: { !chat.openGroups.isEmpty }))
+        steps.append(Step(name: "chat view: typing \"/m\" lists commands over the box", action: { pane.type("/m") }, done: {
+            chat.input.text == "/m" && chat.suggestions.contains { $0.insert == "/model" } && chat.listRect != nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-slash.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: Esc closes the list", action: { _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false) },
+                          done: { chat.suggestions.isEmpty && chat.input.text == "/m" }))
+        steps.append(Step(name: "chat view: Shift+Enter starts a new line, the box grows", action: {
+            _ = window.keyDown(Win.VK_RETURN, shift: true, ctrl: false, alt: false)
+            pane.type("more")
+        }, done: { chat.input.text == "/m\nmore" && chat.boxRect.height > 90 * chat.scale }))
+        steps.append(Step(name: "chat view: Ctrl+A and Backspace empty it", action: {
+            _ = window.keyDown(0x41, shift: false, ctrl: true, alt: false)
+            _ = window.keyDown(Win.VK_BACK, shift: false, ctrl: false, alt: false)
+        }, done: { chat.input.isEmpty }))
+        steps.append(Step(name: "chat view: the plan card's Start goes through Projects.call", action: {
+            if let r = chatHit("plan.start.s-p1") { window.click(r) }
+        }, done: { chat.planState["s-p1"] != nil }))
+        steps.append(Step(name: "chat view: the switch goes back to the terminal", action: {
+            if let r = chat.headerHits.first(where: { $0.id == "switch.terminal" })?.rect { window.click(r) }
+        }, done: { !chat.shown && chat.chosen == false && chat.running }))
+        steps.append(Step(name: "chat view: (done)", action: {
+            chat.devPath = nil
+            try? FileManager.default.removeItem(atPath: chatFile)
+            window.closeTab(window.activeIndex)
+        }, done: { true }))
+
         // A GIF in the status bar, or the steam, redraws only the status bar, 20 times a second; the rest of the window
         // keeps the last frame, as it was (it once redrew every terminal and sidebar each time, the whole window).
         var wholeFrame: (pixels: [UInt32], width: Int, height: Int) = ([], 0, 0)

@@ -1,0 +1,141 @@
+import CCanvas
+import Foundation
+
+// The chat's header, over a tab while Claude Code runs there (in either view, so switching doesn't resize the terminal):
+// who this is (Claude Code in its folder, the Lead, or a worker on its branch) and the Chat | Terminal switch, its
+// thumb sliding to the side picked. And the chat as a whole: drawn in the tab's terminal area, and the mouse in it.
+
+/// What the mouse did, as the tab passes it on.
+enum ChatMouse { case move, down, doubleDown, up, rightDown, leave }
+
+extension ChatController {
+    /// The header's height while Claude Code runs here, at a scale; else none.
+    func headerHeight(_ scale: Float) -> Float { running ? (40 * scale).rounded() : 0 }
+
+    /// The header in `r`, the strip over the tab's terminal area.
+    func drawHeader(on canvas: Canvas, in r: UIRect, scale s: Float) {
+        headerRect = r
+        headerHits = []
+        guard running, r.height > 0 else { return }
+        let paint = ChatPaint(canvas: canvas, s: s)
+        sol_canvas_backdrop_rect(canvas.raw, r.x, r.y, r.width, r.height, TerminalPalette.background)
+        paint.fill(r, 0x000000, TerminalPalette.isDark ? 0.16 : 0.05)
+        let info = headerInfo, mid = r.y + r.height / 2
+        var x = r.x + 18 * s
+        if info.lead {
+            paint.icon(0xE734, UIRect(x: x, y: mid - 9 * s, width: 14 * s, height: 18 * s), pixels: 12.5 * s, color: ChatLook.fg)
+        } else {
+            paint.label("✳", UIRect(x: x, y: mid - 10 * s, width: 18 * s, height: 20 * s), pixels: 14 * s, flags: 1, color: ChatLook.claude)
+        }
+        x += 24 * s
+        let switchW = 140 * s, switchH = 26 * s
+        let room = r.width - switchW - 40 * s - (x - r.x)
+        let name = min(paint.width(info.name, pixels: 14 * s, flags: 1), room * 0.5)
+        paint.label(info.name, UIRect(x: x, y: r.y, width: name + 2, height: r.height), pixels: 14 * s, flags: 1, color: ChatLook.fg)
+        x += name + 10 * s
+        if let b = info.branch {
+            if info.worker {
+                let bw = min(Float(b.count) * paint.cellWidth, max(0, room * 0.5 - 70 * s))
+                let br = UIRect(x: x, y: mid - 10 * s, width: bw + 30 * s, height: 20 * s)
+                let c = ChatLook.yellow, ink = TerminalPalette.isDark ? c : TerminalPalette.mix(c, 0x000000, 0.65)
+                paint.fill(br, c, TerminalPalette.isDark ? 0.15 : 0.12, radius: 5 * s)
+                paint.icon(0xE8CB, UIRect(x: br.x + 7 * s, y: br.y, width: 12 * s, height: br.height), pixels: 10 * s, color: ink)
+                paint.mono(String(b.prefix(max(Int(bw / max(paint.cellWidth, 1)), 1))), x: br.x + 23 * s, y: mid - paint.cellHeight / 2, color: ink)
+                x = br.maxX + 8 * s
+                paint.label("· a worker", UIRect(x: x, y: r.y, width: max(0, r.maxX - switchW - 30 * s - x), height: r.height), pixels: 12.5 * s, color: ChatLook.dim)
+            } else {
+                let cells = max(Int((r.maxX - switchW - 30 * s - x) / max(paint.cellWidth, 1)), 0)
+                if cells > 3 { paint.mono(String(b.prefix(cells)), x: x, y: mid - paint.cellHeight / 2, color: ChatLook.dim) }
+            }
+        }
+        // Its bottom edge.
+        paint.fill(UIRect(x: r.x, y: r.maxY - max(1, s.rounded()), width: r.width, height: max(1, s.rounded())), ChatLook.fg, 0.1)
+        // The switch: Chat | Terminal.
+        let sw = UIRect(x: r.maxX - switchW - 14 * s, y: (mid - switchH / 2).rounded(), width: switchW, height: switchH)
+        let radius = 8 * s, half = sw.width / 2
+        paint.fill(sw, TerminalPalette.background, 0.85, radius: radius)
+        paint.fill(sw, ChatLook.fg, 0.08, radius: radius)
+        let pill = UIRect(x: sw.x + thumb * half + 2 * s, y: sw.y + 2 * s, width: half - 4 * s, height: sw.height - 4 * s)
+        paint.fill(pill, ChatLook.fg, TerminalPalette.isDark ? 0.17 : 0.12, radius: radius - 2 * s)
+        for (i, title) in ["Chat", "Terminal"].enumerated() {
+            let cell = UIRect(x: sw.x + Float(i) * half, y: sw.y, width: half, height: sw.height)
+            let w = paint.width(title, pixels: 12 * s, flags: 1)
+            let on = (i == 0) == shown
+            paint.label(title, UIRect(x: cell.x + (half - w) / 2, y: cell.y, width: w + 2, height: cell.height), pixels: 12 * s, flags: 1,
+                        color: on ? ChatLook.fg : ChatLook.dim)
+            headerHits.append((i == 0 ? "switch.chat" : "switch.terminal", cell))
+        }
+    }
+
+    /// The chat in `a` (the tab's terminal area): the conversation, and the box under it.
+    func draw(on canvas: Canvas, in a: UIRect, scale s: Float, focused: Bool) {
+        scale = s
+        area = a
+        hits = []
+        let paint = ChatPaint(canvas: canvas, s: s)
+        paintForInput = paint
+        sol_canvas_backdrop_rect(canvas.raw, a.x, a.y, a.width, a.height, TerminalPalette.background)
+        let box = boxFrame(paint, in: a)
+        drawConversation(paint, in: UIRect(x: a.x, y: a.y, width: a.width, height: max(0, box.y - 8 * s - a.y)))
+        drawBox(paint, at: box, focused: focused)
+    }
+
+    // MARK: The mouse
+
+    /// The mouse over the tab: the header's switch, and the chat while it shows. True when it was the chat's.
+    func mouse(_ e: ChatMouse, x: Float, y: Float, shift: Bool = false) -> Bool {
+        if running, let h = headerRect, h.contains(x, y) || (e == .leave && hover?.hasPrefix("switch.") == true) {
+            let id = headerHits.last { $0.rect.contains(x, y) }?.id
+            if e == .move || e == .leave {
+                if id != hover { hover = id; invalidate() }
+            } else if e == .down || e == .doubleDown, let id {
+                perform(id)
+            }
+            return true
+        }
+        guard shown else { return false }
+        switch e {
+        case .leave:
+            if hover != nil { hover = nil; invalidate() }
+        case .move:
+            if selectingInBox, let i = boxIndex(atX: x, y: y) {
+                input.move(to: i, extend: true)
+                invalidate()
+                return true
+            }
+            let id = hits.last { $0.rect.contains(x, y) }?.id
+            if id != hover { hover = id; invalidate() }
+        case .down, .doubleDown:
+            if let id = hits.last(where: { $0.rect.contains(x, y) })?.id {
+                perform(id)
+            } else if boxRect.contains(x, y), let i = boxIndex(atX: x, y: y) {
+                input.press(at: i, extend: shift, clicks: e == .doubleDown ? 2 : 1)
+                selectingInBox = e == .down
+                updateSuggestions()
+                invalidate()
+            }
+        case .up:
+            selectingInBox = false
+        case .rightDown:
+            guard let pane else { return true }
+            var menu: [MenuItem] = []
+            if let t = input.selectedText { menu.append(MenuItem(title: "Copy", run: { [weak pane] in pane?.setClipboard(t) })) }
+            let all = ChatText.transcript(items)
+            menu.append(MenuItem(title: "Copy Conversation", run: { [weak pane] in pane?.setClipboard(all) }))
+            menu.append(.separator)
+            menu.append(MenuItem(title: "Show Terminal", run: { [weak self] in self?.showTerminal() }))
+            pane.showChatMenu(menu, UIRect(x: x, y: y, width: 1, height: 1), false)
+        }
+        return area.contains(x, y) || boxRect.contains(x, y)
+    }
+
+    /// The wheel over the chat: up for positive notches. Over the "/" list, the list moves instead.
+    func wheel(notches: Float, x: Float, y: Float) {
+        if let l = listRect, l.contains(x, y), suggestions.count > 8 {
+            suggestionTop = max(0, min(suggestions.count - 8, suggestionTop - Int(notches.rounded())))
+            invalidate()
+            return
+        }
+        scroll(by: notches * 3 * (ChatLook.body * scale * ChatLook.lineHeight))
+    }
+}

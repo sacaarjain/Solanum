@@ -1,0 +1,576 @@
+import CCanvas
+import Foundation
+
+// The conversation, as the Mac's ChatCanvas draws it: your messages in bubbles at the right, Claude's markdown by its
+// mark, its tool calls gathered into a pill (a click opens them, and each call's result), Solanum's reports and a
+// Lead's plan as cards with buttons, and under the latest, what's on its way, a question Claude Code asks, its busy
+// line and what's queued. Bottom-aligned: a short conversation sits by the box, and new messages keep the end in view
+// unless you've scrolled up. Each item is laid out once (for its width and what it shows) and kept; drawing a frame
+// only moves those ops into place, so a long conversation costs no more to draw than a short one.
+
+extension ChatController {
+    /// Ids of the cards' and pills' hover lights that depend on state beyond the item, so a change lays it out again.
+    private func stateKey(_ item: ChatItem) -> String {
+        switch item.kind {
+        case .tools(let calls):
+            return "\(openGroups.contains(item.id))" + calls.map { "\(openCalls.contains($0.id))\(fullResults.contains($0.id))" }.joined()
+        case .plan(let p):
+            return planState[p.id] ?? ""
+        case .solanum:
+            let notices = openCalls.filter { $0.hasPrefix("notice.\(item.id).") }.sorted().joined()
+            let more = fullSummaries.filter { $0.hasPrefix(item.id + ".") }.sorted().joined()
+            return notices + more + workerState.sorted { $0.key < $1.key }.map { $0.key + $0.value }.joined() + (arming ?? "") + liveWorkers.sorted().joined()
+        case .started:
+            return liveWorkers.sorted().joined()
+        default:
+            return ""
+        }
+    }
+
+    /// The item laid out at `width`, from the kept copy when nothing it shows has changed.
+    private func laidOut(_ item: ChatItem, previous: ChatItem.Kind?, width: Float, paint: ChatPaint) -> (ops: [ChatOp], height: Float) {
+        let prevAssistant: Bool = { if case .assistant? = previous { return true } else { return false } }()
+        let key = "\(width)|\(paint.s)|\(paint.cellWidth)|\(prevAssistant)|" + stateKey(item)
+        if let c = layouts[item.id], c.key == key, c.kind == item.kind { return (c.ops, c.height) }
+        let b = ChatBuilder(paint)
+        let h = layout(item, previousAssistant: prevAssistant, b: b, width: width)
+        layouts[item.id] = (item.kind, key, b.ops, h)
+        return (b.ops, h)
+    }
+
+    // MARK: Drawing
+
+    /// The conversation in `view` (the part of the tab over the box).
+    func drawConversation(_ paint: ChatPaint, in view: UIRect) {
+        let s = paint.s
+        let w = view.width - 32 * s, x0 = view.x + 16 * s
+        // Kept layouts for items that have gone (a /clear) go too.
+        if layouts.count > items.count + 50 {
+            let ids = Set(items.map(\.id))
+            layouts = layouts.filter { ids.contains($0.key) }
+        }
+        // Each item and where it sits from the top of the conversation.
+        var placed: [(ops: [ChatOp], y: Float, h: Float)] = []
+        var y: Float = 14 * s
+        let from = max(0, items.count - shownCount)
+        if items.isEmpty && question == nil && busy == nil {
+            let b = ChatBuilder(paint)
+            let h = b.wrapped("Claude Code is running in this tab. Type below to talk to it; Terminal, at the top right, shows its screen.",
+                              x: 0, y: 0, width: w, pixels: ChatLook.small * s, color: ChatLook.dim)
+            placed.append((b.ops, y, h))
+            y += h + 16 * s
+        }
+        if from > 0 {
+            let b = ChatBuilder(paint), label = "Show earlier messages (\(from) more)"
+            let lw = paint.width(label, pixels: ChatLook.small * s)
+            let r = UIRect(x: (w - lw) / 2 - 8 * s, y: 0, width: lw + 16 * s, height: 22 * s)
+            b.fill(r, ChatLook.fg, 0.06, radius: 11 * s, hover: "earlier", hoverAlpha: 0.12)
+            b.text(label, x: r.x + 8 * s, y: r.y + (r.height - b.lineHeight(ChatLook.small * s)) / 2, width: lw + 2, pixels: ChatLook.small * s, color: ChatLook.dim)
+            b.hit("earlier", r)
+            placed.append((b.ops, y, r.height))
+            y += 34 * s
+        }
+        var previous: ChatItem.Kind?
+        for item in items[from...] {
+            let l = laidOut(item, previous: previous, width: w, paint: paint)
+            placed.append((l.ops, y, l.height))
+            y += l.height + 14 * s
+            previous = item.kind
+        }
+        // What changes from moment to moment: laid out each frame (there's little of it).
+        let tail = ChatBuilder(paint)
+        var ty: Float = 0
+        for m in pending { ty = userBubble(m.text, b: tail, y: ty, width: w, solid: false) + 14 * s }
+        if let q = question { ty = drawQuestion(q, b: tail, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s) + 14 * s }
+        if let b = busy {
+            tail.text("✻", x: 2 * s, y: ty, width: 18 * s, pixels: ChatLook.body * s, flags: 1, color: ChatLook.claude)
+            tail.text(b, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s, pixels: ChatLook.body * s, color: ChatLook.claude)
+            ty += 26 * s
+            for q in log.queued {
+                ty = userBubble(q, b: tail, y: ty, width: w, solid: false, label: "Queued · sends when Claude finishes") + 14 * s
+            }
+        }
+        placed.append((tail.ops, y, ty))
+        let content = y + ty + 8 * s
+
+        // Bottom-aligned, scrolled up `fromBottom`. Grown while scrolled up, it stays where it was.
+        if lastContent > 0, content > lastContent, fromBottom > 0, view.height == lastView {
+            fromBottom += content - lastContent
+            scrollTarget += content - lastContent
+        }
+        lastContent = content
+        lastView = view.height
+        let most = ChatText.maxScroll(content: content, view: view.height)
+        fromBottom = min(max(fromBottom, 0), most)
+        scrollTarget = min(max(scrollTarget, 0), most)
+        let top = view.y + ChatText.top(content: content, view: view.height, fromBottom: fromBottom)
+
+        sol_canvas_push_clip(paint.canvas.raw, view.x, view.y, view.width, view.height)
+        defer { sol_canvas_pop_clip(paint.canvas.raw) }
+        for piece in placed {
+            let py = top + piece.y
+            guard py < view.maxY, py + piece.h > view.y else { continue }
+            paint.draw(piece.ops, dx: x0, dy: py, hover: hover, clip: view)
+            for op in piece.ops {
+                guard case let .hit(id, r) = op else { continue }
+                let abs = UIRect(x: r.x + x0, y: r.y + py, width: r.width, height: r.height)
+                if abs.maxY > view.y, abs.y < view.maxY { hits.append((id, abs)) }
+            }
+        }
+        // Scrolled up: a hint that there's more below.
+        if fromBottom > 1 {
+            let r = UIRect(x: view.x + view.width - 46 * s, y: view.maxY - 40 * s, width: 30 * s, height: 30 * s)
+            paint.fill(r, TerminalPalette.page, 0.95, radius: 15 * s)
+            paint.fill(r, ChatLook.fg, hover == "bottom" ? 0.16 : 0.08, radius: 15 * s)
+            paint.icon(0xE74B, r, pixels: 11 * s, color: ChatLook.fg)
+            hits.append(("bottom", r))
+        }
+    }
+
+    // MARK: Scrolling
+
+    /// The wheel: up for positive, by `pixels`, gliding there.
+    func scroll(by pixels: Float) {
+        scrollTarget = min(max(scrollTarget + pixels, 0), ChatText.maxScroll(content: lastContent, view: lastView))
+        guard !gliding else { return }
+        gliding = true
+        glide()
+    }
+
+    private func glide() {
+        let d = scrollTarget - fromBottom
+        if abs(d) < 0.5 {
+            fromBottom = scrollTarget
+            gliding = false
+        } else {
+            fromBottom += d * 0.35
+        }
+        invalidate()
+        if gliding { later(1.0 / 60) { [weak self] in self?.glide() } }
+    }
+
+    // MARK: Items
+
+    private func layout(_ item: ChatItem, previousAssistant: Bool, b: ChatBuilder, width w: Float) -> Float {
+        let s = b.s, indent = ChatLook.indent * s
+        switch item.kind {
+        case .user(let t):
+            return userBubble(t, b: b, y: 0, width: w, solid: true)
+        case .assistant(let t):
+            return assistant(t, b: b, y: 0, width: w)
+        case .tools(let calls):
+            return tools(item.id, calls, b: b, x: indent, y: 0, width: w - indent)
+        case .brief(let t):
+            return note(title: "Brief from the Lead", subtitle: "sent when it started", star: true, body: t, b: b, x: 0, width: w)
+        case .solanum(let t):
+            let fromLead = t.hasPrefix("[From the Lead]")
+            let body = String(t.dropFirst(fromLead ? "[From the Lead]".count : t.hasPrefix("[Solanum]") ? "[Solanum]".count : 0))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if fromLead { return note(title: "From the Lead", subtitle: nil, star: true, body: body, b: b, x: 0, width: w) }
+            let notices = ChatCards.tabNotices(body)
+            if !notices.isEmpty { return tabNotices(notices, id: item.id, b: b, x: indent, width: w - indent) }
+            let report = ChatCards.report(body)
+            if report.workers.isEmpty { return note(title: nil, subtitle: nil, star: false, body: body, b: b, x: indent, width: w - indent) }
+            return self.report(report, id: item.id, b: b, x: indent, width: w - indent)
+        case .plan(let plan):
+            var y: Float = 0
+            // What it's for, as Claude's message when it didn't say it first.
+            if !plan.summary.isEmpty, !previousAssistant { y = assistant(plan.summary, b: b, y: 0, width: w) + 12 * s }
+            return self.plan(plan, b: b, x: indent, y: y, width: w - indent)
+        case .started(let names):
+            return started(names, b: b, x: indent, width: w - indent)
+        case .notice(let t):
+            let tw = b.p.width(t, pixels: ChatLook.small * s)
+            b.text(t, x: (w - tw) / 2, y: 0, width: tw + 2, pixels: ChatLook.small * s, color: ChatLook.dim)
+            return 18 * s
+        case .output(let t):
+            // Under the command it came from, at the right, as Claude Code shows it.
+            return b.mono("⎿  " + t, x: w * 0.2, y: -4 * s, width: w * 0.8, color: ChatLook.dim, maxLines: 30) - 4 * s
+        }
+    }
+
+    /// Claude's mark, by its message.
+    private func mark(_ b: ChatBuilder, y: Float) {
+        b.text("✳", x: 2 * b.s, y: y, width: 18 * b.s, pixels: 14 * b.s, flags: 1, color: ChatLook.claude)
+    }
+
+    private func assistant(_ t: String, b: ChatBuilder, y: Float, width w: Float) -> Float {
+        mark(b, y: y)
+        let indent = ChatLook.indent * b.s
+        return y + b.markdown(t, x: indent, y: y, width: w - indent)
+    }
+
+    /// A message of yours: on the accent's tint at the right; greyed and dashed while it's on its way, with what's
+    /// happening to it under it.
+    @discardableResult
+    func userBubble(_ t: String, b: ChatBuilder, y: Float, width w: Float, solid: Bool, label: String? = nil) -> Float {
+        let s = b.s, px = ChatLook.body * s
+        let longest = t.split(separator: "\n").map { b.p.width(String($0), pixels: px) }.max() ?? 0
+        let tw = min(w * 0.72 - 28 * s, longest + 2)
+        let mark = b.mark
+        let h = b.flow(MarkdownDoc.inline(t), x0: 0, width: tw, y: 0, pixels: px,
+                       color: ChatLook.fg, alpha: solid ? 1 : 0.5)
+        // The text was flowed at 0; moved into the bubble.
+        let textOps = Array(b.ops[mark...])
+        let r = UIRect(x: w - tw - 28 * s, y: y, width: tw + 28 * s, height: h + 20 * s)
+        var bubble: [ChatOp] = []
+        if solid {
+            bubble.append(.fill(r, color: TerminalPalette.accent, alpha: TerminalPalette.isDark ? 0.2 : 0.13, radius: 14 * s, hover: nil, hoverAlpha: 0))
+            bubble.append(.stroke(r, color: TerminalPalette.accent, alpha: 0.35, radius: 14 * s))
+        } else {
+            bubble.append(.fill(r, color: ChatLook.fg, alpha: 0.05, radius: 14 * s, hover: nil, hoverAlpha: 0))
+            bubble.append(.stroke(r, color: ChatLook.fg, alpha: 0.25, radius: 14 * s))
+        }
+        let dx = r.x + 14 * s, dy = r.y + 10 * s
+        let moved = textOps.map { op -> ChatOp in
+            switch op {
+            case let .text(t, q, px, f, c, a): return .text(t, UIRect(x: q.x + dx, y: q.y + dy, width: q.width, height: q.height), pixels: px, flags: f, color: c, alpha: a)
+            case let .mono(t, x, y, c, a, bold): return .mono(t, x: x + dx, y: y + dy, color: c, alpha: a, bold: bold)
+            case let .fill(q, c, a, rad, hv, ha): return .fill(UIRect(x: q.x + dx, y: q.y + dy, width: q.width, height: q.height), color: c, alpha: a, radius: rad, hover: hv, hoverAlpha: ha)
+            default: return op
+            }
+        }
+        b.replace(from: mark, with: bubble + moved)
+        guard let label else { return r.maxY }
+        let lw = min(w, b.p.width(label, pixels: 12 * s) + 2)
+        b.text(label, x: r.maxX - lw, y: r.maxY + 3 * s, width: lw, pixels: 12 * s, color: ChatLook.dim)
+        return r.maxY + 20 * s
+    }
+
+    /// A message from Solanum or the Lead that isn't a report: its badge or title, and the text, in a card.
+    private func note(title: String?, subtitle: String?, star: Bool, body: String, b: ChatBuilder, x: Float, width w: Float) -> Float {
+        let s = b.s, inner = w - 36 * s, mark = b.mark
+        if let title {
+            var tx = x + 18 * s
+            if star {
+                b.icon(0xE734, UIRect(x: tx, y: 13 * s, width: 14 * s, height: 20 * s), pixels: 12 * s)
+                tx += 22 * s
+            }
+            let tw = b.text(title, x: tx, y: 13 * s, width: inner, pixels: ChatLook.body * s, flags: 1)
+            if let subtitle { b.text(subtitle, x: tx + tw + 8 * s, y: 14.5 * s, width: inner - tw - 30 * s, pixels: 12 * s, color: ChatLook.dim) }
+        } else {
+            b.solanumBadge(x: x + 18 * s, y: 13 * s)
+        }
+        let h = b.markdown(body, x: x + 18 * s, y: 44 * s, width: inner)
+        let r = UIRect(x: x, y: 0, width: w, height: 44 * s + h + 14 * s)
+        b.insert(b.plainCard(r), at: mark)
+        return r.maxY
+    }
+
+    // MARK: Tool calls
+
+    private func tools(_ itemID: String, _ calls: [ChatTool], b: ChatBuilder, x: Float, y y0: Float, width w: Float) -> Float {
+        let s = b.s, cw = b.p.cellWidth, ch = b.p.cellHeight
+        let single = calls.count == 1 ? calls[0] : nil
+        let id = single.map { "call." + $0.id } ?? "group." + itemID
+        let open = single.map { openCalls.contains($0.id) } ?? openGroups.contains(itemID)
+        let failed = calls.filter(\.failed).count
+        let pendingCall = calls.contains { $0.result == nil }
+        var label = single?.summary ?? ChatLog.groupSummary(calls)
+        if single == nil, failed > 0 { label += " · \(failed) failed" }
+        let stats = single.flatMap { $0.added + $0.removed > 0 ? (" · +\($0.added)", " −\($0.removed)") : nil }
+        let statCells = stats.map { $0.0.count + $0.1.count } ?? 0
+        let cells = min(label.count, max(Int((w - 60 * s) / max(cw, 1)) - statCells, 4))
+        let shown = cells < label.count ? String(label.prefix(max(cells - 1, 1))) + "…" : label
+        let r = UIRect(x: x, y: y0, width: Float(shown.count + statCells) * cw + 52 * s, height: max(26 * s, ch + 8 * s))
+        b.fill(r, ChatLook.fg, 0.05, radius: 7 * s, hover: id, hoverAlpha: 0.09)
+        b.stroke(r, ChatLook.fg, 0.08, radius: 7 * s)
+        b.dot(failed > 0 ? ChatLook.red : pendingCall ? ChatLook.dim : ChatLook.green, x: r.x + 11 * s, midY: r.midY)
+        let ty = r.y + (r.height - ch) / 2
+        b.add(.mono(shown, x: r.x + 26 * s, y: ty, color: ChatLook.fg, alpha: 0.8, bold: false))
+        if let (a, d) = stats {
+            let sx = r.x + 26 * s + Float(shown.count) * cw
+            b.add(.mono(a, x: sx, y: ty, color: ChatLook.green, alpha: 1, bold: false))
+            b.add(.mono(d, x: sx + Float(a.count) * cw, y: ty, color: ChatLook.red, alpha: 1, bold: false))
+        }
+        b.icon(open ? 0xE70D : 0xE76C, UIRect(x: r.maxX - 20 * s, y: r.y, width: 12 * s, height: r.height), pixels: 8.5 * s, color: ChatLook.dim)
+        b.hit(id, r)
+        var y = r.maxY + 4 * s
+        if let c = single {
+            if open { y = result(c, b: b, x: x + 14 * s, y: y, width: w - 14 * s) }
+            return y
+        }
+        guard open else { return y }
+        for c in calls {
+            let cid = "call." + c.id
+            let cr = UIRect(x: x + 14 * s, y: y, width: w - 14 * s, height: max(22 * s, ch + 4 * s))
+            b.fill(cr, ChatLook.fg, 0, radius: 5 * s, hover: cid, hoverAlpha: 0.06)
+            b.dot(c.failed ? ChatLook.red : c.result == nil ? ChatLook.dim : ChatLook.green, x: cr.x + 6 * s, midY: cr.midY)
+            var right: Float = 0
+            let cy = cr.y + (cr.height - ch) / 2
+            if c.added + c.removed > 0 {
+                let a = "+\(c.added)", d = " −\(c.removed)"
+                right = Float(a.count + d.count) * cw + 6 * s
+                b.add(.mono(a, x: cr.maxX - right, y: cy, color: ChatLook.green, alpha: 1, bold: false))
+                b.add(.mono(d, x: cr.maxX - right + Float(a.count) * cw, y: cy, color: ChatLook.red, alpha: 1, bold: false))
+            }
+            let fit = max(Int((cr.width - 26 * s - right) / max(cw, 1)), 4)
+            b.add(.mono(c.summary.count > fit ? String(c.summary.prefix(fit - 1)) + "…" : c.summary, x: cr.x + 20 * s, y: cy, color: ChatLook.fg, alpha: 0.85, bold: false))
+            b.hit(cid, cr)
+            y = cr.maxY + 1 * s
+            if openCalls.contains(c.id) { y = result(c, b: b, x: x + 34 * s, y: y, width: w - 34 * s) }
+        }
+        return y
+    }
+
+    /// A call's result: its first 14 lines (all of them on asking), wrapped.
+    private func result(_ c: ChatTool, b: ChatBuilder, x: Float, y: Float, width w: Float) -> Float {
+        guard let res = c.result else { return y }
+        let s = b.s
+        let all = res.split(separator: "\n", omittingEmptySubsequences: false)
+        let whole = fullResults.contains(c.id)
+        let more = all.count > 14 && !whole
+        let mark = b.mark
+        let h = b.mono((whole ? Array(all) : Array(all.prefix(14))).joined(separator: "\n"), x: x + 8 * s, y: y + 5 * s, width: w - 16 * s, color: ChatLook.dim)
+        var bottom = y + h + 10 * s
+        if more {
+            b.link("Show all \(all.count) lines", id: "all." + c.id, x: x + 8 * s, y: bottom - 4 * s, pixels: 12 * s)
+            bottom += 20 * s
+        }
+        b.insert([.fill(UIRect(x: x, y: y, width: w, height: bottom - y), color: ChatLook.fg, alpha: 0.05, radius: 6 * s, hover: nil, hoverAlpha: 0)], at: mark)
+        return bottom + 6 * s
+    }
+
+    /// What Solanum told Claude about tabs it opened: a line each, as a tool call's, in green or red; a click shows all
+    /// of what was sent.
+    private func tabNotices(_ notices: [ChatCards.TabNotice], id itemID: String, b: ChatBuilder, x: Float, width w: Float) -> Float {
+        let s = b.s, cw = b.p.cellWidth, ch = b.p.cellHeight
+        var y: Float = 0
+        for (n, t) in notices.enumerated() {
+            let id = "notice.\(itemID).\(n)"
+            let failed = !t.ended && (t.exit ?? 0) != 0
+            let title = t.title.isEmpty ? t.tab : t.title, outcome = " · " + t.outcome
+            let cmd = t.command.map { "  " + ($0.split(separator: "\n").first.map(String.init) ?? $0) } ?? ""
+            let room = max(Int((w - 94 * s) / max(cw, 1)) - title.count - outcome.count, 0)
+            let shownCmd = String(cmd.prefix(room))
+            let r = UIRect(x: x, y: y, width: Float(title.count + outcome.count + shownCmd.count) * cw + 74 * s, height: max(26 * s, ch + 8 * s))
+            b.fill(r, ChatLook.fg, 0.05, radius: 7 * s, hover: id, hoverAlpha: 0.09)
+            b.stroke(r, ChatLook.fg, 0.08, radius: 7 * s)
+            b.icon(0xE737, UIRect(x: r.x + 8 * s, y: r.y, width: 14 * s, height: r.height), pixels: 10 * s, color: ChatLook.dim)
+            b.dot(t.ended ? ChatLook.dim : failed ? ChatLook.red : ChatLook.green, x: r.x + 30 * s, midY: r.midY)
+            var tx = r.x + 44 * s
+            let ty = r.y + (r.height - ch) / 2
+            b.add(.mono(title, x: tx, y: ty, color: ChatLook.fg, alpha: 0.9, bold: true))
+            tx += Float(title.count) * cw
+            b.add(.mono(outcome, x: tx, y: ty, color: failed ? ChatLook.red : ChatLook.dim, alpha: 1, bold: false))
+            tx += Float(outcome.count) * cw
+            if !shownCmd.isEmpty { b.add(.mono(shownCmd, x: tx, y: ty, color: ChatLook.dim, alpha: 0.75, bold: false)) }
+            b.icon(openCalls.contains(id) ? 0xE70D : 0xE76C, UIRect(x: r.maxX - 20 * s, y: r.y, width: 12 * s, height: r.height), pixels: 8.5 * s, color: ChatLook.dim)
+            b.hit(id, r)
+            y = r.maxY + 4 * s
+            if openCalls.contains(id) {
+                let mark = b.mark
+                let h = b.mono("[Solanum] " + t.text, x: x + 22 * s, y: y + 6 * s, width: w - 30 * s, color: ChatLook.dim)
+                b.insert([.fill(UIRect(x: x + 14 * s, y: y, width: w - 14 * s, height: h + 12 * s), color: ChatLook.fg, alpha: 0.05, radius: 6 * s, hover: nil, hoverAlpha: 0)], at: mark)
+                y += h + 18 * s
+            }
+        }
+        return y
+    }
+
+    // MARK: Cards
+
+    /// A Lead's proposed split: a row for each worker (its name, where it works, why it's a worker), one for what the
+    /// Lead keeps, and Start, Keep it all here, Edit plan.
+    private func plan(_ plan: ChatPlan, b: ChatBuilder, x: Float, y y0: Float, width w: Float) -> Float {
+        let s = b.s, inner = w - 40 * s, mark = b.mark, state = planState[plan.id]
+        let nameW = max(92 * s, (plan.workers.map { Float($0.name.count) * b.p.cellWidth }.max() ?? 0) + 18 * s)
+        var y = y0 + 16 * s
+        let tw = b.text("Plan", x: x + 20 * s, y: y, width: inner, pixels: ChatLook.body * s, flags: 1)
+        b.text(ChatText.planSubtitle(plan), x: x + 28 * s + tw, y: y + 1.5 * s, width: inner - tw, pixels: ChatLook.small * s, color: ChatLook.dim)
+        y += 32 * s
+        func row(_ name: String, badge: () -> Float, reason: String) {
+            b.add(.mono(name, x: x + 20 * s, y: y + (20 * s - b.p.cellHeight) / 2, color: ChatLook.fg, alpha: 1, bold: true))
+            let bw = badge()
+            b.text(reason, x: x + 20 * s + nameW + bw + 12 * s, y: y, width: max(0, inner - nameW - bw - 12 * s), pixels: ChatLook.small * s, color: ChatLook.dim)
+        }
+        for wk in plan.workers {
+            row(wk.name, badge: {
+                plan.worktrees
+                    ? b.badge("own worktree", glyph: 0xE8CB, color: ChatLook.yellow, x: x + 20 * s + nameW, y: y)
+                    : b.badge("same folder" + (wk.files.isEmpty ? "" : " · " + wk.files.joined(separator: ", ")), glyph: 0xF57C, color: ChatLook.blue,
+                              x: x + 20 * s + nameW, y: y, maxWidth: inner - nameW - 80 * s)
+            }, reason: ChatText.why(wk))
+            y += 32 * s
+        }
+        if !plan.keep.isEmpty {
+            row("Lead", badge: { b.badge("kept here", color: nil, x: x + 20 * s + nameW, y: y) }, reason: plan.keep.replacingOccurrences(of: "\n", with: " "))
+            y += 32 * s
+        }
+        y += 4 * s
+        if let state {
+            b.text(state, x: x + 20 * s, y: y + 2 * s, width: inner, pixels: ChatLook.small * s)
+            y += 24 * s
+        } else if plan.answered {
+            b.text("Answered", x: x + 20 * s, y: y + 2 * s, width: inner, pixels: ChatLook.small * s, color: ChatLook.dim)
+            y += 24 * s
+        } else {
+            var bx = x + 20 * s
+            let n = plan.workers.count
+            bx += b.button("Start \(n) worker\(n == 1 ? "" : "s")", id: "plan.start." + plan.id, x: bx, y: y, height: 30 * s, style: .primary) + 8 * s
+            bx += b.button("Keep it all here", id: "plan.keep." + plan.id, x: bx, y: y, height: 30 * s, style: .secondary) + 8 * s
+            b.button("Edit plan", id: "plan.edit." + plan.id, x: bx, y: y, height: 30 * s, style: .secondary)
+            y += 30 * s
+        }
+        let r = UIRect(x: x, y: y0, width: w, height: y + 18 * s - y0)
+        b.insert(b.plainCard(r), at: mark)
+        return r.maxY
+    }
+
+    /// The user started a plan from its card: its workers, each with its state's dot (a click goes to its tab).
+    private func started(_ names: [String], b: ChatBuilder, x: Float, width w: Float) -> Float {
+        let s = b.s, mark = b.mark, live = liveWorkers
+        var y = 16 * s, tx = x + 18 * s
+        tx += b.solanumBadge(x: tx, y: y) + 10 * s
+        let title = "Started \(names.count) worker\(names.count == 1 ? "" : "s")"
+        tx += b.text(title, x: tx, y: y, width: w - (tx - x) - 80 * s, pixels: ChatLook.body * s, flags: 1) + 8 * s
+        b.text("in tabs beside this one", x: tx, y: y + 1.5 * s, width: max(0, w - (tx - x) - 20 * s), pixels: ChatLook.small * s, color: ChatLook.dim)
+        y += 34 * s
+        var cx = x + 18 * s
+        for name in names {
+            let cw = b.p.width(name, pixels: ChatLook.small * s) + 34 * s
+            if cx + cw > x + w - 16 * s, cx > x + 18 * s { cx = x + 18 * s; y += 34 * s }
+            let r = UIRect(x: cx, y: y, width: cw, height: 26 * s), id = "thread." + name
+            b.fill(r, ChatLook.fg, 0.05, radius: 13 * s, hover: live.contains(name) ? id : nil, hoverAlpha: 0.1)
+            b.stroke(r, ChatLook.fg, 0.12, radius: 13 * s)
+            b.dot(workerPane(name)?.agent?.status.rgb ?? ChatLook.dim, x: r.x + 11 * s, midY: r.midY)
+            b.text(name, x: r.x + 24 * s, y: r.y + (r.height - b.lineHeight(ChatLook.small * s)) / 2, width: cw - 26 * s, pixels: ChatLook.small * s)
+            if live.contains(name) { b.hit(id, r) }
+            cx += cw + 8 * s
+        }
+        let r = UIRect(x: x, y: 0, width: w, height: y + 26 * s + 16 * s)
+        b.insert(b.plainCard(r), at: mark)
+        return r.maxY
+    }
+
+    /// Workers' reports: for each, its branch and lines, the facts, its last message, and Merge, Diff, Open thread and
+    /// Discard (or what became of it).
+    private func report(_ report: ChatCards.Report, id: String, b: ChatBuilder, x: Float, width w: Float) -> Float {
+        let s = b.s, inner = w - 40 * s, mark = b.mark, live = liveWorkers
+        let names = report.workers.map(\.name)
+        var y = 16 * s, tx = x + 20 * s
+        tx += b.solanumBadge(x: tx, y: y) + 10 * s
+        let n = report.workers.count
+        tx += b.text(n == 1 ? "\(names[0]) finished" : "\(n) workers finished", x: tx, y: y, width: inner - (tx - x), pixels: ChatLook.body * s, flags: 1) + 10 * s
+        let running = live.filter { !names.contains($0) && workerPane($0)?.agent?.status == .working }.sorted()
+        if !running.isEmpty {
+            b.text(running.count == 1 ? "\(running[0]) still running" : "\(running.count) others still running", x: tx, y: y + 1.5 * s,
+                   width: max(0, x + w - 20 * s - tx), pixels: ChatLook.small * s, color: ChatLook.dim)
+        }
+        y += 30 * s
+        if !report.notes.isEmpty { y += b.markdown(report.notes, x: x + 20 * s, y: y, width: inner, color: ChatLook.dim, pixels: ChatLook.small * s) + 8 * s }
+        for wk in report.workers {
+            b.fill(UIRect(x: x + 20 * s, y: y, width: w - 40 * s, height: max(1, s.rounded())), ChatLook.fg, 0.1)
+            y += 14 * s
+            let state = workerState[wk.name]
+            b.dot(state == "Merged" ? TerminalPalette.accent : state == "Discarded" ? ChatLook.dim : AgentStatus.done.rgb, x: x + 20 * s, midY: y + 10 * s)
+            var nx = x + 34 * s
+            nx += b.text(wk.name, x: nx, y: y, width: inner * 0.4, pixels: ChatLook.body * s, flags: 1) + 10 * s
+            if let br = wk.branch {
+                nx += b.badge(br, glyph: 0xE8CB, color: ChatLook.yellow, x: nx, y: y, maxWidth: inner * 0.45) + 10 * s
+            } else if wk.shared {
+                nx += b.badge("same folder", glyph: 0xF57C, color: ChatLook.blue, x: nx, y: y) + 10 * s
+            }
+            if wk.added + wk.removed > 0 {
+                let a = "+\(wk.added)", d = " −\(wk.removed)"
+                let aw = b.text(a, x: nx, y: y, width: 80 * s, pixels: 13 * s, flags: 1, color: ChatLook.green)
+                b.text(d, x: nx + aw, y: y, width: 80 * s, pixels: 13 * s, flags: 1, color: ChatLook.red)
+            }
+            y += 28 * s
+            let facts = ChatCards.factsLine(wk)
+            if !facts.isEmpty { y += b.wrapped(facts, x: x + 34 * s, y: y, width: inner - 14 * s, pixels: ChatLook.small * s, color: ChatLook.dim) + 8 * s }
+            if !wk.summary.isEmpty {
+                // Its first paragraph; the rest on asking.
+                let key = id + "." + wk.name
+                let paras = wk.summary.components(separatedBy: "\n\n")
+                let whole = fullSummaries.contains(key) || paras.count == 1
+                y += b.markdown(whole ? wk.summary : paras[0], x: x + 34 * s, y: y, width: inner - 14 * s) + 6 * s
+                if !whole {
+                    b.link("Show the rest", id: "more." + key, x: x + 34 * s, y: y, pixels: ChatLook.small * s)
+                    y += 24 * s
+                }
+            }
+            if let state {
+                b.text(state, x: x + 34 * s, y: y + 4 * s, width: inner - 14 * s, pixels: ChatLook.small * s)
+                y += 28 * s
+            } else if live.contains(wk.name) {
+                var bx = x + 34 * s
+                let name = wk.name
+                if wk.branch != nil, wk.commits > 0, wk.mergeable {
+                    bx += b.button("Merge into " + (wk.into ?? "your branch"), id: "merge." + name, x: bx, y: y, height: 28 * s, style: .primary) + 8 * s
+                }
+                bx += b.button("Diff", id: "diff." + name, x: bx, y: y, height: 28 * s, style: .secondary) + 8 * s
+                bx += b.button("Open thread", id: "thread." + name, x: bx, y: y, height: 28 * s, style: .secondary) + 8 * s
+                if wk.branch != nil {
+                    let armed = arming == name
+                    b.button(armed ? "Discard its work?" : "Discard", id: "discard." + name, x: bx, y: y, height: 28 * s, style: armed ? .danger : .plain)
+                }
+                y += 36 * s
+            }
+            y += 4 * s
+        }
+        let r = UIRect(x: x, y: 0, width: w, height: y + 10 * s)
+        b.insert(b.tintedCard(r, AgentStatus.done.rgb), at: mark)
+        return r.maxY
+    }
+
+    /// A question Claude Code is asking on its screen. A permission is its action, the command in a box, and its options
+    /// in a row in a few words; another menu, its text and an option a row; no options, Answer in the Terminal.
+    private func drawQuestion(_ q: (text: [String], options: [(key: String, label: String)]), b: ChatBuilder, x: Float, y y0: Float, width w: Float) -> Float {
+        let s = b.s, inner = w - 40 * s, mark = b.mark
+        let perm = q.options.isEmpty ? nil : ChatCards.permission(q.text)
+        let who = workerName ?? "Claude"
+        var y = y0 + 16 * s
+        let title = perm.map { "\(who) wants to \($0.action)" } ?? (q.options.isEmpty ? "Claude Code is waiting for you in the terminal" : "\(who) is asking")
+        b.dot(AgentStatus.waiting.rgb, x: x + 20 * s, midY: y + 10 * s)
+        b.text(title, x: x + 34 * s, y: y, width: inner - 14 * s, pixels: ChatLook.body * s, flags: 1)
+        y += 30 * s
+        if let perm {
+            let codeMark = b.mark
+            let ch = b.mono(perm.code.joined(separator: "\n"), x: x + 34 * s, y: y + 11 * s, width: inner - 28 * s)
+            let box = UIRect(x: x + 20 * s, y: y, width: inner, height: ch + 22 * s)
+            b.insert([.fill(box, color: TerminalPalette.isDark ? 0x000000 : ChatLook.fg, alpha: TerminalPalette.isDark ? 0.3 : 0.06, radius: 8 * s, hover: nil, hoverAlpha: 0)], at: codeMark)
+            y = box.maxY + 12 * s
+            if !perm.context.isEmpty { y += b.wrapped(perm.context, x: x + 20 * s, y: y, width: inner, pixels: ChatLook.small * s, color: ChatLook.dim) + 12 * s }
+            var bx = x + 20 * s
+            for (i, o) in q.options.enumerated() {
+                let short = ChatCards.shortLabel(o.label)
+                let bw = b.p.width(short, pixels: 12.5 * s, flags: 1).rounded(.up) + 28 * s
+                if bx + bw > x + w - 20 * s, bx > x + 20 * s { bx = x + 20 * s; y += 36 * s }
+                bx += b.button(short, id: "answer." + o.key, x: bx, y: y, height: 30 * s, style: i == 0 ? .primary : .secondary) + 8 * s
+            }
+            y += 40 * s
+        } else {
+            for l in q.text {
+                if l.isEmpty { y += 8 * s; continue }
+                y += b.mono(l, x: x + 20 * s, y: y, width: inner, alpha: 0.85) + 2 * s
+            }
+            y += 8 * s
+            for o in q.options {
+                let id = "answer." + o.key, br = UIRect(x: x + 20 * s, y: y, width: inner, height: 30 * s)
+                b.fill(br, ChatLook.fg, 0.07, radius: 7 * s, hover: id, hoverAlpha: 0.14)
+                b.stroke(br, ChatLook.fg, 0.1, radius: 7 * s)
+                let shownKey = o.key.hasPrefix("nav:") ? "" : o.key
+                if !shownKey.isEmpty { b.add(.mono(shownKey, x: br.x + 10 * s, y: br.y + (br.height - b.p.cellHeight) / 2, color: ChatLook.dim, alpha: 1, bold: false)) }
+                b.text(o.label, x: br.x + (shownKey.isEmpty ? 12 : 30) * s, y: br.y + (br.height - b.lineHeight(ChatLook.body * s)) / 2, width: br.width - 40 * s, pixels: ChatLook.body * s)
+                b.hit(id, br)
+                y += 34 * s
+            }
+            if q.options.isEmpty {
+                b.button("Answer in the Terminal", id: "terminal", x: x + 20 * s, y: y, height: 30 * s, style: .primary)
+                let r = UIRect(x: x, y: y0, width: w, height: y + 30 * s + 16 * s - y0)
+                b.insert(b.tintedCard(r, AgentStatus.waiting.rgb), at: mark)
+                return r.maxY
+            }
+            y += 4 * s
+        }
+        // Words of your own go in where the question takes them (typed in the box below and sent).
+        let ownWords = ProjectTools.pick("\u{1}", from: q.options.map { ($0.key, $0.label) })?.typeIn != nil
+        let lead = ownWords ? "Or type your own answer below, or " : "Or "
+        let lw = b.text(lead, x: x + 20 * s, y: y - 4 * s, width: inner, pixels: 12 * s, color: ChatLook.dim)
+        b.link("answer in the terminal", id: "terminal", x: x + 20 * s + lw, y: y - 4 * s, pixels: 12 * s)
+        let r = UIRect(x: x, y: y0, width: w, height: y + 26 * s - y0)
+        b.insert(b.tintedCard(r, AgentStatus.waiting.rgb), at: mark)
+        return r.maxY
+    }
+}

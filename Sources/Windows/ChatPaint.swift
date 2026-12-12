@@ -1,0 +1,156 @@
+import CCanvas
+import Foundation
+
+// Drawing for the chat view (ChatController.swift): what an item of the conversation is drawn with, laid out once and
+// kept (ChatOp), and the painter that draws it. Text is measured once for each piece, size and weight, and kept: a long
+// conversation measures the same words over and over, and that's what made the Mac's slow.
+
+/// A piece of the chat as laid out, relative to where its item starts.
+enum ChatOp {
+    /// A line of text in the interface font (flags: 1 semibold, 2 italic).
+    case text(String, UIRect, pixels: Float, flags: Int32, color: UInt32, alpha: Float)
+    /// Text in the terminal's font, a cell a character, from its top left.
+    case mono(String, x: Float, y: Float, color: UInt32, alpha: Float, bold: Bool)
+    /// A rectangle, lit to `hoverAlpha` while the pointer's on `hover`.
+    case fill(UIRect, color: UInt32, alpha: Float, radius: Float, hover: String?, hoverAlpha: Float)
+    case stroke(UIRect, color: UInt32, alpha: Float, radius: Float)
+    /// A glyph of the system's icon font.
+    case icon(UInt16, UIRect, pixels: Float, color: UInt32, alpha: Float)
+    /// A button: its words, and what it does by its id (see ChatController.perform).
+    case button(String, id: String, UIRect, style: ChatButtonStyle)
+    /// Words that do something, brighter under the pointer.
+    case link(String, id: String, UIRect, pixels: Float)
+    /// Somewhere a click does something, by its id.
+    case hit(String, UIRect)
+}
+
+enum ChatButtonStyle { case primary, secondary, plain, danger }
+
+/// The chat's colors and sizes, as the Mac's ChatCanvas has them.
+enum ChatLook {
+    /// Claude's orange, for its mark and the busy line.
+    static let claude: UInt32 = 0xE8875A
+    static let yellow: UInt32 = 0xFFD60A
+    static let blue: UInt32 = 0x0A84FF
+    static let indent: Float = 26
+    static let body: Float = 14
+    static let small: Float = 12.5
+    static let lineHeight: Float = 1.5
+    static var fg: UInt32 { TerminalPalette.foreground }
+    static var dim: UInt32 { TerminalPalette.mix(TerminalPalette.foreground, TerminalPalette.background, 0.55) }
+    static var green: UInt32 { TerminalPalette.isDark ? 0x30D158 : 0x248A3D }
+    static var red: UInt32 { TerminalPalette.isDark ? 0xFF453A : 0xD70015 }
+}
+
+/// Draws the chat's ops on a canvas, at a scale, and keeps what it has measured.
+struct ChatPaint {
+    let canvas: Canvas
+    let s: Float
+
+    private struct Key: Hashable { let text: String; let pixels: Float; let flags: Int32 }
+    nonisolated(unsafe) private static var widths: [Key: Float] = [:]
+
+    /// How wide text is drawn at `pixels` (already scaled).
+    func width(_ text: String, pixels: Float, flags: Int32 = 0) -> Float {
+        let key = Key(text: text, pixels: pixels, flags: flags)
+        if let w = Self.widths[key] { return w }
+        let units = Array(text.utf16)
+        let w = units.isEmpty ? 0 : sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels, flags)
+        if Self.widths.count > 60_000 { Self.widths = [:] }
+        Self.widths[key] = w
+        return w
+    }
+
+    var cellWidth: Float { canvas.metrics.cellWidth }
+    var cellHeight: Float { canvas.metrics.cellHeight }
+
+    func label(_ text: String, _ r: UIRect, pixels: Float, flags: Int32 = 0, color: UInt32, alpha: Float = 1) {
+        let units = Array(text.utf16)
+        guard !units.isEmpty else { return }
+        sol_canvas_draw_label(canvas.raw, r.x, r.y, r.width, r.height, units, Int32(units.count), pixels, flags, color, alpha)
+    }
+
+    func fill(_ r: UIRect, _ color: UInt32, _ alpha: Float, radius: Float = 0) {
+        guard r.width > 0, r.height > 0 else { return }
+        if radius > 0 { sol_canvas_fill_rounded(canvas.raw, r.x, r.y, r.width, r.height, radius, color, alpha) }
+        else { sol_canvas_fill_rect(canvas.raw, r.x, r.y, r.width, r.height, color, alpha) }
+    }
+
+    func stroke(_ r: UIRect, _ color: UInt32, _ alpha: Float, radius: Float, thickness: Float = 1) {
+        sol_canvas_stroke_rounded(canvas.raw, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, radius, color, alpha, max(1, thickness))
+    }
+
+    func icon(_ glyph: UInt16, _ r: UIRect, pixels: Float, color: UInt32, alpha: Float = 1) {
+        sol_canvas_draw_icon(canvas.raw, r.x, r.y, r.width, r.height, glyph, pixels, color, alpha)
+    }
+
+    /// Terminal-font text from its top left, a cell a character.
+    func mono(_ text: String, x: Float, y: Float, color: UInt32, bold: Bool = false) {
+        var scalars = text.replacingOccurrences(of: "\t", with: "    ").unicodeScalars.map(\.value)
+        guard !scalars.isEmpty else { return }
+        var widths = [UInt8](repeating: 1, count: scalars.count)
+        sol_canvas_draw_cells(canvas.raw, x, y, &scalars, &widths, Int32(scalars.count), color, bold ? Int32(SOL_STYLE_BOLD) : 0)
+    }
+
+    /// A button's look: filled in the accent for the main one, else a faint well.
+    func button(_ title: String, _ r: UIRect, style: ChatButtonStyle, hovered: Bool) {
+        let fg = ChatLook.fg, radius = 7 * s
+        switch style {
+        case .primary:
+            fill(r, TerminalPalette.accent, hovered ? 0.85 : 1, radius: radius)
+        case .secondary:
+            fill(r, fg, hovered ? 0.14 : 0.07, radius: radius)
+            stroke(r, fg, 0.12, radius: radius)
+        case .plain:
+            fill(r, fg, hovered ? 0.1 : 0, radius: radius)
+        case .danger:
+            fill(r, ChatLook.red, hovered ? 0.85 : 0.75, radius: radius)
+        }
+        let ink: UInt32 = style == .primary ? (TerminalPalette.chatLuminance(TerminalPalette.accent) > 0.55 ? 0x000000 : 0xFFFFFF)
+            : style == .danger ? 0xFFFFFF : fg
+        let w = width(title, pixels: 12.5 * s, flags: 1)
+        label(title, UIRect(x: r.x + (r.width - w) / 2, y: r.y, width: w + 2, height: r.height), pixels: 12.5 * s, flags: 1, color: ink)
+    }
+
+    /// Ops moved by (dx, dy) and drawn; `hover` is the id under the pointer.
+    func draw(_ ops: [ChatOp], dx: Float, dy: Float, hover: String?, clip: UIRect) {
+        for op in ops {
+            switch op {
+            case let .text(t, r, pixels, flags, color, alpha):
+                guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
+                label(t, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), pixels: pixels, flags: flags, color: color, alpha: alpha)
+            case let .mono(t, x, y, color, alpha, bold):
+                guard y + dy < clip.maxY, y + dy + cellHeight > clip.y else { continue }
+                if alpha < 1 { sol_canvas_push_opacity(canvas.raw, alpha) }
+                mono(t, x: x + dx, y: y + dy, color: color, bold: bold)
+                if alpha < 1 { sol_canvas_pop_opacity(canvas.raw) }
+            case let .fill(r, color, alpha, radius, id, hoverAlpha):
+                guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
+                fill(UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), color, id != nil && id == hover ? hoverAlpha : alpha, radius: radius)
+            case let .stroke(r, color, alpha, radius):
+                guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
+                stroke(UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), color, alpha, radius: radius)
+            case let .icon(g, r, pixels, color, alpha):
+                guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
+                icon(g, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), pixels: pixels, color: color, alpha: alpha)
+            case let .button(t, id, r, style):
+                guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
+                button(t, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), style: style, hovered: hover == id)
+            case let .link(t, id, r, pixels):
+                guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
+                label(t, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), pixels: pixels,
+                      color: hover == id ? ChatLook.fg : TerminalPalette.accent)
+            case .hit:
+                continue
+            }
+        }
+    }
+}
+
+extension TerminalPalette {
+    /// How light a color is, 0 to 1.
+    static func chatLuminance(_ c: UInt32) -> Float {
+        let r = Float((c >> 16) & 0xFF) / 255, g = Float((c >> 8) & 0xFF) / 255, b = Float(c & 0xFF) / 255
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+}

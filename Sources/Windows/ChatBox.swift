@@ -1,0 +1,408 @@
+import CCanvas
+import Foundation
+
+// The chat's box, as the Mac's: several lines (Shift+Enter for a new one; Enter sends), growing to a few and then
+// scrolling with the caret's line kept in view. Under the text, its bar: + to attach files (as @mentions), the model
+// (/model), the permission mode (Shift+Tab in Claude Code, read from its status line), and Send (Stop while Claude
+// works and nothing's typed). Typing "/" at the start or "@" after a space lists commands or files over the box; a menu
+// Claude Code opens on its screen (/model, /mcp) is drawn there instead, its keys going to it.
+
+extension ChatController {
+    private var px: Float { ChatLook.body * scale }
+    private var lineH: Float { (px * ChatLook.lineHeight).rounded() }
+    private var maxBoxLines: Int { 7 }
+
+    /// The box's lines as it wraps them, at the width it has.
+    func boxLines(_ paint: ChatPaint, width: Float) -> [ChatText.Line] {
+        ChatText.wrap(input.text, width: width, measure: { paint.width($0, pixels: px) })
+    }
+
+    private var lastBoxWidth: Float { max(boxRect.width - 28 * scale, 20) }
+
+    /// Where the caret's line is kept in view, after a change.
+    func keepCaretInView(_ lines: [ChatText.Line]) {
+        let k = ChatText.line(of: input.caret, in: lines)
+        if k < boxScroll { boxScroll = k } else if k >= boxScroll + maxBoxLines { boxScroll = k - maxBoxLines + 1 }
+        boxScroll = max(0, min(boxScroll, max(0, lines.count - maxBoxLines)))
+    }
+
+    // MARK: Drawing
+
+    /// Where the box goes at the foot of `a`, as tall as its lines (a few at most).
+    func boxFrame(_ paint: ChatPaint, in a: UIRect) -> UIRect {
+        let s = paint.s, pad = 14 * s
+        let lines = boxLines(paint, width: a.width - pad * 2 - 28 * s)
+        let inputH = max(42 * s, Float(min(lines.count, maxBoxLines)) * lineH + 18 * s), barH = 40 * s
+        return UIRect(x: a.x + pad, y: a.maxY - pad - inputH - barH, width: a.width - pad * 2, height: inputH + barH)
+    }
+
+    /// The box, in the frame `boxFrame` gave.
+    func drawBox(_ paint: ChatPaint, at box: UIRect, focused: Bool) {
+        let s = paint.s, barH = 40 * s
+        boxRect = box
+        let width = box.width - 28 * s
+        let lines = boxLines(paint, width: width)
+        keepCaretInView(lines)
+        let shownLines = min(lines.count, maxBoxLines)
+        paint.fill(box, TerminalPalette.page, 1, radius: 14 * s)
+        paint.fill(box, TerminalPalette.isDark ? 0x000000 : ChatLook.fg, TerminalPalette.isDark ? 0.28 : 0.04, radius: 14 * s)
+        paint.stroke(box, ChatLook.fg, focused ? 0.24 : 0.12, radius: 14 * s)
+        let tx = box.x + 14 * s, ty = box.y + 10 * s
+        if input.isEmpty {
+            let hint = ChatText.placeholder(worker: workerName, menu: screenMenu != nil, busy: busy != nil, waiting: !log.queued.isEmpty,
+                                            awaitingPlan: awaitingPlan)
+            paint.label(hint, UIRect(x: tx, y: ty, width: width, height: lineH), pixels: px, color: ChatLook.dim)
+        }
+        let chars = Array(input.text)
+        func x(_ line: ChatText.Line, _ at: Int) -> Float { paint.width(String(chars[line.start..<max(line.start, min(at, line.end))]), pixels: px) }
+        sol_canvas_push_clip(paint.canvas.raw, tx - 2 * s, ty, width + 8 * s, Float(shownLines) * lineH)
+        for k in boxScroll..<min(lines.count, boxScroll + maxBoxLines) {
+            let l = lines[k], ly = ty + Float(k - boxScroll) * lineH
+            if let sel = input.selection, sel.lowerBound <= l.end, sel.upperBound >= l.start {
+                let x0 = x(l, max(sel.lowerBound, l.start)), x1 = sel.upperBound > l.end ? x(l, l.end) + 6 * s : x(l, sel.upperBound)
+                paint.fill(UIRect(x: tx + x0, y: ly + 1 * s, width: max(x1 - x0, 2 * s), height: lineH - 2 * s), TerminalPalette.accent, 0.35)
+            }
+            if l.end > l.start { paint.label(String(chars[l.start..<l.end]), UIRect(x: tx, y: ly, width: width + 6 * s, height: lineH), pixels: px, color: ChatLook.fg) }
+            if focused, input.selection == nil, ChatText.line(of: input.caret, in: lines) == k {
+                paint.fill(UIRect(x: tx + x(l, input.caret), y: ly + 2 * s, width: max(1.5 * s, 1), height: lineH - 4 * s), TerminalPalette.accent, 1)
+            }
+        }
+        sol_canvas_pop_clip(paint.canvas.raw)
+        drawBar(paint, in: UIRect(x: box.x + 6 * s, y: box.maxY - barH, width: box.width - 12 * s, height: barH - 4 * s))
+        if screenMenu != nil { drawScreenMenu(paint, above: box) } else if !suggestions.isEmpty { drawSuggestions(paint, above: box) } else { listRect = nil }
+    }
+
+    var awaitingPlan: Bool {
+        guard case .plan(let p)? = items.last?.kind else { return false }
+        return !p.answered && planState[p.id] == nil
+    }
+
+    private func chip(_ paint: ChatPaint, _ label: String, id: String, x: Float, bar: UIRect) -> Float {
+        let s = paint.s, f: Float = 12 * s
+        let w = paint.width(label, pixels: f, flags: 1) + 22 * s
+        let r = UIRect(x: x, y: bar.y + (bar.height - 26 * s) / 2, width: w, height: 26 * s)
+        if hover == id { paint.fill(r, ChatLook.fg, 0.08, radius: 13 * s) }
+        paint.stroke(r, ChatLook.fg, 0.16, radius: 13 * s)
+        paint.label(label, UIRect(x: r.x + 11 * s, y: r.y, width: w, height: r.height), pixels: f, flags: 1, color: ChatLook.fg, alpha: 0.9)
+        hits.append((id, r))
+        return w
+    }
+
+    private func drawBar(_ paint: ChatPaint, in bar: UIRect) {
+        let s = paint.s
+        var x = bar.x + 4 * s
+        let plus = UIRect(x: x, y: bar.y + (bar.height - 26 * s) / 2, width: 30 * s, height: 26 * s)
+        if hover == "attach" { paint.fill(plus, ChatLook.fg, 0.08, radius: 13 * s) }
+        paint.stroke(plus, ChatLook.fg, 0.16, radius: 13 * s)
+        paint.icon(0xE710, plus, pixels: 10.5 * s, color: ChatLook.fg, alpha: 0.8)
+        hits.append(("attach", plus))
+        x += 38 * s
+        x += chip(paint, modelLabel, id: "model", x: x, bar: bar) + 8 * s
+        x += chip(paint, ChatLog.modeName(mode), id: "mode", x: x, bar: bar) + 14 * s
+        // Usage, when Claude Code's status line shows it.
+        if let u = usage {
+            let f: Float = 11.5 * s
+            var parts: [String] = []
+            if let v = u.context { parts.append("Context \(v)%") }
+            if let v = u.fiveHour { parts.append("5h \(v)%" + (u.reset.map { " (\($0))" } ?? "")) }
+            if let v = u.week { parts.append("Week \(v)%") }
+            let t = parts.joined(separator: "   "), tw = paint.width(t, pixels: f)
+            if x + tw < bar.maxX - 220 * s {
+                paint.label(t, UIRect(x: x, y: bar.y, width: tw + 2, height: bar.height), pixels: f, color: ChatLook.dim)
+                x += tw + 10 * s
+            }
+        }
+        // Send at the right (Stop while Claude works and nothing's typed), and the hint before it.
+        let empty = input.trimmed.isEmpty
+        let stop = empty && busy != nil
+        let send = UIRect(x: bar.maxX - 32 * s, y: bar.y + (bar.height - 30 * s) / 2, width: 30 * s, height: 30 * s)
+        let id = stop ? "stop" : "send", on = stop || !empty
+        paint.fill(send, TerminalPalette.accent, on ? (hover == id ? 0.85 : 1) : 0.35, radius: 15 * s)
+        let ink: UInt32 = TerminalPalette.chatLuminance(TerminalPalette.accent) > 0.55 ? 0x000000 : 0xFFFFFF
+        paint.icon(stop ? 0xE71A : 0xE74A, send, pixels: (stop ? 10 : 12) * s, color: ink, alpha: on ? 1 : 0.6)
+        hits.append((id, send))
+        let hint = "@ files · / commands", hw = Float(hint.count) * paint.cellWidth
+        if send.x - 12 * s - hw > x { paint.mono(hint, x: send.x - 12 * s - hw, y: bar.y + (bar.height - paint.cellHeight) / 2, color: ChatLook.dim) }
+    }
+
+    private func listCard(_ paint: ChatPaint, _ r: UIRect) {
+        let s = paint.s
+        paint.fill(r, TerminalPalette.mix(ChatLook.fg, TerminalPalette.background, TerminalPalette.isDark ? 0.07 : 0.03), 1, radius: 10 * s)
+        paint.stroke(r, ChatLook.fg, 0.16, radius: 10 * s)
+    }
+
+    /// The "/" commands or "@" files matching the word being typed: ↑ ↓ and Enter or a click to take one.
+    private func drawSuggestions(_ paint: ChatPaint, above box: UIRect) {
+        let s = paint.s, rowH = 28 * s, rows = min(suggestions.count, 8)
+        let h = Float(rows) * rowH + 10 * s
+        let r = UIRect(x: box.x, y: box.y - h - 6 * s, width: min(box.width, 620 * s), height: h)
+        listRect = r
+        listCard(paint, r)
+        suggestionTop = ChatText.reveal(suggestionSelected, top: suggestionTop, rows: 8, count: suggestions.count)
+        if suggestions.count > 8 {
+            let track = h - 14 * s, th = max(18 * s, track * 8 / Float(suggestions.count))
+            let ty = r.y + 7 * s + (track - th) * Float(suggestionTop) / Float(suggestions.count - 8)
+            paint.fill(UIRect(x: r.maxX - 6 * s, y: ty, width: 3 * s, height: th), ChatLook.fg, 0.25, radius: 1.5 * s)
+        }
+        for i in suggestionTop..<min(suggestions.count, suggestionTop + 8) {
+            let sg = suggestions[i]
+            let row = UIRect(x: r.x + 5 * s, y: r.y + 5 * s + Float(i - suggestionTop) * rowH, width: r.width - 14 * s, height: rowH)
+            let id = "pick.\(i)"
+            if i == suggestionSelected { paint.fill(row, TerminalPalette.accent, TerminalPalette.isDark ? 0.25 : 0.16, radius: 6 * s) }
+            else if hover == id { paint.fill(row, ChatLook.fg, 0.06, radius: 6 * s) }
+            let cells = min(sg.label.count, Int((sg.detail.isEmpty ? row.width - 20 * s : row.width * 0.5) / max(paint.cellWidth, 1)))
+            paint.mono(String(sg.label.prefix(cells)), x: row.x + 10 * s, y: row.y + (rowH - paint.cellHeight) / 2, color: ChatLook.fg)
+            if !sg.detail.isEmpty {
+                let dx = row.x + 10 * s + Float(cells) * paint.cellWidth + 14 * s
+                paint.label(sg.detail, UIRect(x: dx, y: row.y, width: max(0, row.maxX - dx - 10 * s), height: rowH), pixels: 12 * s, color: ChatLook.dim)
+            }
+            hits.append((id, row))
+        }
+    }
+
+    /// A menu Claude Code shows on its screen, drawn over the box: a click on an item picks it there.
+    private func drawScreenMenu(_ paint: ChatPaint, above box: UIRect) {
+        guard let m = screenMenu else { return }
+        let s = paint.s, rowH = 26 * s, maxRows = 12
+        let n = m.items.count, at = m.items.firstIndex(where: \.selected) ?? 0
+        let lo = n > maxRows ? max(0, min(at - maxRows / 2, n - maxRows)) : 0, shown = lo..<min(n, lo + maxRows)
+        let h = (m.title.isEmpty ? 0 : 30 * s) + Float(shown.count) * rowH + 34 * s
+        let r = UIRect(x: box.x, y: box.y - h - 6 * s, width: min(box.width, 680 * s), height: h)
+        listRect = r
+        listCard(paint, r)
+        var y = r.y + 8 * s
+        if let t = m.title.first {
+            let tw = paint.width(t, pixels: 13 * s, flags: 1)
+            paint.label(t, UIRect(x: r.x + 14 * s, y: y, width: r.width - 28 * s, height: 22 * s), pixels: 13 * s, flags: 1, color: ChatLook.fg)
+            if m.title.count > 1 {
+                paint.label(m.title[1], UIRect(x: r.x + 24 * s + tw, y: y, width: max(0, r.width - tw - 38 * s), height: 22 * s), pixels: 12 * s, color: ChatLook.dim)
+            }
+            y += 30 * s
+        }
+        for i in shown {
+            let item = m.items[i], row = UIRect(x: r.x + 5 * s, y: y, width: r.width - 10 * s, height: rowH), id = "menu.\(i)"
+            if item.header {
+                paint.label(item.text, UIRect(x: row.x + 10 * s, y: row.y, width: row.width - 20 * s, height: rowH), pixels: 11.5 * s, flags: 1, color: ChatLook.dim)
+            } else {
+                let pointing = hover?.hasPrefix("menu.") ?? false
+                if hover == id || (item.selected && !pointing) { paint.fill(row, TerminalPalette.accent, TerminalPalette.isDark ? 0.25 : 0.16, radius: 6 * s) }
+                else if item.selected { paint.stroke(row, TerminalPalette.accent, 0.35, radius: 6 * s) }
+                paint.mono(item.text, x: row.x + 10 * s, y: row.y + (rowH - paint.cellHeight) / 2, color: ChatLook.fg)
+                if !item.detail.isEmpty {
+                    let dx = row.x + 10 * s + Float(item.text.count) * paint.cellWidth + 14 * s
+                    paint.label(item.detail, UIRect(x: dx, y: row.y, width: max(0, row.maxX - dx - 10 * s), height: rowH), pixels: 12 * s, color: ChatLook.dim)
+                }
+                hits.append((id, row))
+            }
+            y += rowH
+        }
+        paint.label(m.hint, UIRect(x: r.x + 14 * s, y: r.maxY - 28 * s, width: r.width - 28 * s, height: 22 * s), pixels: 11.5 * s, color: ChatLook.dim)
+    }
+
+    // MARK: "/" and "@"
+
+    /// Claude Code's commands, the user's and the project's (.claude folders), skills and plugins', by name.
+    var commandList: [ChatComplete.Suggestion] {
+        let home = ProcessInfo.processInfo.environment["USERPROFILE"] ?? NSHomeDirectory()
+        let dir = pane?.terminal.cwd ?? home
+        if let c = commandsCache, c.dir == dir, Date().timeIntervalSince(c.at) < 30 { return c.list }
+        let own = ChatComplete.custom(commands: [(dir + "\\.claude\\commands", "project"), (home + "\\.claude\\commands", "user")],
+                                      skills: [(dir + "\\.claude\\skills", "project"), (home + "\\.claude\\skills", "user")])
+        let installed = FileManager.default.contents(atPath: home + "\\.claude\\plugins\\installed_plugins.json").map(ChatComplete.installedPlugins) ?? []
+        let custom = own + ChatComplete.pluginCommands(installed)
+        let names = Set(custom.map(\.insert))
+        let builtin = ChatComplete.builtins.filter { !names.contains("/" + $0.0) }.map { ChatComplete.Suggestion(insert: "/" + $0.0, label: "/" + $0.0, detail: $0.1) }
+        let list = (custom + builtin).sorted { $0.insert < $1.insert }
+        commandsCache = (dir, Date(), list)
+        return list
+    }
+
+    /// The folder's files and folders, walked in the background and kept a while.
+    func fileList() -> [String] {
+        guard let dir = pane?.terminal.cwd, !dir.isEmpty else { return [] }
+        let stale = filesCache.map { $0.dir != dir || Date().timeIntervalSince($0.at) > 30 } ?? true
+        if stale, !loadingFiles {
+            loadingFiles = true
+            DispatchQueue.global().async { [weak self] in
+                var files: [String] = []
+                if let e = FileManager.default.enumerator(atPath: dir) {
+                    while let rel = e.nextObject() as? String, files.count < 5000 {
+                        let name = rel.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? rel
+                        if name.hasPrefix(".") || name == "node_modules" || name == "build" { e.skipDescendants(); continue }
+                        if (e.fileAttributes?[.type] as? FileAttributeType) == .typeRegular { files.append(rel.replacingOccurrences(of: "\\", with: "/")) }
+                        if e.level > 6 { e.skipDescendants() }
+                    }
+                }
+                var folders = Set<String>()
+                for f in files {
+                    var parts = f.split(separator: "/").dropLast()
+                    while !parts.isEmpty, folders.insert(parts.joined(separator: "/") + "/").inserted { parts = parts.dropLast() }
+                }
+                let all = files + folders.sorted()
+                guard let host = self?.pane?.host else { return }
+                host.runOnWindowThreadPublic {
+                    guard let self else { return }
+                    self.filesCache = (dir, Date(), all)
+                    self.loadingFiles = false
+                    self.updateSuggestions()
+                    self.invalidate()
+                }
+            }
+        }
+        return filesCache?.dir == dir ? filesCache?.list ?? [] : []
+    }
+
+    /// The "/" or "@" list for the word at the caret, or none.
+    func updateSuggestions() {
+        var list: [ChatComplete.Suggestion] = []
+        var range: (Int, Int)?
+        let token = ChatComplete.token(input.text, cursor: input.caretUTF16)
+        if input.selection == nil, let t = token, dismissedAt != t.start {
+            range = (t.start, t.end)
+            if t.kind == "/" { list = ChatComplete.commands(t.query, all: commandList) }
+            else { list = ChatComplete.files(t.query, in: fileList()).map { ChatComplete.Suggestion(insert: "@" + $0, label: $0, detail: "") } }
+        } else if token?.start != dismissedAt {
+            dismissedAt = nil
+        }
+        if list.map(\.insert) != suggestions.map(\.insert) { suggestionSelected = 0; suggestionTop = 0 }
+        suggestions = list
+        suggestionRange = range
+    }
+
+    /// The list's pick in place of the word being typed. A command with nothing else written runs at once.
+    func acceptSuggestion(_ i: Int) {
+        guard suggestions.indices.contains(i), let r = suggestionRange else { return }
+        let pick = suggestions[i].insert
+        input.replace(range: input.characters(utf16: r.0)..<input.characters(utf16: r.1), with: pick + " ")
+        suggestions = []
+        if pick.hasPrefix("/"), input.trimmed == pick { submit() }
+        invalidate()
+    }
+
+    // MARK: Keys
+
+    /// Keys while the chat shows. False for those that type a character (they come to `typed`) or aren't the chat's.
+    func key(_ vk: Int32, shift: Bool, ctrl: Bool, alt: Bool) -> Bool {
+        guard !alt else { return false }
+        let paint = paintForInput
+        let lines = paint.map { boxLines($0, width: lastBoxWidth) } ?? ChatText.wrap(input.text, width: .greatestFiniteMagnitude, measure: { Float($0.count) })
+        defer { if let p = paint { keepCaretInView(boxLines(p, width: lastBoxWidth)) }; invalidate() }
+        // Claude Code's own menu, over the box: its keys go to it.
+        if screenMenu != nil, !ctrl {
+            switch vk {
+            case 0x26: keys("\u{1b}[A"); return true
+            case 0x28: keys("\u{1b}[B"); return true
+            case 0x0D: keys("\r"); return true
+            case 0x1B: keys("\u{1b}"); return true
+            case 0x09: keys("\t"); return true
+            default: break
+            }
+        }
+        // The "/" and "@" list.
+        if !suggestions.isEmpty, !ctrl {
+            switch vk {
+            case 0x28: suggestionSelected = (suggestionSelected + 1) % suggestions.count; return true
+            case 0x26: suggestionSelected = (suggestionSelected + suggestions.count - 1) % suggestions.count; return true
+            case 0x0D where !shift, 0x09 where !shift: acceptSuggestion(suggestionSelected); return true
+            case 0x1B:
+                dismissedAt = suggestionRange?.0
+                suggestions = []
+                return true
+            default: break
+            }
+        }
+        var edited = true
+        switch vk {
+        case 0x0D:
+            if shift { input.insert("\n") } else { submit(); return true }
+        case 0x09:
+            // Shift+Tab: Claude Code's next permission mode, as in its terminal.
+            if shift { keys("\u{1b}[Z"); later(0.4) { [weak self] in self?.readMode() } }
+            return true
+        case 0x1B:
+            interrupt()
+            return true
+        case 0x08: input.deleteBackward(word: ctrl)
+        case 0x2E: input.deleteForward(word: ctrl)
+        case 0x25: input.move(by: -1, extend: shift, word: ctrl); edited = false
+        case 0x27: input.move(by: 1, extend: shift, word: ctrl); edited = false
+        case 0x24: if ctrl { input.move(to: 0, extend: shift) } else { input.moveToLineEdge(end: false, lines: lines, extend: shift) }; edited = false
+        case 0x23: if ctrl { input.move(to: input.text.count, extend: shift) } else { input.moveToLineEdge(end: true, lines: lines, extend: shift) }; edited = false
+        case 0x26, 0x28:
+            let up = vk == 0x26
+            if input.moveLine(up ? -1 : 1, lines: lines, extend: shift) { edited = false; break }
+            if up, input.isEmpty, busy != nil, !log.queued.isEmpty { pullQueued(); return true }
+            if !shift { history(up: up) }
+            return true
+        case 0x21: scroll(by: max(lastView - 60 * scale, 40)); return true
+        case 0x22: scroll(by: -max(lastView - 60 * scale, 40)); return true
+        case 0x41 where ctrl: input.selectAll(); edited = false
+        case 0x43 where ctrl:
+            if let t = input.selectedText { pane?.setClipboard(t) }
+            return true
+        case 0x58 where ctrl:
+            if let t = input.selectedText { pane?.setClipboard(t); input.deleteBackward() }
+        case 0x56 where ctrl:
+            if let t = pane?.clipboardText(), !t.isEmpty { input.insert(t) }
+        case 0x5A where ctrl: if shift { input.redo() } else { input.undo() }
+        case 0x59 where ctrl: input.redo()
+        default:
+            // Ctrl with anything else is the window's; the rest type characters.
+            return ctrl
+        }
+        if edited { historyIndex = nil }
+        updateSuggestions()
+        return true
+    }
+
+    /// A character typed into the box.
+    func typed(_ unit: UInt16) {
+        if UTF16.isLeadSurrogate(unit) { pendingSurrogate = unit; return }
+        var units = [unit]
+        if let lead = pendingSurrogate, UTF16.isTrailSurrogate(unit) { units = [lead, unit] }
+        pendingSurrogate = nil
+        guard unit >= 0x20, unit != 0x7F else { return }
+        input.insert(String(decoding: units, as: UTF16.self))
+        historyIndex = nil
+        updateSuggestions()
+        if let p = paintForInput { keepCaretInView(boxLines(p, width: lastBoxWidth)) }
+        invalidate()
+    }
+
+    /// ↑ ↓ past the box's first or last line: your earlier messages, newest first, and back to what was being written.
+    private func history(up: Bool) {
+        let sent = items.compactMap { item -> String? in if case .user(let t) = item.kind, !t.hasPrefix("/") { return t } else { return nil } }
+        guard !sent.isEmpty else { return }
+        var i: Int
+        if let h = historyIndex { i = h + (up ? -1 : 1) } else {
+            guard up else { return }
+            draft = input.text
+            i = sent.count - 1
+        }
+        if i >= sent.count {
+            historyIndex = nil
+            input.set(draft)
+            return
+        }
+        i = max(0, i)
+        historyIndex = i
+        input.set(sent[i])
+    }
+
+    // MARK: The mouse in the box
+
+    /// The character at a point in the box's text, for a press or a drag.
+    func boxIndex(atX px0: Float, y py: Float) -> Int? {
+        guard let paint = paintForInput else { return nil }
+        let s = scale, lines = boxLines(paint, width: lastBoxWidth)
+        let tx = boxRect.x + 14 * s, ty = boxRect.y + 10 * s
+        let k = min(max(boxScroll + Int(floor((py - ty) / lineH)), 0), lines.count - 1)
+        let l = lines[k], chars = Array(input.text)
+        var best = l.start, bestD = Float.greatestFiniteMagnitude
+        for i in l.start...l.end {
+            let d = abs(tx + paint.width(String(chars[l.start..<i]), pixels: px) - px0)
+            if d < bestD { best = i; bestD = d } else if d > bestD { break }
+        }
+        return best
+    }
+}

@@ -604,6 +604,15 @@ final class TerminalPane: TerminalDelegate, Groupable {
     /// The shell it runs, when it's one Solanum knows (see Shells).
     var shell: ShellOption?
 
+    // MARK: The chat view (see ChatController)
+
+    /// Claude Code here shown as a chat, and the Chat | Terminal switch over it.
+    private(set) lazy var chat = ChatController(pane: self)
+    /// The chat's dropdowns (the model, the mode, its right-click menu), opened by the window: under or over `at`.
+    var showChatMenu: (_ items: [MenuItem], _ at: UIRect, _ above: Bool) -> Void = { _, _, _ in }
+    /// Files picked to attach to a chat message; nil when cancelled.
+    var pickFilesForChat: () -> [String]? = { nil }
+
     // MARK: Claude's code boxes (see Core's CodeBoxFinder)
 
     /// Code blocks, tables and quotes in Claude's replies on screen, each with a Copy button, as on the Mac.
@@ -710,6 +719,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
 
     /// The pointer left the terminal: the Copy button it showed goes.
     func mouseLeftBoxes() {
+        _ = chat.mouse(.leave, x: -1, y: -1)
         guard hoverBox != nil || hoverCopyButton != nil else { return }
         hoverBox = nil
         hoverCopyButton = nil
@@ -863,6 +873,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
     @discardableResult
     func tick() -> Bool {
         let agentChanged = updateAgent()
+        chat.update()
         tickWork()
         tickPromptChanges()
         checkAgentStopped()
@@ -910,6 +921,9 @@ final class TerminalPane: TerminalDelegate, Groupable {
     }
 
     func draw(cursorShown: Bool = true, style: Int = 6) {
+        if chat.shown, let area = host?.area(for: self) {
+            return chat.draw(on: canvas, in: area, scale: dpiScale, focused: focused)
+        }
         var renderer = TerminalRenderer(canvas: canvas, terminal: terminal)
         renderer.scrollOffset = scrollOffset
         renderer.selection = selection
@@ -1199,6 +1213,8 @@ final class TerminalPane: TerminalDelegate, Groupable {
 
     func keyDown(_ key: Int32, shift: Bool, ctrl: Bool, alt: Bool) -> Bool {
         if key == Win.VK_F4 && alt { return false }
+        // The chat's box has the keyboard while it shows; what it doesn't take never reaches Claude Code's screen.
+        if chat.shown { return chat.key(key, shift: shift, ctrl: ctrl, alt: alt) }
 
         // Plain Ctrl+C, V and X act on the clipboard where that can't take anything from the program.
         if ctrl && !shift && !alt {
@@ -1350,6 +1366,10 @@ final class TerminalPane: TerminalDelegate, Groupable {
 
     /// A character from the keyboard or an input method, which arrives in UTF-16 units.
     func typed(_ unit: UInt16, meta: Bool) {
+        if chat.shown {
+            if !meta { chat.typed(unit) }
+            return
+        }
         if UTF16.isLeadSurrogate(unit) {
             pendingSurrogate = unit
             return
@@ -1572,6 +1592,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
     /// A finger dragged on the terminal (see `TouchScroll`): up for positive, by lines, or for a program reading the
     /// mouse, a wheel notch per 3 lines. `position` is in the window's client coordinates.
     func touchScroll(lines: Int, at position: LPARAM) {
+        if chat.shown { return chat.scroll(by: Float(lines) * lineHeight) }
         guard terminal.mouseMode != .none else { return scrollLines(lines, at: position) }
         if touchLines != 0 && (touchLines > 0) != (lines > 0) { touchLines = 0 }
         touchLines += lines
@@ -1583,6 +1604,11 @@ final class TerminalPane: TerminalDelegate, Groupable {
     func mouse(_ message: UINT, _ wParam: WPARAM, _ lParam: LPARAM) {
         // Pasted images' thumbnails: hover rings one, a click shows it larger, a click on that opens it.
         let px = Float(Int16(truncatingIfNeeded: lParam & 0xFFFF)), py = Float(Int16(truncatingIfNeeded: (lParam >> 16) & 0xFFFF))
+        // The chat's header (its switch), and the chat while it shows.
+        let chatEvent: ChatMouse? = [Win.WM_MOUSEMOVE: .move, Win.WM_LBUTTONDOWN: .down, Win.WM_LBUTTONDBLCLK: .doubleDown, Win.WM_LBUTTONUP: .up,
+                                     Win.WM_RBUTTONDOWN: .rightDown][message]
+        if let chatEvent, chat.mouse(chatEvent, x: px, y: py, shift: isDown(Win.VK_SHIFT)) { return }
+        if chat.shown { return }
         // Claude's code boxes: over one, its Copy button shows; a press on that copies the box.
         let inBox = copyButtons.first { $0.region.contains(px, py) }?.box
         if message == Win.WM_MOUSEMOVE, !selecting, inBox != hoverBox { hoverBox = inBox; invalidate() }
@@ -1698,6 +1724,11 @@ final class TerminalPane: TerminalDelegate, Groupable {
     func wheel(_ wParam: WPARAM, _ lParam: LPARAM) {
         let delta = Int(Int16(truncatingIfNeeded: (wParam >> 16) & 0xFFFF))
         guard delta != 0 else { return }
+        if chat.shown {
+            var at = POINT(x: LONG(Int16(truncatingIfNeeded: lParam & 0xFFFF)), y: LONG(Int16(truncatingIfNeeded: (lParam >> 16) & 0xFFFF)))
+            ScreenToClient(hwnd, &at)
+            return chat.wheel(notches: Float(delta) / Float(Win.WHEEL_DELTA), x: Float(at.x), y: Float(at.y))
+        }
         // Over a row of pictures wider than its strip, the wheel moves it along (it can't scroll up or down).
         var at = POINT(x: LONG(Int16(truncatingIfNeeded: lParam & 0xFFFF)), y: LONG(Int16(truncatingIfNeeded: (lParam >> 16) & 0xFFFF)))
         ScreenToClient(hwnd, &at)
