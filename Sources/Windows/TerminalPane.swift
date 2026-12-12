@@ -1225,7 +1225,9 @@ final class TerminalPane: TerminalDelegate, Groupable {
     }
 
     func keyDown(_ key: Int32, shift: Bool, ctrl: Bool, alt: Bool) -> Bool {
-        lastKeyAt = Date()
+        // Not Shift, Ctrl, Alt or the Windows key alone: a shortcut going through (Ctrl+` to a worker, say) writes nothing
+        // here, and what's been typed since its agent stopped holds back the reports waiting for it.
+        if !(0x10...0x12).contains(key), key != 0x5B, key != 0x5C { lastKeyAt = Date() }
         if key == Win.VK_F4 && alt { return false }
         // The chat's box has the keyboard while it shows; what it doesn't take never reaches Claude Code's screen.
         if chat.shown { return chat.key(key, shift: shift, ctrl: ctrl, alt: alt) }

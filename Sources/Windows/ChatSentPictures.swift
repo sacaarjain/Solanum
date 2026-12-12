@@ -13,6 +13,8 @@ struct ChatOnItsWay {
     let text: String
     let at: Date
     var pictures: [String] = []
+    /// Each picture's number in the text ("[Image #2]").
+    var numbers: [Int] = []
     /// Sent while Claude was working, so it waits in Claude Code's queue.
     var queued = false
     /// When it was last seen in the queue.
@@ -61,7 +63,7 @@ extension ChatController {
     var onTheirWay: (sending: [ChatOnItsWay], waiting: [ChatOnItsWay]) {
         guard busy != nil else { return (pending, []) }
         var rest = pending, waiting: [ChatOnItsWay] = []
-        for q in queued {
+        for q in pulled ? [] : queued {
             if let i = rest.firstIndex(where: { ChatLog.sameMessage($0.text, q) }) { waiting.append(rest.remove(at: i)) }
             else { waiting.append(ChatOnItsWay(text: q, at: .distantPast)) }
         }

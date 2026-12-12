@@ -51,7 +51,7 @@ extension ChatController {
         if stripH > 0 { drawPictures(paint, in: UIRect(x: box.x + 12 * s, y: box.y + 10 * s, width: box.width - 24 * s, height: stripH)) }
         let tx = box.x + 14 * s, ty = box.y + 10 * s + stripH
         if input.isEmpty {
-            let hint = ChatText.placeholder(worker: workerName, menu: screenMenu != nil, busy: busy != nil, waiting: !queued.isEmpty,
+            let hint = ChatText.placeholder(worker: workerName, menu: screenMenu != nil, busy: busy != nil, waiting: !onTheirWay.waiting.isEmpty,
                                             awaitingPlan: awaitingPlan)
             paint.label(hint, UIRect(x: tx, y: ty, width: width, height: lineH), pixels: px, color: ChatLook.dim)
         }
@@ -71,7 +71,7 @@ extension ChatController {
         }
         sol_canvas_pop_clip(paint.canvas.raw)
         drawBar(paint, in: UIRect(x: box.x + 6 * s, y: box.maxY - barH, width: box.width - 12 * s, height: barH - 4 * s))
-        if screenMenu != nil { drawScreenMenu(paint, above: box) } else if !suggestions.isEmpty { drawSuggestions(paint, above: box) } else { listRect = nil }
+        if screenMenu != nil { drawScreenMenu(paint, above: box) } else if let c = opening { drawOpening(c, paint, above: box) } else if !suggestions.isEmpty { drawSuggestions(paint, above: box) } else { listRect = nil }
     }
 
     var awaitingPlan: Bool {
@@ -181,6 +181,15 @@ extension ChatController {
             }
             hits.append((id, row))
         }
+    }
+
+    /// A command sent, until what it opens shows.
+    private func drawOpening(_ command: String, _ paint: ChatPaint, above box: UIRect) {
+        let s = paint.s, r = UIRect(x: box.x, y: box.y - 46 * s, width: min(box.width, 620 * s), height: 40 * s)
+        listRect = r
+        listCard(paint, r)
+        let dots = String(repeating: ".", count: Int(Date().timeIntervalSinceReferenceDate * 3) % 3 + 1)
+        paint.label("Opening " + command + dots, UIRect(x: r.x + 14 * s, y: r.y, width: r.width - 28 * s, height: r.height), pixels: 12.5 * s, color: ChatLook.dim)
     }
 
     /// A menu Claude Code shows on its screen, drawn over the box: a click on an item picks it there.
@@ -317,11 +326,11 @@ extension ChatController {
         // Claude Code's own menu, over the box: its keys go to it.
         if screenMenu != nil, !ctrl {
             switch vk {
-            case 0x26: keys("\u{1b}[A"); return true
-            case 0x28: keys("\u{1b}[B"); return true
-            case 0x0D: keys("\r"); return true
-            case 0x1B: keys("\u{1b}"); return true
-            case 0x09: keys("\t"); return true
+            case 0x26: menuKey("\u{1b}[A"); return true
+            case 0x28: menuKey("\u{1b}[B"); return true
+            case 0x0D where input.isEmpty: menuKey("\r"); return true
+            case 0x1B: menuKey("\u{1b}"); return true
+            case 0x09: menuKey("\t"); return true
             default: break
             }
         }
@@ -349,7 +358,7 @@ extension ChatController {
         case 0x1B:
             // A selection in the conversation goes first; then Esc is Claude Code's.
             if hasConversationSelection { clearConversationSelection(); return true }
-            interrupt()
+            escape()
             return true
         case 0x08: input.deleteBackward(word: ctrl)
         case 0x2E: input.deleteForward(word: ctrl)
@@ -364,7 +373,7 @@ extension ChatController {
         case 0x26, 0x28:
             let up = vk == 0x26
             if input.moveLine(up ? -1 : 1, lines: lines, extend: shift) { edited = false; break }
-            if up, input.isEmpty, busy != nil, !queued.isEmpty { pullQueued(); return true }
+            if up, input.isEmpty, busy != nil, !onTheirWay.waiting.isEmpty { pullQueued(); return true }
             if !shift { history(up: up) }
             return true
         case 0x21: scroll(by: max(lastView - 60 * scale, 40)); return true

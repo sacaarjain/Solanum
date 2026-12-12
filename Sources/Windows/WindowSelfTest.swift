@@ -3321,7 +3321,69 @@ enum WindowSelfTest {
         }))
         steps.append(Step(name: "chat view: Esc puts it away", action: { _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false) },
                           done: { chat.preview == nil && chatHit("preview.open") == nil }))
+        // What waits in Claude Code's queue, taken back with Esc and sent again: once, not twice. A stand-in for its screen.
+        func addLine(_ line: String) {
+            if let h = FileHandle(forWritingAtPath: chatFile) { h.seekToEndOfFile(); h.write(Data((line + "\n").utf8)); h.closeFile() }
+        }
+        let emptyBox = ["✻ Sketching… (9s · esc to interrupt)", "", "────────────────────", "❯ ", "────────────────────"]
+        steps.append(Step(name: "chat view: Esc takes a queued message back to edit, and Claude goes on", action: {
+            chat.devStatus = .working
+            (chat.devRows, chat.devCursor, chat.devKeys) = (emptyBox, 3, [])
+            addLine(#"{"type":"queue-operation","operation":"enqueue","content":"fix [Image #7] too"}"#)
+            chat.readNow()
+            chat.refreshScreen()
+            chat.pending = [ChatOnItsWay(text: "fix [Image #1] too", at: Date(), pictures: [chatPicture], numbers: [1], queued: true)]
+            _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
+            chat.devRows = ["✻ Sketching… (9s · esc to interrupt)", "", "────────────────────", "❯ fix [Image #7] too", "────────────────────"]
+        }, done: {
+            chat.input.text == "fix [Image #1] too" && chat.pictures.count == 1 && chat.pictures[0].path == chatPicture && chat.onTheirWay.waiting.isEmpty
+                && chat.busy != nil && chat.devKeys.first == "\u{1b}[A" && !chat.devKeys.contains("\u{1b}") && chat.devKeys.last?.contains("\u{15}") == true
+        }))
+        steps.append(Step(name: "chat view: sent again, it waits there once", action: {
+            chat.devRows = emptyBox
+            addLine(#"{"type":"queue-operation","operation":"popAll","content":"fix [Image #7] too"}"#)
+            chat.readNow()
+            chat.submit()
+            addLine(#"{"type":"queue-operation","operation":"enqueue","content":"fix [Image #8] too"}"#)
+            chat.readNow()
+        }, done: {
+            let way = chat.onTheirWay
+            return !chat.returnPending && way.sending.isEmpty && way.waiting.map(\.text) == ["fix [Image #1] too"] && chat.input.isEmpty
+        }))
+        var menuOpening = false
+        var queueKnown = Date()
+        steps.append(Step(name: "chat view: Stop with a message queued sends it, and doesn't give it back", action: {
+            queueKnown = Date()
+            chat.interrupt()
+            addLine(#"{"type":"queue-operation","operation":"dequeue"}"#)
+            addLine(#"{"type":"user","uuid":"s-u5","message":{"content":"fix [Image #8] too"}}"#)
+            chat.readNow()
+        }, done: {
+            guard Date().timeIntervalSince(queueKnown) > 1.2 else { return false }
+            return chat.input.isEmpty && chat.pending.isEmpty && chat.queued.isEmpty
+        }))
+        // /mcp's menu, which Claude Code shows while idle.
+        steps.append(Step(name: "chat view: /mcp says it's opening, then shows its menu", action: {
+            chat.devStatus = .done
+            (chat.devRows, chat.devKeys) = (emptyBox, [])
+            chat.busy = nil
+            pane.type("/mcp")
+            _ = window.keyDown(Win.VK_RETURN, shift: false, ctrl: false, alt: false)
+            menuOpening = chat.opening == "/mcp"
+            chat.devRows = ["❯ /mcp", "", "────────────────────", "  MCP servers", "  2 servers", "", "    User MCPs",
+                            "  ❯ ✔ docs            connected", "    ⚠ calendar        needs sign-in", "", "  ↑/↓ to navigate · Enter to view · Esc to close"]
+        }, done: {
+            window.redrawNowForTest()
+            return menuOpening && chat.opening == nil && chat.devKeys.contains("/mcp") && chat.screenMenu?.title.first == "MCP servers"
+                && chat.hits.contains { $0.id.hasPrefix("menu.") } && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-mcp.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: the arrows and Enter go to the menu", action: {
+            chat.devKeys = []
+            _ = window.keyDown(Win.VK_DOWN, shift: false, ctrl: false, alt: false)
+            _ = window.keyDown(Win.VK_RETURN, shift: false, ctrl: false, alt: false)
+        }, done: { chat.devKeys == ["\u{1b}[B", "\r"] }))
         steps.append(Step(name: "chat view: (done)", action: {
+            (chat.devRows, chat.devStatus, chat.screenMenu) = (nil, nil, nil)
             chat.devPath = nil
             try? FileManager.default.removeItem(atPath: chatFile)
             window.closeTab(window.activeIndex)

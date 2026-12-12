@@ -160,6 +160,9 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   Collapse/Expand All) act on the chat while it shows. Pictures (`ChatPictureBox.swift`): a copied one is saved as a
   PNG in %TEMP% (`ChatClipboard`: the clipboard's "PNG", else its bitmap read by `ChatPictures.rgba` and saved by a
   canvas), and sent as its path pasted on its own where its "[Image #N]" is, which Claude Code takes as a picture.
+  Esc (or ↑) in an empty box takes what waits in Claude Code's queue back to edit, with its pictures, and Claude goes on
+  (`pullQueued`); with nothing waiting it stops Claude. A command's menu (/mcp, /agents) is read off Claude Code's screen
+  (`ChatLog.screenMenu`) and drawn over the box, with "Opening /mcp…" until it's there (`watchForMenu`).
 - **The Agents side and rings**, as on the Mac: the left sidebar's title row has a Files | Agents switch whose thumb glides
   to the word picked (Show Agents in Sidebar in the palette). Each tab keeps its own, kept in the session (`sidebar`),
   and a project starting in a window whose sidebar is out shows Agents, on its Lead's and workers' tabs too. The Agents side (`AgentRail.swift`) follows the
