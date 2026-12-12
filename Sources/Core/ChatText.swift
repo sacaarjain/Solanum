@@ -146,6 +146,47 @@ enum ChatText {
         return "Message Claude…"
     }
 
+    // MARK: Turns: each of your messages and what came after it, until your next
+
+    /// Your messages' ids, oldest first.
+    static func turnIDs(_ items: [ChatItem]) -> [String] {
+        items.compactMap { if case .user = $0.kind { return $0.id } else { return nil } }
+    }
+
+    /// Your message's text.
+    static func prompt(_ id: String, in items: [ChatItem]) -> String? {
+        items.first { $0.id == id }.flatMap { if case .user(let t) = $0.kind { return t } else { return nil } }
+    }
+
+    /// What Claude said after your message, before your next.
+    static func response(after id: String, in items: [ChatItem]) -> String {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return "" }
+        var out: [String] = []
+        for item in items[(i + 1)...] {
+            if case .user = item.kind { break }
+            if case .assistant(let t) = item.kind { out.append(t) }
+        }
+        return out.joined(separator: "\n\n")
+    }
+
+    /// How many items follow your message before your next (what folding it hides).
+    static func followers(of id: String, in items: [ChatItem]) -> Int {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return 0 }
+        return items[(i + 1)...].prefix { if case .user = $0.kind { return false } else { return true } }.count
+    }
+
+    /// Ctrl+↑ (-1) and Ctrl+↓ (1) from the turn picked: the one before or after it; from none, ↑ picks the latest and ↓
+    /// nothing; past the latest, none (back at the end).
+    static func step(_ ids: [String], from picked: String?, by d: Int) -> String? {
+        guard !ids.isEmpty else { return nil }
+        guard let p = picked, let i = ids.firstIndex(of: p) else { return d < 0 ? ids.last : nil }
+        let j = i + d
+        return j >= ids.count ? nil : ids[max(0, j)]
+    }
+
+    /// "⋯ 3 messages hidden", under a folded turn's message.
+    static func foldedLabel(_ n: Int) -> String { "⋯ \(n) message\(n == 1 ? "" : "s") hidden" }
+
     /// The conversation as text: each message, the tool calls in a line (Copy Conversation).
     static func transcript(_ items: [ChatItem]) -> String {
         items.map { item -> String in

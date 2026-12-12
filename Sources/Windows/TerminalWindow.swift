@@ -3684,6 +3684,17 @@ final class TerminalWindow {
     /// to; then the commands run there.
     func showSentPrompts() {
         let pane = activePane
+        // The chat's turns, while it shows: picking one scrolls to it.
+        if pane.chat.shown {
+            let list = pane.chat.promptList
+            guard !list.isEmpty else { return fileProblem() }
+            let items = list.map { p in PaletteItem(title: p.title, category: p.detail) { [weak pane] in pane?.chat.reveal(p.id) } }
+            palette = PaletteModel(items: items, placeholder: "Jump to prompt…", icon: 0xE721, emptyMessage: "Nothing sent matches")
+            hoveredPaletteRow = nil
+            pane.setFocused(false)
+            invalidate()
+            return
+        }
         let prompts = pane.sentPrompts(), commands = pane.finishedCommands()
         guard !prompts.isEmpty || !commands.isEmpty else { return fileProblem() }
         var items: [PaletteItem] = []

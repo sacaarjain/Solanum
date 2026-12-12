@@ -2892,6 +2892,50 @@ enum WindowSelfTest {
         }, done: { !chat.openGroups.isEmpty }))
         steps.append(Step(name: "chat view: back at the end", action: { chat.scroll(by: -1_000_000) },
                           done: { chat.fromBottom == 0 && chat.hits.contains { $0.id == "plan.start.s-p1" } }))
+        // Turns: a click on your message picks its turn, Ctrl+Up and Ctrl+Down go between them, Ctrl+Shift+E folds one.
+        func userBubble() -> UIRect? {
+            guard let p = chat.placedPieces.first(where: { $0.user }), case let .fill(r, _, _, _, _, _)? = p.ops.first else { return nil }
+            return UIRect(x: chat.contentOrigin.x + r.x, y: chat.contentOrigin.y + p.y + r.y, width: r.width, height: r.height)
+        }
+        steps.append(Step(name: "chat view: a click on your message picks its turn", action: {
+            for _ in 0..<12 { _ = window.keyDown(0x21, shift: false, ctrl: false, alt: false) }
+        }, done: {
+            guard let r = userBubble(), r.y > chat.conversationRect.y else { return false }
+            if chat.selectedTurn == nil { window.click(r) }
+            return chat.selectedTurn == "s-u1"
+        }))
+        steps.append(Step(name: "chat view: Ctrl+Down past the last turn picks none", action: {
+            _ = window.keyDown(0x28, shift: false, ctrl: true, alt: false)
+        }, done: { chat.selectedTurn == nil }))
+        steps.append(Step(name: "chat view: Ctrl+Up picks the latest, outlined", action: {
+            _ = window.keyDown(0x26, shift: false, ctrl: true, alt: false)
+        }, done: { chat.selectedTurn == "s-u1" && chat.turnFrames.count == 1 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-turn.png") } ?? true) }))
+        steps.append(Step(name: "chat view: Ctrl+Shift+E folds it behind a chip", action: {
+            _ = window.keyDown(0x45, shift: true, ctrl: true, alt: false)
+        }, done: { chat.collapsedTurns == ["s-u1"] && chat.hits.contains { $0.id == "fold.s-u1" } && !chat.hits.contains { $0.id == "plan.start.s-p1" }
+                   && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-folded.png") } ?? true) }))
+        steps.append(Step(name: "chat view: the chip shows it again", action: {
+            if let r = chat.hits.last(where: { $0.id == "fold.s-u1" })?.rect { window.click(r) }
+        }, done: { chat.collapsedTurns.isEmpty }))
+        steps.append(Step(name: "chat view: Ctrl+Shift+C copies the prompt", action: {
+            _ = window.keyDown(0x43, shift: true, ctrl: true, alt: false)
+        }, done: { pane.clipboardText() == "Split the login fix from the docs, and tell me what the table looks like." }))
+        // Selecting the conversation's text: a drag, then Ctrl+C.
+        var dragged: String?
+        steps.append(Step(name: "chat view: a drag selects the conversation's text", action: {
+            chat.scroll(by: -1_000_000)
+        }, done: {
+            guard chat.fromBottom == 0, chat.conversationRect.height > 0 else { return false }
+            let v = chat.conversationRect
+            window.drag(fromX: v.x + 4, y: v.y + v.height * 0.25, toX: v.maxX - 4, y: v.maxY - 4)
+            dragged = chat.selectedConversationText
+            return (dragged?.count ?? 0) > 20
+        }))
+        steps.append(Step(name: "chat view: Ctrl+C copies it", action: {
+            _ = window.keyDown(0x43, shift: false, ctrl: true, alt: false)
+        }, done: { dragged != nil && pane.clipboardText() == dragged && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-selected.png") } ?? true) }))
+        steps.append(Step(name: "chat view: Esc clears it", action: { _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false) },
+                          done: { !chat.hasConversationSelection }))
         steps.append(Step(name: "chat view: typing \"/m\" lists commands over the box", action: { pane.type("/m") }, done: {
             chat.input.text == "/m" && chat.suggestions.contains { $0.insert == "/model" } && chat.listRect != nil
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-slash.png") } ?? true)

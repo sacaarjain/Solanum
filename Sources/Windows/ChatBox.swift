@@ -283,6 +283,8 @@ extension ChatController {
 
     /// Keys while the chat shows. False for those that type a character (they come to `typed`) or aren't the chat's.
     func key(_ vk: Int32, shift: Bool, ctrl: Bool, alt: Bool) -> Bool {
+        // Ctrl+Alt+C: what Claude said in the turn picked (else the latest), as the terminal's Copy Command and Output.
+        if ctrl && alt && !shift && vk == 0x43 { _ = copyResponse(); return true }
         guard !alt else { return false }
         let paint = paintForInput
         let lines = paint.map { boxLines($0, width: lastBoxWidth) } ?? ChatText.wrap(input.text, width: .greatestFiniteMagnitude, measure: { Float($0.count) })
@@ -320,6 +322,8 @@ extension ChatController {
             if shift { keys("\u{1b}[Z"); later(0.4) { [weak self] in self?.readMode() } }
             return true
         case 0x1B:
+            // A selection in the conversation goes first; then Esc is Claude Code's.
+            if hasConversationSelection { clearConversationSelection(); return true }
             interrupt()
             return true
         case 0x08: input.deleteBackward(word: ctrl)
@@ -328,6 +332,10 @@ extension ChatController {
         case 0x27: input.move(by: 1, extend: shift, word: ctrl); edited = false
         case 0x24: if ctrl { input.move(to: 0, extend: shift) } else { input.moveToLineEdge(end: false, lines: lines, extend: shift) }; edited = false
         case 0x23: if ctrl { input.move(to: input.text.count, extend: shift) } else { input.moveToLineEdge(end: true, lines: lines, extend: shift) }; edited = false
+        case 0x26 where ctrl && !shift && lines.count <= 1, 0x28 where ctrl && !shift && lines.count <= 1:
+            // From turn to turn (while the box is one line; with several, the box's own).
+            stepTurn(vk == 0x26 ? -1 : 1)
+            return true
         case 0x26, 0x28:
             let up = vk == 0x26
             if input.moveLine(up ? -1 : 1, lines: lines, extend: shift) { edited = false; break }
@@ -337,8 +345,11 @@ extension ChatController {
         case 0x21: scroll(by: max(lastView - 60 * scale, 40)); return true
         case 0x22: scroll(by: -max(lastView - 60 * scale, 40)); return true
         case 0x41 where ctrl: input.selectAll(); edited = false
+        case 0x43 where ctrl && shift:
+            _ = copyPrompt()
+            return true
         case 0x43 where ctrl:
-            if let t = input.selectedText { pane?.setClipboard(t) }
+            if let t = input.selectedText ?? selectedConversationText { pane?.setClipboard(t) }
             return true
         case 0x58 where ctrl:
             if let t = input.selectedText { pane?.setClipboard(t); input.deleteBackward() }

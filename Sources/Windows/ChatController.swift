@@ -92,6 +92,20 @@ final class ChatController {
     var scale: Float = 1
     /// The last frame's painter, to measure the box's text between frames (keys, clicks).
     var paintForInput: ChatPaint?
+    /// The conversation as last placed (each item's ops and where it sits), where its top was, and its frame: for
+    /// selecting text and the turns (ChatSelection.swift).
+    var placedPieces: [ChatPlaced] = []
+    var contentOrigin: (x: Float, y: Float) = (0, 0)
+    var conversationRect = UIRect(x: 0, y: 0, width: 0, height: 0)
+    /// Text selected in the conversation, from where the drag began to where it is.
+    var selAnchor: ChatSpot?
+    var selHead: ChatSpot?
+    var selectingConversation = false
+    /// The turns as last drawn, the one picked (outlined, "Prompt 2 of 3"), those folded, and one to scroll to.
+    var turnFrames: [(id: String, y: Float, h: Float)] = []
+    var selectedTurn: String?
+    var collapsedTurns = Set<String>()
+    var pendingReveal: String?
     /// The header's switch, as last drawn.
     var headerRect: UIRect?
     var headerHits: [(id: String, rect: UIRect)] = []
@@ -639,6 +653,7 @@ final class ChatController {
         else if let c = after("call.") { if openCalls.contains(c) { openCalls.remove(c) } else { openCalls.insert(c) } }
         else if id.hasPrefix("notice.") { if openCalls.contains(id) { openCalls.remove(id) } else { openCalls.insert(id) } }
         else if let c = after("all.") { fullResults.insert(c) }
+        else if let t = after("fold.") { collapsedTurns.remove(t) }
         else if let k = after("more.") { fullSummaries.insert(k) }
         else if let p = after("plan.start.") { plan(p).map(startPlan) }
         else if let p = after("plan.keep.") { plan(p).map(keepPlan) }

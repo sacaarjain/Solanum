@@ -50,14 +50,14 @@ extension ChatController {
             layouts = layouts.filter { ids.contains($0.key) }
         }
         // Each item and where it sits from the top of the conversation.
-        var placed: [(ops: [ChatOp], y: Float, h: Float)] = []
+        var placed: [ChatPlaced] = []
         var y: Float = 14 * s
         let from = max(0, items.count - shownCount)
         if items.isEmpty && question == nil && busy == nil {
             let b = ChatBuilder(paint)
             let h = b.wrapped("Claude Code is running in this tab. Type below to talk to it; Terminal, at the top right, shows its screen.",
                               x: 0, y: 0, width: w, pixels: ChatLook.small * s, color: ChatLook.dim)
-            placed.append((b.ops, y, h))
+            placed.append(ChatPlaced(id: "intro", ops: b.ops, y: y, h: h))
             y += h + 16 * s
         }
         if from > 0 {
@@ -67,16 +67,44 @@ extension ChatController {
             b.fill(r, ChatLook.fg, 0.06, radius: 11 * s, hover: "earlier", hoverAlpha: 0.12)
             b.text(label, x: r.x + 8 * s, y: r.y + (r.height - b.lineHeight(ChatLook.small * s)) / 2, width: lw + 2, pixels: ChatLook.small * s, color: ChatLook.dim)
             b.hit("earlier", r)
-            placed.append((b.ops, y, r.height))
+            placed.append(ChatPlaced(id: "earlier", ops: b.ops, y: y, h: r.height))
             y += 34 * s
         }
         var previous: ChatItem.Kind?
+        // Turns: each of your messages and what came after it, until your next; folded ones show only the message.
+        var frames: [(id: String, y: Float, h: Float)] = []
+        var turn: (id: String, top: Float)?, bottom = y
+        func endTurn() {
+            if let t = turn { frames.append((t.id, t.top, max(0, bottom - t.top))) }
+            turn = nil
+        }
         for item in items[from...] {
+            let isUser: Bool = { if case .user = item.kind { return true } else { return false } }()
+            if isUser {
+                endTurn()
+                turn = (item.id, y)
+            } else if let t = turn, collapsedTurns.contains(t.id) {
+                continue
+            }
             let l = laidOut(item, previous: previous, width: w, paint: paint)
-            placed.append((l.ops, y, l.height))
-            y += l.height + 14 * s
+            placed.append(ChatPlaced(id: item.id, ops: l.ops, y: y, h: l.height, user: isUser))
+            y += l.height
+            if isUser, collapsedTurns.contains(item.id) {
+                // What it hides, in a chip under it; a click shows it again.
+                let b = ChatBuilder(paint), label = ChatText.foldedLabel(ChatText.followers(of: item.id, in: items))
+                let lw = paint.width(label, pixels: 12 * s, flags: 1) + 20 * s
+                let r = UIRect(x: w - lw, y: 0, width: lw, height: 22 * s)
+                b.fill(r, ChatLook.fg, 0.08, radius: 11 * s, hover: "fold." + item.id, hoverAlpha: 0.14)
+                b.text(label, x: r.x + 10 * s, y: (r.height - b.lineHeight(12 * s)) / 2, width: lw - 18 * s, pixels: 12 * s, flags: 1, color: ChatLook.dim)
+                b.hit("fold." + item.id, r)
+                placed.append(ChatPlaced(id: "fold." + item.id, ops: b.ops, y: y + 6 * s, h: r.height))
+                y += 6 * s + r.height
+            }
+            bottom = y
+            y += 14 * s
             previous = item.kind
         }
+        endTurn()
         // What changes from moment to moment: laid out each frame (there's little of it).
         let tail = ChatBuilder(paint)
         var ty: Float = 0
@@ -90,7 +118,7 @@ extension ChatController {
                 ty = userBubble(q, b: tail, y: ty, width: w, solid: false, label: "Queued · sends when Claude finishes") + 14 * s
             }
         }
-        placed.append((tail.ops, y, ty))
+        placed.append(ChatPlaced(id: "tail", ops: tail.ops, y: y, h: ty))
         let content = y + ty + 8 * s
 
         // Bottom-aligned, scrolled up `fromBottom`. Grown while scrolled up, it stays where it was.
@@ -101,16 +129,28 @@ extension ChatController {
         lastContent = content
         lastView = view.height
         let most = ChatText.maxScroll(content: content, view: view.height)
+        // A turn picked from the keyboard: its message near the top.
+        if let id = pendingReveal, let f = frames.first(where: { $0.id == id }) {
+            pendingReveal = nil
+            fromBottom = content - view.height - f.y + 24 * s
+            scrollTarget = fromBottom
+        }
         fromBottom = min(max(fromBottom, 0), most)
         scrollTarget = min(max(scrollTarget, 0), most)
         let top = view.y + ChatText.top(content: content, view: view.height, fromBottom: fromBottom)
 
+        placedPieces = placed
+        turnFrames = frames
+        contentOrigin = (x0, top)
+        conversationRect = view
         sol_canvas_push_clip(paint.canvas.raw, view.x, view.y, view.width, view.height)
         defer { sol_canvas_pop_clip(paint.canvas.raw) }
+        drawTurnSelection(paint, x0: x0, top: top, width: w)
         for piece in placed {
             let py = top + piece.y
             guard py < view.maxY, py + piece.h > view.y else { continue }
             paint.draw(piece.ops, dx: x0, dy: py, hover: hover, clip: view)
+            drawSelection(in: piece, paint: paint, dx: x0, dy: py)
             for op in piece.ops {
                 guard case let .hit(id, r) = op else { continue }
                 let abs = UIRect(x: r.x + x0, y: r.y + py, width: r.width, height: r.height)
