@@ -146,7 +146,7 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   brings its tricks.
 - **The Agents side and rings**, as on the Mac: the left sidebar's title row has a Files | Agents switch whose thumb glides
   to the word picked (Show Agents in Sidebar in the palette). Each tab keeps its own, kept in the session (`sidebar`),
-  and a project starting in a window whose sidebar is out shows Agents. The Agents side (`AgentRail.swift`) follows the
+  and a project starting in a window whose sidebar is out shows Agents, on its Lead's and workers' tabs too. The Agents side (`AgentRail.swift`) follows the
   tab shown: a project's Lead and workers, each with its state in the Mac's words (Core's `AgentRailStatus`), lines
   changed, what it left running, and Diff, Merge and Discard, which run the Lead's worker_diff, merge_worker and
   discard_worker through `Projects.call` (the diff opens as a `.diff` page; Discard asks first); then the project's other

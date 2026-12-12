@@ -4284,6 +4284,8 @@ final class TerminalWindow {
 
     /// The projects seen last, for knowing when one starts.
     private var knownProjects: Set<ObjectIdentifier> = []
+    /// Tabs already put on Agents for being in a project.
+    private var shownAgents: Set<ObjectIdentifier> = []
 
     /// A project started, ended, or its workers' facts changed: drawn again. One starting here shows the Agents side, if
     /// the sidebar's out, as on the Mac.
@@ -4293,6 +4295,19 @@ final class TerminalWindow {
         knownProjects = now
         if left.isVisible, !panes.isEmpty, started.contains(where: { p in panes.contains { $0 === p.lead } }), left.mode != .agents {
             setSidebarMode(.agents)
+        }
+        // Its Lead's and workers' tabs here show Agents too, each the first time it's seen in a project (as the Mac's
+        // worker tabs, made without being shown, take the Agents showing); a choice made in one afterwards is its own.
+        if left.isVisible {
+            for p in ProjectBook.projects {
+                let members = [p.lead].compactMap { $0 } + p.workers.compactMap(\.pane)
+                for t in members where panes.contains(where: { $0 === t }) && !shownAgents.contains(ObjectIdentifier(t)) {
+                    shownAgents.insert(ObjectIdentifier(t))
+                    if t === leftOwner { continue }
+                    if t.sidebarPlace == nil { t.sidebarPlace = SidebarPlace() }
+                    t.sidebarPlace?.mode = .agents
+                }
+            }
         }
         agentsShownSignature = ""
         invalidate()
