@@ -3428,7 +3428,7 @@ enum WindowSelfTest {
             let way = chat.onTheirWay
             return !chat.returnPending && way.sending.isEmpty && way.waiting.map(\.text) == ["fix [Image #1] too"] && chat.input.isEmpty
         }))
-        var menuOpening = false
+        var menuOpening = false, takenBackShown = false
         var queueKnown = Date()
         steps.append(Step(name: "chat view: Stop with a message queued sends it, and doesn't give it back", action: {
             queueKnown = Date()
@@ -3463,6 +3463,40 @@ enum WindowSelfTest {
             // (The command's own Return may come after them.)
             print("    keys \(chat.devKeys)")
             return Array(chat.devKeys.prefix(2)) == ["\u{1b}[B", "\r"]
+        }))
+        // A page with no menu to read: shown as it is, every key its own, and gone once the prompt's back.
+        steps.append(Step(name: "chat view: a command's page shows over the box as it is", action: {
+            chat.devRows = ["❯ /config", "", "────────────────────", "   Status   Config   Usage", "", "   Auto-compact        true", "   Theme               dark", "", "   Space to change"]
+        }, done: {
+            chat.refreshScreen()
+            window.redrawNowForTest()
+            return chat.screenMenu == nil && chat.page == 2..<9 && chat.listRect != nil && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-page.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: its keys go to it, and it goes when the prompt's back", action: {
+            chat.devKeys = []
+            _ = window.keyDown(Win.VK_RIGHT, shift: false, ctrl: false, alt: false)
+            for unit in "a ".utf16 { chat.typed(unit) }
+            _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
+            chat.devRows = emptyBox
+        }, done: {
+            chat.refreshScreen()
+            return chat.devKeys == ["\u{1b}[C", "a", " ", "\u{1b}"] && chat.input.isEmpty && chat.page == nil
+        }))
+        // Esc just after sending: greyed where it is while it's edited, and what's sent next takes its place.
+        steps.append(Step(name: "chat view: a message taken back is greyed, and replaced by the next", action: {
+            addLine(#"{"type":"user","uuid":"s-u6","parentUuid":"p6","message":{"content":"first try"}}"#)
+            addLine(#"{"type":"user","uuid":"s-u7","parentUuid":"s-u6","message":{"content":"[Request interrupted by user]"}}"#)
+            chat.readNow()
+            chat.input.set("second try")
+            window.redrawNowForTest()
+            takenBackShown = chat.editingID == "s-u6" && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-editing.png") } ?? true)
+            chat.submit()
+            takenBackShown = takenBackShown && chat.resending == "second try" && chat.pending.isEmpty
+            addLine(#"{"type":"user","uuid":"s-u8","parentUuid":"s-u7","message":{"content":"second try"}}"#)
+            chat.readNow()
+        }, done: {
+            window.redrawNowForTest()
+            return takenBackShown && chat.resending == nil && chat.editingID == nil && !chat.placedPieces.contains { $0.id == "s-u6" } && chat.placedPieces.contains { $0.id == "s-u8" }
         }))
         steps.append(Step(name: "chat view: (done)", action: {
             (chat.devRows, chat.devStatus, chat.screenMenu) = (nil, nil, nil)

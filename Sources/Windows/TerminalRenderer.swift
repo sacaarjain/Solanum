@@ -362,6 +362,16 @@ struct TerminalRenderer {
         drawCursor(top: top)
     }
 
+    /// Some rows of the screen on their own, from `x`, `y` down: a command's page, shown in the chat.
+    func drawRows(_ rows: Range<Int>, x: Float, y: Float) {
+        let was = canvas.terminalArea
+        canvas.terminalArea = UIRect(x: x - canvas.padding, y: y - canvas.padding, width: Float(terminal.cols) * canvas.metrics.cellWidth, height: Float(rows.count) * canvas.metrics.cellHeight)
+        defer { canvas.terminalArea = was }
+        for (i, row) in rows.enumerated() {
+            if let line = terminal.line(abs: terminal.screenTopAbs + row) { draw(line, abs: terminal.screenTopAbs + row, row: i) }
+        }
+    }
+
     private func colors(_ cell: Cell, selected: Bool) -> (fg: UInt32, bg: UInt32) {
         var fgPacked = cell.fg
         // Bold in one of the first eight colors takes its bright one, as older terminals did, when asked for.

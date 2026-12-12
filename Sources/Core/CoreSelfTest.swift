@@ -1115,6 +1115,13 @@ enum CoreSelfTest {
                   == ["#User MCPs (/Users/me/.claude.json)|", ">✔ eziopath-mcp|18 tools", "✔ sleeper|16 tools", "#claude.ai|", "⚠ claude.ai Gmail|needs sign-in", "→ Show unused connectors|4 hidden"]
                   && ChatLog.screenMenu(["  eziopath-mcp", "  Status:           ✔ connected", "  ❯ View tools", "    Reconnect", "    Back", "  ↑/↓ to navigate · Enter to select · Esc to go back"])?.items.map(\.text) == ["View tools", "Reconnect", "Back"]
                   && ChatLog.screenMenu(["❯ hello", "nothing here"]) == nil, "\(String(describing: mcp))")
+            // Since 2.1 its hints are in lowercase; and its prompt, which a command's page takes the place of.
+            let rule = String(repeating: "─", count: 30)
+            let page = ["❯ /mcp", "", rule, "  Manage MCP servers", "", "  ❯ docs · ✔ connected", "    mail · ⚠ needs sign-in", "", "  ↑↓ to navigate · enter to confirm · esc to cancel", ""]
+            let prompt = ["  enter to confirm · esc to cancel", "", rule, "❯\u{a0}", rule, "  ⏵⏵ auto mode on"]
+            check("chat: a menu with its hints in lowercase", ChatLog.screenMenu(page)?.items.map(\.text) == ["docs · ✔ connected", "mail · ⚠ needs sign-in"])
+            check("chat: Claude Code's prompt, or a page in its place", ChatLog.hasPrompt(prompt) && !ChatLog.hasPrompt(page) && ChatLog.screenMenu(prompt) == nil
+                  && ChatLog.pageRows(page) == 2..<9 && ChatLog.pageRows(prompt) == nil, "\(String(describing: ChatLog.pageRows(page)))")
             // Claude's words between tool calls as a narration (a thinking block marked so) show; its thinking doesn't.
             let narr = ChatLog()
             narr.feed(Data((#"{"type":"assistant","uuid":"n1","message":{"content":[{"type":"thinking","thinking":"secret reasoning","signature":"CAQSvRUKEAgUGAI4AUIIdGhpbmtpbmcSDC6TH8"},{"type":"thinking","thinking":"Checking the transcript next.","signature":"CAQS7gkKEQgUGAI4AUIJbmFycmF0aW9uEgw0rAt83VcQsJ80"}]}}"# + "\n").utf8))

@@ -166,6 +166,9 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   Esc (or ↑) in an empty box takes what waits in Claude Code's queue back to edit, with its pictures, and Claude goes on
   (`pullQueued`); with nothing waiting it stops Claude. A command's menu (/mcp, /agents) is read off Claude Code's screen
   (`ChatLog.screenMenu`) and drawn over the box, with "Opening /mcp…" until it's there (`watchForMenu`).
+  Anything else a command puts in the prompt's place (`ChatLog.hasPrompt`, `pageRows`) is drawn over the box as it is on that
+  screen, every key going to it. A message Esc took back before Claude answered is greyed where it is while it's edited, and
+  the next one takes its place (`editingID`, `isReplaced`).
 - **The Agents side and rings**, as on the Mac: the left sidebar's title row has a Files | Agents switch whose thumb glides
   to the word picked (Show Agents in Sidebar in the palette). Each tab keeps its own, kept in the session (`sidebar`),
   and a project starting in a window whose sidebar is out shows Agents, on its Lead's and workers' tabs too. The Agents side (`AgentRail.swift`) follows the

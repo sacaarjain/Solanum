@@ -70,6 +70,18 @@ final class ChatController {
     var pulled = false
     /// A command just sent ("/mcp"), while what it opens is looked for: said over the box.
     var opening: String?
+    /// The rows of a command's page on Claude Code's screen (/config, a server of /mcp's), in its prompt's place, where
+    /// there's no menu to read off it: shown over the box as it is, every key going to it.
+    var page: Range<Int>?
+    private var pageText: [String] = []
+    /// Since when its prompt's been gone from its screen, and that it's been seen there.
+    private var promptGone: Date?
+    private var promptSeen = false
+    /// Your messages taken back to edit (Esc before Claude answered), here and by Claude Code (in its transcript).
+    var takenBack = Set<String>()
+    var withdrawn = Set<String>()
+    /// What's been sent in place of one taken back, until it's in the transcript.
+    var resending: String?
     /// Sent messages turning from their greyed copy into themselves: when each began.
     var turningSolid: [String: Date] = [:]
     var animatingMessages = false
@@ -288,6 +300,9 @@ final class ChatController {
                 queued = []
                 pulled = false
                 opening = nil
+                takenBack = []
+                withdrawn = []
+                resending = nil
                 preview = nil
                 setItems([], version: -1)
             }
@@ -309,7 +324,7 @@ final class ChatController {
                     next += UInt64(data.count)
                 }
             }
-            let items = log.items, version = log.version, m = log.model, queued = log.queued
+            let items = log.items, version = log.version, m = log.model, queued = log.queued, withdrawn = log.withdrawn
             let sent = ChatSentPictures.save(log.images, known: saved)
             guard let host = self?.pane?.host else { self?.reading = false; return }
             host.runOnWindowThreadPublic {
@@ -324,6 +339,7 @@ final class ChatController {
                 }
                 self.sentPictures = sent
                 if queued != self.queued { self.pulled = false }
+                self.withdrawn = withdrawn
                 self.queued = queued
                 self.setItems(items, version: version)
             }
@@ -343,15 +359,16 @@ final class ChatController {
         itemsVersion = Int.min
         sentPictures = ChatSentPictures.save(log.images, known: [:])
         queued = log.queued
+        withdrawn = log.withdrawn
         setItems(log.items, version: log.version)
     }
 
     func setItems(_ list: [ChatItem], version: Int) {
         guard version != itemsVersion else { return }
         itemsVersion = version
-        let before = Set(items.map(\.id))
+        let before = Set(items.map(\.id)), editing = editingID
         items = list
-        noteArrivals(list.filter { !before.contains($0.id) })
+        noteArrivals(list.filter { !before.contains($0.id) }, editing: editing != nil)
         invalidate()
     }
 
@@ -372,10 +389,26 @@ final class ChatController {
         if status == .waiting {
             if let found = ChatLog.question(rows) { q = (found.text, found.options.map { ($0.key, $0.label) }) }
             else { menu = ChatLog.screenMenu(rows) }
-        } else if status != .working || rows.last(where: { !$0.allSatisfy { $0 == " " } })?.contains("Esc to") == true {
-            // A menu a command opened (/mcp, /agents): Claude Code isn't asking anything, so it counts as idle. While Claude
-            // works, only one at the foot of the screen, not one it's written about.
+        } else {
+            // A menu a command opened (/mcp, /agents): Claude Code isn't asking anything, so it counts as idle (or at work).
             menu = ChatLog.screenMenu(rows)
+        }
+        // Anything else in its prompt's place, once it's been there a moment (it's drawn again between the two).
+        var shownPage: Range<Int>?
+        if ChatLog.hasPrompt(rows) {
+            promptGone = nil
+            promptSeen = true
+        } else {
+            let since = promptGone ?? Date()
+            promptGone = since
+            if q == nil, menu == nil, promptSeen, page != nil || Date().timeIntervalSince(since) > (opening != nil ? 0.15 : 0.6) { shownPage = ChatLog.pageRows(rows) }
+        }
+        let shownText = shownPage.map { Array(rows[$0]) } ?? []
+        if shownPage != page || shownText != pageText {
+            page = shownPage
+            pageText = shownText
+            if page != nil { opening = nil }
+            invalidate()
         }
         var b: String?
         if status == .working {
@@ -454,6 +487,11 @@ final class ChatController {
     @discardableResult
     func send(_ text: String, submit: Bool = true) -> Bool {
         guard pane != nil, devPath == nil || devStatus != nil else { return false }
+        // A command's page is open: it'd take the text as its own. Closed first.
+        if pageOpen, submit, status != .waiting {
+            closeQuestion { [weak self] in self?.send(text, submit: submit) }
+            return true
+        }
         if status == .waiting, submit {
             if let q = ChatLog.question(screenRows), let picked = ProjectTools.pick(text, from: q.options.map { ($0.key, $0.label) }) {
                 answer(q.options[picked.index].key)
@@ -487,7 +525,10 @@ final class ChatController {
         // With pictures, a piece at a time: each picture's path pasted on its own where its "[Image #N]" is.
         let parts = ChatPictures.pieces(text, pictures: pictures)
         guard pictures.isEmpty ? send(text) : send(parts: parts) else { return }
-        if !text.hasPrefix("/") {
+        if !text.hasPrefix("/"), editingID != nil {
+            // In place of the one taken back, greyed there until Claude Code has it.
+            resending = text
+        } else if !text.hasPrefix("/") {
             pending.append(ChatOnItsWay(text: text, at: Date(), pictures: pictures.map(\.path), numbers: pictures.map(\.n), queued: busy != nil))
             animateMessages()
         } else if !text.contains("\n") {
@@ -513,12 +554,15 @@ final class ChatController {
         later(0.15) { [weak self] in self?.keys("\r") }
     }
 
+    /// A command's page or menu is on Claude Code's screen, in its prompt's place.
+    private var pageOpen: Bool { promptSeen && (screenMenu != nil || page != nil) && !ChatLog.hasPrompt(screenRows) }
+
     /// A message sent while Claude Code shows a menu it can't answer: Esc first, then the message once it's gone.
     func closeQuestion(then send: @escaping () -> Void, tries: Int = 0) {
         if tries == 0 { keys("\u{1b}") }
         later(0.15) { [weak self] in
             guard let self else { return }
-            if self.status != .waiting { return send() }
+            if self.status != .waiting, !self.pageOpen { return send() }
             if tries == 6 { self.keys("\u{1b}") }
             if tries < 12 { self.closeQuestion(then: send, tries: tries + 1) }
         }
@@ -554,6 +598,7 @@ final class ChatController {
 
     private func giveBack(_ d: (text: String, pictures: [(path: String, n: Int)], at: Date)) {
         pending.removeAll { ChatLog.sameMessage($0.text, d.text) }
+        markTakenBack(d.text)
         pictures = d.pictures
         input.set(d.text)
         lastSent = nil
@@ -571,7 +616,8 @@ final class ChatController {
                 return
             }
             self.pending = []
-            self.input.set(text)
+            self.markTakenBack(text)
+            if let d = self.lastSent, ChatLog.sameMessage(d.text, text) { self.pictures = d.pictures; self.input.set(d.text) } else { self.input.set(text) }
             self.updateSuggestions()
             // Cleared there (Ctrl+U clears a line before the cursor), so sending it doesn't add it twice.
             keys(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))

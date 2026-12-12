@@ -51,7 +51,7 @@ extension ChatController {
         if stripH > 0 { drawPictures(paint, in: UIRect(x: box.x + 12 * s, y: box.y + 10 * s, width: box.width - 24 * s, height: stripH)) }
         let tx = box.x + 14 * s, ty = box.y + 10 * s + stripH
         if input.isEmpty {
-            let hint = ChatText.placeholder(worker: workerName, menu: screenMenu != nil, busy: busy != nil, waiting: !onTheirWay.waiting.isEmpty,
+            let hint = ChatText.placeholder(worker: workerName, menu: screenMenu != nil, page: page != nil, busy: busy != nil, waiting: !onTheirWay.waiting.isEmpty,
                                             awaitingPlan: awaitingPlan)
             paint.label(hint, UIRect(x: tx, y: ty, width: width, height: lineH), pixels: px, color: ChatLook.dim)
         }
@@ -71,7 +71,7 @@ extension ChatController {
         }
         sol_canvas_pop_clip(paint.canvas.raw)
         drawBar(paint, in: UIRect(x: box.x + 6 * s, y: box.maxY - barH, width: box.width - 12 * s, height: barH - 4 * s))
-        if screenMenu != nil { drawScreenMenu(paint, above: box) } else if let c = opening { drawOpening(c, paint, above: box) } else if !suggestions.isEmpty { drawSuggestions(paint, above: box) } else { listRect = nil }
+        if screenMenu != nil { drawScreenMenu(paint, above: box) } else if let p = page { drawPage(p, paint, above: box) } else if let c = opening { drawOpening(c, paint, above: box) } else if !suggestions.isEmpty { drawSuggestions(paint, above: box) } else { listRect = nil }
     }
 
     var awaitingPlan: Bool {
@@ -181,6 +181,51 @@ extension ChatController {
             }
             hits.append((id, row))
         }
+    }
+
+    /// A command's page, drawn as Claude Code has it on its screen, in its own colors. Taller than there's room for, the part
+    /// around what's picked.
+    private func drawPage(_ rows: Range<Int>, _ paint: ChatPaint, above box: UIRect) {
+        guard let pane else { return }
+        let s = paint.s, pad = 10 * s, cell = paint.cellHeight, text = screenRows
+        guard cell > 0, rows.upperBound <= text.count else { return }
+        let room = max(1, Int((box.y - area.y - 12 * s - pad * 2) / cell))
+        var shown = rows
+        if rows.count > room {
+            let at = rows.last { text[$0].drop { $0 == " " }.first == "❯" } ?? rows.upperBound - 1
+            let top = max(rows.lowerBound, min(at - room / 2, rows.upperBound - room))
+            shown = top..<(top + room)
+        }
+        let h = Float(shown.count) * cell + pad * 2
+        let r = UIRect(x: box.x, y: box.y - h - 6 * s, width: box.width, height: h)
+        listRect = r
+        listCard(paint, r)
+        sol_canvas_push_clip(paint.canvas.raw, r.x, r.y, r.width, r.height)
+        defer { sol_canvas_pop_clip(paint.canvas.raw) }
+        if devRows != nil {
+            for (i, row) in shown.enumerated() { paint.mono(text[row], x: r.x + pad, y: r.y + pad + Float(i) * cell, color: ChatLook.fg) }
+        } else {
+            TerminalRenderer(canvas: paint.canvas, terminal: pane.terminal).drawRows(shown, x: r.x + pad, y: r.y + pad)
+        }
+    }
+
+    /// A key for the page on Claude Code's screen, as the terminal sends it. False for the window's own shortcuts.
+    private func pageKey(_ vk: Int32, shift: Bool, ctrl: Bool) -> Bool {
+        let plain: [Int32: String] = [0x26: "\u{1b}[A", 0x28: "\u{1b}[B", 0x27: "\u{1b}[C", 0x25: "\u{1b}[D", 0x24: "\u{1b}[H", 0x23: "\u{1b}[F",
+                                      0x21: "\u{1b}[5~", 0x22: "\u{1b}[6~", 0x2E: "\u{1b}[3~", 0x08: "\u{7f}", 0x0D: "\r", 0x1B: "\u{1b}",
+                                      0x09: shift ? "\u{1b}[Z" : "\t"]
+        if !ctrl {
+            guard let k = plain[vk] else { return false }
+            menuKey(k)
+            return true
+        }
+        // Ctrl+V pastes there (a key or an address it asks for); Ctrl with another letter is that control character.
+        if vk == 0x56 {
+            if let t = pane?.clipboardText(), !t.isEmpty { paste(t) }
+        } else if (0x41...0x5A).contains(vk), !shift {
+            menuKey(String(UnicodeScalar(UInt8(vk - 0x40))))
+        } else { return false }
+        return true
     }
 
     /// A command sent, until what it opens shows.
@@ -323,11 +368,14 @@ extension ChatController {
         let lines = paint.map { boxLines($0, width: lastBoxWidth) } ?? ChatText.wrap(input.text, width: .greatestFiniteMagnitude, measure: { Float($0.count) })
         defer { if let p = paint { keepCaretInView(boxLines(p, width: lastBoxWidth)) }; invalidate() }
         if vk == 0x1B, closePreview() { return true }
+        if page != nil { return pageKey(vk, shift: shift, ctrl: ctrl) }
         // Claude Code's own menu, over the box: its keys go to it.
         if screenMenu != nil, !ctrl {
             switch vk {
             case 0x26: menuKey("\u{1b}[A"); return true
             case 0x28: menuKey("\u{1b}[B"); return true
+            case 0x25 where input.isEmpty: menuKey("\u{1b}[D"); return true
+            case 0x27 where input.isEmpty: menuKey("\u{1b}[C"); return true
             case 0x0D where input.isEmpty: menuKey("\r"); return true
             case 0x1B: menuKey("\u{1b}"); return true
             case 0x09: menuKey("\t"); return true
@@ -408,6 +456,7 @@ extension ChatController {
         if let lead = pendingSurrogate, UTF16.isTrailSurrogate(unit) { units = [lead, unit] }
         pendingSurrogate = nil
         guard unit >= 0x20, unit != 0x7F else { return }
+        if page != nil { return menuKey(String(decoding: units, as: UTF16.self)) }
         input.insert(String(decoding: units, as: UTF16.self))
         historyIndex = nil
         updateSuggestions()

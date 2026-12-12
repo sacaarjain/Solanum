@@ -21,7 +21,7 @@ extension ChatController {
             let more = fullSummaries.filter { $0.hasPrefix(item.id + ".") }.sorted().joined()
             return notices + more + workerState.sorted { $0.key < $1.key }.map { $0.key + $0.value }.joined() + (arming ?? "") + liveWorkers.sorted().joined()
         case .user:
-            return "\(sentPictures[item.id]?.count ?? 0)|\(solidness(item.id))"
+            return "\(sentPictures[item.id]?.count ?? 0)|\(solidness(item.id))" + (item.id == editingID ? "|\(resending ?? "")|\(input.isEmpty)" : "")
         case .started:
             return liveWorkers.sorted().joined() + (startedState[item.id] ?? "") + (arming ?? "")
         default:
@@ -80,7 +80,7 @@ extension ChatController {
             if let t = turn { frames.append((t.id, t.top, max(0, bottom - t.top))) }
             turn = nil
         }
-        for item in items[from...] {
+        for item in items[from...] where !isReplaced(item.id) {
             let isUser: Bool = { if case .user = item.kind { return true } else { return false } }()
             if isUser {
                 endTurn()
@@ -217,6 +217,10 @@ extension ChatController {
     private func layout(_ item: ChatItem, previousAssistant: Bool, b: ChatBuilder, width w: Float) -> Float {
         let s = b.s, indent = ChatLook.indent * s
         switch item.kind {
+        case .user(let t) where item.id == editingID:
+            // Greyed where it was while it's edited, then what's sent in its place, until Claude Code has it.
+            return userBubble(resending ?? t, pictures: sentPictures[item.id] ?? [], id: item.id, b: b, y: 0, width: w, solid: 0,
+                              label: resending == nil && !input.isEmpty ? "Editing in the box below" : nil)
         case .user(let t):
             return userBubble(t, pictures: sentPictures[item.id] ?? [], id: item.id, b: b, y: 0, width: w, solid: solidness(item.id))
         case .assistant(let t):

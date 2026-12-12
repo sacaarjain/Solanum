@@ -462,6 +462,32 @@ final class ChatLog {
         return version.isEmpty ? name : name + " " + version
     }
 
+    /// Claude Code's prompt is on its screen: "❯" (or ">", "!" for a shell command) right under a line across, with another
+    /// below it, or in an older one's box. A command's pages (/mcp, /config…) take its place.
+    static func hasPrompt(_ rows: [String]) -> Bool {
+        func isRule(_ r: String) -> Bool { r.filter { $0 == "─" }.count > 10 }
+        let marks: Set<Character> = ["❯", ">", "!"]
+        for i in rows.indices.dropFirst().reversed() where isRule(rows[i - 1]) {
+            let t = rows[i].drop { $0 == " " || $0 == "│" || $0 == "\u{a0}" }
+            if let c = t.first, marks.contains(c), rows[(i + 1)...].contains(where: isRule) { return true }
+        }
+        return false
+    }
+
+    /// The rows of the page a command opened in the prompt's place: from the line across at its top (the first one after
+    /// what was typed, "❯ /mcp", else the last) to the last with anything on it. nil with the prompt there, or nothing.
+    static func pageRows(_ rows: [String]) -> Range<Int>? {
+        guard !hasPrompt(rows), let end = rows.lastIndex(where: { r in r.contains { $0 != " " && $0 != "\u{a0}" } }) else { return nil }
+        func isRule(_ r: String) -> Bool { r.filter { $0 == "─" }.count > 10 }
+        let typed = rows[...end].lastIndex { r in
+            let t = r.replacingOccurrences(of: "\u{a0}", with: " ")
+            return t.hasPrefix("❯ /") || t.hasPrefix("> /")
+        }
+        if let typed, let top = rows[typed...end].firstIndex(where: isRule) { return top..<(end + 1) }
+        if let top = rows[...end].lastIndex(where: isRule), top < end { return top..<(end + 1) }
+        return (typed.map { min($0 + 1, end) } ?? max(0, end - 24))..<(end + 1)
+    }
+
     /// A menu Claude Code shows on its screen (/mcp, /agents, /config…): its title, its items (the one its ❯ is on,
     /// and section labels, which can't be picked), and its keys' hint ("↑/↓ to navigate · Enter to view · Esc to
     /// close"). nil when there's none.
@@ -478,8 +504,15 @@ final class ChatLog {
         var hint: String
     }
 
-    static func screenMenu(_ rows: [String]) -> ScreenMenu? {
-        guard let f = rows.lastIndex(where: { ($0.contains("to navigate") || $0.contains("Enter to")) && $0.contains("Esc to") }) else { return nil }
+    static func screenMenu(_ screen: [String]) -> ScreenMenu? {
+        // With its prompt on screen there's no menu, whatever the conversation above it says.
+        guard !hasPrompt(screen) else { return nil }
+        let rows = screen.map { $0.replacingOccurrences(of: "\u{a0}", with: " ") }
+        // Its keys' hint, in either case: "Enter to view · Esc to close", and since 2.1 "enter to confirm · esc to cancel".
+        guard let f = rows.lastIndex(where: { r in
+            let l = r.lowercased()
+            return (l.contains("to navigate") || l.contains("enter to")) && l.contains("esc to")
+        }) else { return nil }
         let isRule: (String) -> Bool = { r in let t = r.trimmingCharacters(in: .whitespaces); return t.count > 10 && t.allSatisfy { $0 == "─" } }
         let start = (rows[..<f].lastIndex(where: isRule) ?? -1) + 1
         func indent(_ r: String) -> Int { r.prefix { $0 == " " }.count }

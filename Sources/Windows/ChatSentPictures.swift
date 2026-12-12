@@ -45,9 +45,17 @@ extension ChatController {
     // MARK: On their way
 
     /// New in the transcript: yours take the place of their greyed copies, turning solid.
-    func noteArrivals(_ new: [ChatItem]) {
+    func noteArrivals(_ new: [ChatItem], editing: Bool = false) {
         let now = Date()
+        var editing = editing
         for item in new {
+            if editing, case .user = item.kind {
+                // Sent in place of the one taken back.
+                editing = false
+                resending = nil
+                turningSolid[item.id] = now
+                continue
+            }
             guard case .user(let t) = item.kind, let i = pending.firstIndex(where: { ChatLog.sameMessage($0.text, t) }) else { continue }
             pending.remove(at: i)
             turningSolid[item.id] = now
@@ -56,6 +64,24 @@ extension ChatController {
         for i in pending.indices where queued.contains(where: { ChatLog.sameMessage($0, pending[i].text) }) { pending[i].seenQueued = now }
         pending.removeAll { now.timeIntervalSince(max($0.at, $0.seenQueued ?? $0.at)) > 60 }
         if !turningSolid.isEmpty { animateMessages() }
+    }
+
+    // MARK: Taken back to edit
+
+    private var lastUserID: String? { items.last { if case .user = $0.kind { return true } else { return false } }?.id }
+
+    /// Your latest message, when it's been taken back to edit (Esc before Claude answered): greyed where it is.
+    var editingID: String? { lastUserID.flatMap { takenBack.contains($0) || withdrawn.contains($0) ? $0 : nil } }
+
+    /// Taken back, and a later message of yours sent in its place: not shown.
+    func isReplaced(_ id: String) -> Bool { (takenBack.contains(id) || withdrawn.contains(id)) && id != lastUserID }
+
+    /// Your latest message, if it says `text`, taken back.
+    func markTakenBack(_ text: String) {
+        resending = nil
+        guard let item = items.last(where: { if case .user = $0.kind { return true } else { return false } }),
+              case .user(let t) = item.kind, ChatLog.sameMessage(t, text) else { return }
+        takenBack.insert(item.id)
     }
 
     /// What's on its way: being sent (above the busy line), and waiting for Claude to finish (under it). A message sent
