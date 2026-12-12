@@ -1250,6 +1250,7 @@ enum CoreSelfTest {
             gitPages(results)
             snippetsAndPaste(results)
             spreadsheets(results)
+            windowsProjects(results)
         }
     }
 

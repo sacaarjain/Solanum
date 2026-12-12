@@ -152,7 +152,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
     private var selectionDeleteDeadline: Date?
     private var quietWork: ((Bool) -> Void)?
     private var quietStart = Date.distantPast
-    private var lastOutputAt = Date.distantPast
+    private(set) var lastOutputAt = Date.distantPast
     static let quietTimer: UINT_PTR = 3
 
     /// Output waiting for the message loop.
@@ -176,8 +176,11 @@ final class TerminalPane: TerminalDelegate, Groupable {
         return dir + "\\" + id + ".txt"
     }
 
-    init?(host: TerminalWindow, commandLine: String, cols: Int, rows: Int, cwd: String? = nil, restoring text: String? = nil, history: String? = nil) {
+    /// `paneID`: a restored tab's own (see `paneID`); `environment`: more for its shell (a project's worker's name and ports).
+    init?(host: TerminalWindow, commandLine: String, cols: Int, rows: Int, cwd: String? = nil, restoring text: String? = nil, history: String? = nil,
+          paneID: String? = nil, environment extra: [String: String] = [:]) {
         historyID = history ?? UUID().uuidString
+        self.paneID = paneID ?? UUID().uuidString
         id = Self.nextID
         Self.nextID += 1
         self.host = host
@@ -199,6 +202,9 @@ final class TerminalPane: TerminalDelegate, Groupable {
                            "SOLANUM_ASKPASS_EXE": String(decodingCString: exe, as: UTF16.self),
                            "SOLANUM_ASKPASS_PIPE": host.askpassPipeName, "SOLANUM_ASKPASS_TOKEN": askpassToken]
             .merging(Self.historyFile(historyID).map { ["SOLANUM_HISTFILE": $0] } ?? [:]) { a, _ in a }
+            // Solanum's MCP server finds this tab through these (Projects); a worker's own environment with them.
+            .merging(["SOLANUM_PANE_ID": self.paneID].merging(Projects.pipeName.isEmpty ? [:] : ["SOLANUM_SOCKET": Projects.pipeName]) { a, _ in a }) { a, _ in a }
+            .merging(extra) { _, b in b }
         guard let pty = ConPTY(commandLine: commandLine, extraEnvironment: environment, cwd: cwd ?? home, cols: cols, rows: rows) else { return nil }
         self.pty = pty
         let target = UInt(bitPattern: hwnd), id = id
@@ -504,8 +510,11 @@ final class TerminalPane: TerminalDelegate, Groupable {
     func terminalBlockFinished(_ t: Terminal, block: Block) {
         // A commit, a checkout, an edit: git's state may have changed.
         host?.paneCommandFinished(self)
-        // A long command in a tab you're not watching: a card when it's done.
-        if !isWatched, let card = NoticeRules.commandFinished(command: block.command, duration: block.duration, exitCode: block.exitCode,
+        // A long command in a tab you're not watching: a card when it's done. Not one an agent ran here (run_in_tab,
+        // open_tab): its finishing is that agent's news (Projects tells it), not yours.
+        let byAgent = agentSentCommand
+        if !block.command.isEmpty { agentSentCommand = false }
+        if !isWatched, !byAgent, let card = NoticeRules.commandFinished(command: block.command, duration: block.duration, exitCode: block.exitCode,
                                                               threshold: AppSettings.shared.notifyAfterSeconds, place: noticePlace) {
             TerminalWindow.postNotice(card, about: self)
         }
@@ -855,7 +864,9 @@ final class TerminalPane: TerminalDelegate, Groupable {
         }
         guard next != agent else { return false }
         agentWatch.update(working: next?.status == .working)
+        let old = agent
         agent = next
+        Projects.agentChanged(self, from: old)
         return true
     }
 
@@ -1198,6 +1209,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
     }
 
     func keyDown(_ key: Int32, shift: Bool, ctrl: Bool, alt: Bool) -> Bool {
+        lastKeyAt = Date()
         if key == Win.VK_F4 && alt { return false }
 
         // Plain Ctrl+C, V and X act on the clipboard where that can't take anything from the program.
@@ -1350,6 +1362,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
 
     /// A character from the keyboard or an input method, which arrives in UTF-16 units.
     func typed(_ unit: UInt16, meta: Bool) {
+        lastKeyAt = Date()
         if UTF16.isLeadSurrogate(unit) {
             pendingSurrogate = unit
             return
@@ -1484,6 +1497,29 @@ final class TerminalPane: TerminalDelegate, Groupable {
     }
 
     private func send(_ text: String) { pty?.write(Array(text.utf8)) }
+
+    // MARK: - Projects (ProjectsWindows.swift)
+
+    /// Names this pane to Solanum's MCP server, through SOLANUM_PANE_ID in its shell; kept across restarts, so the tabs
+    /// its agent opened, and its project, still know it.
+    let paneID: String
+    /// When a key was last typed here: Projects won't paste a report into a prompt being written.
+    private(set) var lastKeyAt = Date.distantPast
+    /// An agent typed the command now running (run_in_tab, open_tab): no corner card when it finishes.
+    var agentSentCommand = false
+
+    /// Keys sent as if typed (Return, arrows, a command), whether or not the tab is showing.
+    func sendKeys(_ text: String) { write(Array(text.utf8)) }
+
+    /// Text pasted as Ctrl+V would (bracketed for an agent), whether or not the tab is showing.
+    func sendPaste(_ raw: String) {
+        let text = raw.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r").replacingOccurrences(of: "\u{1b}", with: "")
+        let bracketed = terminal.bracketedPaste || agent != nil
+        write(Array((bracketed ? "\u{1b}[200~" + text + "\u{1b}[201~" : text).utf8))
+    }
+
+    /// Looks again at the agent running here (at most once a second).
+    func refreshAgent() { _ = updateAgent() }
 
     // MARK: - A shell as someone else on the host (sudo -i -u), as on the Mac
 

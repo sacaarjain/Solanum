@@ -103,4 +103,43 @@ enum ProjectBook {
         guard let group else { return nil }
         return projects.first { $0.group === group }
     }
+
+    // MARK: Tabs agents opened (open_tab)
+
+    /// Every tab an agent opened that's still open, and who opened it.
+    private(set) static var openers: [TabOpener] = []
+
+    static func addOpener(_ o: TabOpener) { openers.append(o); changed() }
+    static func removeOpener(of pane: TerminalPane) { openers.removeAll { $0.tab === pane || $0.tab == nil } }
+    /// Who opened this tab, if an agent did.
+    static func opener(of pane: TerminalPane) -> TabOpener? { openers.first { $0.tab === pane } }
+    /// The tabs `pane`'s agent opened that are still open, oldest first.
+    static func opened(by pane: TerminalPane) -> [TerminalPane] {
+        openers.filter { $0.pane == pane.paneID }.sorted { $0.opened < $1.opened }.compactMap(\.tab)
+    }
+
+    // MARK: Plans proposed (propose_plan)
+
+    /// The last plan each Lead proposed, by its pane's id, for the chat's card: propose_plan's arguments (summary,
+    /// workers, keep, handoff, …) as Claude sent them, and when.
+    static var plans: [String: (args: [String: Any], at: Date)] = [:]
+    static func plan(for pane: TerminalPane) -> (args: [String: Any], at: Date)? { plans[pane.paneID] }
+}
+
+/// Who opened a tab (open_tab): the agent's pane (by its id), the id the tools know the tab by, and when. Only that
+/// agent can type into, read or close it; the Agents side lists it under that agent.
+final class TabOpener {
+    let pane: String
+    let id: String
+    let opened: Date
+    weak var tab: TerminalPane?
+    /// When the agent last read it (read_tab): a notice about a command that ended before that isn't news.
+    var lastRead: Date?
+
+    init(pane: String, id: String, tab: TerminalPane, opened: Date = Date()) {
+        self.pane = pane
+        self.id = id
+        self.tab = tab
+        self.opened = opened
+    }
 }

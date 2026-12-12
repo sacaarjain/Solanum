@@ -11,6 +11,16 @@ if ProcessInfo.processInfo.environment["SOLANUM_ASKPASS"] == "1" {
     exit(Askpass.runHelper(prompt: CommandLine.arguments.dropFirst().joined(separator: " ")))
 }
 
+// Claude Code's MCP server for Solanum's projects: each tool call relayed to the running Solanum (ProjectsRelay).
+if let flag = CommandLine.arguments.firstIndex(of: "--mcp"), CommandLine.arguments.indices.contains(flag + 1) {
+    exit(MCPServer.run(CommandLine.arguments[flag + 1]))
+}
+
+// The hook a project's worker sharing its Lead's folder runs before each edit: allowed, or refused (exit 2).
+if CommandLine.arguments.contains("--claim-check") {
+    exit(Projects.runClaimHook())
+}
+
 if CommandLine.arguments.contains("--selftest") {
     let results = CoreSelfTest.Results()
     CoreSelfTest.run(results)
@@ -730,6 +740,7 @@ if CommandLine.arguments.contains("--resize-probe") {
 if CommandLine.arguments.contains("--window-test") {
     // Unbuffered, so that whatever happens the log shows how far it got.
     setvbuf(stdout, nil, _IONBF, 0)
+    Projects.startServer()
     exit(WindowSelfTest.runWindow())
 }
 
@@ -747,4 +758,6 @@ if CommandLine.arguments.contains("--restart-running") {
     exit(AppRestart.askRunningToRestart())
 }
 
+// Claude Code in a tab reaches Solanum's projects through this (each tab's shell is told its name).
+Projects.startServer()
 exit(TerminalWindow.runApp())

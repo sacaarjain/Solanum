@@ -32,6 +32,12 @@ struct SavedSession: Codable {
         var history: String?
         /// The folder its sidebar was pinned to, on this PC: it comes back pinned there.
         var pinned: String?
+        /// Its pane's id (SOLANUM_PANE_ID), so the tabs its agent opened, and its project, still know it.
+        var id: String?
+        /// A project's worker: who it is (ProjectsSession.swift).
+        var worker: SavedWorker?
+        /// A tab an agent opened (open_tab): who, and what it was running, to run again.
+        var opener: SavedOpener?
     }
     struct Page: Codable {
         var path: String
@@ -45,6 +51,8 @@ struct SavedSession: Codable {
         var name: String
         var color: String
         var collapsed: Bool
+        /// It's a project's group: kept so a restart brings the project back, its Lead and workers.
+        var project: SavedProject? = nil
     }
 
     var tabs: [Tab]

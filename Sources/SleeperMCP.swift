@@ -7,15 +7,7 @@ import Foundation
 //
 // Sleeper's API is read-only: the tools read and advise, and moves are made in the Sleeper app.
 
-/// What a server offers: its name and instructions for Claude, its tools, and running one.
-protocol MCPTools {
-    var mcpServerInfo: [String: Any] { get }
-    var mcpInstructions: String { get }
-    var mcpDefinitions: [[String: Any]] { get }
-    func call(_ name: String, _ args: [String: Any]) throws -> Any
-}
-
-enum MCPServer {
+extension MCPServer {
     /// Runs the server named on the command line until stdin closes; the process's exit status.
     static func run(_ name: String) -> Int32 {
         switch name {
@@ -25,83 +17,6 @@ enum MCPServer {
             FileHandle.standardError.write("Solanum: no MCP server named \(name). Known: sleeper, \(ProjectTools.serverName)\n".data(using: .utf8)!)
             return 2
         }
-    }
-
-    private static func serve(_ tools: MCPTools) -> Int32 {
-        setvbuf(stdout, nil, _IOLBF, 0)
-        while let line = readLine(strippingNewline: true) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty else { continue }
-            guard let data = trimmed.data(using: .utf8), let msg = try? JSONSerialization.jsonObject(with: data) else {
-                write(["jsonrpc": "2.0", "id": NSNull(), "error": ["code": -32700, "message": "Parse error"]])
-                continue
-            }
-            // A batch is answered as one, too.
-            if let batch = msg as? [[String: Any]] {
-                let replies = batch.compactMap { handle($0, tools) }
-                if !replies.isEmpty { writeAny(replies) }
-            } else if let m = msg as? [String: Any], let reply = handle(m, tools) {
-                write(reply)
-            }
-        }
-        return 0
-    }
-
-    static func handle(_ m: [String: Any], _ tools: MCPTools) -> [String: Any]? {
-        let id = m["id"]
-        guard let method = m["method"] as? String else { return nil }
-        // Notifications (no id) get no answer.
-        func reply(_ result: [String: Any]) -> [String: Any]? { id == nil ? nil : ["jsonrpc": "2.0", "id": id!, "result": result] }
-        func fail(_ code: Int, _ message: String) -> [String: Any]? {
-            id == nil ? nil : ["jsonrpc": "2.0", "id": id!, "error": ["code": code, "message": message]]
-        }
-        let params = m["params"] as? [String: Any] ?? [:]
-        switch method {
-        case "initialize":
-            let asked = params["protocolVersion"] as? String
-            let known = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-            return reply([
-                "protocolVersion": asked.flatMap { known.contains($0) ? $0 : nil } ?? "2025-06-18",
-                "capabilities": ["tools": ["listChanged": false]],
-                "serverInfo": tools.mcpServerInfo,
-                "instructions": tools.mcpInstructions,
-            ])
-        case "ping": return reply([:])
-        case "tools/list": return reply(["tools": tools.mcpDefinitions])
-        case "tools/call":
-            guard let name = params["name"] as? String else { return fail(-32602, "Missing tool name") }
-            let args = params["arguments"] as? [String: Any] ?? [:]
-            guard tools.mcpDefinitions.contains(where: { $0["name"] as? String == name }) else {
-                return fail(-32602, "Unknown tool: \(name)")
-            }
-            do {
-                let out = try tools.call(name, args)
-                return reply(["content": [["type": "text", "text": text(out)]], "isError": false])
-            } catch {
-                return reply(["content": [["type": "text", "text": error.localizedDescription]], "isError": true])
-            }
-        case "resources/list": return reply(["resources": []])
-        case "prompts/list": return reply(["prompts": []])
-        default:
-            if method.hasPrefix("notifications/") { return nil }
-            return fail(-32601, "Method not found: \(method)")
-        }
-    }
-
-    /// A tool's result as text: JSON (compact, keys sorted so it reads the same each time), or a plain string.
-    static func text(_ v: Any) -> String {
-        if let s = v as? String { return s }
-        guard JSONSerialization.isValidJSONObject(v),
-              let d = try? JSONSerialization.data(withJSONObject: v, options: [.sortedKeys, .withoutEscapingSlashes]) else { return "\(v)" }
-        return String(decoding: d, as: UTF8.self)
-    }
-
-    private static func write(_ obj: [String: Any]) { writeAny(obj) }
-
-    private static func writeAny(_ obj: Any) {
-        guard let d = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]) else { return }
-        FileHandle.standardOutput.write(d)
-        FileHandle.standardOutput.write("\n".data(using: .utf8)!)
     }
 }
 
