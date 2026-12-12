@@ -49,6 +49,8 @@ int32_t sol_canvas_begin(SolCanvas *canvas, uint32_t background);
 /// S_FALSE (1) when there's no last frame to keep (a new or recreated target): the whole window must be drawn.
 int32_t sol_canvas_begin_part(SolCanvas *canvas, uint32_t background, float x, float y, float width, float height);
 int32_t sol_canvas_end(SolCanvas *canvas);
+/// For tests: part of what the window's target holds after a frame, as 0xAARRGGBB, top row first. Negative if it can't be read.
+int32_t sol_canvas_read_window(SolCanvas *canvas, int32_t x, int32_t y, int32_t width, int32_t height, uint32_t *pixels);
 
 void sol_canvas_fill_rect(SolCanvas *canvas, float x, float y, float width, float height, uint32_t color, float alpha);
 void sol_canvas_stroke_rect(SolCanvas *canvas, float x, float y, float width, float height, uint32_t color, float thickness);

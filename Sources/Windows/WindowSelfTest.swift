@@ -3302,6 +3302,60 @@ enum WindowSelfTest {
             window.drawSpinners()
             return chat.spinnerRect != nil && window.spinnerPaints == paints + 1
         }))
+        // The same moment of the flower, in a whole frame and then alone over another moment's: the same pixels, in its
+        // square and around it. (The square once lacked the theme's gradient, and flashed red in a theme with a red top.)
+        var flowerDetail = ""
+        steps.append(Step(name: "chat view: the flower drawn alone leaves the background a whole frame has", action: {}, done: {
+            let settings = AppSettings.shared, keys = ["background-opacity", "see-through"], was = keys.map { settings.file[$0] }
+            let picked = chat.selectedTurn
+            var wrong: [String] = []
+            func read(_ r: UIRect) -> [UInt32]? {
+                let margin: Int32 = 8, w = Int32(r.width) + 2 * margin, h = Int32(r.height) + 2 * margin
+                var pixels = [UInt32](repeating: 0, count: Int(w * h))
+                return sol_canvas_read_window(window.canvas.raw, Int32(r.x) - margin, Int32(r.y) - margin, w, h, &pixels) >= 0 ? pixels : nil
+            }
+            func compare(_ name: String) {
+                for moment in [1000.0, 1000.7, 1001.9] {
+                    chat.busy = "Working…"
+                    ChatSpinner.timeForTest = moment
+                    let frames = window.paints, bars = window.statusBarPaints
+                    window.redrawNowForTest()
+                    // With another window over the rest, only the status bar is asked for: tried again on the next tick.
+                    guard window.paints == frames + 1, window.statusBarPaints == bars else { return wrong.append("\(name): no whole frame") }
+                    guard let r = chat.spinnerRect, let whole = read(r) else { return wrong.append("\(name): no flower to read") }
+                    let paints = window.spinnerPaints
+                    ChatSpinner.timeForTest = moment + 0.4
+                    window.drawSpinners()
+                    let other = read(r)
+                    ChatSpinner.timeForTest = moment
+                    window.drawSpinners()
+                    guard window.spinnerPaints == paints + 2, let alone = read(r), other != whole else { return wrong.append("\(name): not drawn alone") }
+                    if let i = whole.indices.first(where: { whole[$0] != alone[$0] }) {
+                        let count = whole.indices.filter { whole[$0] != alone[$0] }.count
+                        return wrong.append("\(name): \(count) pixels differ, the first \(String(whole[i], radix: 16)) in a whole frame, \(String(alone[i], radix: 16)) alone")
+                    }
+                }
+            }
+            for (name, opacity, through) in [("solid", "1", "wallpaper"), ("over the wallpaper", "0.9", "wallpaper"), ("over other windows", "0.9", "windows")] {
+                settings.set("background-opacity", opacity)
+                settings.set("see-through", through)
+                compare(name)
+            }
+            chat.selectedTurn = chat.turnFrames.last?.id
+            compare("a turn picked")
+            chat.selectedTurn = picked
+            var theme = settings.theme.with(background: "#32080E", background2: .some("#000000"))
+            theme.image = ThemeImage(file: chatPicture, blur: 17, tint: 0.5)
+            settings.setThemeDraft((settings.themeName, theme))
+            compare("a theme's picture and gradient")
+            settings.setThemeDraft(nil)
+            for (key, value) in zip(keys, was) { if let value { settings.set(key, value) } else { settings.remove(key) } }
+            ChatSpinner.timeForTest = nil
+            let detail = wrong.joined(separator: "; ")
+            if detail != flowerDetail, !detail.isEmpty { print("    \(detail)") }
+            flowerDetail = detail
+            return wrong.isEmpty
+        }))
         steps.append(Step(name: "chat view: sent, it turns solid, with its picture from the transcript", action: {
             let data = (FileManager.default.contents(atPath: chatPicture) ?? Data()).base64EncodedString()
             let line = #"{"type":"user","uuid":"s-u4","message":{"content":[{"type":"text","text":"look at [Image #4] please"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":""# + data + #""}}]}}"# + "\n"
