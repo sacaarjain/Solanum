@@ -191,7 +191,7 @@ extension ChatController {
 
     /// Claude's mark, by its message.
     private func mark(_ b: ChatBuilder, y: Float) {
-        b.text("✳", x: 2 * b.s, y: y, width: 18 * b.s, pixels: 14 * b.s, flags: 1, color: ChatLook.claude)
+        b.text("✻", x: 2 * b.s, y: y, width: 18 * b.s, pixels: 14 * b.s, flags: 1, color: ChatLook.claude)
     }
 
     private func assistant(_ t: String, b: ChatBuilder, y: Float, width w: Float) -> Float {

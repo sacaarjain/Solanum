@@ -121,8 +121,8 @@ extension ChatController {
         let ink: UInt32 = TerminalPalette.chatLuminance(TerminalPalette.accent) > 0.55 ? 0x000000 : 0xFFFFFF
         paint.icon(stop ? 0xE71A : 0xE74A, send, pixels: (stop ? 10 : 12) * s, color: ink, alpha: on ? 1 : 0.6)
         hits.append((id, send))
-        let hint = "@ files · / commands", hw = Float(hint.count) * paint.cellWidth
-        if send.x - 12 * s - hw > x { paint.mono(hint, x: send.x - 12 * s - hw, y: bar.y + (bar.height - paint.cellHeight) / 2, color: ChatLook.dim) }
+        let hint = "@ files · / commands", hw = paint.width(hint, pixels: 11.5 * s)
+        if send.x - 12 * s - hw > x { paint.label(hint, UIRect(x: send.x - 12 * s - hw, y: bar.y, width: hw + 2, height: bar.height), pixels: 11.5 * s, color: ChatLook.dim) }
     }
 
     private func listCard(_ paint: ChatPaint, _ r: UIRect) {

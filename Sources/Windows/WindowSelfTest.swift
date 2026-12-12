@@ -2880,13 +2880,18 @@ enum WindowSelfTest {
             chat.readNow()
             chat.invalidate()
         }, done: {
-            chat.shown && chat.running && chat.items.count == 5 && window.area(for: pane).y > window.chatHeaderArea(for: pane).y
+            chat.shown && chat.running && chat.thumb == 0 && chat.items.count == 5 && window.area(for: pane).y > window.chatHeaderArea(for: pane).y
                 && chat.headerHits.count == 2 && chatHit("plan.start.s-p1") != nil && chatHit("send") != nil
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat.png") } ?? true)
         }))
+        steps.append(Step(name: "chat view: scrolled to the top, Page Up", action: {
+            for _ in 0..<12 { _ = window.keyDown(0x21, shift: false, ctrl: false, alt: false) }
+        }, done: { (chat.fromBottom > 0 || chat.lastContent <= chat.lastView) && chat.hits.contains { $0.id.hasPrefix("group.") } }))
         steps.append(Step(name: "chat view: a tool group opens with a click", action: {
             if let r = chat.hits.last(where: { $0.id.hasPrefix("group.") })?.rect { window.click(r) }
         }, done: { !chat.openGroups.isEmpty }))
+        steps.append(Step(name: "chat view: back at the end", action: { chat.scroll(by: -1_000_000) },
+                          done: { chat.fromBottom == 0 && chat.hits.contains { $0.id == "plan.start.s-p1" } }))
         steps.append(Step(name: "chat view: typing \"/m\" lists commands over the box", action: { pane.type("/m") }, done: {
             chat.input.text == "/m" && chat.suggestions.contains { $0.insert == "/model" } && chat.listRect != nil
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-slash.png") } ?? true)
