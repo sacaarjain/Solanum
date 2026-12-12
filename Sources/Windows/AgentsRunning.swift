@@ -37,6 +37,11 @@ final class AgentsRunning {
         let window: Int
         /// What it left running (background tasks), oldest first.
         var tasks: [AgentTask] = []
+
+        /// What it's still waiting on, stopped (see AgentHold): a project's entry is its Lead's.
+        var hold: AgentHold? { info.status == .done ? pane?.hold : nil }
+        var rgb: UInt32 { hold?.rgb ?? info.status.rgb }
+        var label: String { hold?.label ?? info.status.label }
     }
 
     private(set) var entries: [Entry] = []
@@ -46,6 +51,9 @@ final class AgentsRunning {
     var unseen: Int { entries.filter { $0.note != nil }.count }
     /// What the pills show, to redraw only when it changes.
     private(set) var signature = ""
+
+    /// What `pane`'s agent left running (background tasks), from the last scan.
+    func tasks(of pane: TerminalPane) -> [AgentTask] { tasksForTest[ObjectIdentifier(pane)] ?? tasks[ObjectIdentifier(pane)] ?? [] }
 
     // MARK: Background tasks
 
@@ -82,14 +90,14 @@ final class AgentsRunning {
         for (id, pane) in panes {
             let now = found[id] ?? []
             let running = Set(now.map(\.pid))
-            let idle = pane.agent.map { $0.status != .working } ?? false
+            let idle = pane.agentShown.map { $0.status != .working } ?? false
             var bg = background[id, default: []].intersection(running)
             if idle { bg.formUnion(running) }
             background[id] = bg
             let shown = now.filter { bg.contains($0.pid) }
             let before = tasks[id] ?? []
             // One that's finished while the agent's stopped, in a tab you're not looking at: news.
-            if idle, pane.host?.isWatching(pane) == false, let done = before.first(where: { !running.contains($0.pid) }), let status = pane.agent?.status {
+            if idle, pane.host?.isWatching(pane) == false, let done = before.first(where: { !running.contains($0.pid) }), let status = pane.agentShown?.status {
                 announce(Note(status: status, prompt: nil, reply: nil, worked: Date().timeIntervalSince(done.started), task: done.shown), from: pane)
             }
             if shown != before { tasks[id] = shown; changed = true }
@@ -101,11 +109,14 @@ final class AgentsRunning {
         }
     }
 
-    /// For tests: a tab's background tasks, as if scanned.
+    /// For tests: a tab's background tasks, as if scanned (and kept, whatever the scans find, until set again; empty
+    /// lets the scans have it back).
     func setTasksForTest(_ list: [AgentTask], for pane: TerminalPane) {
         tasks[ObjectIdentifier(pane)] = list
+        tasksForTest[ObjectIdentifier(pane)] = list.isEmpty ? nil : list
         refresh()
     }
+    private var tasksForTest: [ObjectIdentifier: [AgentTask]] = [:]
 
     /// The order you've dragged them into (by pane), for as long as Solanum runs; empty for theirs.
     private var ownOrder: [ObjectIdentifier] = []
@@ -134,16 +145,21 @@ final class AgentsRunning {
         let windows = TerminalWindow.allWindows
         for (w, window) in windows.enumerated() {
             for p in window.allPanes {
-                guard let info = p.agent, info.status != .failed else {
+                guard let info = p.agentShown, info.status != .failed else {
                     if p.agentNote != nil { p.agentNote = nil }
                     continue
                 }
                 // Seen once you're looking at it; stale once it's working again.
                 if p.agentNote != nil, window.isWatching(p) || info.status == .working { p.agentNote = nil }
                 list.append(Entry(pane: p, info: info, note: p.agentNote, title: p.tabTitle,
-                                  group: p.group.map { ($0.name, $0.color.rgb) }, window: w + 1, tasks: tasks[ObjectIdentifier(p)] ?? []))
+                                  group: p.group.map { ($0.name, $0.color.rgb) }, window: w + 1, tasks: tasks(of: p)))
             }
         }
+        // (A worker's state, which folding hides, still shows on the Agents side and its tab: their holds are in the signature.)
+        let holds = list.map { $0.pane?.hold?.label ?? "" }.joined(separator: ",")
+        // Every agent's background tasks are looked for, workers' too (folded into their Lead's entry below).
+        let all = list.compactMap(\.pane)
+        list = Self.foldProjects(list)
         let ids = Set(list.compactMap { $0.pane.map(ObjectIdentifier.init) })
         ownOrder.removeAll { !ids.contains($0) }
         let placed = Dictionary(ownOrder.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { a, _ in a })
@@ -151,27 +167,44 @@ final class AgentsRunning {
             let pa = a.element.pane.flatMap { placed[ObjectIdentifier($0)] } ?? Int.max
             let pb = b.element.pane.flatMap { placed[ObjectIdentifier($0)] } ?? Int.max
             if pa != pb { return pa < pb }
-            let ua = Self.order(a.element.info.status), ub = Self.order(b.element.info.status)
+            let ua = AgentSummary.order(a.element.info.status), ub = AgentSummary.order(b.element.info.status)
             return ua != ub ? ua < ub : a.offset < b.offset
         }.map(\.element)
-        if let a = announcing, Date() >= a.until || a.pane.agentNote == nil || !list.contains(where: { $0.pane === a.pane }) { announcing = nil }
-        scanTasks(list.compactMap(\.pane))
+        if let a = announcing, Date() >= a.until || a.pane.agentNote == nil || !all.contains(where: { $0 === a.pane }) { announcing = nil }
+        scanTasks(all)
         // (Each task by its minutes running too, so the list's "12m" moves on.)
         let sig = list.map { e in "\(e.pane.map { ObjectIdentifier($0).hashValue } ?? 0) \(e.info.kind.command) \(e.info.status) \(e.title) \(e.group?.name ?? "-") \(e.note != nil) \(e.window) "
             + e.tasks.map { "\($0.pid):\(Int(-$0.started.timeIntervalSinceNow / 60))" }.joined(separator: ",") }
-            .joined(separator: "|") + (announcing.map { " announcing \($0.note.at.timeIntervalSince1970)" } ?? "") + " \(ownOrder.count)"
+            .joined(separator: "|") + (announcing.map { " announcing \($0.note.at.timeIntervalSince1970)" } ?? "") + " \(ownOrder.count) " + holds
         entries = list
         let changed = sig != signature
         signature = sig
         return changed
     }
 
-    private static func order(_ s: AgentStatus) -> Int {
-        switch s {
-        case .waiting: return 0
-        case .working: return 1
-        case .done: return 2
-        case .failed: return 3
+    /// A project is one entry, its Lead's (see Core's ProjectFold): the most pressing state among its Lead and workers
+    /// (needing you, then working), news from any of them, their tasks, and "Lead + 3 workers" for its name. Workers
+    /// whose Lead isn't running an agent stay entries of their own.
+    static func foldProjects(_ list: [Entry]) -> [Entry] {
+        let projects = ProjectBook.projects
+        func id(_ p: ProjectInfo?) -> Int? { p.flatMap { p in projects.firstIndex { $0 === p } } }
+        let roles = list.map { e -> ProjectFold.Role in
+            guard let pane = e.pane else { return .none }
+            if let i = id(ProjectBook.led(by: pane)) { return .lead(i) }
+            if let i = id(ProjectBook.worker(pane)?.project) { return .worker(i) }
+            return .none
+        }
+        return ProjectFold.fold(roles).map { kept in
+            let e = list[kept.index]
+            guard !kept.workers.isEmpty else { return e }
+            let all = [e] + kept.workers.map { list[$0] }
+            let status = ProjectFold.status(all.map(\.info.status)) ?? e.info.status
+            let name = e.pane.flatMap { ProjectBook.led(by: $0)?.name } ?? e.title
+            let n = kept.workers.count
+            // Its group's chip says the project's name; without one, its name is said here.
+            let title = e.group.map { !$0.name.isEmpty } == true ? "Lead + \(n) worker\(n == 1 ? "" : "s")" : ProjectFold.place(name, workers: n)
+            return Entry(pane: e.pane, info: AgentInfo(kind: e.info.kind, status: status), note: all.compactMap(\.note).first, title: title,
+                         group: e.group, window: e.window, tasks: all.flatMap(\.tasks))
         }
     }
 
@@ -198,14 +231,11 @@ final class AgentsRunning {
     }
 
     /// "1 needs you · 2 working · 5 done", "1 agent working", "8 agents done".
-    static func label(_ statuses: [AgentStatus]) -> String {
-        let waiting = statuses.filter { $0 == .waiting }.count
-        let working = statuses.filter { $0 == .working }.count
-        let done = statuses.count - waiting - working
-        let parts = [(waiting, waiting == 1 ? "needs you" : "need you"), (working, "working"), (done, "done")].filter { $0.0 > 0 }
-        if parts.count == 1, let only = parts.first { return "\(only.0) agent\(only.0 == 1 ? "" : "s") \(only.1)" }
-        return parts.map { "\($0.0) \($0.1)" }.joined(separator: " · ")
-    }
+    static func label(_ statuses: [AgentStatus]) -> String { AgentSummary.label(statuses, holds: statuses.map { _ in nil }) }
+
+    /// As that, but stopped ones still waiting (see AgentHold) aren't counted done: "1 running a command", "1 agent
+    /// waiting on workers".
+    static func label(_ entries: [Entry]) -> String { AgentSummary.label(entries.map(\.info.status), holds: entries.map(\.hold)) }
 
     /// "T1 finished · 4m 23s", "T2 needs you".
     static func announcement(_ n: Note, _ pane: TerminalPane) -> String {
@@ -299,7 +329,7 @@ final class AgentsPill {
 
     private var label: String {
         if let a = AgentsRunning.shared.announcing { return AgentsRunning.announcement(a.note, a.pane) }
-        return AgentsRunning.label(entries.map(\.info.status))
+        return AgentsRunning.label(entries)
     }
     private var badge: String? {
         let n = AgentsRunning.shared.unseen
@@ -434,9 +464,14 @@ final class AgentsPill {
             guard x < r.maxX - 6 * s else { break }
             let slot = Self.slot(e) * s
             let cx = x + slot / 2, cy = r.y + r.height / 2
-            sol_canvas_fill_ellipse(c, cx, cy, 3 * s, 3 * s, e.info.status.rgb, 1)
+            // Stopped but still waiting on something: a ring in the hold's color, in place of the dot.
+            if let hold = e.hold {
+                hold.drawRing(on: p.canvas, x: cx, y: cy, d: 6 * s, scale: s)
+            } else {
+                sol_canvas_fill_ellipse(c, cx, cy, 3 * s, 3 * s, e.info.status.rgb, 1)
+            }
             // Stopped, but with background tasks running: its right half in the working color.
-            if !e.tasks.isEmpty, e.info.status != .working {
+            if !e.tasks.isEmpty, e.info.status != .working, e.hold == nil {
                 sol_canvas_push_clip(c, cx, cy - 4 * s, 4 * s, 8 * s)
                 sol_canvas_fill_ellipse(c, cx, cy, 3 * s, 3 * s, AgentStatus.working.rgb, 1)
                 sol_canvas_pop_clip(c)
@@ -449,7 +484,7 @@ final class AgentsPill {
                     let a = Float(k) / 24 * 2 * .pi
                     xy += [cx + cos(a) * ring, cy + sin(a) * ring]
                 }
-                xy.withUnsafeBufferPointer { sol_canvas_stroke_polyline(c, $0.baseAddress, Int32(xy.count / 2), 1, e.info.status.rgb, 1, 1.2 * s) }
+                xy.withUnsafeBufferPointer { sol_canvas_stroke_polyline(c, $0.baseAddress, Int32(xy.count / 2), 1, e.rgb, 1, 1.2 * s) }
             }
             x += slot
         }
@@ -535,7 +570,7 @@ final class AgentsPill {
             right -= tw + 4 * s
         }
         if !measuring {
-            p.label(AgentsRunning.label(list.map(\.info.status)), UIRect(x: x0 + pad, y: y, width: max(0, right - x0 - pad), height: 22 * s), pixels: 13.5, semibold: true)
+            p.label(AgentsRunning.label(list), UIRect(x: x0 + pad, y: y, width: max(0, right - x0 - pad), height: 22 * s), pixels: 13.5, semibold: true)
         }
         y += 32 * s
         listTop = y
@@ -602,10 +637,15 @@ final class AgentsPill {
         // Its mark and its state's dot, as on its tab.
         let mark = 16 * s
         AgentMarks.draw(e.info.kind, on: p.canvas, in: UIRect(x: r.x + 10 * s, y: r.y + (r.height - mark) / 2, width: mark, height: mark), scale: s)
-        sol_canvas_fill_ellipse(c, r.x + 10 * s + mark + 6 * s, r.y + r.height / 2, 3 * s, 3 * s, e.info.status.rgb, 1)
+        if let hold = e.hold {
+            hold.drawRing(on: p.canvas, x: r.x + 10 * s + mark + 6 * s, y: r.y + r.height / 2, d: 6 * s, scale: s)
+        } else {
+            sol_canvas_fill_ellipse(c, r.x + 10 * s + mark + 6 * s, r.y + r.height / 2, 3 * s, 3 * s, e.info.status.rgb, 1)
+        }
         let nameX = r.x + 10 * s + mark + 16 * s
-        var status = e.info.status.label
-        if !e.tasks.isEmpty { status += " · \(e.tasks.count) task\(e.tasks.count == 1 ? "" : "s") running" }
+        var status = e.label
+        // Stopped but not idle: what it left running (said already when it's what it waits on).
+        if !e.tasks.isEmpty, e.hold == nil { status += " · \(e.tasks.count) task\(e.tasks.count == 1 ? "" : "s") running" }
         if pane === self.pane { status += " · here" } else if several { status += " · window \(e.window)" }
         let sw = p.width(status, pixels: 11.5, semibold: true)
         let nameEnd = r.maxX - 12 * s - sw - 10 * s
@@ -624,7 +664,7 @@ final class AgentsPill {
         }
         p.label(e.title, UIRect(x: x, y: r.y, width: max(0, nameEnd - x), height: r.height), pixels: 12.5, semibold: true)
         p.label(status, UIRect(x: r.maxX - 12 * s - sw, y: r.y, width: sw + 2 * s, height: r.height), pixels: 11.5, semibold: true,
-                color: PromptChangesPanel.mix(e.info.status.rgb, fg, 0.25))
+                color: PromptChangesPanel.mix(e.rgb, fg, 0.25))
         var ly = r.maxY - 4 * s
         for (line, alpha) in lines {
             p.label(line, UIRect(x: nameX, y: ly, width: max(0, full.maxX - 12 * s - nameX), height: Self.lineH * s), pixels: 11.5, alpha: alpha)

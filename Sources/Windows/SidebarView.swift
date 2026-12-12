@@ -28,6 +28,41 @@ struct SidebarPlace {
     var tree = FileTree.Place()
     var pinned: String?
     var followed: String?
+    /// Its Files or Agents, shown again on returning to it (nil: not chosen yet, it takes what's showing).
+    var mode: SidebarMode?
+}
+
+/// The left sidebar shows files (the tree) or agents (the Agents side: the project and its agents, see AgentRail),
+/// switched on its title row, as on the Mac.
+enum SidebarMode: String { case files, agents }
+
+/// The Files | Agents switch at the right of the left sidebar's title row: a thumb that glides to the word picked.
+enum SidebarModeSwitch {
+    static let titles = ["Files", "Agents"]
+    static let slideTime = 0.24
+
+    static func rect(_ l: SidebarLayout) -> UIRect {
+        let w = (104 * l.scale).rounded(), t = l.title
+        return UIRect(x: l.area.maxX - 8 * l.scale - w, y: t.y, width: w, height: t.height)
+    }
+
+    /// The heading's room, left of the switch.
+    static func title(_ l: SidebarLayout) -> UIRect {
+        let t = l.title
+        return UIRect(x: t.x, y: t.y, width: max(rect(l).x - 8 * l.scale - t.x, 0), height: t.height)
+    }
+
+    /// Where the Agents side goes: everything under the title row.
+    static func rail(_ l: SidebarLayout) -> UIRect {
+        let top = l.title.maxY + 4 * l.scale
+        return UIRect(x: l.area.x, y: top, width: l.area.width, height: max(l.area.maxY - top, 0))
+    }
+
+    /// The word at `x`.
+    static func mode(atX x: Float, _ l: SidebarLayout) -> SidebarMode {
+        let r = rect(l)
+        return x < r.x + r.width / 2 ? .files : .agents
+    }
 }
 
 /// A file sidebar: one tree, and where it is. There are two, on the left and right of a window.
@@ -65,6 +100,35 @@ final class FileSidebar {
 
     /// How much of it is showing, from 0 to 1, while it slides in or out.
     var shown: Float
+
+    /// Files or Agents (only the left one has the switch).
+    var mode: SidebarMode = .files {
+        didSet { if mode != oldValue { modeSlide = (oldValue == .agents ? 1 : 0, Date()) } }
+    }
+    /// The switch's thumb gliding to `mode`: from where, since when.
+    var modeSlide: (from: Float, start: Date)?
+    var hoveredSwitch = false
+
+    /// Where the switch's thumb is: 0 over Files, 1 over Agents.
+    func thumb(now: Date = Date()) -> Float {
+        let target: Float = mode == .agents ? 1 : 0
+        guard let s = modeSlide else { return target }
+        let p = Float(min(1, now.timeIntervalSince(s.start) / SidebarModeSwitch.slideTime))
+        return s.from + (target - s.from) * (1 - pow(1 - p, 3))
+    }
+
+    /// True while the thumb glides: drawn again.
+    func tickSwitch() -> Bool {
+        guard let s = modeSlide else { return false }
+        if Date().timeIntervalSince(s.start) >= SidebarModeSwitch.slideTime { modeSlide = nil }
+        return true
+    }
+
+    /// Put straight in place, without the glide (returning to a tab).
+    func setMode(_ m: SidebarMode) {
+        mode = m
+        modeSlide = nil
+    }
 
     /// Git's letters for its rows (see SidebarGitStatus), for the folder `gitRoot`; nil outside a repository.
     var git: SidebarGitStatus?
@@ -155,6 +219,8 @@ struct SidebarView {
     var tabName: String?
     /// The tab's name being typed in the heading, and what it says while empty (the name it falls back to).
     var titleField: (field: TextFieldState, placeholder: String)?
+    /// The Files | Agents switch on its title row (the left sidebar's).
+    var showsModeSwitch = false
 
     private var scale: Float { layout.scale }
     private var fg: UInt32 { TerminalPalette.foreground }
@@ -178,6 +244,9 @@ struct SidebarView {
         let folder = tree.root
         let crumbs = folder.map { WindowText.crumbs($0, home: home) } ?? []
         drawTitle(tabName ?? crumbs.last ?? "Files")
+        if showsModeSwitch { drawModeSwitch() }
+        // The Agents side is drawn in the rest (AgentRail), in place of the buttons, the path and the tree.
+        if showsModeSwitch && sidebar.mode == .agents { return }
         for button in SidebarButton.allCases {
             let r = layout.button(button.rawValue)
             let on = button == .pin && sidebar.pinned != nil
@@ -266,7 +335,7 @@ struct SidebarView {
     /// The heading: the tab's name (else the folder's), a soft box under it on hover to say a click renames the tab; while
     /// it's being renamed, a field with its caret.
     private func drawTitle(_ title: String) {
-        let t = layout.title, pixels = 13.5 * scale, pad = 6 * scale
+        let t = showsModeSwitch ? SidebarModeSwitch.title(layout) : layout.title, pixels = 13.5 * scale, pad = 6 * scale
         if let (field, placeholder) = titleField {
             let box = UIRect(x: t.x - pad, y: t.y - 1 * scale, width: t.width + pad * 2, height: t.height + 2 * scale)
             sol_canvas_fill_rounded(canvas.raw, box.x, box.y, box.width, box.height, 5 * scale, TerminalPalette.background, 1)
@@ -281,6 +350,22 @@ struct SidebarView {
             sol_canvas_fill_rounded(canvas.raw, t.x - pad, t.y - 1 * scale, w + pad * 2, t.height + 2 * scale, 5 * scale, fg, 0.08)
         }
         label(title, t, pixels: pixels, semibold: true, alpha: 0.95)
+    }
+
+    /// Files | Agents: a soft track, the thumb a shade lighter under the word picked, each word lit as it comes under it.
+    private func drawModeSwitch() {
+        let r = SidebarModeSwitch.rect(layout), radius = 6 * scale
+        sol_canvas_fill_rounded(canvas.raw, r.x, r.y, r.width, r.height, radius, fg, sidebar.hoveredSwitch ? 0.09 : 0.06)
+        let w = r.width / 2, thumb = sidebar.thumb()
+        let inset = 2 * scale
+        sol_canvas_fill_rounded(canvas.raw, r.x + thumb * w + inset, r.y + inset, w - inset * 2, r.height - inset * 2, radius - inset, fg,
+                                TerminalPalette.isDark ? 0.17 : 0.12)
+        for (i, title) in SidebarModeSwitch.titles.enumerated() {
+            let lit = max(0, 1 - abs(thumb - Float(i)))
+            let units = Array(title.utf16), pixels = 11 * scale
+            let tw = sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels, 1)
+            sol_canvas_draw_label(canvas.raw, r.x + Float(i) * w + (w - tw) / 2, r.y, tw + 2, r.height, units, Int32(units.count), pixels, 1, fg, 0.5 + 0.45 * lit)
+        }
     }
 
     /// Where a name being typed in a row goes, inside its box.

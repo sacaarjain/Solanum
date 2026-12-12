@@ -2335,6 +2335,132 @@ enum WindowSelfTest {
             if let i = window.panes.firstIndex(where: { $0 === chatPane }) { window.closeTab(i) }
         }, done: { !window.panes.contains { $0 === chatPane } && pane.atPrompt }))
 
+        // The Agents side, the rings and the folded pill (agents-ui), as on the Mac: a project put in ProjectBook by hand (the
+        // engine makes them otherwise), its Lead and two workers stand-in agents (agentForTest) in real tabs, with a fourth
+        // tab in its group. The Lead stopped, w1 working, w2 stopped with tests running in the background: w2 waits on them
+        // (an orange ring) and the Lead on both (a teal one).
+        var uiBefore = 0, uiTabs: [TerminalPane] = [], uiProject: ProjectInfo?, uiLeftWasShown = false
+        func uiStatus(_ id: String) -> String { window.agentRail.statuses[id] ?? "-" }
+        steps.append(Step(name: "agents-ui: tabs for a project", action: {
+            uiBefore = window.panes.count
+            for _ in 0..<4 { window.newTab() }
+        }, done: { window.panes.count == uiBefore + 4 && window.panes.suffix(4).allSatisfy { $0.atPrompt } }))
+        steps.append(Step(name: "agents-ui: a project starting shows the Agents side", action: {
+            uiTabs = Array(window.panes.suffix(4))
+            uiLeftWasShown = window.leftSidebarVisible
+            window.showLeftSidebarForTest(true)
+            window.setSidebarMode(.files)
+            let g = TabGroup(color: .blue)
+            g.name = "Solanum"
+            for (t, name) in zip(uiTabs, ["Lead", "w1", "w2", "notes"]) {
+                t.group = g
+                t.customTitle = name
+            }
+            let lead = uiTabs[0]
+            lead.agentForTest = AgentInfo(kind: .claude, status: .done)
+            uiTabs[1].agentForTest = AgentInfo(kind: .claude, status: .working)
+            uiTabs[2].agentForTest = AgentInfo(kind: .claude, status: .done)
+            AgentsRunning.shared.setTasksForTest([AgentTask(pid: 1, command: "npx playwright test", started: Date().addingTimeInterval(-150))], for: uiTabs[2])
+            let p = ProjectInfo(lead: lead, name: "Solanum", folder: lead.terminal.cwd ?? "C:\\", group: g, ownsGroup: true)
+            let w1 = WorkerInfo(name: "w1", task: "Fix the login page", pane: uiTabs[1])
+            w1.live = WorkerInfo.Live(added: 120, removed: 14, commits: 1, uncommitted: 3, activity: "Edit Sources/Login.swift")
+            let w2 = WorkerInfo(name: "w2", task: "Add the CSV export", pane: uiTabs[2])
+            w2.live = WorkerInfo.Live(added: 48, removed: 6, commits: 2, uncommitted: 0, activity: nil)
+            p.workers = [w1, w2]
+            uiProject = p
+            window.selectTab(window.panes.firstIndex { $0 === lead } ?? 0)
+            ProjectBook.add(p)
+        }, done: {
+            window.redrawNowForTest()
+            return window.showsAgentsSide && !window.showsAgentsPill && uiStatus("lead") == "Waiting on w1 and w2"
+                && uiStatus("worker.w1") == "Working · Edit Sources/Login.swift" && uiStatus("worker.w2").hasPrefix("Waiting on npx playwright test")
+                && uiStatus("tab.\(uiTabs[3].id)") == "notes"
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-side.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: rings on the tabs' dots", action: {}, done: {
+            uiTabs[0].hold == .workers(["w1", "w2"]) && uiTabs[2].hold.map { if case .command("npx playwright test", _) = $0 { return true } else { return false } } == true
+                && uiTabs[1].hold == nil && uiTabs[0].agentSummary == "Claude Code — Waiting on w1 and w2"
+        }))
+        steps.append(Step(name: "agents-ui: a worker asking holds up its Lead", action: {
+            uiTabs[1].agentForTest = AgentInfo(kind: .claude, status: .waiting)
+        }, done: {
+            window.redrawNowForTest()
+            return uiStatus("lead") == "w1 needs you" && uiStatus("worker.w1") == "Needs you · in its tab"
+        }))
+        steps.append(Step(name: "agents-ui: clicking a worker goes to its tab", action: {
+            if let r = window.agentRail.testRect("worker.w2") { window.click(r) }
+        }, done: { window.activePane === uiTabs[2] }))
+        steps.append(Step(name: "agents-ui: Ctrl+` goes on through the project, Lead first", action: {
+            _ = window.keyDown(0xC0, shift: false, ctrl: true, alt: false)
+        }, done: { window.activePane === uiTabs[0] }))
+        steps.append(Step(name: "agents-ui: and Ctrl+Shift+` back", action: {
+            _ = window.keyDown(0xC0, shift: true, ctrl: true, alt: false)
+        }, done: { window.activePane === uiTabs[2] }))
+        steps.append(Step(name: "agents-ui: each tab keeps its own Files or Agents", action: {
+            // The project's tabs show Agents; one outside it, picked to Files, keeps Files on coming back to it.
+            if let i = window.panes.firstIndex(where: { !uiTabs.contains($0) }) { window.selectTab(i) }
+            window.setSidebarMode(.files)
+            window.selectTab(window.panes.firstIndex { $0 === uiTabs[2] } ?? 0)
+        }, done: {
+            guard window.sidebarMode == .agents else { return false }
+            if let i = window.panes.firstIndex(where: { !uiTabs.contains($0) }) { window.selectTab(i) }
+            return window.sidebarMode == .files
+        }))
+        var uiPagesBefore = 0
+        steps.append(Step(name: "agents-ui: a worker's Diff runs the Lead's tool", action: {
+            window.selectTab(window.panes.firstIndex { $0 === uiTabs[1] } ?? 0)
+            window.redrawNowForTest()
+            uiPagesBefore = window.activePane.editors.count
+            if let r = window.agentRail.testRect("diff.w1") { window.click(r) }
+        }, done: {
+            // Its reply under the row (until the engine's in, that projects aren't there yet), or its diff as a page.
+            (window.agentRail.replyForTest("w1") != nil || window.activePane.editors.count > uiPagesBefore)
+                && window.agentRail.testHits.contains("merge.w2") && window.agentRail.testHits.contains("discard.w1")
+        }))
+        steps.append(Step(name: "agents-ui: the group's chip lists the project", action: {
+            if let first = window.panes.firstIndex(where: { $0 === uiTabs[0] }), let r = window.chipRect(first) { window.rightClick(r) }
+        }, done: {
+            let t = window.menuTitles
+            return t.contains("Project Solanum") && t.contains("Lead") && t.contains("w1") && t.contains("w2")
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-chip.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: the pill folds the project into one entry", action: {
+            _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
+            uiTabs[1].agentForTest = AgentInfo(kind: .claude, status: .working)
+            window.setSidebarMode(.files)
+            window.agentsChanged()
+        }, done: {
+            AgentsRunning.shared.refresh()
+            let mine = AgentsRunning.shared.entries.filter { e in uiTabs.contains { $0 === e.pane } }
+            return mine.count == 1 && mine[0].pane === uiTabs[0] && mine[0].title == "Lead + 2 workers" && mine[0].info.status == .working
+                && window.showsAgentsPill && window.agentsPill.testRect("agents") != nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-folded-pill.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: and its list", action: {
+            if let r = window.agentsPill.testRect("agents") { window.click(r) }
+        }, done: {
+            window.agentsPill.expanded && !window.agentsPill.isAnimating
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-folded.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: the pill counts one waiting on workers apart", action: {
+            _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
+            uiTabs[1].agentForTest = AgentInfo(kind: .claude, status: .done)
+            AgentsRunning.shared.setTasksForTest([], for: uiTabs[2])
+            uiProject?.pending = ["w1 finished"]
+        }, done: {
+            AgentsRunning.shared.refresh()
+            let mine = AgentsRunning.shared.entries.filter { e in uiTabs.contains { $0 === e.pane } }
+            return mine.count == 1 && AgentsRunning.label(mine) == "1 agent waiting on workers"
+        }))
+        steps.append(Step(name: "agents-ui: and its tabs close", action: {
+            _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
+            uiTabs.forEach { $0.agentForTest = nil }
+            if let p = uiProject { ProjectBook.remove(p) }
+            for t in uiTabs { if let i = window.panes.firstIndex(where: { $0 === t }) { window.closeTab(i) } }
+            window.setSidebarMode(.files)
+            window.showLeftSidebarForTest(uiLeftWasShown)
+        }, done: { window.panes.count == uiBefore && ProjectBook.projects.isEmpty }))
+
         // Tab groups.
         // Four tabs, however many earlier sections left (two in a full run; one when run by itself).
         steps.append(Step(name: "groups: tabs to group", action: { while window.panes.count < 4 { window.newTab() } },

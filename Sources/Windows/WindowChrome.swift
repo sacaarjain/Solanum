@@ -93,6 +93,8 @@ struct WindowChrome {
     var tabs: [String]
     /// What each tab shows before its title, as on the Mac: an agent's mark and status, a file tab's icon, else the prompt.
     var tabIcons: [TabIcon] = []
+    /// Each tab's agent's hold, if it's stopped but still waiting on something: its dot a ring (see AgentHold).
+    var tabHolds: [AgentHold?] = []
     var activeTab: Int
     /// While split, the other column's active tab, which shows as active in its own strip.
     var otherActiveTab: Int?
@@ -369,7 +371,7 @@ struct WindowChrome {
         switch tabIcons.indices.contains(i) ? tabIcons[i] : .prompt {
         case .agent(let agent):
             // The agent's mark, then its status's dot; the title after both, as on the Mac.
-            Self.drawAgent(agent, on: canvas, atX: promptX, midY: r.midY, scale: scale)
+            Self.drawAgent(agent, on: canvas, atX: promptX, midY: r.midY, scale: scale, hold: tabHolds.indices.contains(i) ? tabHolds[i] : nil)
             titleX = promptX + (AgentMarks.side + 3 + 6 + 7) * scale
         case .file(let glyph, let name):
             // In the prompt's place, so the title starts where a terminal tab's does: the icon pack's, else Solanum's own.
@@ -406,11 +408,16 @@ struct WindowChrome {
     }
 
     /// An agent's mark and its status's dot from `x`, as the Mac's tabs show them (AgentInfo.draw there).
-    static func drawAgent(_ agent: AgentInfo, on canvas: Canvas, atX x: Float, midY: Float, scale: Float) {
+    /// Its dot is a ring in the hold's color while it's stopped but still waiting on something (see AgentHold).
+    static func drawAgent(_ agent: AgentInfo, on canvas: Canvas, atX x: Float, midY: Float, scale: Float, hold: AgentHold? = nil) {
         let side = (AgentMarks.side * scale).rounded()
         AgentMarks.draw(agent.kind, on: canvas, in: UIRect(x: x, y: (midY - side / 2).rounded(), width: side, height: side), scale: scale)
         let d = 6 * scale
-        sol_canvas_fill_ellipse(canvas.raw, x + side + 3 * scale + d / 2, midY, d / 2, d / 2, agent.status.rgb, 1)
+        if let hold {
+            hold.drawRing(on: canvas, x: x + side + 3 * scale + d / 2, y: midY, d: d, scale: scale)
+        } else {
+            sol_canvas_fill_ellipse(canvas.raw, x + side + 3 * scale + d / 2, midY, d / 2, d / 2, agent.status.rgb, 1)
+        }
     }
 
     /// The prompt a terminal's tab shows: Solanum's two slim petals and an underscore.

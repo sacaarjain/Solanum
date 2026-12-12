@@ -48,6 +48,9 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
     an image going to Claude Code; Ctrl+X cuts a selection in the line being typed; Ctrl+1 to 9 pick a tab.
   - Ctrl+Shift+P is the command palette, which stands in for the Mac's menu bar.
   - Ctrl+B and Ctrl+Alt+B show the left and right sidebars, and Ctrl+Shift+B pins the left one to its folder.
+  - Ctrl+` and Ctrl+Shift+` go through the project the tab you're in belongs to, its Lead then each worker (back with
+    Shift), as the Mac's ⌃` and ⌃⇧`; outside a project they beep. (The key left of 1 on a US keyboard, VK_OEM_3. Programs
+    don't need it: a terminal sends it as Ctrl+Space's NUL, which Ctrl+Space still sends, and Claude Code has no use for it.)
   - Splits: Ctrl+Alt+D splits right, Ctrl+Shift+D moves a tab to the other column, Ctrl+Alt+W closes the split. Ctrl+D
     stays the shell's (end of input), unlike the Mac's ⌘D.
   - Ctrl+Shift+O is Go to Folder, Ctrl+Shift+F Search in Project Folder, Ctrl+Shift+G Git Graph and Ctrl+Shift+S Git Changes (the Mac's
@@ -141,6 +144,19 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
 - **Theme icons:** `ThemeIcon` (the theme's "icon": a planet, the flower, none, or a picture in the themes folder).
   GIF frames are composed by `sol_canvas_load_image_frames` and play while shown. Picking the Quantum Moon as the icon
   brings its tricks.
+- **The Agents side and rings**, as on the Mac: the left sidebar's title row has a Files | Agents switch whose thumb glides
+  to the word picked (Show Agents in Sidebar in the palette). Each tab keeps its own, kept in the session (`sidebar`),
+  and a project starting in a window whose sidebar is out shows Agents. The Agents side (`AgentRail.swift`) follows the
+  tab shown: a project's Lead and workers, each with its state in the Mac's words (Core's `AgentRailStatus`), lines
+  changed, what it left running, and Diff, Merge and Discard, which run the Lead's worker_diff, merge_worker and
+  discard_worker through `Projects.call` (the diff opens as a `.diff` page; Discard asks first); then the project's other
+  tabs. A plain tab offers New Project Here, which asks the engine for `new_project_here`. An agent that's stopped but
+  still waiting (Core's `AgentHold`, in `AgentWaits.swift` with the Mac) has a ring for its dot, orange on a command it
+  started that will end, teal for a Lead on busy workers or reports to come, on its tab, the Agents side, the group
+  chip's menu (which lists a project's tabs) and the agents pill, whose summary counts them apart ("1 agent waiting on
+  workers"). The pill folds a project into its Lead's entry ("Lead + 2 workers") and hides in a window showing the
+  Agents side. The tabs an agent opened will count once the engine sets `AgentHolds.opened`. The edge strip
+  (`pill-placement = edge`) isn't on Windows yet.
 - **Diagnostics:** off unless turned on from the palette for a day (`diagnostics-until`), or with SOLANUM_DIAGNOSTICS=1.
   The log goes to `%LOCALAPPDATA%\Solanum\Logs`: slow ssh, big files' windows, freezes over 2 s, and crashes as
   module+offset, plus at the next launch what Windows Error Reporting kept. `--diagnostics-probe` checks it.

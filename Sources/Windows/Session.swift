@@ -32,6 +32,8 @@ struct SavedSession: Codable {
         var history: String?
         /// The folder its sidebar was pinned to, on this PC: it comes back pinned there.
         var pinned: String?
+        /// Its sidebar's Files or Agents ("files", "agents"), shown again on returning to it.
+        var sidebar: String?
     }
     struct Page: Codable {
         var path: String
