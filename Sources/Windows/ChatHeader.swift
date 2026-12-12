@@ -98,6 +98,11 @@ extension ChatController {
         case .leave:
             if hover != nil { hover = nil; invalidate() }
         case .move:
+            if selectingConversation {
+                dragConversation(x: x, y: y)
+                invalidate()
+                return true
+            }
             if selectingInBox, let i = boxIndex(atX: x, y: y) {
                 input.move(to: i, extend: true)
                 invalidate()
@@ -113,13 +118,20 @@ extension ChatController {
                 selectingInBox = e == .down
                 updateSuggestions()
                 invalidate()
+            } else if conversationRect.contains(x, y) {
+                pressConversation(x: x, y: y, clicks: e == .doubleDown ? 2 : 1)
+                invalidate()
             }
         case .up:
             selectingInBox = false
+            if selectingConversation {
+                releaseConversation(x: x, y: y)
+                invalidate()
+            }
         case .rightDown:
             guard let pane else { return true }
             var menu: [MenuItem] = []
-            if let t = input.selectedText { menu.append(MenuItem(title: "Copy", run: { [weak pane] in pane?.setClipboard(t) })) }
+            if let t = selectedConversationText ?? input.selectedText { menu.append(MenuItem(title: "Copy", run: { [weak pane] in pane?.setClipboard(t) })) }
             let all = ChatText.transcript(items)
             menu.append(MenuItem(title: "Copy Conversation", run: { [weak pane] in pane?.setClipboard(all) }))
             menu.append(.separator)

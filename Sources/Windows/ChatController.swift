@@ -58,8 +58,10 @@ final class ChatController {
     /// What became of a plan started or kept from its card, by its id; of a worker merged or thrown away, by its name.
     var planState: [String: String] = [:]
     var workerState: [String: String] = [:]
-    /// A Discard pressed once, waiting for the second press.
+    /// A Discard (by the worker's name) or an Undo ("undo." and its card's id) pressed once, waiting for the second press.
     var arming: String?
+    /// What became of the workers a Started card's Undo stopped, by its id.
+    var startedState: [String: String] = [:]
     /// Sent from here and not yet in the transcript: greyed where they'll be.
     var pending: [(text: String, at: Date)] = []
     /// A question Claude Code asks on its screen, its busy line, and a menu it shows (/model, /mcp).
@@ -92,6 +94,20 @@ final class ChatController {
     var scale: Float = 1
     /// The last frame's painter, to measure the box's text between frames (keys, clicks).
     var paintForInput: ChatPaint?
+    /// The conversation as last placed (each item's ops and where it sits), where its top was, and its frame: for
+    /// selecting text and the turns (ChatSelection.swift).
+    var placedPieces: [ChatPlaced] = []
+    var contentOrigin: (x: Float, y: Float) = (0, 0)
+    var conversationRect = UIRect(x: 0, y: 0, width: 0, height: 0)
+    /// Text selected in the conversation, from where the drag began to where it is.
+    var selAnchor: ChatSpot?
+    var selHead: ChatSpot?
+    var selectingConversation = false
+    /// The turns as last drawn, the one picked (outlined, "Prompt 2 of 3"), those folded, and one to scroll to.
+    var turnFrames: [(id: String, y: Float, h: Float)] = []
+    var selectedTurn: String?
+    var collapsedTurns = Set<String>()
+    var pendingReveal: String?
     /// The header's switch, as last drawn.
     var headerRect: UIRect?
     var headerHits: [(id: String, rect: UIRect)] = []
@@ -99,6 +115,10 @@ final class ChatController {
     // MARK: The box (ChatBox.swift)
 
     var input = ChatInputText()
+    /// Pictures going with the next message, each with its number ("[Image #N]" in the text), and their thumbnails on
+    /// the window's canvas (ChatPictureBox.swift).
+    var pictures: [(path: String, n: Int)] = []
+    var thumbnails: [String: Int32] = [:]
     var suggestions: [ChatComplete.Suggestion] = []
     var suggestionRange: (Int, Int)?
     var suggestionSelected = 0
@@ -283,6 +303,8 @@ final class ChatController {
         session = "dev"
         offset = UInt64(data.count)
         model = log.model
+        // A new log counts its versions from the start again: what it has replaces what's shown, whatever its number.
+        itemsVersion = Int.min
         setItems(log.items, version: log.version)
     }
 
@@ -347,7 +369,7 @@ final class ChatController {
     /// The last message sent from the chat, and when: Esc gives it back to edit.
     var lastSent: (text: String, at: Date)?
 
-    private func pressReturn(after delay: Double) {
+    func pressReturn(after delay: Double) {
         returnPending = true
         let g = sendGeneration
         later(delay) { [weak self] in
@@ -390,9 +412,12 @@ final class ChatController {
     /// The box's message sent: greyed where it'll be until Claude Code has it.
     func submit() {
         let text = input.trimmed
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty || !pictures.isEmpty else { return }
         if let m = screenMenu, !m.items.isEmpty { return keys("\r") }
-        guard send(text) else { return }
+        // With pictures, a piece at a time: each picture's path pasted on its own where its "[Image #N]" is.
+        let parts = ChatPictures.pieces(text, pictures: pictures)
+        guard pictures.isEmpty ? send(text) : send(parts: parts) else { return }
+        pictures = []
         if !text.hasPrefix("/") { pending.append((text, Date())) }
         lastSent = (text, Date())
         historyIndex = nil
@@ -414,7 +439,7 @@ final class ChatController {
     }
 
     /// A message sent while Claude Code shows a menu it can't answer: Esc first, then the message once it's gone.
-    private func closeQuestion(then send: @escaping () -> Void, tries: Int = 0) {
+    func closeQuestion(then send: @escaping () -> Void, tries: Int = 0) {
         if tries == 0 { keys("\u{1b}") }
         later(0.15) { [weak self] in
             guard let self else { return }
@@ -620,6 +645,38 @@ final class ChatController {
         }
     }
 
+    /// Undo on a plan's Started card: pressed once it asks; again, the workers still in the project are stopped and their
+    /// work thrown away (discard_worker, closing their tabs), and the Lead's told.
+    func undoStart(_ itemID: String) {
+        guard let pane, let item = items.first(where: { $0.id == itemID }), case .started(let names) = item.kind else { return }
+        let live = names.filter(liveWorkers.contains)
+        guard !live.isEmpty else { return }
+        let key = "undo." + itemID
+        guard arming == key else {
+            arming = key
+            invalidate()
+            later(5) { [weak self] in if self?.arming == key { self?.arming = nil; self?.invalidate() } }
+            return
+        }
+        arming = nil
+        startedState[itemID] = "Stopping…"
+        invalidate()
+        var left = live.count, notes: [String] = [], failures = 0
+        for name in live {
+            Projects.call("discard_worker", ["name": name, "close": true], for: pane) { [weak self] text, failed in
+                guard let self else { return }
+                notes.append(text)
+                if failed { failures += 1 }
+                left -= 1
+                guard left == 0 else { return }
+                self.startedState[itemID] = failures == 0 ? "Stopped" : failures == live.count ? "Couldn't stop them" : "Not all stopped"
+                self.invalidate()
+                self.tell("[Solanum] The user pressed Undo on your plan's Started card: \(live.joined(separator: ", ")) " + (failures == 0 ? "stopped, their work thrown away." : "weren't all stopped.")
+                          + "\n" + notes.joined(separator: "\n"))
+            }
+        }
+    }
+
     func openThread(_ name: String) {
         guard let p = workerPane(name) else { return }
         p.host?.goTo(p)
@@ -636,6 +693,8 @@ final class ChatController {
         else if let c = after("call.") { if openCalls.contains(c) { openCalls.remove(c) } else { openCalls.insert(c) } }
         else if id.hasPrefix("notice.") { if openCalls.contains(id) { openCalls.remove(id) } else { openCalls.insert(id) } }
         else if let c = after("all.") { fullResults.insert(c) }
+        else if let t = after("fold.") { collapsedTurns.remove(t) }
+        else if let i = after("unpic.").flatMap({ Int($0) }) { removePicture(i) }
         else if let k = after("more.") { fullSummaries.insert(k) }
         else if let p = after("plan.start.") { plan(p).map(startPlan) }
         else if let p = after("plan.keep.") { plan(p).map(keepPlan) }
@@ -644,6 +703,7 @@ final class ChatController {
         else if let n = after("diff.") { act(.diff, on: n) }
         else if let n = after("discard.") { act(.discard, on: n) }
         else if let n = after("thread.") { openThread(n) }
+        else if let u = after("undo.") { undoStart(u) }
         else if let k = after("answer.") { answer(k) }
         else if id == "terminal" || id == "switch.terminal" { showTerminal() }
         else if id == "switch.chat" { pick(chat: true) }
@@ -696,14 +756,22 @@ final class ChatController {
     /// Code's own box from the terminal, as Windows has no file path for it.
     private func attachMenu() {
         guard let pane else { return }
-        let items = [MenuItem(title: "Files…", run: { [weak self] in self?.attachFiles() })]
+        let items = [MenuItem(title: "From Clipboard", isEnabled: ChatClipboard.hasPicture, run: { [weak self] in
+                         guard let self, let path = ChatClipboard.savePicture() else { return }
+                         self.addPicture(path)
+                     }),
+                     MenuItem(title: "Files…", run: { [weak self] in self?.attachFiles() })]
         pane.showChatMenu(items, hits.last { $0.id == "attach" }?.rect ?? boxRect, true)
     }
 
     private func attachFiles() {
         guard let pane, let picked = pane.pickFilesForChat(), !picked.isEmpty else { return }
         let base = (pane.terminal.cwd ?? "").replacingOccurrences(of: "/", with: "\\")
-        let mentions = picked.map { path -> String in
+        // Pictures go as pictures; other files as @mentions.
+        for path in picked where ChatPictures.isImage(path) { addPicture(path) }
+        let files = picked.filter { !ChatPictures.isImage($0) }
+        guard !files.isEmpty else { return }
+        let mentions = files.map { path -> String in
             let p = path.replacingOccurrences(of: "/", with: "\\")
             let rel = !base.isEmpty && p.lowercased().hasPrefix(base.lowercased() + "\\") ? String(p.dropFirst(base.count + 1)) : p
             return "@" + (rel.contains(" ") ? "\"\(rel)\"" : rel)

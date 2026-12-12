@@ -60,6 +60,14 @@ extension ChatText {
         box.insert("x")
         check("chat view: typing over a selection", box.text == "x")
 
+        let turnItems = [ChatItem(id: "u1", kind: .user("one")), ChatItem(id: "a1", kind: .assistant("A")), ChatItem(id: "t1", kind: .tools([])),
+                         ChatItem(id: "a2", kind: .assistant("B")), ChatItem(id: "u2", kind: .user("two")), ChatItem(id: "a3", kind: .assistant("C"))]
+        let ids = turnIDs(turnItems)
+        check("chat view: turns, and what each holds", ids == ["u1", "u2"] && followers(of: "u1", in: turnItems) == 3 && response(after: "u1", in: turnItems) == "A\n\nB"
+              && prompt("u2", in: turnItems) == "two" && foldedLabel(1) == "⋯ 1 message hidden")
+        check("chat view: Ctrl+↑ and Ctrl+↓ between turns", step(ids, from: nil, by: -1) == "u2" && step(ids, from: "u2", by: -1) == "u1"
+              && step(ids, from: "u1", by: -1) == "u1" && step(ids, from: "u2", by: 1) == nil && step(ids, from: nil, by: 1) == nil)
+
         let log = ChatLog()
         log.feed(Data(ChatSample.transcript.utf8))
         let kinds = log.items.map { item -> String in

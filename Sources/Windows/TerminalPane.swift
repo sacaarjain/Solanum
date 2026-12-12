@@ -1970,6 +1970,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
 
     /// Ctrl+Up: the command or prompt before the one picked, or the last one.
     func selectPreviousStop() {
+        if chat.shown { return chat.stepTurn(-1) }
         let list = blockStops()
         guard !list.isEmpty else { return }
         select(list[currentStopIndex(list).map { max($0 - 1, 0) } ?? list.count - 1])
@@ -1977,6 +1978,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
 
     /// Ctrl+Down: the one after, or past the last, nothing picked and the live screen.
     func selectNextStop() {
+        if chat.shown { return chat.stepTurn(1) }
         let list = blockStops()
         if let i = currentStopIndex(list), i + 1 < list.count {
             select(list[i + 1])
@@ -2026,6 +2028,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
     /// Ctrl+Shift+C with nothing selected, as the Mac's Shift-Command-C: the command, or the prompt. False if there's none.
     @discardableResult
     func copyStopCommand() -> Bool {
+        if chat.shown { return chat.copyPrompt() }
         if let t = selectedTurn {
             setClipboard(terminal.agentPromptText(t))
             return true
@@ -2038,6 +2041,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
     /// Ctrl+Alt+C, as the Mac's Option-Command-C: the command and what it printed, or the prompt and Claude's reply.
     @discardableResult
     func copyStopWithOutput() -> Bool {
+        if chat.shown { return chat.copyResponse() }
         if let t = selectedTurn {
             let reply = responseText(t)
             setClipboard(terminal.agentPromptText(t) + (reply.isEmpty ? "" : "\n\n" + reply))
@@ -2727,6 +2731,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
     /// Ctrl+Shift+E, as the Mac's Shift-Command-E: the picked command's output (or the last's) hidden or shown again.
     @discardableResult
     func toggleCollapse() -> Bool {
+        if chat.shown { chat.toggleFold(); return true }
         guard !terminal.usingAlt, let b = targetBlock, b.state == .finished, b.hasOutput else { return false }
         b.collapsed.toggle()
         selectedStop = .block(id: b.id, line: b.promptLine)
@@ -2737,6 +2742,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
     }
 
     func setAllCollapsed(_ on: Bool) {
+        if chat.shown { return chat.foldAll(on) }
         for b in terminal.blocks where b.state == .finished && (on ? b.hasOutput : true) { b.collapsed = on }
         if !on { for b in terminal.blocks { b.collapsed = false } }
         updateHidden()

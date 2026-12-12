@@ -3072,6 +3072,50 @@ enum WindowSelfTest {
         }, done: { !chat.openGroups.isEmpty }))
         steps.append(Step(name: "chat view: back at the end", action: { chat.scroll(by: -1_000_000) },
                           done: { chat.fromBottom == 0 && chat.hits.contains { $0.id == "plan.start.s-p1" } }))
+        // Turns: a click on your message picks its turn, Ctrl+Up and Ctrl+Down go between them, Ctrl+Shift+E folds one.
+        func userBubble() -> UIRect? {
+            guard let p = chat.placedPieces.first(where: { $0.user }), case let .fill(r, _, _, _, _, _)? = p.ops.first else { return nil }
+            return UIRect(x: chat.contentOrigin.x + r.x, y: chat.contentOrigin.y + p.y + r.y, width: r.width, height: r.height)
+        }
+        steps.append(Step(name: "chat view: a click on your message picks its turn", action: {
+            for _ in 0..<12 { _ = window.keyDown(0x21, shift: false, ctrl: false, alt: false) }
+        }, done: {
+            guard let r = userBubble(), r.y > chat.conversationRect.y else { return false }
+            if chat.selectedTurn == nil { window.click(r) }
+            return chat.selectedTurn == "s-u1"
+        }))
+        steps.append(Step(name: "chat view: Ctrl+Down past the last turn picks none", action: {
+            _ = window.keyDown(0x28, shift: false, ctrl: true, alt: false)
+        }, done: { chat.selectedTurn == nil }))
+        steps.append(Step(name: "chat view: Ctrl+Up picks the latest, outlined", action: {
+            _ = window.keyDown(0x26, shift: false, ctrl: true, alt: false)
+        }, done: { chat.selectedTurn == "s-u1" && chat.turnFrames.count == 1 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-turn.png") } ?? true) }))
+        steps.append(Step(name: "chat view: Ctrl+Shift+E folds it behind a chip", action: {
+            _ = window.keyDown(0x45, shift: true, ctrl: true, alt: false)
+        }, done: { chat.collapsedTurns == ["s-u1"] && chat.hits.contains { $0.id == "fold.s-u1" } && !chat.hits.contains { $0.id == "plan.start.s-p1" }
+                   && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-folded.png") } ?? true) }))
+        steps.append(Step(name: "chat view: the chip shows it again", action: {
+            if let r = chat.hits.last(where: { $0.id == "fold.s-u1" })?.rect { window.click(r) }
+        }, done: { chat.collapsedTurns.isEmpty }))
+        steps.append(Step(name: "chat view: Ctrl+Shift+C copies the prompt", action: {
+            _ = window.keyDown(0x43, shift: true, ctrl: true, alt: false)
+        }, done: { pane.clipboardText() == "Split the login fix from the docs, and tell me what the table looks like." }))
+        // Selecting the conversation's text: a drag, then Ctrl+C.
+        var dragged: String?
+        steps.append(Step(name: "chat view: a drag selects the conversation's text", action: {
+            chat.scroll(by: -1_000_000)
+        }, done: {
+            guard chat.fromBottom == 0, chat.conversationRect.height > 0 else { return false }
+            let v = chat.conversationRect
+            window.drag(fromX: v.x + 4, y: v.y + v.height * 0.25, toX: v.maxX - 4, y: v.maxY - 4)
+            dragged = chat.selectedConversationText
+            return (dragged?.count ?? 0) > 20
+        }))
+        steps.append(Step(name: "chat view: Ctrl+C copies it", action: {
+            _ = window.keyDown(0x43, shift: false, ctrl: true, alt: false)
+        }, done: { dragged != nil && pane.clipboardText() == dragged && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-selected.png") } ?? true) }))
+        steps.append(Step(name: "chat view: Esc clears it", action: { _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false) },
+                          done: { !chat.hasConversationSelection }))
         steps.append(Step(name: "chat view: typing \"/m\" lists commands over the box", action: { pane.type("/m") }, done: {
             chat.input.text == "/m" && chat.suggestions.contains { $0.insert == "/model" } && chat.listRect != nil
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-slash.png") } ?? true)
@@ -3086,12 +3130,65 @@ enum WindowSelfTest {
             _ = window.keyDown(0x41, shift: false, ctrl: true, alt: false)
             _ = window.keyDown(Win.VK_BACK, shift: false, ctrl: false, alt: false)
         }, done: { chat.input.isEmpty }))
+        // Pictures: one copied in Windows (a bitmap on the clipboard), pasted into the box with Ctrl+V.
+        steps.append(Step(name: "chat view: a copied picture pastes into the box", action: {
+            var dib = Data()
+            func le32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { dib.append(contentsOf: $0) } }
+            func le16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { dib.append(contentsOf: $0) } }
+            le32(40); le32(48); le32(32); le16(1); le16(24); le32(0); le32(0); le32(0); le32(0); le32(0); le32(0)
+            for y in 0..<32 { for x in 0..<48 { dib.append(contentsOf: [UInt8(x * 5), UInt8(y * 7), 200]) } }
+            _ = ChatClipboard.putBitmapForTest(dib)
+            _ = window.keyDown(0x56, shift: false, ctrl: true, alt: false)
+            pane.type("see this")
+        }, done: {
+            chat.pictures.count == 1 && FileManager.default.fileExists(atPath: chat.pictures[0].path) && chat.input.text == "[Image #1] see this"
+                && chat.hits.contains { $0.id == "unpic.0" } && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-picture.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: sent, its path goes where its [Image #1] is", action: {}, done: {
+            ChatPictures.pieces(chat.input.trimmed, pictures: chat.pictures) == [.image(chat.pictures[0].path), .text(" see this")]
+        }))
+        steps.append(Step(name: "chat view: × takes it away, and its [Image #1]", action: {
+            if let r = chat.hits.last(where: { $0.id == "unpic.0" })?.rect { window.click(r) }
+        }, done: { chat.pictures.isEmpty && chat.input.text == "see this" }))
+        steps.append(Step(name: "chat view: (the box emptied)", action: {
+            _ = window.keyDown(0x41, shift: false, ctrl: true, alt: false)
+            _ = window.keyDown(Win.VK_BACK, shift: false, ctrl: false, alt: false)
+        }, done: { chat.input.isEmpty }))
         steps.append(Step(name: "chat view: the plan card's Start goes through Projects.call", action: {
             if let r = chatHit("plan.start.s-p1") { window.click(r) }
         }, done: { chat.planState["s-p1"] != nil }))
         steps.append(Step(name: "chat view: the switch goes back to the terminal", action: {
             if let r = chat.headerHits.first(where: { $0.id == "switch.terminal" })?.rect { window.click(r) }
         }, done: { !chat.shown && chat.chosen == false && chat.running }))
+        steps.append(Step(name: "chat view: the palette finds Switch Between Chat and Terminal", action: {
+            _ = window.keyDown(0x50, shift: true, ctrl: true, alt: false)
+            pane.type("chat terminal")
+        }, done: { window.paletteRows.first?.title == "Claude Code: Switch Between Chat and Terminal" }))
+        steps.append(Step(name: "chat view: and Enter there shows the chat again", action: { window.pressPaletteEnterForTest() },
+                          done: { !window.isPaletteOpen && chat.shown && chat.chosen == true }))
+        // A plan started from its card: Undo stops its workers (pressed once, it asks), through Projects.call. A stand-in
+        // project led by this tab, with the plan's two workers, so they're still in it.
+        var standIn: ProjectInfo?
+        steps.append(Step(name: "chat view: a Started card, with Undo while its workers are in the project", action: {
+            let started = #"{"type":"user","uuid":"s-u3","message":{"content":"[Solanum] The user started your plan from its card. Started login-fix and docs."}}"# + "\n"
+            if let h = FileHandle(forWritingAtPath: chatFile) { h.seekToEndOfFile(); h.write(Data(started.utf8)); h.closeFile() }
+            let p = ProjectInfo(lead: pane, name: "chat-test", folder: NSTemporaryDirectory(), group: nil, ownsGroup: false)
+            p.workers = [WorkerInfo(name: "login-fix", task: "Fix it."), WorkerInfo(name: "docs", task: "Write it.")]
+            standIn = p
+            ProjectBook.add(p)
+            chat.readNow()
+            chat.invalidate()
+        }, done: {
+            guard case .started(let names)? = chat.items.last?.kind, names == ["login-fix", "docs"] else { return false }
+            return chat.hits.contains { $0.id == "undo.s-u3" } && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-started.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: Undo asks first", action: {
+            if let r = chat.hits.last(where: { $0.id == "undo.s-u3" })?.rect { window.click(r) }
+        }, done: { chat.arming == "undo.s-u3" && chat.startedState["s-u3"] == nil }))
+        steps.append(Step(name: "chat view: and again stops them through Projects.call", action: {
+            if let r = chat.hits.last(where: { $0.id == "undo.s-u3" })?.rect { window.click(r) }
+        }, done: { chat.arming == nil && chat.startedState["s-u3"] != nil }))
+        steps.append(Step(name: "chat view: (the stand-in project gone)", action: { if let p = standIn { ProjectBook.remove(p) } }, done: { true }))
         steps.append(Step(name: "chat view: (done)", action: {
             chat.devPath = nil
             try? FileManager.default.removeItem(atPath: chatFile)
