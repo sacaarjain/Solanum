@@ -460,6 +460,26 @@ int32_t sol_canvas_end(SolCanvas *canvas) {
     return hr;
 }
 
+int32_t sol_canvas_read_window(SolCanvas *canvas, int32_t x, int32_t y, int32_t width, int32_t height, uint32_t *pixels) {
+    if (!canvas->context || width <= 0 || height <= 0) return E_FAIL;
+    ComPtr<ID2D1Bitmap1> copy;
+    auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, canvas->target->GetPixelFormat(), 96, 96);
+    const D2D1_SIZE_U size = canvas->target->GetPixelSize();
+    if (x < 0 || y < 0 || static_cast<UINT32>(x + width) > size.width || static_cast<UINT32>(y + height) > size.height) return E_INVALIDARG;
+    HRESULT hr = canvas->context->CreateBitmap(D2D1::SizeU(width, height), nullptr, 0, props, &copy);
+    if (FAILED(hr)) return hr;
+    const D2D1_POINT_2U to = {0, 0};
+    const D2D1_RECT_U from = D2D1::RectU(x, y, x + width, y + height);
+    hr = copy->CopyFromRenderTarget(&to, canvas->target.Get(), &from);
+    if (FAILED(hr)) return hr;
+    D2D1_MAPPED_RECT mapped = {};
+    hr = copy->Map(D2D1_MAP_OPTIONS_READ, &mapped);
+    if (FAILED(hr)) return hr;
+    for (int32_t row = 0; row < height; row++) memcpy(pixels + static_cast<size_t>(row) * width, mapped.bits + static_cast<size_t>(row) * mapped.pitch, static_cast<size_t>(width) * 4);
+    copy->Unmap();
+    return S_OK;
+}
+
 void sol_canvas_fill_rect(SolCanvas *canvas, float x, float y, float width, float height, uint32_t rgb, float alpha) {
     canvas->brush->SetColor(color(rgb, alpha));
     canvas->target->FillRectangle(D2D1::RectF(x, y, x + width, y + height), canvas->brush.Get());

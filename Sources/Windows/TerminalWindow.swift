@@ -698,7 +698,12 @@ final class TerminalWindow {
             guard let r = chat.spinnerRect else { continue }
             let begun = sol_canvas_begin_part(canvas.raw, TerminalPalette.background, r.x, r.y, r.width, r.height)
             guard begun >= 0 else { return invalidate() }
-            if begun == 0 { ChatSpinner.draw(on: canvas, in: r, scale: scale) }
+            if begun == 0 {
+                // The theme's gradient down the whole window, as a whole frame has it (WindowChrome.draw): without it the
+                // square was the gradient's top color, and flashed against the rest at each whole frame.
+                sol_canvas_fill_gradient(canvas.raw, 0, 0, Float(clientWidth), Float(clientHeight), TerminalPalette.background, TerminalPalette.backgroundBottom)
+                ChatSpinner.draw(on: canvas, in: r, scale: scale)
+            }
             let ended = sol_canvas_end(canvas.raw)
             // A new target has no last frame to draw over.
             guard begun == 0, ended >= 0 else { return invalidate() }

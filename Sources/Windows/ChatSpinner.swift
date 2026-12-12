@@ -36,7 +36,10 @@ enum ChatSpinner {
         }
     }()
 
-    static func draw(on canvas: Canvas, in r: UIRect, scale s: Float, time t: Double = Date().timeIntervalSinceReferenceDate) {
+    /// For tests: the moment to draw, so two redraws show the same flower.
+    static var timeForTest: Double?
+
+    static func draw(on canvas: Canvas, in r: UIRect, scale s: Float, time t: Double = timeForTest ?? Date().timeIntervalSinceReferenceDate) {
         let turn = -(t * 2.1).truncatingRemainder(dividingBy: 2 * .pi), co = cos(turn), si = sin(turn)
         let breathe = Float(0.82 + 0.18 * (0.5 + 0.5 * sin(t * 3.2))), width = 1.3 * s
         let size = (min(r.width, r.height) - 4 * s) * breathe, radius = size / 2 - width / 2
