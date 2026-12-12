@@ -46,6 +46,9 @@ struct WindowLayout {
     /// How wide the sidebars are, 0 when hidden.
     var leftWidth: Float = 0
     var rightWidth: Float = 0
+    /// The edge strip's width (the pills down the window's right edge, Windows' EdgeStrip), 0 without one: the terminals
+    /// give it their right edge, left of the right sidebar.
+    var edgeWidth: Float = 0
     /// The right sidebar belongs to a split window, as on the Mac: there's nothing to switch without one.
     var showsRightToggle = false
     /// Split in two columns: how many of the tabs are the left column's. The rest are the right one's.
@@ -73,14 +76,14 @@ struct WindowLayout {
     /// Where the left column ends and the band between the columns starts: halfway across the room the sidebars leave,
     /// unless the band has been dragged.
     var divider: Float {
-        let room = width - leftWidth - rightWidth - (isSplit ? bandWidth : 0)
+        let room = width - leftWidth - rightWidth - edgeWidth - (isSplit ? bandWidth : 0)
         return leftWidth + (room * min(max(splitFraction, 0.2), 0.8)).rounded()
     }
     /// Where the right column starts, past the band.
     var rightColumnX: Float { divider + (isSplit ? bandWidth : 0) }
     /// The fraction that puts the band's middle at `x`.
     func splitFraction(atX x: Float) -> Float {
-        let room = max(width - leftWidth - rightWidth - bandWidth, 1)
+        let room = max(width - leftWidth - rightWidth - edgeWidth - bandWidth, 1)
         return min(max((x - bandWidth / 2 - leftWidth) / room, 0.2), 0.8)
     }
     /// While split, the button that closes it, just before the window's buttons.
@@ -231,13 +234,15 @@ struct WindowLayout {
     var statusBar: UIRect { UIRect(x: 0, y: height - statusBarHeight, width: width, height: statusBarHeight) }
     /// The terminal, or the left column's when split.
     var terminal: UIRect {
-        let right = isSplit ? divider : width - rightWidth
+        let right = isSplit ? divider : width - rightWidth - edgeWidth
         return UIRect(x: leftWidth, y: tabBarHeight, width: max(right - leftWidth, 0), height: max(height - tabBarHeight - statusBarHeight, 0))
     }
     /// The right column's terminal, while split.
     var rightTerminal: UIRect {
-        UIRect(x: rightColumnX, y: tabBarHeight, width: max(width - rightWidth - rightColumnX, 0), height: terminal.height)
+        UIRect(x: rightColumnX, y: tabBarHeight, width: max(width - rightWidth - edgeWidth - rightColumnX, 0), height: terminal.height)
     }
+    /// The edge strip, between the terminals and the right sidebar.
+    var edgeStrip: UIRect { UIRect(x: width - rightWidth - edgeWidth, y: tabBarHeight, width: edgeWidth, height: terminal.height) }
     /// The band between the columns, while split.
     var columnBand: UIRect? { isSplit ? UIRect(x: divider, y: tabBarHeight, width: bandWidth, height: terminal.height) : nil }
     var leftSidebar: UIRect { UIRect(x: 0, y: tabBarHeight, width: leftWidth, height: terminal.height) }
