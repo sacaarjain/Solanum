@@ -148,12 +148,15 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   mode and model. The header with the Chat | Terminal switch takes the top of the tab while Claude Code runs (in
   either view, so switching doesn't resize the terminal); `TerminalWindow.area(for:)` leaves it out. Each item is laid
   out once as ops (`ChatOp`) for its width and state and kept, and text widths are kept by piece, so a long chat draws
-  as cheaply as a short one. The rules that don't draw (wrapping, tables' columns, the box's editing) are Core's
-  `ChatText` and `ChatInputText`; `ChatSample` is the transcript the window test (`chat view:`) and the Mac's
-  `chat-transcript:` snapshot both show. The cards' buttons go through `Projects.call`. Selecting the conversation's text and its turns
-  (`ChatSelection.swift`) work from what the last frame placed (`ChatPlaced`): each text op is a run to select in,
-  and your messages' bubbles are where a click picks a turn. The terminal's turn commands (Ctrl+Up and Down, Ctrl+J,
-  Ctrl+Shift+C, Ctrl+Alt+C, Ctrl+Shift+E, Collapse/Expand All) act on the chat while it shows.
+  as cheaply as a short one. The rules that don't draw (wrapping, tables' columns, the box's editing, turns, a
+  message's pictures) are Core's `ChatText`, `ChatInputText` and `ChatPictures`; `ChatSample` is the transcript the
+  window test (`chat view:`) and the Mac's `chat-transcript:` snapshot both show. The cards' buttons go through
+  `Projects.call`. Selecting the conversation's text and its turns (`ChatSelection.swift`) work from what the last
+  frame placed (`ChatPlaced`): each text op is a run to select in, and your messages' bubbles are where a click picks
+  a turn. The terminal's turn commands (Ctrl+Up and Down, Ctrl+J, Ctrl+Shift+C, Ctrl+Alt+C, Ctrl+Shift+E,
+  Collapse/Expand All) act on the chat while it shows. Pictures (`ChatPictureBox.swift`): a copied one is saved as a
+  PNG in %TEMP% (`ChatClipboard`: the clipboard's "PNG", else its bitmap read by `ChatPictures.rgba` and saved by a
+  canvas), and sent as its path pasted on its own where its "[Image #N]" is, which Claude Code takes as a picture.
 - **Diagnostics:** off unless turned on from the palette for a day (`diagnostics-until`), or with SOLANUM_DIAGNOSTICS=1.
   The log goes to `%LOCALAPPDATA%\Solanum\Logs`: slow ssh, big files' windows, freezes over 2 s, and crashes as
   module+offset, plus at the next launch what Windows Error Reporting kept. `--diagnostics-probe` checks it.

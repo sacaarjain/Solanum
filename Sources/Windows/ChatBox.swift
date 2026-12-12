@@ -32,8 +32,8 @@ extension ChatController {
     func boxFrame(_ paint: ChatPaint, in a: UIRect) -> UIRect {
         let s = paint.s, pad = 14 * s
         let lines = boxLines(paint, width: a.width - pad * 2 - 28 * s)
-        let inputH = max(42 * s, Float(min(lines.count, maxBoxLines)) * lineH + 18 * s), barH = 40 * s
-        return UIRect(x: a.x + pad, y: a.maxY - pad - inputH - barH, width: a.width - pad * 2, height: inputH + barH)
+        let inputH = max(42 * s, Float(min(lines.count, maxBoxLines)) * lineH + 18 * s), barH = 40 * s, stripH = pictureStripHeight(s)
+        return UIRect(x: a.x + pad, y: a.maxY - pad - inputH - barH - stripH, width: a.width - pad * 2, height: inputH + barH + stripH)
     }
 
     /// The box, in the frame `boxFrame` gave.
@@ -47,7 +47,9 @@ extension ChatController {
         paint.fill(box, TerminalPalette.page, 1, radius: 14 * s)
         paint.fill(box, TerminalPalette.isDark ? 0x000000 : ChatLook.fg, TerminalPalette.isDark ? 0.28 : 0.04, radius: 14 * s)
         paint.stroke(box, ChatLook.fg, focused ? 0.24 : 0.12, radius: 14 * s)
-        let tx = box.x + 14 * s, ty = box.y + 10 * s
+        let stripH = pictureStripHeight(s)
+        if stripH > 0 { drawPictures(paint, in: UIRect(x: box.x + 12 * s, y: box.y + 10 * s, width: box.width - 24 * s, height: stripH)) }
+        let tx = box.x + 14 * s, ty = box.y + 10 * s + stripH
         if input.isEmpty {
             let hint = ChatText.placeholder(worker: workerName, menu: screenMenu != nil, busy: busy != nil, waiting: !log.queued.isEmpty,
                                             awaitingPlan: awaitingPlan)
@@ -113,7 +115,7 @@ extension ChatController {
             }
         }
         // Send at the right (Stop while Claude works and nothing's typed), and the hint before it.
-        let empty = input.trimmed.isEmpty
+        let empty = input.trimmed.isEmpty && pictures.isEmpty
         let stop = empty && busy != nil
         let send = UIRect(x: bar.maxX - 32 * s, y: bar.y + (bar.height - 30 * s) / 2, width: 30 * s, height: 30 * s)
         let id = stop ? "stop" : "send", on = stop || !empty
@@ -254,6 +256,7 @@ extension ChatController {
 
     /// The "/" or "@" list for the word at the caret, or none.
     func updateSuggestions() {
+        syncPictures()
         var list: [ChatComplete.Suggestion] = []
         var range: (Int, Int)?
         let token = ChatComplete.token(input.text, cursor: input.caretUTF16)
@@ -354,6 +357,7 @@ extension ChatController {
         case 0x58 where ctrl:
             if let t = input.selectedText { pane?.setClipboard(t); input.deleteBackward() }
         case 0x56 where ctrl:
+            if pastePicture() { break }
             if let t = pane?.clipboardText(), !t.isEmpty { input.insert(t) }
         case 0x5A where ctrl: if shift { input.redo() } else { input.undo() }
         case 0x59 where ctrl: input.redo()
@@ -406,7 +410,7 @@ extension ChatController {
     func boxIndex(atX px0: Float, y py: Float) -> Int? {
         guard let paint = paintForInput else { return nil }
         let s = scale, lines = boxLines(paint, width: lastBoxWidth)
-        let tx = boxRect.x + 14 * s, ty = boxRect.y + 10 * s
+        let tx = boxRect.x + 14 * s, ty = boxRect.y + 10 * s + pictureStripHeight(s)
         let k = min(max(boxScroll + Int(floor((py - ty) / lineH)), 0), lines.count - 1)
         let l = lines[k], chars = Array(input.text)
         var best = l.start, bestD = Float.greatestFiniteMagnitude

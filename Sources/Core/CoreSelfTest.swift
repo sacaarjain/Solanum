@@ -1114,6 +1114,7 @@ enum CoreSelfTest {
             worker.feed(Data((#"{"type":"user","uuid":"b","message":{"content":"You're \"docs\"…"}}"# + "\n" + #"{"type":"user","uuid":"c","message":{"content":"More."}}"# + "\n").utf8))
             check("chat: a worker's brief", worker.items.map(\.kind) == [.brief("You're \"docs\"…"), .user("More.")])
             ChatText.selfTest { check($0, $1, $2) }
+            ChatPictures.selfTest { check($0, $1, $2) }
             let planLog = ChatLog()
             planLog.feed(Data(([#"{"type":"assistant","uuid":"p","message":{"content":[{"type":"tool_use","id":"tp","name":"mcp__solanum__propose_plan","input":{"summary":"Two independent pieces.","workers":[{"name":"Fix Login","task":"Fix it."},{"name":"docs","task":"Write.","files":["docs/**"]}],"keep":"The changelog.","worktrees":false}}]}}"#,
                                 #"{"type":"user","uuid":"pr","message":{"content":[{"type":"tool_result","tool_use_id":"tp","content":"Shown."}]}}"#].joined(separator: "\n") + "\n").utf8))

@@ -113,6 +113,10 @@ final class ChatController {
     // MARK: The box (ChatBox.swift)
 
     var input = ChatInputText()
+    /// Pictures going with the next message, each with its number ("[Image #N]" in the text), and their thumbnails on
+    /// the window's canvas (ChatPictureBox.swift).
+    var pictures: [(path: String, n: Int)] = []
+    var thumbnails: [String: Int32] = [:]
     var suggestions: [ChatComplete.Suggestion] = []
     var suggestionRange: (Int, Int)?
     var suggestionSelected = 0
@@ -364,7 +368,7 @@ final class ChatController {
     /// The last message sent from the chat, and when: Esc gives it back to edit.
     var lastSent: (text: String, at: Date)?
 
-    private func pressReturn(after delay: Double) {
+    func pressReturn(after delay: Double) {
         returnPending = true
         let g = sendGeneration
         later(delay) { [weak self] in
@@ -407,9 +411,12 @@ final class ChatController {
     /// The box's message sent: greyed where it'll be until Claude Code has it.
     func submit() {
         let text = input.trimmed
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty || !pictures.isEmpty else { return }
         if let m = screenMenu, !m.items.isEmpty { return keys("\r") }
-        guard send(text) else { return }
+        // With pictures, a piece at a time: each picture's path pasted on its own where its "[Image #N]" is.
+        let parts = ChatPictures.pieces(text, pictures: pictures)
+        guard pictures.isEmpty ? send(text) : send(parts: parts) else { return }
+        pictures = []
         if !text.hasPrefix("/") { pending.append((text, Date())) }
         lastSent = (text, Date())
         historyIndex = nil
@@ -431,7 +438,7 @@ final class ChatController {
     }
 
     /// A message sent while Claude Code shows a menu it can't answer: Esc first, then the message once it's gone.
-    private func closeQuestion(then send: @escaping () -> Void, tries: Int = 0) {
+    func closeQuestion(then send: @escaping () -> Void, tries: Int = 0) {
         if tries == 0 { keys("\u{1b}") }
         later(0.15) { [weak self] in
             guard let self else { return }
@@ -654,6 +661,7 @@ final class ChatController {
         else if id.hasPrefix("notice.") { if openCalls.contains(id) { openCalls.remove(id) } else { openCalls.insert(id) } }
         else if let c = after("all.") { fullResults.insert(c) }
         else if let t = after("fold.") { collapsedTurns.remove(t) }
+        else if let i = after("unpic.").flatMap({ Int($0) }) { removePicture(i) }
         else if let k = after("more.") { fullSummaries.insert(k) }
         else if let p = after("plan.start.") { plan(p).map(startPlan) }
         else if let p = after("plan.keep.") { plan(p).map(keepPlan) }
@@ -714,14 +722,22 @@ final class ChatController {
     /// Code's own box from the terminal, as Windows has no file path for it.
     private func attachMenu() {
         guard let pane else { return }
-        let items = [MenuItem(title: "Files…", run: { [weak self] in self?.attachFiles() })]
+        let items = [MenuItem(title: "From Clipboard", isEnabled: ChatClipboard.hasPicture, run: { [weak self] in
+                         guard let self, let path = ChatClipboard.savePicture() else { return }
+                         self.addPicture(path)
+                     }),
+                     MenuItem(title: "Files…", run: { [weak self] in self?.attachFiles() })]
         pane.showChatMenu(items, hits.last { $0.id == "attach" }?.rect ?? boxRect, true)
     }
 
     private func attachFiles() {
         guard let pane, let picked = pane.pickFilesForChat(), !picked.isEmpty else { return }
         let base = (pane.terminal.cwd ?? "").replacingOccurrences(of: "/", with: "\\")
-        let mentions = picked.map { path -> String in
+        // Pictures go as pictures; other files as @mentions.
+        for path in picked where ChatPictures.isImage(path) { addPicture(path) }
+        let files = picked.filter { !ChatPictures.isImage($0) }
+        guard !files.isEmpty else { return }
+        let mentions = files.map { path -> String in
             let p = path.replacingOccurrences(of: "/", with: "\\")
             let rel = !base.isEmpty && p.lowercased().hasPrefix(base.lowercased() + "\\") ? String(p.dropFirst(base.count + 1)) : p
             return "@" + (rel.contains(" ") ? "\"\(rel)\"" : rel)

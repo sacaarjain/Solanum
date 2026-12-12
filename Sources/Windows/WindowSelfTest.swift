@@ -2950,6 +2950,30 @@ enum WindowSelfTest {
             _ = window.keyDown(0x41, shift: false, ctrl: true, alt: false)
             _ = window.keyDown(Win.VK_BACK, shift: false, ctrl: false, alt: false)
         }, done: { chat.input.isEmpty }))
+        // Pictures: one copied in Windows (a bitmap on the clipboard), pasted into the box with Ctrl+V.
+        steps.append(Step(name: "chat view: a copied picture pastes into the box", action: {
+            var dib = Data()
+            func le32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { dib.append(contentsOf: $0) } }
+            func le16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { dib.append(contentsOf: $0) } }
+            le32(40); le32(48); le32(32); le16(1); le16(24); le32(0); le32(0); le32(0); le32(0); le32(0); le32(0)
+            for y in 0..<32 { for x in 0..<48 { dib.append(contentsOf: [UInt8(x * 5), UInt8(y * 7), 200]) } }
+            _ = ChatClipboard.putBitmapForTest(dib)
+            _ = window.keyDown(0x56, shift: false, ctrl: true, alt: false)
+            pane.type("see this")
+        }, done: {
+            chat.pictures.count == 1 && FileManager.default.fileExists(atPath: chat.pictures[0].path) && chat.input.text == "[Image #1] see this"
+                && chat.hits.contains { $0.id == "unpic.0" } && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-picture.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: sent, its path goes where its [Image #1] is", action: {}, done: {
+            ChatPictures.pieces(chat.input.trimmed, pictures: chat.pictures) == [.image(chat.pictures[0].path), .text(" see this")]
+        }))
+        steps.append(Step(name: "chat view: × takes it away, and its [Image #1]", action: {
+            if let r = chat.hits.last(where: { $0.id == "unpic.0" })?.rect { window.click(r) }
+        }, done: { chat.pictures.isEmpty && chat.input.text == "see this" }))
+        steps.append(Step(name: "chat view: (the box emptied)", action: {
+            _ = window.keyDown(0x41, shift: false, ctrl: true, alt: false)
+            _ = window.keyDown(Win.VK_BACK, shift: false, ctrl: false, alt: false)
+        }, done: { chat.input.isEmpty }))
         steps.append(Step(name: "chat view: the plan card's Start goes through Projects.call", action: {
             if let r = chatHit("plan.start.s-p1") { window.click(r) }
         }, done: { chat.planState["s-p1"] != nil }))
