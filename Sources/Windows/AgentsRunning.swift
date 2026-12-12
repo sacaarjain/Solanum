@@ -657,8 +657,8 @@ final class AgentsPill {
         let nameRoom = chipRoom + p.width(e.title, pixels: 12.5, semibold: true) + gap
         var status = e.label + running + place
         if nameRoom + p.width(status, pixels: 11.5, semibold: true) > room, !running.isEmpty { status = e.label + place }
-        let full = p.width(status, pixels: 11.5, semibold: true)
-        let sw = nameRoom + full > room ? min(full, max(room - nameRoom, room * 0.4)) : full
+        let statusW = p.width(status, pixels: 11.5, semibold: true)
+        let sw = nameRoom + statusW > room ? min(statusW, max(room - nameRoom, room * 0.4)) : statusW
         let nameEnd = r.maxX - 12 * s - sw - gap
         var x = nameX
         // A tab in a group: the group's chip, in its color, as the tab bar draws it; then the tab's name.
