@@ -6,18 +6,13 @@ import WinSDK
 // sidebar's title row. It follows the tab shown, as the file tree follows its terminal. A project's tab shows the
 // project: its Lead and what it's waiting on, each worker with what it has changed (or how long it's been going), what
 // it's doing (its latest tool call, or ready to review and whether it merges cleanly, or waiting for you), what it left
-// running, its Diff, Merge and Discard, and the project's other tabs. Any other tab shows its own agent and offers to
+// running, and the project's other tabs. Any other tab shows its own agent and offers to
 // make it a project. A click goes to that tab.
 //
-// The words are Core's (AgentRailStatus, AgentHold); the projects are ProjectBook's; Diff, Merge and Discard run the
-// Lead's tools through Projects.call, as if the Lead had called them.
+// The words are Core's (AgentRailStatus, AgentHold); the projects are ProjectBook's.
 
 final class AgentRail {
     var invalidate: () -> Void = {}
-    /// A question over the window (Discard asks first).
-    var ask: (DialogModel) -> Void = { _ in }
-    /// A worker's changes (worker_diff's reply), shown as a page in the tab you're in.
-    var showDiff: (_ text: String, _ name: String) -> Void = { _, _ in }
 
     /// What the engine runs for "New Project Here" on a plain tab: Claude Code started there, able to start workers (the
     /// Mac's Projects.newProjectHere). Not an MCP tool, but Solanum's own action, through Projects.call like the rest.
@@ -28,10 +23,8 @@ final class AgentRail {
     private var area: UIRect?
     private var scrollY: Float = 0
     private var maxScrollY: Float = 0
-    /// Replies from its buttons (a merge's, a discard's), under the worker's row (or the New Project button) for a while.
+    /// The replies to what its buttons asked for, under the button (New Project Here's) for a while.
     private var replies: [String: (text: String, failed: Bool, at: Date)] = [:]
-    /// Calls still under way, by what they're for.
-    private var calling: Set<String> = []
     private static let replyTime: TimeInterval = 20
 
     /// For tests: each row's status, by its id, as last drawn.
@@ -182,8 +175,8 @@ final class AgentRail {
                         tasks: pane.map { AgentsRunning.shared.tasks(of: $0) } ?? [], y: y, area: area, current: pane === active) { [weak self] in
                     if let pane { self?.go(pane) }
                 }
-                if let pane { y = openedRows(d, pane, y: y, area: area, active: active) + 4 * s }
-                y = buttons(d, w, lead: p.lead, y: y, area: area)
+                if let pane { y = openedRows(d, pane, y: y, area: area, active: active) }
+                y += 4 * s
             }
         }
 
@@ -363,40 +356,6 @@ final class AgentRail {
         return y0 + h + 2 * s
     }
 
-    /// A worker's Diff, Merge and Discard, under its row, and the last one's reply under them.
-    private func buttons(_ d: Paint, _ w: WorkerInfo, lead: TerminalPane?, y y0: Float, area: UIRect) -> Float {
-        let s = d.s
-        var x = area.x + 12 * s + 16 * s
-        let y = y0 - 4 * s
-        for (title, tool, kind) in [("Diff", "worker_diff", "diff"), ("Merge", "merge_worker", "merge"), ("Discard", "discard_worker", "discard")] {
-            let id = "\(kind).\(w.name)"
-            let busy = calling.contains(id)
-            let bw = d.p.width(title, pixels: 11, semibold: true) + 16 * s
-            let r = UIRect(x: x, y: y, width: bw, height: 20 * s)
-            if !d.measuring {
-                d.p.fill(r, d.fg, hover == id ? 0.12 : 0.06, radius: 5)
-                d.text(title, UIRect(x: r.x + 8 * s, y: r.y, width: bw - 8 * s, height: r.height), pixels: 11, semibold: true,
-                       color: kind == "discard" ? TerminalPalette.ansi[1] : nil, alpha: busy ? 0.4 : 0.85)
-            }
-            hit(r, id) { [weak self] in
-                guard let self, let lead, !busy else { return }
-                if kind == "discard" {
-                    let joined = w.joined
-                    self.ask(DialogModel(title: joined ? "Let \(w.name) go?" : "Discard \(w.name)?",
-                                         message: joined ? "It leaves the project and keeps its own folder and branch."
-                                             : "Its tab closes, and its worktree and branch, with any work not merged, are removed.",
-                                         primary: joined ? "Let Go" : "Discard") { [weak self] in
-                        self?.call(tool, ["name": w.name], for: lead, key: w.name, busy: id)
-                    })
-                } else {
-                    self.call(tool, ["name": w.name], for: lead, key: w.name, busy: id, diff: kind == "diff" ? w.name : nil)
-                }
-            }
-            x += bw + 6 * s
-        }
-        return replyLines(d, w.name, x: area.x + 28 * s, y: y + 24 * s, width: area.width - 40 * s) + 4 * s
-    }
-
     /// The reply to the last call for `key`, a few lines of it, while it's fresh. The y after it.
     private func replyLines(_ d: Paint, _ key: String, x: Float, y: Float, width: Float) -> Float {
         guard let r = replies[key], Date().timeIntervalSince(r.at) < Self.replyTime else { return y }
@@ -417,20 +376,11 @@ final class AgentRail {
         invalidate()
     }
 
-    /// Runs one of the Lead's tools (or New Project Here's), its reply shown under `key`'s row; a diff as a page.
-    private func call(_ tool: String, _ args: [String: Any], for pane: TerminalPane, key: String, busy: String? = nil, diff: String? = nil) {
-        let busyID = busy ?? key
-        calling.insert(busyID)
-        invalidate()
+    /// Asks the engine for `tool` (New Project Here's), its reply shown under `key`'s button.
+    private func call(_ tool: String, _ args: [String: Any], for pane: TerminalPane, key: String) {
         Projects.call(tool, args, for: pane) { [weak self] reply, failed in
             guard let self else { return }
-            self.calling.remove(busyID)
-            if let diff, !failed {
-                self.replies[key] = nil
-                self.showDiff(reply, diff)
-            } else {
-                self.replies[key] = (reply, failed, Date())
-            }
+            self.replies[key] = (reply, failed, Date())
             self.invalidate()
         }
     }
@@ -468,9 +418,6 @@ final class AgentRail {
         if id.hasPrefix("worker.") { return "Go to this worker's tab" }
         if id == "lead" || id == "agent" || id == "opener" || id.hasPrefix("tab.") { return "Go to this tab" }
         if id.hasPrefix("opened.") { return "Go to this tab, which its agent opened" }
-        if id.hasPrefix("diff.") { return "Its changes, as a page here" }
-        if id.hasPrefix("merge.") { return "Merge its branch into the Lead's checkout" }
-        if id.hasPrefix("discard.") { return "Stop it and throw its work away" }
         if id == "new" { return "Start Claude Code here, able to start workers" }
         return nil
     }
@@ -483,6 +430,5 @@ final class AgentRail {
     // MARK: For tests
 
     var testHits: [String] { hits.map(\.id) }
-    func replyForTest(_ key: String) -> String? { replies[key]?.text }
     func testRect(_ id: String) -> UIRect? { hits.last { $0.id == id }?.rect }
 }
