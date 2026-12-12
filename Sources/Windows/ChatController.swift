@@ -58,8 +58,10 @@ final class ChatController {
     /// What became of a plan started or kept from its card, by its id; of a worker merged or thrown away, by its name.
     var planState: [String: String] = [:]
     var workerState: [String: String] = [:]
-    /// A Discard pressed once, waiting for the second press.
+    /// A Discard (by the worker's name) or an Undo ("undo." and its card's id) pressed once, waiting for the second press.
     var arming: String?
+    /// What became of the workers a Started card's Undo stopped, by its id.
+    var startedState: [String: String] = [:]
     /// Sent from here and not yet in the transcript: greyed where they'll be.
     var pending: [(text: String, at: Date)] = []
     /// A question Claude Code asks on its screen, its busy line, and a menu it shows (/model, /mcp).
@@ -644,6 +646,38 @@ final class ChatController {
         }
     }
 
+    /// Undo on a plan's Started card: pressed once it asks; again, the workers still in the project are stopped and their
+    /// work thrown away (discard_worker, closing their tabs), and the Lead's told.
+    func undoStart(_ itemID: String) {
+        guard let pane, let item = items.first(where: { $0.id == itemID }), case .started(let names) = item.kind else { return }
+        let live = names.filter(liveWorkers.contains)
+        guard !live.isEmpty else { return }
+        let key = "undo." + itemID
+        guard arming == key else {
+            arming = key
+            invalidate()
+            later(5) { [weak self] in if self?.arming == key { self?.arming = nil; self?.invalidate() } }
+            return
+        }
+        arming = nil
+        startedState[itemID] = "Stopping…"
+        invalidate()
+        var left = live.count, notes: [String] = [], failures = 0
+        for name in live {
+            Projects.call("discard_worker", ["name": name, "close": true], for: pane) { [weak self] text, failed in
+                guard let self else { return }
+                notes.append(text)
+                if failed { failures += 1 }
+                left -= 1
+                guard left == 0 else { return }
+                self.startedState[itemID] = failures == 0 ? "Stopped" : failures == live.count ? "Couldn't stop them" : "Not all stopped"
+                self.invalidate()
+                self.tell("[Solanum] The user pressed Undo on your plan's Started card: \(live.joined(separator: ", ")) " + (failures == 0 ? "stopped, their work thrown away." : "weren't all stopped.")
+                          + "\n" + notes.joined(separator: "\n"))
+            }
+        }
+    }
+
     func openThread(_ name: String) {
         guard let p = workerPane(name) else { return }
         p.host?.goTo(p)
@@ -670,6 +704,7 @@ final class ChatController {
         else if let n = after("diff.") { act(.diff, on: n) }
         else if let n = after("discard.") { act(.discard, on: n) }
         else if let n = after("thread.") { openThread(n) }
+        else if let u = after("undo.") { undoStart(u) }
         else if let k = after("answer.") { answer(k) }
         else if id == "terminal" || id == "switch.terminal" { showTerminal() }
         else if id == "switch.chat" { pick(chat: true) }

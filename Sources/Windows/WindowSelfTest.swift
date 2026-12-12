@@ -2986,6 +2986,29 @@ enum WindowSelfTest {
         }, done: { window.paletteRows.first?.title == "Claude Code: Switch Between Chat and Terminal" }))
         steps.append(Step(name: "chat view: and Enter there shows the chat again", action: { window.pressPaletteEnterForTest() },
                           done: { !window.isPaletteOpen && chat.shown && chat.chosen == true }))
+        // A plan started from its card: Undo stops its workers (pressed once, it asks), through Projects.call. A stand-in
+        // project led by this tab, with the plan's two workers, so they're still in it.
+        var standIn: ProjectInfo?
+        steps.append(Step(name: "chat view: a Started card, with Undo while its workers are in the project", action: {
+            let started = #"{"type":"user","uuid":"s-u3","message":{"content":"[Solanum] The user started your plan from its card. Started login-fix and docs."}}"# + "\n"
+            if let h = FileHandle(forWritingAtPath: chatFile) { h.seekToEndOfFile(); h.write(Data(started.utf8)); h.closeFile() }
+            let p = ProjectInfo(lead: pane, name: "chat-test", folder: NSTemporaryDirectory(), group: nil, ownsGroup: false)
+            p.workers = [WorkerInfo(name: "login-fix", task: "Fix it."), WorkerInfo(name: "docs", task: "Write it.")]
+            standIn = p
+            ProjectBook.add(p)
+            chat.readNow()
+            chat.invalidate()
+        }, done: {
+            guard case .started(let names)? = chat.items.last?.kind, names == ["login-fix", "docs"] else { return false }
+            return chat.hits.contains { $0.id == "undo.s-u3" } && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-started.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: Undo asks first", action: {
+            if let r = chat.hits.last(where: { $0.id == "undo.s-u3" })?.rect { window.click(r) }
+        }, done: { chat.arming == "undo.s-u3" && chat.startedState["s-u3"] == nil }))
+        steps.append(Step(name: "chat view: and again stops them through Projects.call", action: {
+            if let r = chat.hits.last(where: { $0.id == "undo.s-u3" })?.rect { window.click(r) }
+        }, done: { chat.arming == nil && chat.startedState["s-u3"] != nil }))
+        steps.append(Step(name: "chat view: (the stand-in project gone)", action: { if let p = standIn { ProjectBook.remove(p) } }, done: { true }))
         steps.append(Step(name: "chat view: (done)", action: {
             chat.devPath = nil
             try? FileManager.default.removeItem(atPath: chatFile)

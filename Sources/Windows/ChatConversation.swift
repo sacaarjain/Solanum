@@ -21,7 +21,7 @@ extension ChatController {
             let more = fullSummaries.filter { $0.hasPrefix(item.id + ".") }.sorted().joined()
             return notices + more + workerState.sorted { $0.key < $1.key }.map { $0.key + $0.value }.joined() + (arming ?? "") + liveWorkers.sorted().joined()
         case .started:
-            return liveWorkers.sorted().joined()
+            return liveWorkers.sorted().joined() + (startedState[item.id] ?? "") + (arming ?? "")
         default:
             return ""
         }
@@ -218,7 +218,7 @@ extension ChatController {
             if !plan.summary.isEmpty, !previousAssistant { y = assistant(plan.summary, b: b, y: 0, width: w) + 12 * s }
             return self.plan(plan, b: b, x: indent, y: y, width: w - indent)
         case .started(let names):
-            return started(names, b: b, x: indent, width: w - indent)
+            return started(names, id: item.id, b: b, x: indent, width: w - indent)
         case .notice(let t):
             let tw = b.p.width(t, pixels: ChatLook.small * s)
             b.text(t, x: (w - tw) / 2, y: 0, width: tw + 2, pixels: ChatLook.small * s, color: ChatLook.dim)
@@ -458,13 +458,23 @@ extension ChatController {
     }
 
     /// The user started a plan from its card: its workers, each with its state's dot (a click goes to its tab).
-    private func started(_ names: [String], b: ChatBuilder, x: Float, width w: Float) -> Float {
+    private func started(_ names: [String], id: String, b: ChatBuilder, x: Float, width w: Float) -> Float {
         let s = b.s, mark = b.mark, live = liveWorkers
         var y = 16 * s, tx = x + 18 * s
         tx += b.solanumBadge(x: tx, y: y) + 10 * s
         let title = "Started \(names.count) worker\(names.count == 1 ? "" : "s")"
-        tx += b.text(title, x: tx, y: y, width: w - (tx - x) - 80 * s, pixels: ChatLook.body * s, flags: 1) + 8 * s
-        b.text("in tabs beside this one", x: tx, y: y + 1.5 * s, width: max(0, w - (tx - x) - 20 * s), pixels: ChatLook.small * s, color: ChatLook.dim)
+        // Undo at its right, while any of them is still in the project (pressed once, it asks); or what became of them.
+        var right: Float = 0
+        if let state = startedState[id] {
+            right = b.p.width(state, pixels: ChatLook.small * s) + 4 * s
+            b.text(state, x: x + w - 16 * s - right, y: y + 1.5 * s, width: right, pixels: ChatLook.small * s, color: ChatLook.dim)
+        } else if !names.filter(live.contains).isEmpty {
+            let armed = arming == "undo." + id
+            right = b.button(armed ? "Stop them and discard their work?" : "Undo", id: "undo." + id, x: x + w - 16 * s, y: y - 4 * s, height: 28 * s,
+                             style: armed ? .danger : .secondary, rightAligned: true)
+        }
+        tx += b.text(title, x: tx, y: y, width: w - (tx - x) - right - 24 * s, pixels: ChatLook.body * s, flags: 1) + 8 * s
+        b.text("in tabs beside this one", x: tx, y: y + 1.5 * s, width: max(0, x + w - 24 * s - right - tx), pixels: ChatLook.small * s, color: ChatLook.dim)
         y += 34 * s
         var cx = x + 18 * s
         for name in names {
