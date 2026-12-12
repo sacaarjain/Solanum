@@ -179,7 +179,7 @@ extension Projects {
     static func workerCommand(brief: String, project: ProjectInfo, worker: String, mode: String, sharing: Bool, shell: ShellOption?) -> String {
         let kind: WorkerLaunch.Shell = shell?.isPowerShell != false ? .powerShell : shell?.id == "cmd" ? .cmd : .posix
         // Test runs start something other than Claude Code (no sessions, no tokens).
-        let dev = devWorkerCommand ?? (CommandLine.arguments.contains("--window-test") ? ProcessInfo.processInfo.environment["SOLANUM_DEV_WORKER_COMMAND"] : nil)
+        let dev = devWorkerCommand ?? (CommandLine.arguments.contains("--window-test") ? ProcessInfo.processInfo.environment["SOLANUM_DEV_WORKER_COMMAND"] ?? "echo claude" : nil)
         var agent = dev ?? "claude"
         if dev == nil {
             agent += " --permission-mode " + mode

@@ -49,6 +49,10 @@ enum ProjectsSelfTest {
             defer { lock.unlock() }
             return relayOut.split(separator: 10).compactMap { try? JSONSerialization.jsonObject(with: Data($0)) as? [String: Any] }
         }
+        let repo = NSTemporaryDirectory() + "solanum-projects-\(GetCurrentProcessId())"
+        let chatFile = NSTemporaryDirectory() + "solanum-plan-\(GetCurrentProcessId()).jsonl"
+        var repoReady = false, committed = false
+        var repoLead: TerminalPane?
         func result(_ id: Int) -> [String: Any]? { relayLines().first { ($0["id"] as? Int) == id }?["result"] as? [String: Any] }
 
         return [
@@ -137,10 +141,62 @@ enum ProjectsSelfTest {
             }),
             ("projects: a worker's tool from a tab that isn't one says so", {
                 probe.ask("tell_lead", ["message": "x"], for: lead)
+            }, { probe.says("You're not a worker in a project", error: true) }),
+
+            // The chat's plan card, in a git repository: Start makes workers in worktrees of their own, which the Lead
+            // then looks at, merges and throws away.
+            ("projects: a repository for worktrees, and a Lead's tab in it", {
+                try? FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+                startThread {
+                    let r = Projects.sh("git init -q && git config user.email test@example.com && git config user.name Test && echo base > base.txt && git add . && git commit -qm base", in: repo)
+                    TerminalWindow.onAnyWindowThread {
+                        repoReady = r.ok
+                        repoLead = window.openProjectTab(cwd: repo, at: nil, column: 0, group: nil, select: true)
+                    }
+                }
+            }, { repoReady && repoLead?.atPrompt == true && repoLead?.terminal.cwd != nil }),
+            ("projects: the chat's plan card Start makes worker tabs in worktrees", {
+                guard let l = repoLead else { return }
+                try? ChatSample.transcript.write(toFile: chatFile, atomically: true, encoding: .utf8)
+                l.chat.devPath = chatFile
+                l.chat.chosen = true
+                l.chat.update()
+                l.chat.readNow()
+                let plan = l.chat.items.lazy.compactMap { item -> ChatPlan? in if case .plan(let p) = item.kind { return p } else { return nil } }.first
+                if let plan { l.chat.startPlan(plan) }
             }, {
-                Projects.devWorkerCommand = nil
-                return probe.says("You're not a worker in a project", error: true)
+                guard let l = repoLead, l.chat.planState["s-p1"] == "Started", let p = ProjectBook.led(by: l), let g = p.group else { return false }
+                return p.workers.count == 2 && p.workers.allSatisfy { $0.worktree != nil && $0.pane?.group === g } && window.activePane === l
             }),
+            ("projects: a worker's commit, for worker_diff", {
+                guard let l = repoLead, let wt = ProjectBook.led(by: l)?.workers.first(where: { $0.name == "login-fix" })?.worktree else { return }
+                startThread {
+                    let r = Projects.sh("echo fixed > fix.txt && git add fix.txt && git commit -qm fix", in: wt.folder)
+                    TerminalWindow.onAnyWindowThread { committed = r.ok }
+                }
+            }, { committed }),
+            ("projects: worker_diff shows it", {
+                probe.ask("worker_diff", ["name": "login-fix"], for: repoLead)
+            }, { probe.says("login-fix, branch solanum/login-fix") && probe.says("fix.txt") }),
+            ("projects: merge_worker merges it, closing its tab and removing its worktree", {
+                probe.ask("merge_worker", ["name": "login-fix"], for: repoLead)
+            }, {
+                guard probe.says("Merged solanum/login-fix"), probe.says("removed its worktree and branch") else { return false }
+                return FileManager.default.fileExists(atPath: repo + "\\fix.txt") && !FileManager.default.fileExists(atPath: repo + "\\.claude\\worktrees\\login-fix")
+                    && ProjectBook.led(by: repoLead!)?.workers.count == 1
+            }),
+            ("projects: discard_worker throws the other away, and the project ends", {
+                probe.ask("discard_worker", ["name": "docs"], for: repoLead)
+            }, {
+                guard let l = repoLead, probe.says("removed its worktree and branch solanum/docs") else { return false }
+                return ProjectBook.led(by: l) == nil && l.group == nil && !FileManager.default.fileExists(atPath: repo + "\\.claude\\worktrees\\docs")
+            }),
+            ("projects: (done)", {
+                Projects.devWorkerCommand = nil
+                repoLead?.chat.devPath = nil
+                if let l = repoLead { window.closePane(l) }
+                try? FileManager.default.removeItem(atPath: chatFile)
+            }, { repoLead.map { l in !window.panes.contains { $0 === l } } ?? true }),
         ]
     }
 }
