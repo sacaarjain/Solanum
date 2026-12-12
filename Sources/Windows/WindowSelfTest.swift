@@ -2912,6 +2912,12 @@ enum WindowSelfTest {
         steps.append(Step(name: "chat view: the switch goes back to the terminal", action: {
             if let r = chat.headerHits.first(where: { $0.id == "switch.terminal" })?.rect { window.click(r) }
         }, done: { !chat.shown && chat.chosen == false && chat.running }))
+        steps.append(Step(name: "chat view: the palette finds Switch Between Chat and Terminal", action: {
+            _ = window.keyDown(0x50, shift: true, ctrl: true, alt: false)
+            pane.type("chat terminal")
+        }, done: { window.paletteRows.first?.title == "Claude Code: Switch Between Chat and Terminal" }))
+        steps.append(Step(name: "chat view: and Enter there shows the chat again", action: { window.pressPaletteEnterForTest() },
+                          done: { !window.isPaletteOpen && chat.shown && chat.chosen == true }))
         steps.append(Step(name: "chat view: (done)", action: {
             chat.devPath = nil
             try? FileManager.default.removeItem(atPath: chatFile)

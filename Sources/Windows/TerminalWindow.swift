@@ -317,6 +317,14 @@ final class TerminalWindow {
         return UIRect(x: r.x, y: r.y, width: r.width, height: min(pane.chat.headerHeight(scale), r.height))
     }
 
+    /// The palette's "Claude Code: Switch Between Chat and Terminal": the focused tab's Claude Code from one view to the
+    /// other. Without Claude Code running there, a beep.
+    func switchChatView() {
+        guard !panes.isEmpty, activePane.chat.running else { _ = MessageBeep(UINT(0x30)); return }
+        activePane.chat.pick(chat: !activePane.chat.shown)
+        invalidate()
+    }
+
     /// Claude Code started or stopped in a tab: its header came or went, and the terminal under it is sized again.
     func chatHeaderChanged() {
         resizePanes()
@@ -6607,6 +6615,13 @@ final class TerminalWindow {
             PaletteItem(title: "Redraw Terminal", category: "Commands", shortcut: "Ctrl+Shift+L") { [weak self] in self?.redrawTerminal() },
             PaletteItem(title: "Command History\u{2026}", category: "Commands", shortcut: "Ctrl+Shift+H") { [weak self] in self?.showCommandHistory() },
             PaletteItem(title: "Send to Chat\u{2026}", category: "Commands", shortcut: "Ctrl+Alt+S") { [weak self] in self?.showSendToChat() },
+            { () -> PaletteItem in
+                var item = PaletteItem(title: "Claude Code: Switch Between Chat and Terminal", category: "Two views of the Claude Code session in the focused tab") { [weak self] in
+                    self?.switchChatView()
+                }
+                item.keywords = "chat terminal view conversation claude toggle"
+                return item
+            }(),
             PaletteItem(title: "Collapse / Expand Output", category: "Commands", shortcut: "Ctrl+Shift+E") { [weak self] in
                 guard let self, !self.panes.isEmpty else { return }
                 if !self.activePane.toggleCollapse() { self.fileProblem() }
