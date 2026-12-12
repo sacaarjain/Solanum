@@ -1228,6 +1228,7 @@ final class TerminalWindow {
         drawPromptPanel(on: canvas)
         if !part { drawSidebars(on: canvas, layout: layout) }
         drawCards(on: canvas)
+        drawEdgeStrip(on: canvas)
         drawSplitDrop(on: canvas)
         notices.draw(on: canvas, windowWidth: Float(clientWidth), top: layout.tabBarHeight, scale: scale)
         drawPalette(on: canvas)
@@ -1369,6 +1370,7 @@ final class TerminalWindow {
         drawPromptPanel(on: bitmap)
         drawSidebars(on: bitmap, layout: layout)
         drawCards(on: bitmap)
+        drawEdgeStrip(on: bitmap)
         drawSplitDrop(on: bitmap)
         drawPalette(on: bitmap)
         drawReading(on: bitmap)
@@ -4263,9 +4265,7 @@ final class TerminalWindow {
             agentsPill.follow(showsAgentsPill ? pane : nil)
             promptPanel.below = 0
             promptPanel.follow(pane)
-            let files = AppSettings.shared.filesChangedPill && promptPanel.shows(over: pane) ? pane.promptChanges.files : nil
-            edgeStrip.draw(on: target, strip: strip, terminal: terminal, scale: scale, here: pane, files: files,
-                           panelOpen: agentsPill.expanded || promptPanel.expanded)
+            // (The strip itself is drawn after the cards' frame, which covers the gap it's in: see drawEdgeStrip.)
             // The panels' own frames sit inside the area's right, clear of a terminal's scrollbar: this puts their right
             // edge just left of the strip, their top level with its top.
             let beside = UIRect(x: terminal.x, y: strip.y - 4 * scale, width: max(0, strip.x - 6 * scale + PromptChangesPanel.barStrip * scale - terminal.x),
@@ -4282,6 +4282,21 @@ final class TerminalWindow {
         promptPanel.follow(pane)
         promptPanel.draw(over: pane, area: terminal, canvas: target, scale: scale)
         if agentsShown || agentsPill.isAnimating { agentsPill.draw(over: pane, area: terminal, canvas: target, scale: scale) }
+    }
+
+    /// The edge strip, when the pills go there, with the card beside it or the news over the focused terminal: after the
+    /// cards' frame (drawCards), as the strip is in the gap at the terminals' right that the frame paints.
+    private func drawEdgeStrip(on target: Canvas) {
+        guard showsEdgeStrip else { return }
+        let pane = activePane
+        var terminal = area(for: pane)
+        if let find = pane.findBar?.bar.box {
+            let top = find.maxY - 2 * scale
+            terminal = UIRect(x: terminal.x, y: top, width: terminal.width, height: max(0, terminal.maxY - top))
+        }
+        let files = AppSettings.shared.filesChangedPill && promptPanel.shows(over: pane) ? pane.promptChanges.files : nil
+        edgeStrip.draw(on: target, strip: layout.edgeStrip, terminal: terminal, scale: scale, here: pane, files: files,
+                       panelOpen: agentsPill.expanded || promptPanel.expanded)
     }
 
     // MARK: - Agents running
