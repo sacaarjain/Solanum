@@ -2436,6 +2436,8 @@ enum WindowSelfTest {
             if let t = uiOpened, let r = window.agentRail.testRect("opened.\(t.id)") { window.click(r) }
         }, done: { uiOpened != nil && window.activePane === uiOpened }))
         steps.append(Step(name: "agents-ui: the group's chip lists the project", action: {
+            // (Back in the group, its chip in view: the tab opened last is at the strip's far end.)
+            window.selectTab(window.panes.firstIndex { $0 === uiTabs[1] } ?? 0)
             if let first = window.panes.firstIndex(where: { $0 === uiTabs[0] }), let r = window.chipRect(first) { window.rightClick(r) }
         }, done: {
             let t = window.menuTitles
