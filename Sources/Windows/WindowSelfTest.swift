@@ -3095,6 +3095,9 @@ enum WindowSelfTest {
         boxRun("delete across three rows", from: "epsilon", through: "rho", act: { pane.pressBackspace() },
                leaves: "alpha beta gamma delta  sigma")
 
+        // Projects: Claude Code's MCP relay and the tools, with a stand-in for a worker's Claude Code (ProjectsSelfTest).
+        steps += ProjectsSelfTest.steps(window: window).map { Step(name: $0.0, action: $0.1, done: $0.2) }
+
         // `--window-test graph,ssh`: just the sections whose names start with those (each step is "section: what"),
         // after the first step (the shell at its prompt). A section that builds on another needs that one listed too
         // ("git,graph"). Such a run stops at its first failure, as later steps would only be working from a wrong start.

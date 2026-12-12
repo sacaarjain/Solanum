@@ -766,16 +766,20 @@ final class TerminalWindow {
 
     // MARK: - Tabs
 
-    /// A new tab: at `index`, or at the end of `column` (the active tab's column unless given).
+    /// A new tab: at `index`, or at the end of `column` (the active tab's column unless given). `select`: false leaves the
+    /// tab showing as it was (a project's worker, starting beside it); `group`, `paneID` and `environment` are a project's.
     @discardableResult
     private func addPane(at index: Int? = nil, cwd: String? = nil, restoring text: String? = nil, place: SidebarPlace? = nil, column: Int? = nil,
-                         shell: ShellOption? = nil, history: String? = nil) -> Bool {
+                         shell: ShellOption? = nil, history: String? = nil, group: TabGroup? = nil, select: Bool = true, paneID: String? = nil,
+                         environment: [String: String] = [:]) -> Bool {
         let wasSplit = isSplit
         let col = column ?? index.flatMap { i in panes.indices.contains(i - 1) ? panes[i - 1].column : nil } ?? (panes.isEmpty ? 0 : activePane.column)
         let grid = clientWidth > 0 ? self.grid(for: col == 1 ? rightTerminalArea : terminalArea) : (cols: 110, rows: 32)
         // A shell asked for, else the default as Settings has it now (a window started with its own command keeps that).
         let line = shell.map(Shells.commandLine) ?? (usesDefaultShell ? AppSettings.shared.shellCommandLine : commandLine)
-        guard let pane = TerminalPane(host: self, commandLine: line, cols: grid.cols, rows: grid.rows, cwd: cwd, restoring: text, history: history) else { return false }
+        guard let pane = TerminalPane(host: self, commandLine: line, cols: grid.cols, rows: grid.rows, cwd: cwd, restoring: text, history: history,
+                                      paneID: paneID, environment: environment) else { return false }
+        pane.group = group
         pane.shell = shell ?? Shells.identify(line)
         pane.column = col
         pane.showFindScopeMenu = { [weak self] items, r in
@@ -794,13 +798,15 @@ final class TerminalWindow {
             self.followTerminalFolder()
             self.invalidate()
         }
-        if panes.indices.contains(activeIndex) { panes[activeIndex].setFocused(false) }
+        let showing = panes.indices.contains(activeIndex) ? panes[activeIndex] : nil
+        if select { showing?.setFocused(false) }
         pane.sidebarPlace = place
         let end = (panes.lastIndex { $0.column == col }).map { $0 + 1 } ?? panes.count
         panes.insert(pane, at: min(index ?? end, panes.count))
+        if !select, let showing, let k = panes.firstIndex(where: { $0 === showing }) { activeIndex = k }
         normalizeColumns()
         if isSplit != wasSplit { layoutChanged() }
-        activate(panes.firstIndex { $0 === pane } ?? 0)
+        if select || showing == nil { activate(panes.firstIndex { $0 === pane } ?? 0) } else { settleTabScroll(showingActive: false); invalidate() }
         return true
     }
 
@@ -952,6 +958,8 @@ final class TerminalWindow {
                 pane.resumeOnShow = nil
                 pane.pendingCommand = command
             }
+            // A project's Lead: its workers carry on with it, in the background.
+            Projects.shown(pane)
         }
         settleTabScroll()
         detailsChanged()
@@ -982,6 +990,7 @@ final class TerminalWindow {
     private func paneExited(id: UInt) {
         guard let i = panes.firstIndex(where: { $0.id == id }) else { return }
         panes[i].drainOutput()
+        Projects.paneClosed(panes[i])
         let wasActive = i == activeIndex, column = panes[i].column, wasSplit = isSplit
         let keep = wasActive ? nil : activePane
         let other = otherActivePane
@@ -1524,6 +1533,7 @@ final class TerminalWindow {
                 if panes.map({ $0.tick() }).contains(true) { invalidate() }
                 if notices.tick() { invalidate() }
                 AgentsRunning.shared.refresh()
+                Projects.tick()
                 if AgentsRunning.shared.signature != agentsShownSignature {
                     agentsShownSignature = AgentsRunning.shared.signature
                     invalidate()
@@ -3558,6 +3568,7 @@ final class TerminalWindow {
             if let shell = pane.shell, shell != Shells.defaultShell { tab.shell = shell.id }
             tab.history = pane.historyID
             tab.chat = pane.chat.saved
+            Projects.save(pane, into: &tab)
             // Its sidebar's pin: the sidebar's own for the tab it's showing, else what the tab kept (a host's isn't kept: the
             // tab comes back on this PC).
             let pinned = pane === leftOwner ? left.pinned : pane.sidebarPlace?.pinned
@@ -3588,6 +3599,7 @@ final class TerminalWindow {
         }
         var session = SavedSession(tabs: tabs, groups: groups.map { .init(name: $0.name, color: $0.color.rawValue, collapsed: $0.collapsed) },
                                    active: activeIndex, splitFraction: splitFraction)
+        Projects.save(groups: groups, panes: panes, into: &session)
         session.maximized = IsZoomed(hwnd)
         var placement = WINDOWPLACEMENT()
         placement.length = UINT(MemoryLayout<WINDOWPLACEMENT>.size)
@@ -3614,10 +3626,12 @@ final class TerminalWindow {
             g.collapsed = saved.collapsed
             return g
         }
-        for tab in session.tabs {
+        var restored: [(tab: Int, pane: TerminalPane)] = []
+        for (n, tab) in session.tabs.enumerated() {
             // A folder that's gone starts the shell where it would otherwise.
             let folder = tab.folder.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
-            guard addPane(cwd: folder, restoring: tab.text, column: tab.column, shell: Shells.option(tab.shell), history: tab.history) else { continue }
+            guard addPane(cwd: folder, restoring: tab.text, column: tab.column, shell: Shells.option(tab.shell), history: tab.history, paneID: tab.id) else { continue }
+            if let last = panes.last { restored.append((n, last)) }
             panes.last?.customTitle = tab.title
             panes.last?.resumeOnShow = tab.resume
             panes.last?.chat.restored = tab.chat
@@ -3655,9 +3669,51 @@ final class TerminalWindow {
                 }
             }
         }
+        // Projects come back: each worker knows who it is, each project's group its Lead, each opened tab who opened it.
+        Projects.restore(session, panes: restored, groups: groups)
         normalizeColumns()
         if panes.indices.contains(session.active) { activate(session.active) }
         layoutChanged()
+    }
+
+    // MARK: - Projects (ProjectsWindows.swift)
+
+    /// A tab for a project's worker or one an agent opened: at `index` (or the end of `column`), in `group`, shown or
+    /// left in the background.
+    @discardableResult
+    func openProjectTab(cwd: String?, at index: Int?, column: Int, group: TabGroup?, select: Bool, environment: [String: String] = [:]) -> TerminalPane? {
+        guard addPane(at: index, cwd: cwd, column: column, group: group, select: select, environment: environment) else { return nil }
+        return newestPane
+    }
+
+    /// The pane made last (the highest id).
+    private var newestPane: TerminalPane? { panes.max { $0.id < $1.id } }
+
+    /// Moves a tab into `group` (at its end), or out of its group (just past its end), keeping each group's tabs together.
+    func regroupForProject(_ pane: TerminalPane, into group: TabGroup?) {
+        reorder { tabs in
+            if let group { TabGroupOps.add(pane, to: group, in: &tabs) } else { TabGroupOps.remove(pane, in: &tabs) }
+        }
+    }
+
+    /// Moves `pane` to just after `after`.
+    func moveForProject(_ pane: TerminalPane, after: TerminalPane) {
+        reorder { tabs in
+            tabs.removeAll { $0 === pane }
+            let at = (tabs.firstIndex { $0 === after }).map { $0 + 1 } ?? tabs.count
+            tabs.insert(pane, at: at)
+        }
+    }
+
+    /// Closes a tab (its shell stopped; it goes once that has ended).
+    func closePane(_ pane: TerminalPane) {
+        if let i = panes.firstIndex(where: { $0 === pane }) { closeTab(i) }
+    }
+
+    /// A project's facts changed: the tab strip again.
+    func projectsChanged() {
+        settleTabScroll(showingActive: false)
+        invalidate()
     }
 
     /// Asks first, as restarting stops what's running in the tabs (agents and ssh sessions carry on in the new one).
@@ -6807,6 +6863,7 @@ final class TerminalWindow {
             PaletteItem(title: IsZoomed(hwnd) ? "Restore" : "Maximize", category: "Window") { [weak self] in self?.pressCaptionButton(.maximize) },
             PaletteItem(title: "Close Window", category: "Window", shortcut: "Alt+F4") { [weak self] in self?.pressCaptionButton(.close) },
         ]
+        items += Projects.paletteItems(for: self)
         if isSplit {
             items.append(PaletteItem(title: "Close Split", category: "Shell", shortcut: "Ctrl+Alt+W") { [weak self] in self?.closeSplit() })
             items.append(PaletteItem(title: "Focus Other Split", category: "Window") { [weak self] in self?.focusOtherColumn() })

@@ -168,6 +168,29 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   workers"). The pill folds a project into its Lead's entry ("Lead + 2 workers") and hides in a window showing the
   Agents side. The tabs an agent opened will count once the engine sets `AgentHolds.opened`. The edge strip
   (`pill-placement = edge`) isn't on Windows yet.
+- **Projects** (the Mac's Projects.swift and AgentTabs.swift): Claude Code in a tab calls Solanum's tools through
+  `Solanum.exe --mcp solanum` (registered with "Projects: Let Claude Code Start Workers" in the palette, or first use of
+  "Projects: New Project Here"), which passes each call to the app over the named pipe `\\.\pipe\solanum-<pid>`. Every
+  tab's shell has `SOLANUM_SOCKET` (the pipe) and `SOLANUM_PANE_ID`; without them the relay walks up its parent processes
+  to the app and the tab's shell. The MCP loop itself is Core's (`MCPServer`), shared with the Mac, reading stdin through
+  FileHandle so the windowed Solanum.exe can serve it. Differences from the Mac:
+  - A worker's name, place, ports and the Lead's env (with `$SOLANUM_PORT` and the like expanded) are in its shell's
+    environment from the start; only the setup (through Git for Windows' sh) and Claude Code are typed, in PowerShell's,
+    cmd's or a POSIX shell's syntax (Core's `WorkerLaunch`).
+  - Its brief is written to `%TEMP%\solanum-briefs` and Claude Code starts with a short prompt pointing at that file:
+    the brief itself, quotes and new lines and all, doesn't survive PowerShell 5.1, cmd and npm's `claude.cmd`.
+  - Folders of packages and build output (node_modules and the like) aren't brought into a worker's worktree, as Windows
+    has no APFS clones and a copy takes minutes; `.env` files and local settings are copied. Claude Code's memory is
+    shared as a link, or failing that (links need Developer Mode) a directory junction.
+  - Removing a worker's worktree waits for its tab's shell to go and tries again, as Windows won't delete a folder a
+    process is still in.
+  - An opened tab whose shell ends closes (Windows tabs go with their shell), and its agent is told so.
+  - propose_plan keeps the plan (`ProjectBook.plans`) for the chat's card; until a tab shows one, the Lead is asked to
+    write the plan out.
+  - `--claim-check` is the hook sharing workers run before each edit. Everything else (reports pasted into the Lead
+    when it's free, questions, tell_worker, merging, claims, project_status, the tab tools and their notices, projects
+    kept across a restart with workers resuming when their Lead does) is as on the Mac. The window test's "projects:"
+    section runs the relay and the tools with `Projects.devWorkerCommand` in place of Claude Code.
 - **Diagnostics:** off unless turned on from the palette for a day (`diagnostics-until`), or with SOLANUM_DIAGNOSTICS=1.
   The log goes to `%LOCALAPPDATA%\Solanum\Logs`: slow ssh, big files' windows, freezes over 2 s, and crashes as
   module+offset, plus at the next launch what Windows Error Reporting kept. `--diagnostics-probe` checks it.

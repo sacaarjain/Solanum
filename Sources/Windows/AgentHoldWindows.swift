@@ -7,11 +7,8 @@ import Foundation
 // Its tab's dot, the Agents side, the group chip's menu and the agents pill all show it.
 
 enum AgentHolds {
-    /// The tabs an agent opened (open_tab), for the commands running there; until then an agent waits only on its
-    /// background tasks.
-    /// TODO(win-projects merge): `{ ProjectBook.opened(by: $0).compactMap(\.tab) }`, and list them under their agent
-    /// on the Agents side, as the Mac's openedRows do.
-    static var opened: (TerminalPane) -> [TerminalPane] = { _ in [] }
+    /// The tabs an agent opened (open_tab), for the commands running there.
+    static var opened: (TerminalPane) -> [TerminalPane] = { ProjectBook.opened(by: $0) }
 }
 
 extension TerminalPane {

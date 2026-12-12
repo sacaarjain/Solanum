@@ -127,17 +127,14 @@ final class ChatController {
 
     // MARK: Projects adapter (win-projects)
 
-    // TODO(win-projects): after merging solanum/win-projects, switch these to what it adds, and nothing else here
-    // changes: `keys` → `pane?.sendKeys(text)`, `paste` → `pane?.sendPaste(text)`, and at launch (main.swift) set
-    //     Projects.showsPlanCard = { pane in pane.chat.shown }
-    // so propose_plan's reply says the plan is a card in the chat. (The plan card reads the plan from the transcript,
-    // as the Mac's does; ProjectBook.plan(for:) isn't needed for it.)
+    // The engine's own ways in (ProjectsWindows), which work whether or not the tab is showing. The plan card reads the
+    // plan from the transcript, as the Mac's does; Projects.showsPlanCard asks `shown` so propose_plan's reply says so.
 
     /// Keys typed into Claude Code's terminal, as they are ("\r", "\u{1b}", "/model opus").
-    func keys(_ text: String) { pane?.typeIntoShell(text) }
+    func keys(_ text: String) { pane?.sendKeys(text) }
 
     /// Text pasted into Claude Code's box (bracketed, so it isn't run as it arrives).
-    func paste(_ text: String) { pane?.pasteText(text) }
+    func paste(_ text: String) { pane?.sendPaste(text) }
 
     // MARK: The switch
 
