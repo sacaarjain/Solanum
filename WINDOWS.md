@@ -165,9 +165,15 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   still waiting (Core's `AgentHold`, in `AgentWaits.swift` with the Mac) has a ring for its dot, orange on a command it
   started that will end, teal for a Lead on busy workers or reports to come, on its tab, the Agents side, the group
   chip's menu (which lists a project's tabs) and the agents pill, whose summary counts them apart ("1 agent waiting on
-  workers"). The pill folds a project into its Lead's entry ("Lead + 2 workers") and hides in a window showing the
-  Agents side. The tabs an agent opened will count once the engine sets `AgentHolds.opened`. The edge strip
-  (`pill-placement = edge`) isn't on Windows yet.
+  workers"). The pill folds a project into its Lead's entry ("Lead + 2 workers") and, over the terminal, hides in a window showing the
+  Agents side. The tabs an agent opened will count once the engine sets `AgentHolds.opened`.
+- **The edge strip** (Settings › Pills go › Edge strip, `pill-placement = edge`), as on the Mac (`EdgeStrip.swift`): the
+  terminals give 14 points at their right to a strip with a dot for each agent (rings as above, ringed again with news)
+  and, under a rule, a green and red bar for the focused tab's latest prompt's changes with how many files and the lines
+  added and removed read down it, a character to a line, as Windows' labels don't turn sideways. Pointing at it shows the
+  details in a card beside it; clicking the dots or the bar opens the agents' list or the files-changed panel just left
+  of it. News comes as a line of its own at the top right of the focused terminal, sliding in from the strip. The
+  shared `WindowLayout` has its width (`edgeWidth`).
 - **Diagnostics:** off unless turned on from the palette for a day (`diagnostics-until`), or with SOLANUM_DIAGNOSTICS=1.
   The log goes to `%LOCALAPPDATA%\Solanum\Logs`: slow ssh, big files' windows, freezes over 2 s, and crashes as
   module+offset, plus at the next launch what Windows Error Reporting kept. `--diagnostics-probe` checks it.

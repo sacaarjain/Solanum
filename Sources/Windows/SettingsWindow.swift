@@ -430,6 +430,7 @@ final class SettingsWindow {
         "Open Claude Code as a chat": "claude-chat chat view conversation",
         "Show edits in the files-changed pill": "hide-agent-edit-diffs",
         "Agents running pill": "agents-pill",
+        "Pills go": "pill-placement edge strip",
         "New tabs open in": "new-tab-folder home",
         "Keep awake for (seconds)": "keep-awake-seconds caffeinate sleep",
         "Copy on select": "copy-on-select clipboard selection",
@@ -664,7 +665,11 @@ final class SettingsWindow {
                            control: toggle("claude-chat") { s.claudeChat }),
                        Row(glyph: 0xE99A, title: "Agents running pill",
                            detail: "In each window: how many coding agents are running in Solanum, with their state. Click it to go to one's tab.",
-                           control: toggle("agents-pill") { s.agentsPill })]),
+                           control: toggle("agents-pill") { s.agentsPill }),
+                       Row(glyph: 0xE90C, title: "Pills go",
+                           detail: "Over the terminal, at its top right; or in a thin strip down the window's right edge: a dot for each agent and a bar for the files changed, with the details when you point at it.",
+                           control: .choice(options: ["Over the terminal", "Edge strip"], get: { s.pillsOnEdge ? "Edge strip" : "Over the terminal" },
+                                            set: { s.set("pill-placement", $0 == "Edge strip" ? "edge" : "over") }))]),
                 .header("Continue Agents"),
                 // The best-known agents, as on the Mac; the rest are continue-command-<agent> lines in the config file.
                 .card(AgentKind.known.prefix(4).map { kind in

@@ -580,6 +580,8 @@ final class TerminalWindow {
         }
         // Windows' shells, beside the ssh hosts button.
         l.hasShellButton = true
+        // The pills' strip down the right edge, when they go there.
+        if showsEdgeStrip { l.edgeWidth = (EdgeStrip.width * scale).rounded() }
         return l
     }
 
@@ -1409,6 +1411,8 @@ final class TerminalWindow {
             setHovered(nil, nonClient: false)
             ScrollBars.mouseLeft()
             visiblePanes.forEach { $0.mouseLeftBoxes() }
+            edgeStrip.leave()
+            agentRail.leave()
             invalidate()
             if !panes.isEmpty { leaveEditors() }
             return 0
@@ -1496,8 +1500,8 @@ final class TerminalWindow {
                 if !TerminalPalette.stepFade() { KillTimer(hwnd, Self.themeTimer) }
                 invalidate()
             } else if wParam == WPARAM(Self.promptPanelTimer) {
-                let more = promptPanel.tick(), gliding = left.tickSwitch()
-                if !agentsPill.tick() && !more && !gliding { KillTimer(hwnd, Self.promptPanelTimer) }
+                let more = promptPanel.tick(), gliding = left.tickSwitch(), sliding = edgeStrip.tick()
+                if !agentsPill.tick() && !more && !gliding && !sliding { KillTimer(hwnd, Self.promptPanelTimer) }
                 invalidate()
             } else if wParam == WPARAM(Self.readingTimer) {
                 readingTick()
@@ -1797,6 +1801,10 @@ final class TerminalWindow {
             return 1
         }
         if menu == nil, palette == nil, let hand = agentsPill.wantsHand(x: px, y: py) ?? promptPanel.wantsHand(x: px, y: py) {
+            SetCursor(LoadCursorW(nil, hand ? Win.handCursor : Win.arrowCursor))
+            return 1
+        }
+        if menu == nil, palette == nil, dialog == nil, showsEdgeStrip, let hand = edgeStrip.wantsHand(x: px, y: py) {
             SetCursor(LoadCursorW(nil, hand ? Win.handCursor : Win.arrowCursor))
             return 1
         }
@@ -2244,6 +2252,7 @@ final class TerminalWindow {
             if message == Win.WM_LBUTTONDOWN { SetCapture(hwnd) } else if message == Win.WM_LBUTTONUP { ReleaseCapture() }
             return
         }
+        if menu == nil, palette == nil, dialog == nil, showsEdgeStrip, edgeStrip.mouse(message, x: x, y: y) { return }
         if menu != nil {
             menuMouse(message, x: x, y: y)
             return
@@ -4247,6 +4256,25 @@ final class TerminalWindow {
             let top = find.maxY - 2 * scale
             terminal = UIRect(x: terminal.x, y: top, width: terminal.width, height: max(0, terminal.maxY - top))
         }
+        // On the edge strip (Settings › Pills go): the strip, and the pills' panels opened from it just left of it.
+        if showsEdgeStrip {
+            let strip = layout.edgeStrip
+            agentsPill.onEdge = true
+            agentsPill.follow(showsAgentsPill ? pane : nil)
+            promptPanel.below = 0
+            promptPanel.follow(pane)
+            let files = AppSettings.shared.filesChangedPill && promptPanel.shows(over: pane) ? pane.promptChanges.files : nil
+            edgeStrip.draw(on: target, strip: strip, terminal: terminal, scale: scale, here: pane, files: files,
+                           panelOpen: agentsPill.expanded || promptPanel.expanded)
+            // The panels' own frames sit inside the area's right, clear of a terminal's scrollbar: this puts their right
+            // edge just left of the strip, their top level with its top.
+            let beside = UIRect(x: terminal.x, y: strip.y - 4 * scale, width: max(0, strip.x - 6 * scale + PromptChangesPanel.barStrip * scale - terminal.x),
+                                height: strip.height + 4 * scale)
+            if promptPanel.expanded || promptPanel.isAnimating { promptPanel.draw(over: pane, area: beside, canvas: target, scale: scale) }
+            if agentsPill.expanded || agentsPill.isAnimating { agentsPill.draw(over: pane, area: beside, canvas: target, scale: scale) }
+            return
+        }
+        agentsPill.onEdge = false
         // The agents pill, top right of the focused terminal; its files-changed pill under it.
         agentsPill.follow(showsAgentsPill ? pane : nil)
         let agentsShown = showsAgentsPill && !AgentsRunning.shared.entries.isEmpty
@@ -4261,8 +4289,27 @@ final class TerminalWindow {
     /// Over the focused terminal: the pill on in Settings, and the tab showing its terminal.
     /// Not in a window showing the Agents side, which lists them itself, as on the Mac.
     var showsAgentsPill: Bool {
-        AppSettings.shared.agentsPill && !panes.isEmpty && (activePane.showsTerminal || activePane.editors.isEmpty) && !showsAgentsSide
+        AppSettings.shared.agentsPill && !panes.isEmpty && (activePane.showsTerminal || activePane.editors.isEmpty)
+            && (!showsAgentsSide || AppSettings.shared.pillsOnEdge)
     }
+
+    /// The pills go down the window's right edge instead (Settings › Pills go › Edge strip), while either is on.
+    var showsEdgeStrip: Bool {
+        AppSettings.shared.pillsOnEdge && !panes.isEmpty && (AppSettings.shared.agentsPill || AppSettings.shared.filesChangedPill)
+    }
+
+    /// The edge strip (see EdgeStrip).
+    private(set) lazy var edgeStrip: EdgeStrip = {
+        let e = EdgeStrip()
+        e.invalidate = { [weak self] in self?.invalidate() }
+        e.animate = { [weak self] in
+            guard let self else { return }
+            _ = SetTimer(self.hwnd, Self.promptPanelTimer, 16, nil)
+        }
+        e.openAgents = { [weak self] in self?.agentsPill.expand() }
+        e.openFiles = { [weak self] in self?.promptPanel.expand() }
+        return e
+    }()
 
     /// The left sidebar is out, on its Agents side.
     var showsAgentsSide: Bool { left.isVisible && left.mode == .agents }

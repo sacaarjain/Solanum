@@ -216,6 +216,8 @@ final class AgentsRunning {
         guard AppSettings.shared.agentsPill, TerminalWindow.allWindows.contains(where: { $0.showsAgentsPill }) else { return false }
         pane.agentNote = note
         announcing = (pane, note, Date().addingTimeInterval(Self.announceTime))
+        // The edge strips say it as a line of its own (several at once stack).
+        if AppSettings.shared.pillsOnEdge { TerminalWindow.allWindows.forEach { $0.edgeStrip.add(note, from: pane) } }
         refresh()
         TerminalWindow.allWindows.forEach { $0.agentsChanged() }
         return true
@@ -252,6 +254,8 @@ final class AgentsPill {
 
     private(set) weak var pane: TerminalPane?
     private(set) var expanded = false
+    /// On the edge strip instead (Settings › Pills go): only its list shows, grown from the strip's top.
+    var onEdge = false
     private var entries: [AgentsRunning.Entry] { AgentsRunning.shared.entries }
 
     private var hits: [(rect: UIRect, id: String, run: (() -> Void)?)] = []
@@ -386,7 +390,7 @@ final class AgentsPill {
         rowRects = []
         pillRect = nil
         panelRect = nil
-        guard pane === self.pane, !entries.isEmpty || morph != nil else { return nil }
+        guard pane === self.pane, !entries.isEmpty || morph != nil, !onEdge || expanded || morph != nil else { return nil }
         lastScale = s
         let p = PanelPaint(canvas: canvas, scale: s)
         let pill = pillFrame(in: area, p)
@@ -643,12 +647,19 @@ final class AgentsPill {
             sol_canvas_fill_ellipse(c, r.x + 10 * s + mark + 6 * s, r.y + r.height / 2, 3 * s, 3 * s, e.info.status.rgb, 1)
         }
         let nameX = r.x + 10 * s + mark + 16 * s
-        var status = e.label
         // Stopped but not idle: what it left running (said already when it's what it waits on).
-        if !e.tasks.isEmpty, e.hold == nil { status += " · \(e.tasks.count) task\(e.tasks.count == 1 ? "" : "s") running" }
-        if pane === self.pane { status += " · here" } else if several { status += " · window \(e.window)" }
-        let sw = p.width(status, pixels: 11.5, semibold: true)
-        let nameEnd = r.maxX - 12 * s - sw - 10 * s
+        let running = !e.tasks.isEmpty && e.hold == nil ? " · \(e.tasks.count) task\(e.tasks.count == 1 ? "" : "s") running" : ""
+        let place = pane === self.pane ? " · here" : several ? " · window \(e.window)" : ""
+        // The name keeps its room: a status too long for the row first leaves out how many tasks are running (each is listed
+        // under it), then is cut short, down to two fifths of the row (a folded project's "Lead + 2 workers" beside its chip).
+        let room = r.maxX - 12 * s - nameX, gap = 10 * s
+        let chipRoom: Float = e.group.map { g in g.name.isEmpty ? 18 * s : min(p.width(g.name, pixels: 11, semibold: true) + 14 * s, 120 * s) + 8 * s } ?? 0
+        let nameRoom = chipRoom + p.width(e.title, pixels: 12.5, semibold: true) + gap
+        var status = e.label + running + place
+        if nameRoom + p.width(status, pixels: 11.5, semibold: true) > room, !running.isEmpty { status = e.label + place }
+        let full = p.width(status, pixels: 11.5, semibold: true)
+        let sw = nameRoom + full > room ? min(full, max(room - nameRoom, room * 0.4)) : full
+        let nameEnd = r.maxX - 12 * s - sw - gap
         var x = nameX
         // A tab in a group: the group's chip, in its color, as the tab bar draws it; then the tab's name.
         if let g = e.group, !g.name.isEmpty {

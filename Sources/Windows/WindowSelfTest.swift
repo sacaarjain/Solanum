@@ -2461,6 +2461,60 @@ enum WindowSelfTest {
             window.showLeftSidebarForTest(uiLeftWasShown)
         }, done: { window.panes.count == uiBefore && ProjectBook.projects.isEmpty }))
 
+        // The edge strip (Settings › Pills go › Edge strip), as on the Mac: two stand-in agents, one stopped with tests
+        // running (a ring), the other working; the strip's dots, the card when pointed at, the list opened from it, and
+        // news as a line of its own.
+        var edgeBefore = 0, edgeTabs: [TerminalPane] = []
+        steps.append(Step(name: "edge: the pills go down the right edge", action: {
+            edgeBefore = window.panes.count
+            window.newTab()
+            window.newTab()
+        }, done: { window.panes.count == edgeBefore + 2 && window.panes.suffix(2).allSatisfy { $0.atPrompt } }))
+        steps.append(Step(name: "edge: a dot for each agent", action: {
+            edgeTabs = Array(window.panes.suffix(2))
+            edgeTabs[0].customTitle = "tests"
+            edgeTabs[1].customTitle = "api"
+            edgeTabs[0].agentForTest = AgentInfo(kind: .claude, status: .done)
+            edgeTabs[1].agentForTest = AgentInfo(kind: .claude, status: .working)
+            AgentsRunning.shared.setTasksForTest([AgentTask(pid: 1, command: "npm test", started: Date().addingTimeInterval(-90))], for: edgeTabs[0])
+            AppSettings.shared.set("pill-placement", "edge")
+            window.selectTab(window.panes.firstIndex { $0 === edgeTabs[0] } ?? 0)
+            window.agentsChanged()
+        }, done: {
+            window.redrawNowForTest()
+            return window.showsEdgeStrip && window.currentLayout.edgeStrip.width > 0 && window.edgeStrip.testRect("agents") != nil
+                && window.agentsPill.testRect("agents") == nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-strip.png") } ?? true)
+        }))
+        steps.append(Step(name: "edge: pointing at it shows the details beside it", action: {
+            if let r = window.edgeStrip.testRect("agents") { window.hover(r) }
+        }, done: {
+            window.redrawNowForTest()
+            return window.edgeStrip.cardShown && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-card.png") } ?? true)
+        }))
+        steps.append(Step(name: "edge: clicking its dots opens the agents' list", action: {
+            if let r = window.edgeStrip.testRect("agents") { window.click(r) }
+        }, done: {
+            window.agentsPill.expanded && !window.agentsPill.isAnimating
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-list.png") } ?? true)
+        }))
+        steps.append(Step(name: "edge: news is a line of its own", action: {
+            _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
+            // (Finished: news from one working again is stale.)
+            edgeTabs[1].agentForTest = AgentInfo(kind: .claude, status: .done)
+            _ = AgentsRunning.shared.announce(AgentsRunning.Note(status: .done, prompt: "add the endpoint", reply: "Done.", worked: 95), from: edgeTabs[1])
+        }, done: {
+            window.redrawNowForTest()
+            return !window.agentsPill.expanded && window.edgeStrip.noticeCount == 1 && window.edgeStrip.testHits.contains { $0.hasPrefix("notice.") }
+                && !window.edgeStrip.tick() && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-news.png") } ?? true)
+        }))
+        steps.append(Step(name: "edge: and back over the terminal", action: {
+            AppSettings.shared.remove("pill-placement")
+            AgentsRunning.shared.setTasksForTest([], for: edgeTabs[0])
+            edgeTabs.forEach { $0.agentForTest = nil; $0.agentNote = nil }
+            for t in edgeTabs { if let i = window.panes.firstIndex(where: { $0 === t }) { window.closeTab(i) } }
+        }, done: { !window.showsEdgeStrip && window.panes.count == edgeBefore && window.currentLayout.edgeStrip.width == 0 }))
+
         // Tab groups.
         // Four tabs, however many earlier sections left (two in a full run; one when run by itself).
         steps.append(Step(name: "groups: tabs to group", action: { while window.panes.count < 4 { window.newTab() } },
