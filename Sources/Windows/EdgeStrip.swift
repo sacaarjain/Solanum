@@ -8,7 +8,7 @@ import WinSDK
 // has news, half orange while what it left running runs), and under a rule, a bar for what the focused tab's latest
 // prompt changed (green and red in proportion to the lines added and removed) with how many files and, sideways under it,
 // the lines added and removed. Clicking the dots opens the agents' list, as the pill did, and clicking the bar opens the
-// files-changed panel, each just left of the strip. Pointing at it shows the details in a card beside it. News (an
+// files-changed panel, each just left of the strip; pointing at it shows nothing, as on the Mac. News (an
 // agent finishing in another tab) shows as the pill said it, one line each at the top right of the focused terminal,
 // for a few seconds.
 
@@ -16,7 +16,7 @@ final class EdgeStrip {
     /// The strip's width at 100%.
     static let width: Float = 14
     private static let dot: Float = 7, step: Float = 14
-    private static let cardWidth: Float = 310, rowH: Float = 26, lineH: Float = 30
+    private static let lineH: Float = 30
     /// How far a news line slides in from, and how long it takes.
     private static let slide: Float = 48, slideTime = 0.3
 
@@ -28,7 +28,6 @@ final class EdgeStrip {
     private var hits: [(rect: UIRect, id: String, run: (() -> Void)?)] = []
     private(set) var hover: String?
     private var strip: UIRect?
-    private var cardRect: UIRect?
 
     /// News lines: whose, what, until when, and since when (for sliding in).
     private struct Notice {
@@ -58,16 +57,19 @@ final class EdgeStrip {
 
     // MARK: Drawing
 
-    /// The strip in `strip`; the card beside it while it's pointed at, or else the news over `terminal` (the focused
-    /// tab's), unless a panel's open. `files`: the focused tab's latest prompt's changes, if they show.
+    /// The strip in `strip`, and the news over `terminal` (the focused tab's), unless a panel's open. `files`: the focused tab's latest prompt's changes, if they show.
     func draw(on canvas: Canvas, strip r: UIRect, terminal: UIRect, scale s: Float, here: TerminalPane?, files: [ChangedFile]?, panelOpen: Bool) {
         hits = []
         strip = r
-        cardRect = nil
         let p = PanelPaint(canvas: canvas, scale: s), c = canvas.raw, fg = TerminalPalette.foreground
         let list = entries
         let cx = (r.x + r.width / 2).rounded()
         var y = r.y + 8 * s
+        // A count across the strip, its middle on the dots' and the bar's (labels start at their rectangle's left).
+        func centered(_ text: String, _ top: Float, _ alpha: Float) {
+            let u = Array(text.utf16), w = sol_canvas_measure_label(c, u, Int32(u.count), 9 * s, 1)
+            sol_canvas_draw_label(c, cx - w / 2, top, w + 2, 12 * s, u, Int32(u.count), 9 * s, 1, fg, alpha)
+        }
         // The agents pill's mark over the dots, as the pill had it.
         if !list.isEmpty {
             PromptChangesPanel.sparkles(p, UIRect(x: cx - 6 * s, y: y, width: 12 * s, height: 12 * s), color: TerminalPalette.accent)
@@ -85,7 +87,7 @@ final class EdgeStrip {
         }
         if shown < list.count {
             // The rest, as a count.
-            p.label("+\(list.count - shown)", UIRect(x: r.x - 2 * s, y: y - 4 * s, width: r.width + 4 * s, height: 12 * s), pixels: 9, semibold: true, alpha: 0.55)
+            centered("+\(list.count - shown)", y - 4 * s, 0.55)
             y += Self.step * s
         }
         // The dots, together: a click opens the agents' list (as the pill did), to pick one there.
@@ -108,25 +110,20 @@ final class EdgeStrip {
             p.fill(UIRect(x: bar.x, y: bar.y, width: bar.width, height: greenH), total > 0 ? TerminalPalette.ansi[2] : fg, total > 0 ? 1 : 0.4, radius: 1.5)
             if bar.height - greenH > 0 { p.fill(UIRect(x: bar.x, y: bar.y + greenH, width: bar.width, height: bar.height - greenH), TerminalPalette.ansi[1], 1, radius: 1.5) }
             y = bar.maxY + 4 * s
-            p.label("\(files.count)", UIRect(x: r.x - 2 * s, y: y, width: r.width + 4 * s, height: 12 * s), pixels: 9, semibold: true)
+            centered("\(files.count)", y, 1)
             y += 16 * s
             // Under the count, sideways (read top to bottom), as on the Mac: the lines added, then removed, on one line
-            // turned a quarter clockwise and centered across the strip.
+            // turned a quarter clockwise and centered across the strip (the digits sit half a point low in their line).
             let lineHeight = 12 * s
             for (text, color) in [("+\(Int(added))", TerminalPalette.ansi[2]), (" −\(Int(removed))", TerminalPalette.ansi[1])] {
                 let u = Array(text.utf16), w = sol_canvas_measure_label(c, u, Int32(u.count), 9 * s, 1).rounded(.up)
-                sol_canvas_draw_label_turned(c, cx + lineHeight / 2, y, w + 2, lineHeight, u, Int32(u.count), 9 * s, 1, color, 1)
+                sol_canvas_draw_label_turned(c, cx + lineHeight / 2 + 0.5 * s, y, w + 2, lineHeight, u, Int32(u.count), 9 * s, 1, color, 1)
                 y += w
             }
             y += 4 * s
             hits.append((UIRect(x: r.x, y: top - 4 * s, width: r.width, height: y - top + 4 * s), "files", { [weak self] in self?.openFiles() }))
         }
-        // Pointed at: the details beside it. Otherwise, the news.
-        if hover == "agents" || hover == "files", !panelOpen, !list.isEmpty || files != nil {
-            drawCard(p, beside: r, list: list, files: files, here: here, filesFirst: hover == "files")
-        } else if !panelOpen {
-            drawNotices(p, over: terminal)
-        }
+        if !panelOpen { drawNotices(p, over: terminal) }
     }
 
     /// An agent's dot centered on (`x`, `y`): filled in its state's color, a ring while it waits on something, its right
@@ -147,97 +144,6 @@ final class EdgeStrip {
             let ring = r + 2.5 * s
             sol_canvas_stroke_rounded(c, x - ring, y - ring, ring * 2, ring * 2, ring, e.rgb, 0.45, 1.5 * s)
         }
-    }
-
-    // MARK: The card
-
-    /// Left of the strip, level with its top: a row for each agent (its dot, its group's chip, its tab, what it's doing)
-    /// and what the focused tab's latest prompt changed; the files first when the bar's pointed at.
-    private func drawCard(_ p: PanelPaint, beside strip: UIRect, list: [AgentsRunning.Entry], files: [ChangedFile]?, here: TerminalPane?, filesFirst: Bool) {
-        let s = p.scale, w = Self.cardWidth * s
-        let inset = 6 * s, pad = 8 * s
-        func agents(_ y0: Float, _ draw: Bool) -> Float? {
-            guard !list.isEmpty else { return nil }
-            var y = header(p, 0, AgentsRunning.label(list), x: 0, y: y0, w: w, draw: draw) + 2 * s
-            for e in list {
-                if draw { row(p, e, in: UIRect(x: cardX + inset, y: y, width: w - inset * 2, height: Self.rowH * s), here: here) }
-                y += Self.rowH * s
-            }
-            return y
-        }
-        func changes(_ y0: Float, _ draw: Bool) -> Float? {
-            guard let files else { return nil }
-            let end = header(p, 1, files.count == 1 ? "1 file changed" : "\(files.count) files changed", x: 0, y: y0, w: w, draw: draw)
-            if draw {
-                let plus = "+\(files.map(\.added).reduce(0, +))", minus = "−\(files.map(\.removed).reduce(0, +))"
-                let right = cardX + w - inset - pad, mw = p.width(minus, pixels: 11.5, semibold: true) + 2 * s, pw = p.width(plus, pixels: 11.5, semibold: true) + 2 * s
-                p.label(minus, UIRect(x: right - mw, y: y0, width: mw, height: 22 * s), pixels: 11.5, semibold: true, color: TerminalPalette.ansi[1])
-                p.label(plus, UIRect(x: right - mw - 6 * s - pw, y: y0, width: pw, height: 22 * s), pixels: 11.5, semibold: true, color: TerminalPalette.ansi[2])
-            }
-            return end
-        }
-        let order: [(Float, Bool) -> Float?] = filesFirst ? [changes, agents] : [agents, changes]
-        // Measured, then drawn.
-        func layout(_ draw: Bool) -> Float {
-            var y = (cardTop + 8 * s), drew = false
-            for section in order {
-                let at = drew ? y + 12 * s : y
-                guard let end = section(at, draw) else { continue }
-                if drew && draw { p.fill(UIRect(x: cardX + inset + pad, y: y + 6 * s, width: w - (inset + pad) * 2, height: max(1, s.rounded())), TerminalPalette.foreground, 0.15) }
-                y = end
-                drew = true
-            }
-            return y + 8 * s - cardTop
-        }
-        cardX = strip.x - w - 6 * s
-        cardTop = strip.y + 6 * s
-        let h = min(layout(false), strip.height - 12 * s)
-        let card = UIRect(x: cardX, y: cardTop, width: w, height: h)
-        cardRect = card
-        PromptChangesPanel.card(p, card)
-        sol_canvas_push_clip(p.canvas.raw, card.x, card.y, card.width, card.height)
-        _ = layout(true)
-        sol_canvas_pop_clip(p.canvas.raw)
-    }
-    private var cardX: Float = 0, cardTop: Float = 0
-
-    /// A section's heading: its mark (as on the strip) and its words in capitals; where it ends.
-    private func header(_ p: PanelPaint, _ mark: Int, _ words: String, x: Float, y: Float, w: Float, draw: Bool) -> Float {
-        let s = p.scale, left = cardX + 14 * s
-        if draw {
-            let m = UIRect(x: left - 2 * s, y: y + 4 * s, width: 13 * s, height: 13 * s)
-            if mark == 0 { PromptChangesPanel.sparkles(p, m, color: TerminalPalette.accent) } else { p.icon(0xE8A5, m, pixels: 10, color: TerminalPalette.accent) }
-            p.label(words.uppercased(), UIRect(x: left + 17 * s, y: y, width: w - 48 * s, height: 22 * s), pixels: 10.5, semibold: true, alpha: 0.55)
-        }
-        return y + 22 * s
-    }
-
-    /// One agent, everything on its row's middle: its dot, its group's chip, its tab's name, and what it's doing on the right.
-    private func row(_ p: PanelPaint, _ e: AgentsRunning.Entry, in row: UIRect, here: TerminalPane?) {
-        let s = p.scale, isHere = e.pane === here
-        if isHere { p.fill(row, TerminalPalette.accent, 0.16, radius: 6) }
-        let left = row.x + 8 * s, right = row.maxX - 8 * s
-        dot(e, on: p.canvas, x: left + 3.5 * s, y: row.y + row.height / 2, s: s)
-        var status = e.label.replacingOccurrences(of: "…", with: "")
-        if !e.tasks.isEmpty, e.hold == nil { status += " · \(e.tasks.count) running" }
-        if isHere { status += " · here" }
-        let sw = min(p.width(status, pixels: 12) + 2 * s, (right - left) * 0.42)
-        let color: UInt32? = e.info.status == .waiting ? e.info.status.rgb : e.hold != nil ? e.rgb : nil
-        p.label(status, UIRect(x: right - sw, y: row.y, width: sw, height: row.height), pixels: 12, color: color, alpha: color != nil || isHere ? 1 : 0.55)
-        var x = left + 7 * s + 10 * s
-        let nameEnd = right - sw - 10 * s
-        if let g = e.group, !g.name.isEmpty {
-            let cw = min(p.width(g.name, pixels: 10, semibold: true) + 12 * s, max(30 * s, (nameEnd - x) * 0.4))
-            let chip = UIRect(x: x, y: (row.y + row.height / 2 - 8.5 * s).rounded(), width: cw, height: 17 * s)
-            p.fill(chip, g.color, 0.88, radius: 5)
-            let light = (0.2126 * Float((g.color >> 16) & 0xFF) + 0.7152 * Float((g.color >> 8) & 0xFF) + 0.0722 * Float(g.color & 0xFF)) / 255 > 0.6
-            p.label(g.name, UIRect(x: chip.x + 6 * s, y: chip.y, width: cw - 12 * s, height: chip.height), pixels: 10, semibold: true, color: light ? 0x1A1A1A : 0xFFFFFF)
-            x = chip.maxX + 7 * s
-        } else if let g = e.group {
-            sol_canvas_fill_ellipse(p.canvas.raw, x + 4 * s, row.y + row.height / 2, 4 * s, 4 * s, g.color, 1)
-            x += 15 * s
-        }
-        p.label(e.title, UIRect(x: x, y: row.y, width: max(0, nameEnd - x), height: row.height), pixels: 12, semibold: isHere)
     }
 
     // MARK: News
@@ -307,7 +213,6 @@ final class EdgeStrip {
 
     var testHits: [String] { hits.map(\.id) }
     func testRect(_ id: String) -> UIRect? { hits.last { $0.id == id }?.rect }
-    var cardShown: Bool { cardRect != nil }
     /// The window test's stand-in for the focused tab's changed files (a stand-in agent has no tracker).
     var filesForTest: [ChangedFile]?
     var noticeCount: Int { notices.count }

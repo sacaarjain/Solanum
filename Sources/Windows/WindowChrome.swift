@@ -267,7 +267,8 @@ struct WindowChrome {
         for (first, group) in chips where range.contains(first) && isLifted(first) == lifted {
             guard var r = layout.chip(first) else { continue }
             r.x += liftOffset(first)
-            let end = group.collapsed ? r.maxX : layout.tab(group.last).maxX + liftOffset(first)
+            // To its last tab showing (collapsed, a project's Lead and the tab you're in still are).
+            let end = (first...max(first, group.last)).last { layout.tab($0).width > 0 }.map { layout.tab($0).maxX + liftOffset(first) } ?? r.maxX
             sol_canvas_fill_rounded(canvas.raw, r.x, (2 * scale).rounded(), max(end - r.x, r.width), 2 * scale, scale, group.color, 0.85)
             let hover = hovered == .chip(first)
             if let editing = editingChip, editing.index == first {

@@ -2459,6 +2459,32 @@ enum WindowSelfTest {
             return t.contains("Project Solanum") && t.contains("Lead") && t.contains("w1") && t.contains("w2")
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-chip.png") } ?? true)
         }))
+        steps.append(Step(name: "agents-ui: a click on the chip folds the project to its Lead", action: {
+            _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
+            window.selectTab(window.panes.firstIndex { $0 === uiTabs[0] } ?? 0)
+            if let first = window.panes.firstIndex(where: { $0 === uiTabs[0] }), let r = window.chipRect(first) { window.click(r) }
+        }, done: {
+            let l = window.currentLayout
+            let widths = uiTabs.map { t in window.panes.firstIndex { $0 === t }.map { l.tab($0).width } ?? -1 }
+            return uiTabs[0].group?.collapsed == true && window.activePane === uiTabs[0] && widths[0] > 0 && widths.dropFirst().allSatisfy { $0 == 0 }
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-collapsed.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: a worker gone into shows at the Lead's right", action: {
+            window.selectTab(window.panes.firstIndex { $0 === uiTabs[2] } ?? 0)
+        }, done: {
+            let l = window.currentLayout
+            let r = uiTabs.map { t in window.panes.firstIndex { $0 === t }.map { l.tab($0) } ?? UIRect(x: 0, y: 0, width: -1, height: 0) }
+            return uiTabs[0].group?.collapsed == true && r[0].width > 0 && r[1].width == 0 && r[2].width > 0 && r[2].x >= r[0].maxX && r[3].width == 0
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-collapsed-worker.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: and folds back on the way to the Lead; the chip opens it out", action: {
+            window.selectTab(window.panes.firstIndex { $0 === uiTabs[0] } ?? 0)
+            if window.panes.firstIndex(where: { $0 === uiTabs[2] }).map({ window.currentLayout.tab($0).width }) == 0,
+               let first = window.panes.firstIndex(where: { $0 === uiTabs[0] }), let r = window.chipRect(first) { window.click(r) }
+        }, done: {
+            let l = window.currentLayout
+            return uiTabs[0].group?.collapsed == false && uiTabs.allSatisfy { t in window.panes.firstIndex { $0 === t }.map { l.tab($0).width > 0 } ?? false }
+        }))
         steps.append(Step(name: "agents-ui: the pill folds the project into one entry", action: {
             _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
             uiTabs[1].agentForTest = AgentInfo(kind: .claude, status: .working)
@@ -2497,7 +2523,7 @@ enum WindowSelfTest {
         }, done: { window.panes.count == uiBefore && ProjectBook.projects.isEmpty }))
 
         // The edge strip (Settings › Pills go › Edge strip), as on the Mac: two stand-in agents, one stopped with tests
-        // running (a ring), the other working; the strip's dots, the card when pointed at, the list opened from it, and
+        // running (a ring), the other working; the strip's dots, nothing more when pointed at, the list opened from it, and
         // news as a line of its own.
         var edgeBefore = 0, edgeTabs: [TerminalPane] = []
         steps.append(Step(name: "edge: the pills go down the right edge", action: {
@@ -2527,11 +2553,11 @@ enum WindowSelfTest {
             window.redrawNowForTest()
             return window.edgeStrip.testRect("files") != nil && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-files.png") } ?? true)
         }))
-        steps.append(Step(name: "edge: pointing at it shows the details beside it", action: {
+        steps.append(Step(name: "edge: pointing at it opens nothing", action: {
             if let r = window.edgeStrip.testRect("agents") { window.hover(r) }
         }, done: {
             window.redrawNowForTest()
-            return window.edgeStrip.cardShown && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-card.png") } ?? true)
+            return window.edgeStrip.hover == "agents" && !window.agentsPill.expanded
         }))
         steps.append(Step(name: "edge: clicking its dots opens the agents' list", action: {
             if let r = window.edgeStrip.testRect("agents") { window.click(r) }
@@ -3089,6 +3115,7 @@ enum WindowSelfTest {
         let chatFile = NSTemporaryDirectory() + "solanum-chat-\(GetCurrentProcessId()).jsonl"
         var chatBefore = 0
         var chat: ChatController { pane.chat }
+        var chatPicture = "", chatTurned = false
         func chatHit(_ id: String) -> UIRect? { chat.hits.last { $0.id == id }?.rect }
         steps.append(Step(name: "chat view: a tab for it", action: {
             try? ChatSample.transcript.write(toFile: chatFile, atomically: true, encoding: .utf8)
@@ -3106,17 +3133,35 @@ enum WindowSelfTest {
                 && chat.headerHits.count == 2 && chatHit("plan.start.s-p1") != nil && chatHit("send") != nil
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat.png") } ?? true)
         }))
+        steps.append(Step(name: "chat view: a hand over its buttons, the I-beam over words, the arrow elsewhere", action: {}, done: {
+            func look(_ r: UIRect?) -> ChatPointer? { r.flatMap { chat.pointer(x: $0.x + $0.width / 2, y: $0.y + $0.height / 2) } }
+            let s = chat.scale, box = chat.boxRect
+            return ["send", "model", "mode", "attach", "plan.start.s-p1"].allSatisfy { look(chatHit($0)) == .hand }
+                && chat.headerHits.allSatisfy { look($0.rect) == .hand }
+                && chat.pointer(x: box.x + box.width / 2, y: box.y + 20 * s) == .text
+                && chat.pointer(x: chat.conversationRect.x + 2, y: chat.conversationRect.y + 2) == .arrow
+                && chat.pointer(x: -5, y: -5) == nil
+        }))
+        steps.append(Step(name: "chat view: usage as colored bars", action: {}, done: {
+            chat.usage = ChatLog.Usage(context: 34, fiveHour: 76, week: 93, reset: "2h 10m")
+            window.redrawNowForTest()
+            return chat.usageBars.count == 3 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-usage.png") } ?? true)
+        }))
         steps.append(Step(name: "chat view: scrolled to the top, Page Up", action: {
             for _ in 0..<12 { _ = window.keyDown(0x21, shift: false, ctrl: false, alt: false) }
         }, done: { (chat.fromBottom > 0 || chat.lastContent <= chat.lastView) && chat.hits.contains { $0.id.hasPrefix("group.") } }))
         steps.append(Step(name: "chat view: a tool group opens with a click", action: {
             if let r = chat.hits.last(where: { $0.id.hasPrefix("group.") })?.rect { window.click(r) }
-        }, done: { !chat.openGroups.isEmpty }))
+        }, done: {
+            // (And the pointer's a hand over it.)
+            let r = chat.hits.last { $0.id.hasPrefix("group.") }?.rect
+            return !chat.openGroups.isEmpty && r.flatMap { chat.pointer(x: $0.x + $0.width / 2, y: $0.y + $0.height / 2) } == .hand
+        }))
         steps.append(Step(name: "chat view: back at the end", action: { chat.scroll(by: -1_000_000) },
                           done: { chat.fromBottom == 0 && chat.hits.contains { $0.id == "plan.start.s-p1" } }))
         // Turns: a click on your message picks its turn, Ctrl+Up and Ctrl+Down go between them, Ctrl+Shift+E folds one.
         func userBubble() -> UIRect? {
-            guard let p = chat.placedPieces.first(where: { $0.user }), case let .fill(r, _, _, _, _, _)? = p.ops.first else { return nil }
+            guard let p = chat.placedPieces.first(where: { $0.user }), let r = p.bubble else { return nil }
             return UIRect(x: chat.contentOrigin.x + r.x, y: chat.contentOrigin.y + p.y + r.y, width: r.width, height: r.height)
         }
         steps.append(Step(name: "chat view: a click on your message picks its turn", action: {
@@ -3231,6 +3276,51 @@ enum WindowSelfTest {
             if let r = chat.hits.last(where: { $0.id == "undo.s-u3" })?.rect { window.click(r) }
         }, done: { chat.arming == nil && chat.startedState["s-u3"] != nil }))
         steps.append(Step(name: "chat view: (the stand-in project gone)", action: { if let p = standIn { ProjectBook.remove(p) } }, done: { true }))
+        // A message with a picture, queued while Claude works: Claude Code's copy of it (numbered its own way) isn't a
+        // second one; then in the transcript, its picture comes from there.
+        steps.append(Step(name: "chat view: a queued message shows once, with its picture", action: {
+            let source = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Support").appendingPathComponent("QuantumMoon.png").path
+            chatPicture = source
+            let line = #"{"type":"queue-operation","operation":"enqueue","content":"look at [Image #4] please"}"# + "\n"
+            if let h = FileHandle(forWritingAtPath: chatFile) { h.seekToEndOfFile(); h.write(Data(line.utf8)); h.closeFile() }
+            chat.readNow()
+            chat.pending = [ChatOnItsWay(text: "look at [Image #1] please", at: Date(), pictures: [source], queued: true)]
+        }, done: {
+            chat.busy = "Working…"
+            guard Date().timeIntervalSince(chat.pending.first?.at ?? Date()) > 0.5 else { return false }
+            window.redrawNowForTest()
+            let way = chat.onTheirWay
+            return way.sending.isEmpty && way.waiting.count == 1 && way.waiting[0].pictures.count == 1
+                && chat.placedPieces.filter { $0.id.hasPrefix("waiting.") || $0.id.hasPrefix("sending.") }.count == 1
+                && (snapshotDirectory.map { chat.busy = "Working…"; return window.saveSnapshot(to: $0 + "\\chat-queued.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: the flower turns by the busy line, drawn alone", action: {}, done: {
+            chat.busy = "Working…"
+            window.redrawNowForTest()
+            let paints = window.spinnerPaints
+            window.drawSpinners()
+            return chat.spinnerRect != nil && window.spinnerPaints == paints + 1
+        }))
+        steps.append(Step(name: "chat view: sent, it turns solid, with its picture from the transcript", action: {
+            let data = (FileManager.default.contents(atPath: chatPicture) ?? Data()).base64EncodedString()
+            let line = #"{"type":"user","uuid":"s-u4","message":{"content":[{"type":"text","text":"look at [Image #4] please"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":""# + data + #""}}]}}"# + "\n"
+            if let h = FileHandle(forWritingAtPath: chatFile) { h.seekToEndOfFile(); h.write(Data(line.utf8)); h.closeFile() }
+            chat.readNow()
+            chatTurned = chat.turningSolid["s-u4"] != nil
+            chat.invalidate()
+        }, done: {
+            chatTurned && chat.pending.isEmpty && chat.queued.isEmpty && chat.turningSolid.isEmpty && chatHit("pic.s-u4.0") != nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-sent-picture.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: a click shows the picture larger", action: {
+            if let r = chatHit("pic.s-u4.0") { window.click(r) }
+        }, done: {
+            window.redrawNowForTest()
+            return chatHit("preview.open") != nil && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-picture-large.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: Esc puts it away", action: { _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false) },
+                          done: { chat.preview == nil && chatHit("preview.open") == nil }))
         steps.append(Step(name: "chat view: (done)", action: {
             chat.devPath = nil
             try? FileManager.default.removeItem(atPath: chatFile)

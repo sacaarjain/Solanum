@@ -14,6 +14,11 @@ enum ChatOp {
     /// A rectangle, lit to `hoverAlpha` while the pointer's on `hover`.
     case fill(UIRect, color: UInt32, alpha: Float, radius: Float, hover: String?, hoverAlpha: Float)
     case stroke(UIRect, color: UInt32, alpha: Float, radius: Float)
+    /// A message's bubble, its bottom right corner (by the edge it comes from) `corner` round; its outline dashed while
+    /// there's a gap.
+    case bubble(UIRect, color: UInt32, fill: Float, line: Float, radius: Float, corner: Float, dash: Float, gap: Float)
+    /// A picture's tile, its edge brighter while the pointer's on `hover`.
+    case picture(String, UIRect, alpha: Float, hover: String?)
     /// A glyph of the system's icon font.
     case icon(UInt16, UIRect, pixels: Float, color: UInt32, alpha: Float)
     /// A button: its words, and what it does by its id (see ChatController.perform).
@@ -46,6 +51,8 @@ enum ChatLook {
 struct ChatPaint {
     let canvas: Canvas
     let s: Float
+    /// Draws a picture's tile (the chat's, which keeps the pictures it has loaded).
+    var picture: (_ path: String, _ r: UIRect, _ lit: Bool) -> Void = { _, _, _ in }
 
     private struct Key: Hashable { let text: String; let pixels: Float; let flags: Int32 }
     nonisolated(unsafe) private static var widths: [Key: Float] = [:]
@@ -130,6 +137,15 @@ struct ChatPaint {
             case let .stroke(r, color, alpha, radius):
                 guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
                 stroke(UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), color, alpha, radius: radius)
+            case let .bubble(r, color, fill, line, radius, corner, dash, gap):
+                guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
+                sol_canvas_bubble(canvas.raw, r.x + dx + 0.5, r.y + dy + 0.5, r.width - 1, r.height - 1, radius, corner, color, fill, color, line,
+                                  gap > 0 ? max(1, s * 0.75) : 1, dash, gap)
+            case let .picture(path, r, alpha, id):
+                guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
+                if alpha < 1 { sol_canvas_push_opacity(canvas.raw, alpha) }
+                picture(path, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), id != nil && id == hover)
+                if alpha < 1 { sol_canvas_pop_opacity(canvas.raw) }
             case let .icon(g, r, pixels, color, alpha):
                 guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
                 icon(g, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), pixels: pixels, color: color, alpha: alpha)

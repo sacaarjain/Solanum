@@ -118,6 +118,10 @@ int32_t sol_canvas_load_rgba(SolCanvas *canvas, const uint8_t *rgba, int32_t wid
 /// A PNG's pixels, premultiplied RGBA, the top row first, in memory to free with `sol_canvas_free`. 0 when it worked.
 int32_t sol_canvas_decode_png(SolCanvas *canvas, const uint8_t *png, int32_t length, uint8_t **rgba, int32_t *width, int32_t *height);
 void sol_canvas_free(void *memory);
+/// A message's bubble: a rounded rectangle whose bottom right corner has a radius of its own, filled and outlined (in
+/// dashes `dash` long with `gap` between; a solid line when `gap` is 0).
+void sol_canvas_bubble(SolCanvas *canvas, float x, float y, float width, float height, float radius, float corner, uint32_t fill, float fillAlpha,
+                       uint32_t line, float lineAlpha, float thickness, float dash, float gap);
 /// A rounded rectangle's outline in dashes `dash` long with `gap` between.
 void sol_canvas_stroke_rounded_dashed(SolCanvas *canvas, float x, float y, float width, float height, float radius, uint32_t color, float alpha,
                                      float thickness, float dash, float gap);

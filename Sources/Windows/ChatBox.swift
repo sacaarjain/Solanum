@@ -51,7 +51,7 @@ extension ChatController {
         if stripH > 0 { drawPictures(paint, in: UIRect(x: box.x + 12 * s, y: box.y + 10 * s, width: box.width - 24 * s, height: stripH)) }
         let tx = box.x + 14 * s, ty = box.y + 10 * s + stripH
         if input.isEmpty {
-            let hint = ChatText.placeholder(worker: workerName, menu: screenMenu != nil, busy: busy != nil, waiting: !log.queued.isEmpty,
+            let hint = ChatText.placeholder(worker: workerName, menu: screenMenu != nil, busy: busy != nil, waiting: !queued.isEmpty,
                                             awaitingPlan: awaitingPlan)
             paint.label(hint, UIRect(x: tx, y: ty, width: width, height: lineH), pixels: px, color: ChatLook.dim)
         }
@@ -101,18 +101,39 @@ extension ChatController {
         x += 38 * s
         x += chip(paint, modelLabel, id: "model", x: x, bar: bar) + 8 * s
         x += chip(paint, ChatLog.modeName(mode), id: "mode", x: x, bar: bar) + 14 * s
-        // Usage, when Claude Code's status line shows it.
+        // Usage, when Claude Code's status line shows it, as on the Mac: each a bar filled to its percentage, green, yellow
+        // from 70% and red from 90%, with the number in the same color; the ones there's no room for are left out.
         if let u = usage {
-            let f: Float = 11.5 * s
-            var parts: [String] = []
-            if let v = u.context { parts.append("Context \(v)%") }
-            if let v = u.fiveHour { parts.append("5h \(v)%" + (u.reset.map { " (\($0))" } ?? "")) }
-            if let v = u.week { parts.append("Week \(v)%") }
-            let t = parts.joined(separator: "   "), tw = paint.width(t, pixels: f)
-            if x + tw < bar.maxX - 220 * s {
-                paint.label(t, UIRect(x: x, y: bar.y, width: tw + 2, height: bar.height), pixels: f, color: ChatLook.dim)
-                x += tw + 10 * s
+            let f: Float = 11.5 * s, barW = 36 * s, barH = 5 * s, end = bar.maxX - 44 * s
+            var parts: [(label: String, value: Int, extra: String)] = []
+            if let v = u.context { parts.append(("Context", v, "")) }
+            if let v = u.fiveHour { parts.append(("5h", v, u.reset.map { "(\($0))" } ?? "")) }
+            if let v = u.week { parts.append(("Week", v, "")) }
+            usageBars = []
+            for (i, part) in parts.enumerated() {
+                let pct = "\(part.value)%", gap = i > 0 ? 12 * s : 0
+                let lw = paint.width(part.label, pixels: f) + 5 * s, pw = paint.width(pct, pixels: f)
+                let ew = part.extra.isEmpty ? 0 : paint.width(part.extra, pixels: f) + 4 * s
+                guard x + gap + lw + barW + 5 * s + pw + ew <= end else { break }
+                x += gap
+                paint.label(part.label, UIRect(x: x, y: bar.y, width: lw, height: bar.height), pixels: f, color: ChatLook.dim)
+                x += lw
+                let color = TerminalPalette.ansi[part.value >= 90 ? 1 : part.value >= 70 ? 3 : 2]
+                let track = UIRect(x: x, y: bar.y + (bar.height - barH) / 2, width: barW, height: barH)
+                paint.fill(track, ChatLook.fg, 0.12, radius: barH / 2)
+                if part.value > 0 {
+                    paint.fill(UIRect(x: x, y: track.y, width: max(barH, barW * Float(min(part.value, 100)) / 100), height: barH), color, 1, radius: barH / 2)
+                }
+                usageBars.append(track)
+                x += barW + 5 * s
+                paint.label(pct, UIRect(x: x, y: bar.y, width: pw + 2, height: bar.height), pixels: f, color: color)
+                x += pw
+                if ew > 0 {
+                    paint.label(part.extra, UIRect(x: x + 4 * s, y: bar.y, width: ew, height: bar.height), pixels: f, color: ChatLook.dim)
+                    x += ew
+                }
             }
+            x += 10 * s
         }
         // Send at the right (Stop while Claude works and nothing's typed), and the hint before it.
         let empty = input.trimmed.isEmpty && pictures.isEmpty
@@ -292,6 +313,7 @@ extension ChatController {
         let paint = paintForInput
         let lines = paint.map { boxLines($0, width: lastBoxWidth) } ?? ChatText.wrap(input.text, width: .greatestFiniteMagnitude, measure: { Float($0.count) })
         defer { if let p = paint { keepCaretInView(boxLines(p, width: lastBoxWidth)) }; invalidate() }
+        if vk == 0x1B, closePreview() { return true }
         // Claude Code's own menu, over the box: its keys go to it.
         if screenMenu != nil, !ctrl {
             switch vk {
@@ -342,7 +364,7 @@ extension ChatController {
         case 0x26, 0x28:
             let up = vk == 0x26
             if input.moveLine(up ? -1 : 1, lines: lines, extend: shift) { edited = false; break }
-            if up, input.isEmpty, busy != nil, !log.queued.isEmpty { pullQueued(); return true }
+            if up, input.isEmpty, busy != nil, !queued.isEmpty { pullQueued(); return true }
             if !shift { history(up: up) }
             return true
         case 0x21: scroll(by: max(lastView - 60 * scale, 40)); return true

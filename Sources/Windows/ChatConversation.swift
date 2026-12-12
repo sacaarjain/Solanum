@@ -20,6 +20,8 @@ extension ChatController {
             let notices = openCalls.filter { $0.hasPrefix("notice.\(item.id).") }.sorted().joined()
             let more = fullSummaries.filter { $0.hasPrefix(item.id + ".") }.sorted().joined()
             return notices + more + workerState.sorted { $0.key < $1.key }.map { $0.key + $0.value }.joined() + (arming ?? "") + liveWorkers.sorted().joined()
+        case .user:
+            return "\(sentPictures[item.id]?.count ?? 0)|\(solidness(item.id))"
         case .started:
             return liveWorkers.sorted().joined() + (startedState[item.id] ?? "") + (arming ?? "")
         default:
@@ -106,20 +108,30 @@ extension ChatController {
         }
         endTurn()
         // What changes from moment to moment: laid out each frame (there's little of it).
-        let tail = ChatBuilder(paint)
+        let tail = ChatBuilder(paint), way = onTheirWay
+        var spinnerAt: Float?
         var ty: Float = 0
-        for m in pending { ty = userBubble(m.text, b: tail, y: ty, width: w, solid: false) + 14 * s }
-        if let q = question { ty = drawQuestion(q, b: tail, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s) + 14 * s }
-        if let b = busy {
-            tail.text("✻", x: 2 * s, y: ty, width: 18 * s, pixels: ChatLook.body * s, flags: 1, color: ChatLook.claude)
-            tail.text(b, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s, pixels: ChatLook.body * s, color: ChatLook.claude)
-            ty += 26 * s
-            for q in log.queued {
-                ty = userBubble(q, b: tail, y: ty, width: w, solid: false, label: "Queued · sends when Claude finishes") + 14 * s
+        // Your messages on their way, each sliding up from the box.
+        func place(_ list: [ChatOnItsWay], _ kind: String, label: String? = nil) {
+            for (i, m) in list.enumerated() {
+                let b = ChatBuilder(paint), p = entrance(m.at)
+                let h = userBubble(m.text, pictures: m.pictures, b: b, y: 0, width: w, solid: 0, label: label)
+                placed.append(ChatPlaced(id: "\(kind).\(i)", ops: b.ops, y: y, h: h, shift: (1 - p) * 44 * s, opacity: max(0.05, p)))
+                y += h + 14 * s
             }
         }
+        place(way.sending, "sending")
+        if let q = question { ty = drawQuestion(q, b: tail, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s) + 14 * s }
+        if let b = busy {
+            spinnerAt = y + ty
+            tail.text(b, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s, pixels: ChatLook.body * s, color: ChatLook.claude)
+            ty += 26 * s
+        }
         placed.append(ChatPlaced(id: "tail", ops: tail.ops, y: y, h: ty))
-        let content = y + ty + 8 * s
+        y += ty
+        // What's queued behind Claude's work, under its busy line.
+        place(way.waiting, "waiting", label: "Queued · sends when Claude finishes")
+        let content = y + 8 * s
 
         // Bottom-aligned, scrolled up `fromBottom`. Grown while scrolled up, it stays where it was.
         if lastContent > 0, content > lastContent, fromBottom > 0, view.height == lastView {
@@ -147,14 +159,25 @@ extension ChatController {
         defer { sol_canvas_pop_clip(paint.canvas.raw) }
         drawTurnSelection(paint, x0: x0, top: top, width: w)
         for piece in placed {
-            let py = top + piece.y
+            let py = top + piece.y + piece.shift
             guard py < view.maxY, py + piece.h > view.y else { continue }
+            if piece.opacity < 1 { sol_canvas_push_opacity(paint.canvas.raw, piece.opacity) }
             paint.draw(piece.ops, dx: x0, dy: py, hover: hover, clip: view)
+            if piece.opacity < 1 { sol_canvas_pop_opacity(paint.canvas.raw) }
             drawSelection(in: piece, paint: paint, dx: x0, dy: py)
             for op in piece.ops {
                 guard case let .hit(id, r) = op else { continue }
                 let abs = UIRect(x: r.x + x0, y: r.y + py, width: r.width, height: r.height)
                 if abs.maxY > view.y, abs.y < view.maxY { hits.append((id, abs)) }
+            }
+        }
+        // The flower turning by the busy line, which the window draws again by itself between frames (drawSpinners).
+        spinnerRect = nil
+        if let at = spinnerAt {
+            let r = UIRect(x: (x0 - s).rounded(), y: (top + at - s).rounded(), width: (22 * s).rounded(), height: (22 * s).rounded())
+            if r.y < view.maxY, r.maxY > view.y {
+                ChatSpinner.draw(on: paint.canvas, in: r, scale: s)
+                if r.y >= view.y, r.maxY <= view.maxY { spinnerRect = r }
             }
         }
         // Scrolled up: a hint that there's more below.
@@ -195,7 +218,7 @@ extension ChatController {
         let s = b.s, indent = ChatLook.indent * s
         switch item.kind {
         case .user(let t):
-            return userBubble(t, b: b, y: 0, width: w, solid: true)
+            return userBubble(t, pictures: sentPictures[item.id] ?? [], id: item.id, b: b, y: 0, width: w, solid: solidness(item.id))
         case .assistant(let t):
             return assistant(t, b: b, y: 0, width: w)
         case .tools(let calls):
@@ -240,27 +263,37 @@ extension ChatController {
         return y + b.markdown(t, x: indent, y: y, width: w - indent)
     }
 
-    /// A message of yours: on the accent's tint at the right; greyed and dashed while it's on its way, with what's
-    /// happening to it under it.
+    /// A message of yours, as the Mac's: its text in a bubble at the right, its pictures in rows under it (a click on a
+    /// sent one shows it larger). `solid` is 1 once sent (the accent's tint, a solid line), 0 while it's on its way
+    /// (greyed and dashed, with what's happening to it under it), and between as it turns from one to the other.
     @discardableResult
-    func userBubble(_ t: String, b: ChatBuilder, y: Float, width w: Float, solid: Bool, label: String? = nil) -> Float {
-        let s = b.s, px = ChatLook.body * s
+    func userBubble(_ t: String, pictures: [String] = [], id: String? = nil, b: ChatBuilder, y: Float, width w: Float, solid: Float, label: String? = nil) -> Float {
+        let s = b.s, px = ChatLook.body * s, thumbH = 84 * s, gap = 6 * s
         let longest = t.split(separator: "\n").map { b.p.width(String($0), pixels: px) }.max() ?? 0
-        let tw = min(w * 0.72 - 28 * s, longest + 2)
+        let widths = tileWidths(pictures, b.p)
+        let picturesWidth = widths.isEmpty ? 0 : widths.reduce(0, +) + gap * Float(widths.count - 1)
+        let tw = min(w * 0.72 - 28 * s, max(longest + 2, picturesWidth))
         let mark = b.mark
         let h = b.flow(MarkdownDoc.inline(t), x0: 0, width: tw, y: 0, pixels: px,
-                       color: ChatLook.fg, alpha: solid ? 1 : 0.5)
+                       color: ChatLook.fg, alpha: 0.5 + 0.5 * solid)
         // The text was flowed at 0; moved into the bubble.
         let textOps = Array(b.ops[mark...])
-        let r = UIRect(x: w - tw - 28 * s, y: y, width: tw + 28 * s, height: h + 20 * s)
-        var bubble: [ChatOp] = []
-        if solid {
-            bubble.append(.fill(r, color: TerminalPalette.accent, alpha: TerminalPalette.isDark ? 0.2 : 0.13, radius: 14 * s, hover: nil, hoverAlpha: 0))
-            bubble.append(.stroke(r, color: TerminalPalette.accent, alpha: 0.35, radius: 14 * s))
-        } else {
-            bubble.append(.fill(r, color: ChatLook.fg, alpha: 0.05, radius: 14 * s, hover: nil, hoverAlpha: 0))
-            bubble.append(.stroke(r, color: ChatLook.fg, alpha: 0.25, radius: 14 * s))
+        // The pictures' tiles, from the text's bottom left.
+        var tiles: [UIRect] = [], tx: Float = 0, ty: Float = 0
+        for tile in widths {
+            let across = min(tile, tw)
+            if tx > 0, tx + across > tw + 0.5 { tx = 0; ty += thumbH + gap }
+            tiles.append(UIRect(x: tx, y: ty, width: across, height: thumbH))
+            tx += across + gap
         }
+        let picturesHeight = tiles.isEmpty ? 0 : ty + thumbH + 10 * s
+        let r = UIRect(x: w - tw - 28 * s, y: y, width: tw + 28 * s, height: h + 20 * s + picturesHeight)
+        func between(_ a: Float, _ b: Float) -> Float { a + (b - a) * solid }
+        let ink = TerminalPalette.mix(TerminalPalette.accent, ChatLook.fg, solid)
+        // Once sent, its corner by the edge it comes from is all but square; on its way, dashed, the dashes closing up as
+        // it turns solid.
+        let bubble: [ChatOp] = [.bubble(r, color: ink, fill: between(0.05, TerminalPalette.isDark ? 0.2 : 0.13), line: between(0.4, 0.35), radius: 14 * s,
+                                        corner: between(14, 4) * s, dash: (4 + 18 * solid) * s, gap: 3 * (1 - solid) * s)]
         let dx = r.x + 14 * s, dy = r.y + 10 * s
         let moved = textOps.map { op -> ChatOp in
             switch op {
@@ -271,6 +304,12 @@ extension ChatController {
             }
         }
         b.replace(from: mark, with: bubble + moved)
+        for (i, (path, tile)) in zip(pictures, tiles).enumerated() {
+            let at = UIRect(x: dx + tile.x, y: dy + h + 8 * s + tile.y, width: tile.width, height: tile.height)
+            let hid = id.map { "pic.\($0).\(i)" }
+            b.add(.picture(path, at, alpha: 0.5 + 0.5 * solid, hover: hid))
+            if let hid { b.hit(hid, at) }
+        }
         guard let label else { return r.maxY }
         let lw = min(w, b.p.width(label, pixels: 12 * s) + 2)
         b.text(label, x: r.maxX - lw, y: r.maxY + 3 * s, width: lw, pixels: 12 * s, color: ChatLook.dim)

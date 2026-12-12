@@ -73,11 +73,11 @@ extension ChatController {
 
     /// A picture file as an image on this canvas: kept for the window's own canvas, loaded afresh on another (a
     /// snapshot's), whose images go with it.
-    private func image(_ path: String, on canvas: Canvas) -> Int32? {
-        let own = canvas === pane?.host?.canvas
-        if own, let id = thumbnails[path] { return id >= 0 ? id : nil }
-        let id = sol_canvas_load_image_file(canvas.raw, Array(path.utf16) + [0], 256)
-        if own { thumbnails[path] = id }
+    func image(_ path: String, on canvas: Canvas, side: Int32 = 256) -> Int32? {
+        let own = canvas === pane?.host?.canvas, key = "\(side)|" + path
+        if own, let id = thumbnails[key] { return id >= 0 ? id : nil }
+        let id = sol_canvas_load_image_file(canvas.raw, Array(path.utf16) + [0], side)
+        if own { thumbnails[key] = id }
         return id >= 0 ? id : nil
     }
 

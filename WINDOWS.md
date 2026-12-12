@@ -199,8 +199,8 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
 - **The edge strip** (Settings › Pills go › Edge strip, `pill-placement = edge`), as on the Mac (`EdgeStrip.swift`): the
   terminals give 14 points at their right to a strip with a dot for each agent (rings as above, ringed again with news)
   and, under a rule, a green and red bar for the focused tab's latest prompt's changes with how many files and, sideways
-  under it (read top to bottom, `sol_canvas_draw_label_turned`), the lines added and removed. Pointing at it shows the
-  details in a card beside it; clicking the dots or the bar opens the agents' list or the files-changed panel just left
+  under it (read top to bottom, `sol_canvas_draw_label_turned`), the lines added and removed. It's click only, as
+  on the Mac (pointing at it opens nothing): clicking the dots or the bar opens the agents' list or the files-changed panel just left
   of it. News comes as a line of its own at the top right of the focused terminal, sliding in from the strip. The
   shared `WindowLayout` has its width (`edgeWidth`).
 - **Diagnostics:** off unless turned on from the palette for a day (`diagnostics-until`), or with SOLANUM_DIAGNOSTICS=1.

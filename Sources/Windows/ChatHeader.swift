@@ -7,6 +7,8 @@ import Foundation
 
 /// What the mouse did, as the tab passes it on.
 enum ChatMouse { case move, down, doubleDown, up, rightDown, leave }
+/// How the pointer looks over the chat.
+enum ChatPointer { case hand, text, arrow }
 
 extension ChatController {
     /// The header's height while Claude Code runs here, at a scale; else none.
@@ -18,8 +20,10 @@ extension ChatController {
         headerHits = []
         guard running, r.height > 0 else { return }
         let paint = ChatPaint(canvas: canvas, s: s)
-        sol_canvas_backdrop_rect(canvas.raw, r.x, r.y, r.width, r.height, TerminalPalette.background)
-        paint.fill(r, 0x000000, TerminalPalette.isDark ? 0.16 : 0.05)
+        // Shaded across its card, whose edges are a little past `r` (EditorSplit.inset); what's outside the card is painted
+        // over after (drawCards). The background itself is the window's, already drawn.
+        let edge = (3 * s).rounded()
+        paint.fill(UIRect(x: r.x - edge, y: r.y, width: r.width + edge * 2, height: r.height), 0x000000, TerminalPalette.isDark ? 0.16 : 0.05)
         let info = headerInfo, mid = r.y + r.height / 2
         var x = r.x + 18 * s
         if info.lead {
@@ -49,7 +53,7 @@ extension ChatController {
             }
         }
         // Its bottom edge.
-        paint.fill(UIRect(x: r.x, y: r.maxY - max(1, s.rounded()), width: r.width, height: max(1, s.rounded())), ChatLook.fg, 0.1)
+        paint.fill(UIRect(x: r.x - edge, y: r.maxY - max(1, s.rounded()), width: r.width + edge * 2, height: max(1, s.rounded())), ChatLook.fg, 0.1)
         // The switch: Chat | Terminal.
         let sw = UIRect(x: r.maxX - switchW - 14 * s, y: (mid - switchH / 2).rounded(), width: switchW, height: switchH)
         let radius = 8 * s, half = sw.width / 2
@@ -72,15 +76,35 @@ extension ChatController {
         scale = s
         area = a
         hits = []
-        let paint = ChatPaint(canvas: canvas, s: s)
+        var paint = ChatPaint(canvas: canvas, s: s)
         paintForInput = paint
-        sol_canvas_backdrop_rect(canvas.raw, a.x, a.y, a.width, a.height, TerminalPalette.background)
+        paint.picture = { [unowned self] path, r, lit in
+            self.drawPicture(path, in: r, radius: 6 * s, lit: lit, paint: ChatPaint(canvas: canvas, s: s))
+        }
+        // No background of its own: the window's is there, and drawn again in `a`, a little inside the card, it showed as a
+        // square within it where the window is see-through.
         let box = boxFrame(paint, in: a)
         drawConversation(paint, in: UIRect(x: a.x, y: a.y, width: a.width, height: max(0, box.y - 8 * s - a.y)))
         drawBox(paint, at: box, focused: focused)
+        drawPreview(paint, in: a)
     }
 
     // MARK: The mouse
+
+    /// How the pointer looks at a point of the window: a hand over what can be clicked, the I-beam over the conversation's
+    /// words and the box's, else the arrow; nil when it isn't over the chat or its header.
+    func pointer(x: Float, y: Float) -> ChatPointer? {
+        if running, let h = headerRect, h.contains(x, y) { return headerHits.contains { $0.rect.contains(x, y) } ? .hand : .arrow }
+        guard shown, area.contains(x, y) else { return nil }
+        if selectingInBox || selectingConversation { return .text }
+        if hits.contains(where: { $0.rect.contains(x, y) }) { return .hand }
+        if listRect?.contains(x, y) == true { return .arrow }
+        if boxRect.contains(x, y) {
+            // Its text, between any pictures above and the buttons under it.
+            return y >= boxRect.y + pictureStripHeight(scale) && y < boxRect.maxY - 40 * scale ? .text : .arrow
+        }
+        return isOverConversationText(x: x, y: y) ? .text : .arrow
+    }
 
     /// The mouse over the tab: the header's switch, and the chat while it shows. True when it was the chat's.
     func mouse(_ e: ChatMouse, x: Float, y: Float, shift: Bool = false) -> Bool {
@@ -111,7 +135,10 @@ extension ChatController {
             let id = hits.last { $0.rect.contains(x, y) }?.id
             if id != hover { hover = id; invalidate() }
         case .down, .doubleDown:
-            if let id = hits.last(where: { $0.rect.contains(x, y) })?.id {
+            let pressed = hits.last(where: { $0.rect.contains(x, y) })?.id
+            // A press anywhere else puts the larger picture away.
+            if preview != nil, pressed != "preview.open", pressed?.hasPrefix("pic.") != true { closePreview() }
+            if let id = pressed {
                 perform(id)
             } else if boxRect.contains(x, y), let i = boxIndex(atX: x, y: y) {
                 input.press(at: i, extend: shift, clicks: e == .doubleDown ? 2 : 1)

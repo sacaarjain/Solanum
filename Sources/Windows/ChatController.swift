@@ -63,7 +63,19 @@ final class ChatController {
     /// What became of the workers a Started card's Undo stopped, by its id.
     var startedState: [String: String] = [:]
     /// Sent from here and not yet in the transcript: greyed where they'll be.
-    var pending: [(text: String, at: Date)] = []
+    var pending: [ChatOnItsWay] = []
+    /// Messages in Claude Code's queue while it works, from its transcript.
+    var queued: [String] = []
+    /// Sent messages turning from their greyed copy into themselves: when each began.
+    var turningSolid: [String: Date] = [:]
+    var animatingMessages = false
+    /// Where the flower turns by the busy line, as last drawn (ChatSpinner.swift); nil when it isn't in view.
+    var spinnerRect: UIRect?
+    /// The pictures sent with your messages (by item id), as files; each file's size in pixels; and the one shown larger
+    /// (its thumbnail's id and its file). See ChatSentPictures.swift.
+    var sentPictures: [String: [String]] = [:]
+    var pictureSizes: [String: (w: Float, h: Float)] = [:]
+    var preview: (id: String, path: String)?
     /// A question Claude Code asks on its screen, its busy line, and a menu it shows (/model, /mcp).
     var question: (text: [String], options: [(key: String, label: String)])?
     var busy: String?
@@ -74,6 +86,8 @@ final class ChatController {
     var pickedModel: String?
     var mode = "default"
     var usage: ChatLog.Usage?
+    /// The usage bars as last drawn (for the window test).
+    var usageBars: [UIRect] = []
     private var modeTarget: String?
 
     /// Scrolled up from the end by this much (pixels), and where it's gliding to.
@@ -257,12 +271,15 @@ final class ChatController {
                 path = nil
                 offset = 0
                 log = ChatLog(isWorker: worker)
+                sentPictures = [:]
+                queued = []
+                preview = nil
                 setItems([], version: -1)
             }
         }
         guard let id = session else { return }
         reading = true
-        let start = offset, known = path, log = self.log
+        let start = offset, known = path, log = self.log, saved = sentPictures
         DispatchQueue.global().async { [weak self] in
             let p = known ?? Self.transcript(id)
             var next = start
@@ -277,7 +294,8 @@ final class ChatController {
                     next += UInt64(data.count)
                 }
             }
-            let items = log.items, version = log.version, m = log.model
+            let items = log.items, version = log.version, m = log.model, queued = log.queued
+            let sent = ChatSentPictures.save(log.images, known: saved)
             guard let host = self?.pane?.host else { self?.reading = false; return }
             host.runOnWindowThreadPublic {
                 guard let self else { return }
@@ -289,6 +307,8 @@ final class ChatController {
                     self.model = m
                     self.pickedModel = nil
                 }
+                self.sentPictures = sent
+                self.queued = queued
                 self.setItems(items, version: version)
             }
         }
@@ -305,16 +325,17 @@ final class ChatController {
         model = log.model
         // A new log counts its versions from the start again: what it has replaces what's shown, whatever its number.
         itemsVersion = Int.min
+        sentPictures = ChatSentPictures.save(log.images, known: [:])
+        queued = log.queued
         setItems(log.items, version: log.version)
     }
 
     func setItems(_ list: [ChatItem], version: Int) {
         guard version != itemsVersion else { return }
         itemsVersion = version
+        let before = Set(items.map(\.id))
         items = list
-        // What was sent from here is in the transcript now: its greyed copy goes.
-        let mine = list.suffix(12).compactMap { item -> String? in if case .user(let t) = item.kind { return t } else { return nil } }
-        pending.removeAll { p in mine.contains { ChatLog.sameMessage($0, p.text) } || Date().timeIntervalSince(p.at) > 30 }
+        noteArrivals(list.filter { !before.contains($0.id) })
         invalidate()
     }
 
@@ -417,8 +438,11 @@ final class ChatController {
         // With pictures, a piece at a time: each picture's path pasted on its own where its "[Image #N]" is.
         let parts = ChatPictures.pieces(text, pictures: pictures)
         guard pictures.isEmpty ? send(text) : send(parts: parts) else { return }
+        if !text.hasPrefix("/") {
+            pending.append(ChatOnItsWay(text: text, at: Date(), pictures: pictures.map(\.path), queued: busy != nil))
+            animateMessages()
+        }
         pictures = []
-        if !text.hasPrefix("/") { pending.append((text, Date())) }
         lastSent = (text, Date())
         historyIndex = nil
         input = ChatInputText()
@@ -695,6 +719,8 @@ final class ChatController {
         else if let c = after("all.") { fullResults.insert(c) }
         else if let t = after("fold.") { collapsedTurns.remove(t) }
         else if let i = after("unpic.").flatMap({ Int($0) }) { removePicture(i) }
+        else if id.hasPrefix("pic.") { togglePreview(id) }
+        else if id == "preview.open" { openPreview() }
         else if let k = after("more.") { fullSummaries.insert(k) }
         else if let p = after("plan.start.") { plan(p).map(startPlan) }
         else if let p = after("plan.keep.") { plan(p).map(keepPlan) }

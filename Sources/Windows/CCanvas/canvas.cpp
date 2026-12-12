@@ -1008,6 +1008,42 @@ void sol_canvas_stroke_rounded(SolCanvas *canvas, float x, float y, float width,
     });
 }
 
+void sol_canvas_bubble(SolCanvas *canvas, float x, float y, float width, float height, float radius, float corner, uint32_t fill, float fillAlpha,
+                       uint32_t line, float lineAlpha, float thickness, float dash, float gap) {
+    ComPtr<ID2D1PathGeometry> path;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(canvas->d2d->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return;
+    const float most = (std::min)(width, height) / 2, r = (std::min)(radius, most), c = (std::min)(corner, most);
+    const float right = x + width, bottom = y + height;
+    auto arc = [&](float ex, float ey, float by) {
+        sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(ex, ey), D2D1::SizeF(by, by), 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    };
+    sink->BeginFigure(D2D1::Point2F(x + r, y), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLine(D2D1::Point2F(right - r, y));
+    arc(right, y + r, r);
+    sink->AddLine(D2D1::Point2F(right, bottom - c));
+    arc(right - c, bottom, c);
+    sink->AddLine(D2D1::Point2F(x + r, bottom));
+    arc(x, bottom - r, r);
+    sink->AddLine(D2D1::Point2F(x, y + r));
+    arc(x + r, y, r);
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if (FAILED(sink->Close())) return;
+    ComPtr<ID2D1StrokeStyle> style;
+    if (gap > 0) {
+        const float pattern[2] = {dash / thickness, gap / thickness};
+        auto props = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_LINE_JOIN_ROUND, 10,
+                                                 D2D1_DASH_STYLE_CUSTOM, 0);
+        canvas->d2d->CreateStrokeStyle(props, pattern, 2, &style);
+    }
+    canvas->smooth([&] {
+        canvas->brush->SetColor(color(fill, fillAlpha));
+        canvas->target->FillGeometry(path.Get(), canvas->brush.Get());
+        canvas->brush->SetColor(color(line, lineAlpha));
+        canvas->target->DrawGeometry(path.Get(), canvas->brush.Get(), thickness, style.Get());
+    });
+}
+
 void sol_canvas_stroke_rounded_dashed(SolCanvas *canvas, float x, float y, float width, float height, float radius, uint32_t rgb, float alpha,
                                      float thickness, float dash, float gap) {
     // Dashes are given in units of the line's thickness.

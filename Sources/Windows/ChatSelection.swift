@@ -17,6 +17,14 @@ struct ChatPlaced {
     let h: Float
     /// One of your messages (a click on its bubble picks its turn).
     var user = false
+    /// Coming in: how much lower than its place it's drawn, and how faded.
+    var shift: Float = 0
+    var opacity: Float = 1
+    /// Where your message's bubble is, from the piece's top left.
+    var bubble: UIRect? {
+        for op in ops { if case let .bubble(r, _, _, _, _, _, _, _) = op { return r } }
+        return nil
+    }
 }
 
 /// A place in the conversation's text: a piece, one of its text ops, and how many characters into it.
@@ -88,6 +96,17 @@ extension ChatController {
         if cy < first.y { return ChatSpot(piece: piece.id, op: first.op, char: 0) }
         let above = rs.filter { $0.y <= cy }.max { $0.y < $1.y } ?? last
         return ChatSpot(piece: piece.id, op: above.op, char: above.text.count)
+    }
+
+    /// Whether a point of the window is on the conversation's words.
+    func isOverConversationText(x: Float, y: Float) -> Bool {
+        guard let paint = paintForInput, conversationRect.contains(x, y) else { return false }
+        let m = 2 * scale, cx = x - contentOrigin.x, cy = y - contentOrigin.y
+        return placedPieces.contains { p in
+            cy >= p.y - m && cy < p.y + p.h + m && runs(p, paint).contains {
+                cy >= $0.y - m && cy < $0.y + $0.h + m && cx >= $0.x - m && cx < $0.x + width($0, $0.text.count, paint) + m
+            }
+        }
     }
 
     /// The characters of a run that the selection covers, if any.
@@ -163,7 +182,7 @@ extension ChatController {
         clearConversationSelection()
         let cx = x - contentOrigin.x, cy = y - contentOrigin.y
         let on = placedPieces.first { p in
-            guard p.user, case let .fill(r, _, _, _, _, _)? = p.ops.first else { return false }
+            guard p.user, let r = p.bubble else { return false }
             return cx >= r.x && cx < r.maxX && cy >= p.y + r.y && cy < p.y + r.maxY
         }
         selectedTurn = on.map { $0.id == selectedTurn ? nil : $0.id } ?? nil

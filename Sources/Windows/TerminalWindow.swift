@@ -584,7 +584,7 @@ final class TerminalWindow {
         // A group opening or closing: its tabs part shown.
         if let a = groupMotion {
             let f = a.shown
-            for i in panes.indices where panes[i].group === a.group { l.tabShown[i] = f }
+            for i in panes.indices where panes[i].group === a.group && tucksAway(panes[i]) { l.tabShown[i] = f }
         }
         // Windows' shells, beside the ssh hosts button.
         l.hasShellButton = true
@@ -671,6 +671,40 @@ final class TerminalWindow {
     private static let autosaveTimer: UINT_PTR = 20
     /// While a picture strip in Claude Code grows: drawn sixty times a second.
     private static let picturesTimer: UINT_PTR = 22
+    /// The flower by a chat's busy line turning, thirty times a second while one shows.
+    private static let spinnerTimer: UINT_PTR = 23
+    private(set) var spinnerPaints = 0
+    private var spinnerTicks = 0
+
+    private var spinningChats: [ChatController] {
+        visiblePanes.filter { ($0.editors.isEmpty || editorSplit(for: $0).showsTerminal) && $0.chat.shown && $0.chat.spinnerRect != nil }.map(\.chat)
+    }
+
+    /// The next frame of the flowers alone, over the last one (each sits on nothing but the window's background), rather
+    /// than the whole window thirty times a second. With something that may be over them, a whole frame now and then.
+    func drawSpinners() {
+        let chats = spinningChats
+        guard !chats.isEmpty, !IsIconic(hwnd) else { KillTimer(hwnd, Self.spinnerTimer); return }
+        // A frame's due anyway, and has them.
+        guard !GetUpdateRect(hwnd, nil, false) else { return }
+        spinnerTicks += 1
+        let covered = menu != nil || dialog != nil || palette != nil || dragGhost != nil || themeHovered || !notices.isEmpty || reading != nil
+            || agentsPill.expanded || promptPanel.expanded || chats.contains { $0.listRect != nil || $0.preview != nil }
+        if covered {
+            if spinnerTicks % 4 == 0 { invalidate() }
+            return
+        }
+        for chat in chats {
+            guard let r = chat.spinnerRect else { continue }
+            let begun = sol_canvas_begin_part(canvas.raw, TerminalPalette.background, r.x, r.y, r.width, r.height)
+            guard begun >= 0 else { return invalidate() }
+            if begun == 0 { ChatSpinner.draw(on: canvas, in: r, scale: scale) }
+            let ended = sol_canvas_end(canvas.raw)
+            // A new target has no last frame to draw over.
+            guard begun == 0, ended >= 0 else { return invalidate() }
+            spinnerPaints += 1
+        }
+    }
 
     /// When the window last came up by itself, brought to the front while minimized (see WM_RESTORE_SELF).
     private var selfRestoredAt: Date?
@@ -946,6 +980,12 @@ final class TerminalWindow {
         activate(i)
     }
 
+    /// The next tab (or the one before) that isn't out of sight in a collapsed group.
+    private func stepTab(_ d: Int) {
+        let hidden = hiddenTabs, n = panes.count
+        if let i = (1..<max(n, 1)).lazy.map({ (self.activeIndex + d * $0 + n * n) % n }).first(where: { !hidden.contains($0) }) { selectTab(i) }
+    }
+
     /// The `n`th tab of the column with the keyboard (Ctrl+1 to 9).
     private func selectTab(inColumn n: Int) {
         let range = panes.indices.filter { panes[$0].column == activePane.column }
@@ -960,6 +1000,8 @@ final class TerminalWindow {
             otherActiveID = previous.id
         }
         activeIndex = i
+        // Gone into, a tab brings its collapsed group open; a project's stays, the tab showing beside its Lead.
+        if let g = panes[i].group, g.collapsed, ProjectBook.project(for: g) == nil { g.collapsed = false }
         syncLeftSidebar()
         panes[i].setFocused(isFocused && !sidebarHasFocus && !panes[i].editorFocused)
         // A restored tab's agent or ssh session carries on once it's shown (the other column's too, while split).
@@ -1239,6 +1281,7 @@ final class TerminalWindow {
         defer {
             updateScrollBarTimer()
             if visiblePanes.contains(where: { $0.picturesGrowing }) { _ = SetTimer(hwnd, Self.picturesTimer, 16, nil) }
+            if !spinningChats.isEmpty { _ = SetTimer(hwnd, Self.spinnerTimer, 33, nil) }
         }
         chrome(on: canvas, layout: layout).draw()
         if !part { for pane in visiblePanes { drawColumn(pane, on: canvas, snapshot: false) } }
@@ -1524,6 +1567,8 @@ final class TerminalWindow {
                 invalidate()
             } else if wParam == WPARAM(Self.readingTimer) {
                 readingTick()
+            } else if wParam == WPARAM(Self.spinnerTimer) {
+                drawSpinners()
             } else if wParam == WPARAM(Self.picturesTimer) {
                 KillTimer(hwnd, Self.picturesTimer)
                 invalidate()
@@ -1865,6 +1910,13 @@ final class TerminalWindow {
             && (draggingEditorLine != nil || editorSplit(for: pane(atX: px)).divider?.contains(px, py) == true)
         if onEditorLine {
             SetCursor(LoadCursorW(nil, Win.resizeUpDownCursor))
+            return 1
+        }
+        // The chat, where it shows in the terminal's place, and its header.
+        if palette == nil, menu == nil, part == .terminal, draggingEdge == nil, !panes.isEmpty,
+           case let under = pane(atX: px), editorSplit(for: under).showsTerminal || under.editors.isEmpty,
+           let look = under.chat.pointer(x: px, y: py) {
+            SetCursor(LoadCursorW(nil, look == .hand ? Win.handCursor : look == .text ? Win.ibeamCursor : Win.arrowCursor))
             return 1
         }
         // The arrow over a command's buttons and the picked commands' bar, as over any button.
@@ -6399,7 +6451,14 @@ final class TerminalWindow {
         }
     }
 
-    private var hiddenTabs: Set<Int> { Set(panes.indices.filter { panes[$0].group?.collapsed == true }) }
+    private var hiddenTabs: Set<Int> { Set(panes.indices.filter { panes[$0].group?.collapsed == true && tucksAway(panes[$0]) }) }
+
+    /// Whether a tab goes out of sight in its group collapsed. A project's keeps its Lead out to click into, and the tab
+    /// you're in (a worker's, gone into from the Lead) out beside it, rather than opening the group again, as on the Mac.
+    private func tucksAway(_ pane: TerminalPane) -> Bool {
+        guard let p = ProjectBook.project(for: pane.group) else { return true }
+        return p.lead !== pane && !visiblePanes.contains { $0 === pane }
+    }
 
     /// How wide each chip is: its label, or a dot for a group with no name, or room for the name being typed.
     private func chipWidths() -> [Int: Float] {
@@ -6497,9 +6556,9 @@ final class TerminalWindow {
             groupMotion = GroupMotion(group: group, opening: !collapsed)
             _ = SetTimer(hwnd, Self.groupTimer, 10, nil)
         }
-        if collapsed, activePane.group === group {
+        if collapsed, activePane.group === group, hiddenTabs.contains(activeIndex) {
             let order = panes.indices.filter { panes[$0].column == activePane.column }.sorted { abs($0 - activeIndex) < abs($1 - activeIndex) }
-            if let i = order.first(where: { panes[$0].group?.collapsed != true }) { selectTab(i) } else { addPane() }
+            if let i = order.first(where: { !hiddenTabs.contains($0) }) { selectTab(i) } else { addPane() }
         }
         settleTabScroll()
         invalidate()
@@ -6873,9 +6932,9 @@ final class TerminalWindow {
                 self.map { $0.moveToOtherColumn($0.activePane) }
             },
             PaletteItem(title: "Close Tab", category: "Shell", shortcut: "Ctrl+W") { [weak self] in self.map { $0.closeTab($0.activeIndex) } },
-            PaletteItem(title: "Next Tab", category: "Window", shortcut: "Ctrl+Tab") { [weak self] in self.map { $0.selectTab(($0.activeIndex + 1) % $0.panes.count) } },
+            PaletteItem(title: "Next Tab", category: "Window", shortcut: "Ctrl+Tab") { [weak self] in self?.stepTab(1) },
             PaletteItem(title: "Previous Tab", category: "Window", shortcut: "Ctrl+Shift+Tab") { [weak self] in
-                self.map { $0.selectTab(($0.activeIndex + $0.panes.count - 1) % $0.panes.count) }
+                self?.stepTab(-1)
             },
             PaletteItem(title: "Paste", category: "Edit", shortcut: "Ctrl+V") { [weak self] in self?.activePane.paste() },
             PaletteItem(title: "Rename Tab…", category: "Shell", shortcut: "Ctrl+Shift+I") { [weak self] in self.map { $0.beginNaming(.tab($0.activePane.id), text: $0.activePane.customTitle ?? "") } },
@@ -7455,7 +7514,8 @@ final class TerminalWindow {
             selectTab(inColumn: Int(key) - 0x31)
             return true
         }
-        let column = panes.indices.filter { panes[$0].column == activePane.column }
+        let hidden = hiddenTabs
+        let column = panes.indices.filter { panes[$0].column == activePane.column && ($0 == activeIndex || !hidden.contains($0)) }
         if ctrl && !alt && key == Win.VK_TAB && column.count > 1, let at = column.firstIndex(of: activeIndex) {
             selectTab(column[(at + (shift ? column.count - 1 : 1)) % column.count])
             return true
