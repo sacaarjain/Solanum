@@ -2439,6 +2439,10 @@ enum WindowSelfTest {
             if let t = uiOpened, let i = window.panes.firstIndex(where: { $0 === t }) { window.closeTab(i) }
         }, done: {
             guard let t = uiOpened else { return false }
+            // Gone, the Lead's tab again, its Agents side drawn (the tab after the closed one may show its files).
+            if !window.panes.contains(where: { $0 === t }), window.activePane !== uiTabs[0] {
+                window.selectTab(window.panes.firstIndex { $0 === uiTabs[0] } ?? 0)
+            }
             window.redrawNowForTest()
             let open = window.panes.contains { $0 === t }, listed = ProjectBook.opened(by: uiTabs[0]).count, row = window.agentRail.statuses["opened.\(t.id)"]
             let detail = "tab open \(open), opened by the Lead \(listed), row \(row ?? "-")"
