@@ -120,10 +120,15 @@ if ($upToDate) {
     Write-Host "Built $out\Solanum.exe and $out\Solanum-test.exe in $([int]((Get-Date) - $started).TotalSeconds)s"
 }
 
-# The commit built, for updates (Updater.swift): Solanum checks main against it.
+# The commit and branch built, for updates (Updater.swift): Solanum checks that branch on origin against it (main when
+# origin hasn't got it). The updater builds detached and says which branch in SOLANUM_BRANCH.
 try {
     $commit = git rev-parse HEAD 2>$null
     if ($LASTEXITCODE -eq 0 -and $commit) { Set-Content "$out\built-commit.txt" $commit }
+    $branch = $env:SOLANUM_BRANCH
+    if (-not $branch) { $branch = git rev-parse --abbrev-ref HEAD 2>$null }
+    if ($branch -and $branch -ne 'HEAD') { Set-Content "$out\built-branch.txt" $branch }
+    else { Remove-Item "$out\built-branch.txt" -ErrorAction SilentlyContinue }
 } catch { }
 
 if ($Restart) {

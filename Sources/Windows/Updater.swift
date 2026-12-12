@@ -2,9 +2,10 @@ import Foundation
 import WinSDK
 
 // Solanum updates itself from the repository it was built from, as on the Mac (Updater there). It runs from
-// <repository>\build\windows, where build.ps1 records the commit it built (built-commit.txt). Once a day, and from
-// Check for Updates (the palette, Settings › System), it fetches origin/main there; when main has commits this build
-// doesn't, a corner card lists them with an Update button. Updating builds origin/main in a git worktree of that
+// <repository>\build\windows, where build.ps1 records the commit and branch it built (built-commit.txt,
+// built-branch.txt). Once a day, and from Check for Updates (the palette, Settings › System), it fetches that branch
+// from origin there (main when origin hasn't got it, or the build doesn't say); when it has commits this build doesn't,
+// a corner card lists them with an Update button. Updating builds that branch in a git worktree of that
 // repository kept in %LOCALAPPDATA%\Solanum\update, so the checkout you work in (its branch, its uncommitted changes,
 // commits not pushed) is never touched, then puts the new Solanum.exe beside this one, the running one moved aside as
 // build.ps1 does. Solanum only restarts into it when asked: Restart Now on the "ready" card or in Settings, or a restart
@@ -142,6 +143,24 @@ final class Updater {
         return text.count >= 7 ? text : nil
     }
 
+    /// The branch it was built from (built-branch.txt): updates come from that branch on origin, or main when origin
+    /// hasn't got it, so a build of a branch isn't offered main in its place.
+    lazy var branch: String = Self.readBranch(in: folder) ?? "main"
+    /// The branch updates come from, as the last check found (`branch`, or main).
+    private(set) var source = "main"
+
+    static func readBranch(in folder: String) -> String? {
+        let text = (try? String(contentsOfFile: WindowsPath.join(folder, "built-branch.txt"), encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.isEmpty || text == "HEAD" ? nil : text
+    }
+
+    /// On a background thread: `branch` if origin has it, else main.
+    static func pickSource(_ repo: String, _ branch: String) -> String {
+        guard branch != "main" else { return "main" }
+        return LocalGit.runNow(repo, ["ls-remote", "--exit-code", "--heads", "origin", branch], timeout: 60).ok ? branch : "main"
+    }
+
     /// This build knows where it came from (build.ps1 in a clone of the repository).
     var canUpdate: Bool { repo != nil && built != nil && LocalGit.exe != nil }
 
@@ -210,7 +229,7 @@ final class Updater {
         TerminalWindow.allWindows.first?.runOnWindowThreadPublic(work)
     }
 
-    /// Fetches origin/main and offers it if this build doesn't have it. `manual` (the palette, Settings) says "up to
+    /// Fetches the branch updates come from and offers it if this build doesn't have it. `manual` (the palette, Settings) says "up to
     /// date" and why a check failed, and shows the card again.
     func check(manual: Bool) {
         guard let repo, let built else {
@@ -227,15 +246,18 @@ final class Updater {
         }
         checking = true
         SettingsWindow.shared.refresh()
+        let branch = self.branch
         startThread { [weak self] in
-            let fetch = LocalGit.runNow(repo, ["fetch", "--quiet", "origin", "main"], timeout: 120)
-            let head = LocalGit.runNow(repo, ["rev-parse", "origin/main"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
+            let b = Self.pickSource(repo, branch)
+            let fetch = LocalGit.runNow(repo, ["fetch", "--quiet", "origin", b], timeout: 120)
+            let head = LocalGit.runNow(repo, ["rev-parse", "origin/" + b]).out.trimmingCharacters(in: .whitespacesAndNewlines)
             let known = LocalGit.runNow(repo, ["cat-file", "-e", built + "^{commit}"]).ok
-            let log = known ? LocalGit.runNow(repo, ["log", "--format=%h%x09%s", built + "..origin/main"]).out : ""
-            let ahead = known ? Int(LocalGit.runNow(repo, ["rev-list", "--count", "origin/main.." + built]).out.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 : 0
+            let log = known ? LocalGit.runNow(repo, ["log", "--format=%h%x09%s", built + "..origin/" + b]).out : ""
+            let ahead = known ? Int(LocalGit.runNow(repo, ["rev-list", "--count", "origin/" + b + ".." + built]).out.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 : 0
             self?.onWindowThread {
                 guard let self else { return }
                 self.checking = false
+                self.source = b
                 SettingsWindow.shared.refresh()
                 guard fetch.ok, !head.isEmpty else {
                     if manual { self.post("Couldn't check for updates", mark: .failed, ["git fetch from origin failed."]) }
@@ -247,7 +269,7 @@ final class Updater {
                 guard head != built, !known || !commits.isEmpty else {
                     self.state = .idle
                     self.remember("pending", nil)
-                    if manual { self.post("Solanum is up to date", mark: .finished, ["This build (\(built.prefix(7))) has everything on main."]) }
+                    if manual { self.post("Solanum is up to date", mark: .finished, ["This build (\(built.prefix(7))) has everything on \(self.source)."]) }
                     return
                 }
                 self.state = .available(commits)
@@ -265,10 +287,10 @@ final class Updater {
 
     private func showAvailableCard(_ commits: [String]) {
         let n = commits.count
-        var lines = [n == 0 ? "main has moved on" : "\(n) new commit\(n == 1 ? "" : "s") on main"]
+        var lines = [n == 0 ? "\(source) has moved on" : "\(n) new commit\(n == 1 ? "" : "s") on \(source)"]
         lines += commits.prefix(3).map(Self.subject)
         if n > 3 { lines.append("and \(n - 3) more") }
-        if unpushed > 0 { lines.append("Leaves out \(unpushed) commit\(unpushed == 1 ? "" : "s") of this build not on main") }
+        if unpushed > 0 { lines.append("Leaves out \(unpushed) commit\(unpushed == 1 ? "" : "s") of this build not on \(source)") }
         post("Solanum update", mark: .finished, lines, button: ("Update", { [weak self] in self?.update() }), lifetime: 6 * 3600)
     }
 
@@ -288,15 +310,15 @@ final class Updater {
 
     // MARK: Updating
 
-    /// Builds origin/main in the worktree (made the first time) and puts it beside this Solanum.exe; a restart opens it.
+    /// Builds the branch updates come from in the worktree (made the first time) and puts it beside this Solanum.exe; a restart opens it.
     func update() {
         guard let repo, state != .building else { return }
         card?.dismiss()
         state = .building
-        post("Updating Solanum\u{2026}", mark: .finished, ["Building the latest main, a few minutes the first time"], lifetime: 3600)
-        let folder = self.folder
+        post("Updating Solanum\u{2026}", mark: .finished, ["Building the latest \(source), a few minutes the first time"], lifetime: 3600)
+        let folder = self.folder, branch = self.branch
         startThread { [weak self] in
-            let result = Self.build(repo: repo, into: folder)
+            let result = Self.build(repo: repo, branch: branch, into: folder)
             self?.onWindowThread {
                 guard let self else { return }
                 self.card?.dismiss()
@@ -314,9 +336,9 @@ final class Updater {
         }
     }
 
-    /// On a background thread: the worktree on origin/main, built, and its Solanum.exe put in `folder`. The commit it
+    /// On a background thread: the worktree on the branch updates come from (`branch` if origin has it, else main), built, and its Solanum.exe put in `folder`. The commit it
     /// built, or nil (the log says why).
-    private static func build(repo: String, into folder: String) -> String? {
+    private static func build(repo: String, branch: String, into folder: String) -> String? {
         let logPath = log
         try? FileManager.default.createDirectory(atPath: WindowsPath.parent(logPath) ?? ".", withIntermediateDirectories: true)
         var text = "Solanum update, \(Date())\r\n"
@@ -330,14 +352,15 @@ final class Updater {
             return r.ok
         }
         let wt = worktree
-        guard git(repo, ["fetch", "origin", "main"]) else { return nil }
+        let b = pickSource(repo, branch)
+        guard git(repo, ["fetch", "origin", b]) else { return nil }
         _ = git(repo, ["worktree", "prune"])
         if FileManager.default.fileExists(atPath: WindowsPath.join(wt, ".git")) {
             // Ignored files (the build's objects) stay, so the next build is quicker.
-            guard git(wt, ["checkout", "--quiet", "--detach", "--force", "origin/main"]), git(wt, ["clean", "-fdq"]) else { return nil }
+            guard git(wt, ["checkout", "--quiet", "--detach", "--force", "origin/" + b]), git(wt, ["clean", "-fdq"]) else { return nil }
         } else {
             try? FileManager.default.createDirectory(atPath: WindowsPath.parent(wt) ?? ".", withIntermediateDirectories: true)
-            guard git(repo, ["worktree", "add", "--detach", wt, "origin/main"]) else { return nil }
+            guard git(repo, ["worktree", "add", "--detach", wt, "origin/" + b]) else { return nil }
         }
         let commit = LocalGit.runNow(wt, ["rev-parse", "HEAD"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !commit.isEmpty else { return nil }
@@ -347,7 +370,7 @@ final class Updater {
         let powershell = WindowsPath.join(system, "System32\\WindowsPowerShell\\v1.0\\powershell.exe")
         note("> build.ps1")
         guard let child = HiddenProcess(executable: powershell, arguments: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", WindowsPath.join(wt, "build.ps1")],
-                                        extraEnvironment: [:]) else { note("Couldn't start PowerShell."); return nil }
+                                        extraEnvironment: ["SOLANUM_BRANCH": b]) else { note("Couldn't start PowerShell."); return nil }
         let lock = NSLock(), done = DispatchSemaphore(value: 0)
         var output = Data(), status: Int32 = -1
         child.onOutput = { d in lock.lock(); output.append(d); lock.unlock() }
@@ -384,6 +407,7 @@ final class Updater {
         try? fm.removeItem(atPath: test)
         try? fm.copyItem(atPath: WindowsPath.join(wt, "build\\windows\\Solanum-test.exe"), toPath: test)
         try? (commit + "\n").write(toFile: WindowsPath.join(folder, "built-commit.txt"), atomically: true, encoding: .utf8)
+        try? (b + "\n").write(toFile: WindowsPath.join(folder, "built-branch.txt"), atomically: true, encoding: .utf8)
         // A build of the checkout's own afterwards links again rather than finding this one "up to date".
         try? "update\n".write(toFile: WindowsPath.join(folder, "last-build.txt"), atomically: true, encoding: .utf8)
         note("Installed \(commit.prefix(7)) at \(here).")
@@ -412,9 +436,9 @@ final class Updater {
             return ("This build is \(built.map { String($0.prefix(7)) } ?? "?"). \(when)", "Check Now")
         case .available(let commits):
             let n = commits.count
-            return (n == 0 ? "main has moved on." : "\(n) new commit\(n == 1 ? "" : "s") on main: \(commits.first.map(Self.subject) ?? "")", "Update")
+            return (n == 0 ? "\(source) has moved on." : "\(n) new commit\(n == 1 ? "" : "s") on \(source): \(commits.first.map(Self.subject) ?? "")", "Update")
         case .building:
-            return ("Building the latest main\u{2026}", nil)
+            return ("Building the latest \(source)\u{2026}", nil)
         case .ready:
             return ("An update is ready: restart to use it, your tabs come back.", "Restart Now")
         case .failed:
