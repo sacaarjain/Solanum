@@ -4176,7 +4176,7 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         let titleW = min(room, ceil((title as NSString).size(withAttributes: attrs).width))
 
         if let agent = tab.agent {
-            agent.draw(at: r.minX + pad, midY: r.midY, hold: tab.agentHold)
+            agent.draw(at: r.minX + pad, midY: r.midY, shown: tab.shownStatus)
         } else if bell {
             let config = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold).applying(.init(paletteColors: [th.yellow]))
             if let img = NSImage(systemSymbolName: "bell.fill", accessibilityDescription: "Bell")?.withSymbolConfiguration(config) {
@@ -4729,27 +4729,46 @@ final class TabBarView: NSView, NSTextFieldDelegate {
             items.append(.header("Project \(p.name)"))
             for t in c.tabs(in: g) {
                 let role = t === p.lead ? "Lead" : t.worker?.name ?? (t.customTitle ?? t.title)
-                let hold = t.agentHold
-                let state = hold?.label ?? t.agent?.status.label ?? "No agent running"
-                let mins = t.worker.map { Int(Date().timeIntervalSince($0.started) / 60) }
-                let detail = state + (mins.map { $0 > 0 ? " · \($0)m" : "" } ?? "")
-                items.append(.item(role, symbol: t === p.lead ? "star" : nil, detail: detail, color: hold?.color ?? t.agent?.status.color ?? .systemGray) { [weak c] in
+                // In the rail's words (AgentWords), for the pane the rail shows: the Lead's own, or the worker's.
+                let pane = t === p.lead ? (t.panes.first { $0.paneID == p.leadPane } ?? t.focusedPane) : t.focusedPane
+                let said = AgentWords.said(for: pane)
+                let starting = pane.pendingCommand != nil || !pane.hasStarted
+                let state = said?.text ?? (starting ? "Starting…" : pane.exited ? "Ended" : "No agent running")
+                let elapsed = t.worker.map { " · " + AgentRailStatus.elapsed($0.started) } ?? ""
+                items.append(.item(role, symbol: t === p.lead ? "star" : nil, detail: state + elapsed, color: said?.color ?? .systemGray) { [weak c] in
                     guard let c, let i = c.tabs.firstIndex(of: t) else { return }
                     c.select(index: i)
                 })
             }
+            let leadPane = Projects.allPanes.first { $0.paneID == p.leadPane }
             items += [
                 .separator,
+                .item("New Worker…", symbol: "plus") {
+                    if let leadPane { NotificationCenter.default.post(name: Notification.Name("solanumAddWorker"), object: leadPane) }
+                },
                 .item("Stop Project…", detail: "closes the workers' tabs") { [weak c] in if let c { Projects.endProject(g, in: c) } },
                 .separator,
             ]
         }
-        items += [.item("Rename Group…") { [weak self] in self?.beginEditing(group: g) }, .separator]
-        for color in TabGroupColor.allCases {
-            items.append(.item(color.title, checked: g.color == color, color: color.color) { [weak self] in
+        items += [.item("Rename Group…") { [weak self] in self?.beginEditing(group: g) }]
+        let colors = TabGroupColor.allCases.map { color in
+            DropdownItem.item(color.title, checked: g.color == color, color: color.color) { [weak self] in
                 g.color = color
                 self?.needsDisplay = true
+            }
+        }
+        if g.project != nil {
+            // A project's menu keeps to the project: its colors are one item away, as a submenu would be.
+            items.append(.item("Color", detail: g.color.title, color: g.color.color) { [weak self] in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    let r = self.shownRect(ObjectIdentifier(g)) ?? self.chips.first(where: { $0.group === g })?.rect ?? .zero
+                    ThemedDropdown.show(colors, under: self, rect: r, minWidth: 160, searchable: false)
+                }
             })
+        } else {
+            items.append(.separator)
+            items += colors
         }
         items += [
             .separator,

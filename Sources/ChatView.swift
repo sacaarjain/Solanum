@@ -2182,6 +2182,11 @@ final class ChatCanvas: PageCanvas {
         stroke(r, tint.withAlphaComponent(0.4), radius: 12)
     }
 
+    /// A branch's chip (a worker's own worktree), and a chip for a worker sharing the Lead's folder: the mockups' amber
+    /// and blue.
+    private static let branchTint = NSColor(srgbRed: 0xE8 / 255, green: 0xB9 / 255, blue: 0x3C / 255, alpha: 1)
+    private static let sharedTint = NSColor(srgbRed: 0x78 / 255, green: 0xAA / 255, blue: 1, alpha: 1)
+
     /// A small label in a color (a branch, "own worktree", "kept here"); returns its width.
     @discardableResult
     private func badge(_ s: String, symbol sym: String? = nil, color: NSColor?, x: CGFloat, y: CGFloat, maxWidth: CGFloat = 400) -> CGFloat {
@@ -2190,10 +2195,11 @@ final class ChatCanvas: PageCanvas {
         let r = NSRect(x: x, y: y, width: w, height: 20)
         let c = color ?? th.foreground
         fill(r, c.withAlphaComponent(color == nil ? 0.08 : th.isDark ? 0.15 : 0.12), radius: 5)
-        let fg = color == nil ? th.foreground.withAlphaComponent(0.85) : th.isDark ? c : c.mix(.black, 0.35)
+        // On a dark theme its words a little lighter than its mark (#f2d98a beside #E8B93C); on a light one, both darker.
+        let fg = color == nil ? th.foreground.withAlphaComponent(0.85) : th.isDark ? c.mix(.white, 0.4) : c.mix(.black, 0.4)
         var tx = r.minX + 7
         if let sym {
-            symbol(sym, NSRect(x: tx, y: r.minY, width: 12, height: 20), fg, size: 10, weight: .semibold)
+            symbol(sym, NSRect(x: tx, y: r.minY, width: 12, height: 20), color == nil || !th.isDark ? fg : c, size: 10, weight: .semibold)
             tx += 16
         }
         text(s, Self.badgeFont, fg, x: tx, y: r.minY + 2.5, width: tw + 1)
@@ -2588,11 +2594,6 @@ final class ChatCanvas: PageCanvas {
         let state = chat?.controller?.planState[plan.id]
         let inner = w - 40
         let nameW = max(92, (plan.workers.map { PageCanvas.textWidth($0.name, Self.nameFont) }.max() ?? 0) + 18)
-        func why(_ wk: ChatPlan.Worker) -> String {
-            if !wk.why.isEmpty { return wk.why }
-            let t = wk.task.split(separator: "\n").first.map(String.init) ?? ""
-            return t.range(of: ". ").map { String(t[..<$0.lowerBound]) } ?? t
-        }
         return twice(y0, { draw, top in
             var y = top + 16
             if draw {
@@ -2606,20 +2607,21 @@ final class ChatCanvas: PageCanvas {
                 let bw = draw()
                 text(reason, Self.smallFont, th.dimText, x: x + 20 + nameW + bw + 12, y: y + 2, width: max(0, inner - nameW - bw - 12))
             }
+            // Each worker on a line: where it works (its own worktree and branch, or the Lead's folder and its files) and why
+            // it's a worker of its own.
             for wk in plan.workers {
                 if draw {
+                    let chip = ChatText.planChip(wk, in: plan)
                     row(wk.name, badge: {
-                        plan.worktrees
-                            ? badge("own worktree", symbol: "arrow.triangle.branch", color: .systemYellow, x: x + 20 + nameW, y: y)
-                            : badge("same folder" + (wk.files.isEmpty ? "" : " · " + wk.files.joined(separator: ", ")), symbol: "rectangle.split.2x1",
-                                    color: .systemBlue, x: x + 20 + nameW, y: y, maxWidth: inner - nameW - 80)
-                    }, reason: why(wk))
+                        badge(chip.text, symbol: chip.own ? "arrow.triangle.branch" : "rectangle.split.2x1", color: chip.own ? Self.branchTint : Self.sharedTint,
+                              x: x + 20 + nameW, y: y, maxWidth: max(120, (inner - nameW) * 0.55))
+                    }, reason: ChatText.why(wk))
                 }
-                y += 32
+                y += 30
             }
             if !plan.keep.isEmpty {
                 if draw { row("Lead", badge: { badge("kept here", color: nil, x: x + 20 + nameW, y: y) }, reason: plan.keep.replacingOccurrences(of: "\n", with: " ")) }
-                y += 32
+                y += 30
             }
             y += 4
             if let state {
@@ -2714,8 +2716,7 @@ final class ChatCanvas: PageCanvas {
                 let n = report.workers.count
                 let title = n == 1 ? "\(names[0]) finished" : "\(n) workers finished"
                 tx += text(title, Self.boldFont, th.foreground, x: tx, y: y + 1, width: inner - (tx - x)) + 10
-                if !running.isEmpty {
-                    let s = running.count == 1 ? "\(running[0]) still running" : "\(running.count) others still running"
+                if let s = ChatCards.stillRunning(running) {
                     text(s, Self.smallFont, th.dimText, x: tx, y: y + 2.5, width: max(0, x + w - 20 - tx))
                 }
             }
@@ -2734,9 +2735,9 @@ final class ChatCanvas: PageCanvas {
                     var tx = x + 34
                     tx += text(wk.name, Self.boldFont, th.foreground, x: tx, y: y + 1, width: inner * 0.4) + 10
                     if let b = wk.branch {
-                        tx += badge(b, symbol: "arrow.triangle.branch", color: .systemYellow, x: tx, y: y, maxWidth: inner * 0.45) + 10
+                        tx += badge(b, symbol: "arrow.triangle.branch", color: Self.branchTint, x: tx, y: y, maxWidth: inner * 0.45) + 10
                     } else if wk.shared {
-                        tx += badge("same folder", symbol: "rectangle.split.2x1", color: .systemBlue, x: tx, y: y) + 10
+                        tx += badge("same worktree", symbol: "rectangle.split.2x1", color: Self.sharedTint, x: tx, y: y) + 10
                     }
                     if wk.added + wk.removed > 0 {
                         let a = "+\(wk.added)", d = " −\(wk.removed)"
@@ -2746,7 +2747,7 @@ final class ChatCanvas: PageCanvas {
                     }
                 }
                 y += 28
-                let facts = ChatCards.factsLine(wk)
+                let facts = ChatCards.factsLine(wk, claims: c?.workerTab(wk.name)?.worker?.claims ?? [])
                 if !facts.isEmpty {
                     let a = NSAttributedString(string: facts, attributes: [.font: Self.smallFont, .foregroundColor: th.dimText])
                     y += (draw ? drawAttributed(a, x: x + 34, y: y, width: inner - 14) : attributedHeight(a, width: inner - 14)) + 8

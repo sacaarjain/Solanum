@@ -163,9 +163,15 @@ enum ChatCards {
     }
 
     /// The facts line under a worker's name: "3 files · 2 commits · merges cleanly into main · 38k tokens".
-    static func factsLine(_ w: Report.Worker) -> String {
+    static func factsLine(_ w: Report.Worker) -> String { factsLine(w, claims: []) }
+
+    /// The same, with the files a worker sharing the Lead's folder keeps to: "4 files, all in Sources/Export/**".
+    static func factsLine(_ w: Report.Worker, claims: [String]) -> String {
         var parts: [String] = []
-        if w.files > 0 { parts.append("\(w.files) file\(w.files == 1 ? "" : "s")") }
+        if w.files > 0 {
+            let within = w.shared && !claims.isEmpty ? (w.files == 1 ? ", in " : ", all in ") + claims.joined(separator: ", ") : ""
+            parts.append("\(w.files) file\(w.files == 1 ? "" : "s")" + within)
+        }
         if w.branch != nil { parts.append(w.commits == 0 ? "no commits" : "\(w.commits) commit\(w.commits == 1 ? "" : "s")") }
         if w.uncommitted > 0 { parts.append("\(w.uncommitted) uncommitted") }
         if w.shared { parts.append("already in your checkout") }
@@ -174,6 +180,12 @@ enum ChatCards {
         if let c = w.catchUp { parts.append("\(c) catching up") }
         if !w.worked.isEmpty { parts.append(w.worked) }
         return parts.joined(separator: " · ")
+    }
+
+    /// The report card's note beside its title on the project's other workers still at work: "bump-deps still running",
+    /// "2 still running"; nil with none.
+    static func stillRunning(_ names: [String]) -> String? {
+        names.isEmpty ? nil : names.count == 1 ? "\(names[0]) still running" : "\(names.count) still running"
     }
 
     // MARK: A worker's brief

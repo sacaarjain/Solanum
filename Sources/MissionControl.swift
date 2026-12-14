@@ -77,7 +77,11 @@ enum MissionControl {
         let center = NotificationCenter.default
         center.addObserver(forName: Notification.Name("solanumReviewProject"), object: nil, queue: .main) { n in
             let tab = (n.object as? TerminalView)?.tab ?? (n.object as? TabSession)
-            if let tab { reviewProject(tab.group?.project?.lead ?? tab) }
+            if let tab {
+                reviewProject(tab.group?.project?.lead ?? tab)
+                // Taken: the rail's Review button then leaves the Git Changes page alone.
+                (n.userInfo?["handled"] as? NSMutableDictionary)?["handled"] = true
+            }
         }
         center.addObserver(forName: .solanumProjectsChanged, object: nil, queue: .main) { _ in
             // A project that began or ended takes Mission Control with its Lead (a tab restored with it on gets it back

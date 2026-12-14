@@ -16,7 +16,8 @@ final class ProjectInfo {
     weak var lead: TabSession?
     /// The Lead's pane (its tab may be split).
     let leadPane: String
-    let name: String
+    /// As the New project sheet named it (the folder's name by default).
+    var name: String
     /// The Lead's folder when the project began: workers' claims are relative to it.
     let folder: String
     /// The group was made for the project (the Lead wasn't in one), so it goes when the project does.
@@ -291,12 +292,15 @@ enum Projects {
         case .success(let a): ask = a
         }
 
-        // Their worktrees (git, here).
+        // Their worktrees (git, here): each worker's own say (its worktree), else the plan's (worktrees).
+        let planOwn = req.args["worktrees"] as? Bool ?? true
+        var ownSay: [String: Bool] = [:]
+        for w in asked { if let n = (w["name"] as? String).flatMap(ProjectTools.cleanName), let o = w["worktree"] as? Bool { ownSay[n] = o } }
         var notes: [String] = []
         var prepared: [String: Prepared] = [:]
         var failed: [String] = []
         var checkout: ProjectWorktrees.Checkout?
-        if req.args["worktrees"] as? Bool ?? true {
+        if ask.workers.contains(where: { ownSay[$0.name] ?? planOwn }) {
             let r = sh(ProjectWorktrees.checkoutScript, in: ask.folder)
             checkout = r.ok ? ProjectWorktrees.parseCheckout(r.out) : nil
             if checkout == nil {
@@ -306,12 +310,35 @@ enum Projects {
                 checkout = nil
             }
         }
+        /// It works in the Lead's folder: no repository to make it a worktree in, or it (or the plan) said so.
+        func shares(_ name: String) -> Bool { checkout == nil || !(ownSay[name] ?? planOwn) }
+
+        // Sharing the folder: the files each such worker asked for, relative to the project's folder, clashing with no
+        // one's (before any worktree is made, so a clash starts nothing).
+        var claimed: [String: [String]] = [:]
+        if ask.workers.contains(where: { shares($0.name) }) {
+            let prefix = ask.folder == ask.root ? "" : ask.folder.hasPrefix(ask.root + "/") ? String(ask.folder.dropFirst(ask.root.count + 1)) + "/" : nil
+            for w in asked {
+                guard let name = (w["name"] as? String).flatMap(ProjectTools.cleanName), shares(name) else { continue }
+                let files = ProjectTools.files(w)
+                guard !files.isEmpty else { continue }
+                guard let prefix else {
+                    return ProjectTools.reply("Workers' files are relative to the project's folder, \(ask.root), and you're outside it now: start them from there.", error: true)
+                }
+                claimed[name] = files.map { prefix + $0 }
+            }
+            let clashes = ProjectClaims.clashes(ask.workers.compactMap { w in claimed[w.name].map { (w.name, $0) } }, existing: ask.claims)
+            if !clashes.isEmpty {
+                return ProjectTools.reply("Workers sharing a folder need files of their own, and these overlap: " + clashes.joined(separator: "; ") + ". Nothing was started.", error: true)
+            }
+        }
+
         if let c = checkout {
             var carry = ProjectWorktrees.carryOver(in: c.top)
             let included = ProjectWorktrees.parseIncluded(sh(ProjectWorktrees.includeScript, in: c.top).out)
             carry.folders += included.folders.filter { !carry.folders.contains($0) }
             carry.files += included.files.filter { !carry.files.contains($0) }
-            for w in ask.workers {
+            for w in ask.workers where !shares(w.name) {
                 let r = sh(ProjectWorktrees.addScript(top: c.top, name: w.name), in: c.top)
                 guard r.ok, let added = ProjectWorktrees.parseAdded(r.out) else {
                     let why = r.err.split(separator: "\n").first.map(String.init) ?? "git failed"
@@ -330,31 +357,12 @@ enum Projects {
             }
         }
 
-        // Sharing the folder: the files each worker asked for, relative to the project's folder, clashing with no one's.
-        var claimed: [String: [String]] = [:]
-        if checkout == nil {
-            let prefix = ask.folder == ask.root ? "" : ask.folder.hasPrefix(ask.root + "/") ? String(ask.folder.dropFirst(ask.root.count + 1)) + "/" : nil
-            for w in asked {
-                guard let name = (w["name"] as? String).flatMap(ProjectTools.cleanName) else { continue }
-                let files = ProjectTools.files(w)
-                guard !files.isEmpty else { continue }
-                guard let prefix else {
-                    return ProjectTools.reply("Workers' files are relative to the project's folder, \(ask.root), and you're outside it now: start them from there.", error: true)
-                }
-                claimed[name] = files.map { prefix + $0 }
-            }
-            let clashes = ProjectClaims.clashes(ask.workers.compactMap { w in claimed[w.name].map { (w.name, $0) } }, existing: ask.claims)
-            if !clashes.isEmpty {
-                return ProjectTools.reply("Workers sharing a folder need files of their own, and these overlap: " + clashes.joined(separator: "; ") + ". Nothing was started.", error: true)
-            }
-        }
-
         // Their tabs (main thread again).
         return onMain {
             guard let pane = allPanes.first(where: { $0.paneID == ask.pane }), let lead = pane.tab, let column = lead.owner as? TabColumn else {
                 return ProjectTools.reply("Your tab closed before the workers could start.", error: true)
             }
-            let starting = ask.workers.filter { checkout == nil || prepared[$0.name] != nil }
+            let starting = ask.workers.filter { shares($0.name) || prepared[$0.name] != nil }
             guard !starting.isEmpty else { return ProjectTools.reply((failed + notes).joined(separator: "\n"), error: true) }
             let wasProject = lead.group?.project != nil
             let project = promote(lead, pane: pane.paneID, in: column, folder: ask.folder)
@@ -401,6 +409,9 @@ enum Projects {
                     if r.memory { extras.append("your Claude Code memory shared") }
                     if !extras.isEmpty { line += " (" + extras.joined(separator: "; ") + ")" }
                     lines.append(line)
+                } else if checkout != nil {
+                    let files = claimed[w.name] ?? []
+                    lines.append("- \(w.name): in your folder, " + (files.isEmpty ? "with no files of its own" : "on " + files.joined(separator: ", ")))
                 }
             }
             column.refreshTabBar()
@@ -413,7 +424,9 @@ enum Projects {
             }
             let names = starting.map(\.name).joined(separator: ", ")
             var text: String
-            if let c = checkout {
+            if let c = checkout, starting.contains(where: { prepared[$0.name] == nil }) {
+                text = "Started \(starting.count) worker\(starting.count == 1 ? "" : "s"): those with worktrees of their own made from your commit \(c.head), the rest in your folder on their own files:\n" + lines.joined(separator: "\n")
+            } else if let c = checkout {
                 text = "Started \(starting.count) worker\(starting.count == 1 ? "" : "s") in worktrees of their own, made from your commit \(c.head):\n" + lines.joined(separator: "\n")
             } else {
                 text = "Started \(starting.count) worker\(starting.count == 1 ? "" : "s"): \(names), each in a tab beside yours, in \(FilePaths.abbreviate(ask.folder, home: NSHomeDirectory()))."
@@ -1321,7 +1334,8 @@ enum Projects {
     /// place with --continue (it keeps the conversation), since a session only loads the tools it had when it started.
     /// A tab at a shell prompt starts Claude Code; only a tab busy with something else gets a new tab beside it.
     /// Solanum's MCP server is registered with Claude Code first, if it isn't.
-    static func newProjectHere(_ controller: TerminalWindowController?, tab picked: TabSession? = nil) {
+    /// The New project sheet comes first (folder, name, a first message, the workers' settings); `setup` is what it chose.
+    static func newProjectHere(_ controller: TerminalWindowController?, tab picked: TabSession? = nil, setup: ProjectSetup? = nil) {
         guard let controller, let tab = picked ?? controller.focused.activeTab, let column = tab.owner as? TabColumn else { return NSSound.beep() }
         let pane = tab.focusedPane
         guard pane.remote == nil else {
@@ -1329,31 +1343,42 @@ enum Projects {
             return
         }
         if tab.group?.project != nil || tab.worker != nil { return NSSound.beep() }
+        guard let setup else {
+            return ProjectSheets.newProject(for: tab, in: controller.window) { [weak controller] s in newProjectHere(controller, tab: tab, setup: s) }
+        }
+        // The Lead's introduction, then the user's choices for its workers, then their first message, as each can go in.
+        let introduce = { (lead: TerminalView, after: TimeInterval) in
+            ProjectSetup.chosen[lead.paneID] = setup
+            tellWhenReady(lead, ProjectTools.leadIntro + "\n\n" + setup.note, after: after)
+            if !setup.firstMessage.isEmpty { tellWhenReady(lead, setup.firstMessage, after: after + 6) }
+        }
         let go = {
             pane.updateAgent()
-            let folder = pane.currentDirectory ?? NSHomeDirectory()
-            if pane.pty?.foregroundAgent == .claude, pane.pty?.hasForegroundJob == true {
-                makeProject(tab, pane: pane, column: column, folder: folder)
+            let here = pane.currentDirectory ?? NSHomeDirectory()
+            let folder = setup.folder
+            let elsewhere = (folder as NSString).standardizingPath != (here as NSString).standardizingPath
+            if !elsewhere, pane.pty?.foregroundAgent == .claude, pane.pty?.hasForegroundJob == true {
+                makeProject(tab, pane: pane, column: column, folder: folder, name: setup.name)
                 if pane.pty?.foregroundPID.map(sessionHasTools) == true {
-                    tellWhenReady(pane, ProjectTools.leadIntro)
+                    introduce(pane, 0)
                 } else {
                     // Restarted where it is, keeping its conversation, so it loads the tools.
                     pane.send("/exit")
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { pane.send("\r") }
                     pane.pendingCommand = "claude --continue"
                     pane.pendingCommandRuns = true
-                    tellWhenReady(pane, ProjectTools.leadIntro, after: 2)
+                    introduce(pane, 2)
                 }
-            } else if pane.hasStarted, !pane.exited, !pane.terminal.usingAlt, !pane.hasRunningJob {
-                makeProject(tab, pane: pane, column: column, folder: folder)
+            } else if !elsewhere, pane.hasStarted, !pane.exited, !pane.terminal.usingAlt, !pane.hasRunningJob {
+                makeProject(tab, pane: pane, column: column, folder: folder, name: setup.name)
                 pane.send("\u{15}claude\r")
-                tellWhenReady(pane, ProjectTools.leadIntro, after: 1)
+                introduce(pane, 1)
             } else {
-                // Busy with something else: Claude Code beside it.
+                // Busy with something else, or in another folder: Claude Code in a tab of its own beside it.
                 let t = column.addTab(cwd: folder)
                 t.focusedPane.pendingCommand = "claude"
-                makeProject(t, pane: t.focusedPane, column: column, folder: folder)
-                tellWhenReady(t.focusedPane, ProjectTools.leadIntro, after: 1)
+                makeProject(t, pane: t.focusedPane, column: column, folder: folder, name: setup.name)
+                introduce(t.focusedPane, 1)
             }
             pane.window?.makeFirstResponder(pane)
         }
@@ -1370,8 +1395,19 @@ enum Projects {
     }
 
     /// The tab made a project's Lead now, before it has workers: its chip, and the rail turned to it.
-    static func makeProject(_ tab: TabSession, pane: TerminalView, column: TabColumn, folder: String) {
+    /// "This tab is now a project · Undo" shows for a few seconds; Undo turns it back.
+    static func makeProject(_ tab: TabSession, pane: TerminalView, column: TabColumn, folder: String, name: String? = nil) {
         let p = promote(tab, pane: pane.paneID, in: column, folder: folder)
+        if let name, !name.isEmpty, name != p.name {
+            p.name = name
+            if p.ownsGroup { tab.group?.name = name }
+        }
+        if let g = tab.group {
+            ProjectSheets.promoted(g, in: column) { [weak column, weak g] in
+                guard let column, let g, g.project === p else { return }
+                dissolve(g, in: column)
+            }
+        }
         // Idle at its prompt already: messages for it (a worker joining, a question) can go in now, not only after
         // its first turn.
         pane.updateAgent()
@@ -1513,7 +1549,7 @@ enum Projects {
         }
     }
 
-    private static func dissolve(_ g: TabGroup, in column: TabColumn, except closing: TabSession? = nil) {
+    static func dissolve(_ g: TabGroup, in column: TabColumn, except closing: TabSession? = nil) {
         guard let p = g.project else { return }
         g.project = nil
         if p.ownsGroup { column.tabs(in: g).filter { $0 !== closing }.forEach { $0.group = nil } }
