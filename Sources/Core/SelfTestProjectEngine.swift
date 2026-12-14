@@ -170,7 +170,8 @@ extension CoreSelfTest {
         check("context: a worker's digest", digest.hasPrefix("Worker \"api\" in the project, on the branch solanum/api.")
               && digest.contains("Its task:\nAdd the export endpoint.") && digest.contains("Files it has changed: Sources/Router.swift, docs/export.md")
               && digest.contains("- abc1234 Add the export endpoint") && digest.contains("as Claude Code summed it up when compacting:\nEarlier: we read the router")
-              && digest.contains("- It said: Done: the export endpoint is added") && digest.contains("- Asked: Also add a CSV option."), digest)
+              && digest.contains("- It said: Done: the export endpoint is added") && digest.contains("What it was told besides:\n- Also add a CSV option.")
+              && !digest.contains("- Asked: Also add"), digest)
         // A long session: the digest stays within its few thousand tokens, and recent within its 8k, newest kept.
         let longSession = (1...80).map { i in asked("Question \(i) " + String(repeating: "q", count: 3000), id: "lu\(i)") + "\n" + said("Answer \(i) " + String(repeating: "a", count: 5000), id: "ls\(i)") }.joined(separator: "\n")
         let longRead = ContextDigest.read(Data(longSession.utf8))

@@ -472,7 +472,8 @@ enum ProjectSheets {
             guard !task.isEmpty else { problem = "Give it a task."; return sheet.redraw() }
             if context == 3 {
                 // The Lead's to decide: nothing starts here; the Lead is asked to start it.
-                Projects.tell(lead, "[Solanum] The user wants a new worker, \(name): \(task). Decide what context it needs (your own knowledge in context/handoff, read_first, warm: true or context_from) and start it with start_workers.")
+                let ended = task.last.map { ".!?".contains($0) } ?? false
+                Projects.tell(lead, "[Solanum] The user wants a new worker, \(name): \(task)\(ended ? "" : ".") Decide what context it needs (your own knowledge in context/handoff, read_first, warm: true or context_from) and start it with start_workers.")
                 sent = true
                 problem = nil
                 sheet.redraw()
@@ -589,7 +590,7 @@ enum ProjectSheets {
                     y += c.paragraph(problem, ProjectFormCanvas.hintFont, th.red, x: pad, y: y, width: inner) + 12
                 }
                 if sent {
-                    c.symbol("checkmark.circle.fill", NSRect(x: pad, y: y + 7, width: 16, height: 18), th.accent, size: 13, weight: .semibold)
+                    c.symbol("checkmark", NSRect(x: pad, y: y + 7, width: 16, height: 18), th.accent, size: 13, weight: .bold)
                     c.text("Sent to the Lead", .systemFont(ofSize: 13, weight: .medium), th.foreground, x: pad + 22, y: y + 7, width: inner - 22)
                 } else {
                     let w = c.sheetButton("Send to the Lead", id: "start", right: pad + inner, y: y, primary: true) { submit() }

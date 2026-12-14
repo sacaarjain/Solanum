@@ -122,16 +122,17 @@ enum ContextDigest {
     /// compacted, the files it changed and its commits, and its latest messages; at most `limit` characters.
     static func summary(_ s: Session, of m: Member, limit: Int = summaryLimit) -> String {
         var parts: [String] = []
-        parts.append(m.isLead ? "The Lead of the project (the session the user talks to)." : "Worker \"\(m.name)\" in the project" + (m.branch.map { ", on the branch \($0)" } ?? "") + ".")
+        parts.append((m.isLead ? "The Lead of the project (the session the user talks to)" : "Worker \"\(m.name)\" in the project") + (m.branch.map { ", on the branch \($0)" } ?? "") + ".")
         if let task = m.task?.trimmingCharacters(in: .whitespacesAndNewlines), !task.isEmpty {
             parts.append("Its task:\n" + cut(task, 2_400))
         } else if let brief = s.turns.lazy.compactMap({ if case .brief(let t) = $0 { return t } else { return nil } }).first {
             parts.append("Its task:\n" + cut(brief, 2_400))
         }
         let asks = s.requests
+        var shown: [String] = []
         if !asks.isEmpty {
             // The first request says what the work is; the latest, where it's got to.
-            var shown = [asks[0]]
+            shown = [asks[0]]
             for a in asks.suffix(3) where !shown.contains(a) { shown.append(a) }
             let title = m.isLead ? "What the user asked of it" : "What it was told besides"
             parts.append(title + (asks.count > shown.count ? " (its first request and latest \(shown.count - 1), of \(asks.count))" : "") + ":\n"
@@ -160,7 +161,10 @@ enum ContextDigest {
             let line: String
             switch t {
             case .assistant(let x): line = "- It said: " + cut(x, min(1_500, room))
-            case .user(let x): line = "- Asked: " + cut(oneParagraph(x), min(700, room))
+            case .user(let x):
+                // Said already, with what it was asked.
+                if shown.contains(x) { continue }
+                line = "- Asked: " + cut(oneParagraph(x), min(700, room))
             case .solanum(let x): line = "- Solanum: " + cut(oneParagraph(x), min(400, room))
             default: continue
             }
