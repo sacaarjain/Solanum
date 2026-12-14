@@ -281,6 +281,12 @@ enum ProjectTools {
     static let tellWorkerExtra = " A worker can tell another worker in its project (the Lead gets a copy)."
 
     static let engineDefinitions: [[String: Any]] = [
+        tool("open_file", "Open a file",
+             "Shows a file to the user in Solanum: an image or PDF as itself, Markdown rendered, other text in its editor. Use it to show an image, a chart or a document instead of printing it (or its bytes) in a terminal. Returns the tab it opened in.",
+             ["path": ["type": "string", "description": "The file (absolute, or relative to your folder)."],
+              "where": ["type": "string", "enum": ["new_tab", "here"], "description": "new_tab (default): a tab of its own beside yours, without taking focus. here: above your terminal, in your own tab."],
+              "line": ["type": "integer", "description": "For a text file: the line to scroll to (from 1)."]],
+             required: ["path"], readOnly: false),
         tool("wait_for", "Wait for something",
              "Waits until something happens, instead of sleeping or polling: whichever you name comes first, up to timeout_seconds (default 600, at most 1800). Returns what happened, or that it's still waiting (call again to keep waiting). Your other calls aren't held up.",
              ["worker": ["type": "string", "description": "As the Lead: a worker's name, or \"any\": until it reports, asks something or tells you something; what it sent comes back here instead of later. Reports already waiting come back at once."],

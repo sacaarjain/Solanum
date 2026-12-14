@@ -643,7 +643,7 @@ final class AgentRailView: PageCanvas {
             hit(r, id) { [weak self] in self?.go(id) }
             return y + 26
         }
-        let (_, state) = t.openedState()
+        let (stateText, state) = t.openedState()
         let dot: NSColor, said: String
         let running = t.focusedPane.terminal.currentBlock.flatMap { $0.state == .running ? $0.duration : nil }
         switch state {
@@ -653,12 +653,15 @@ final class AgentRailView: PageCanvas {
         case .failed:
             dot = th.ansi[1]
             said = "exit \(t.focusedPane.terminal.blocks.last { $0.state == .finished && !$0.command.isEmpty && !$0.restored }?.exitCode ?? 1)"
-        case .idle: dot = th.dimText.withAlphaComponent(0.6); said = "idle"
+        case .idle:
+            dot = th.dimText.withAlphaComponent(0.6)
+            // A file shown alone (open_file) says what it is.
+            said = stateText == "file" || stateText == "preview" ? stateText : "idle"
         case .ended: dot = th.dimText.withAlphaComponent(0.6); said = "ended"
         }
         let sw = min(PageCanvas.textWidth(said, Self.countFont) + 1, (r.width - 40) / 2)
         let sx = r.maxX - 8 - sw
-        symbol("terminal", NSRect(x: r.minX + 5, y: y, width: 14, height: 24), th.dimText, size: 10)
+        symbol(stateText == "file" || stateText == "preview" ? "doc" : "terminal", NSRect(x: r.minX + 5, y: y, width: 14, height: 24), th.dimText, size: 10)
         text(t.title, Self.lineFont, th.foreground, x: r.minX + 24, y: y + 4.5, width: sx - 14 - (r.minX + 24))
         fill(NSRect(x: sx - 11, y: y + 9, width: 6, height: 6), dot, radius: 3)
         text(said, Self.countFont, state == .failed ? th.ansi[1] : th.dimText, x: sx, y: y + 5, width: sw)
