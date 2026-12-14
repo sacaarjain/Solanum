@@ -158,6 +158,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <!-- Web Pages may load plain http from the local network (a NAS, a router); everything else stays https only.
+       The extension also refuses http to any other address itself (Sources/Core/WebSites.swift). -->
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key><true/>
+  </dict>
   <key>SolanumRepo</key><string>$(xml "$REPO")</string>
   <key>SolanumCommit</key><string>$COMMIT</string>
   <!-- Listed under Finder's Open With for text files (Alternate rank: never made the default app). -->
