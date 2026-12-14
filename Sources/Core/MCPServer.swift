@@ -11,7 +11,13 @@ protocol MCPTools {
     var mcpServerInfo: [String: Any] { get }
     var mcpInstructions: String { get }
     var mcpDefinitions: [[String: Any]] { get }
+    /// Tools whose calls can take long (wait_for): answered on a thread of their own, so the session's other calls go on.
+    var mcpLongTools: Set<String> { get }
     func call(_ name: String, _ args: [String: Any]) throws -> Any
+}
+
+extension MCPTools {
+    var mcpLongTools: Set<String> { [] }
 }
 
 enum MCPServer {
@@ -44,8 +50,12 @@ enum MCPServer {
         if let batch = msg as? [[String: Any]] {
             let replies = batch.compactMap { handle($0, tools) }
             if !replies.isEmpty { writeAny(replies) }
-        } else if let m = msg as? [String: Any], let reply = handle(m, tools) {
-            write(reply)
+        } else if let m = msg as? [String: Any] {
+            if m["method"] as? String == "tools/call", let name = (m["params"] as? [String: Any])?["name"] as? String, tools.mcpLongTools.contains(name) {
+                Thread.detachNewThread { if let reply = handle(m, tools) { write(reply) } }
+            } else if let reply = handle(m, tools) {
+                write(reply)
+            }
         }
     }
 
@@ -100,8 +110,13 @@ enum MCPServer {
 
     private static func write(_ obj: [String: Any]) { writeAny(obj) }
 
+    /// One message at a time on stdout: long calls answer from threads of their own.
+    private static let writing = NSLock()
+
     private static func writeAny(_ obj: Any) {
         guard let d = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]) else { return }
+        writing.lock()
         FileHandle.standardOutput.write(d + Data("\n".utf8))
+        writing.unlock()
     }
 }

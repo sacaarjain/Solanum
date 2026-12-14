@@ -32,6 +32,19 @@ final class ProjectInfo {
     var handoff = ""
     var setup = ""
     var env: [String: String] = [:]
+    /// The command run in a worker's folder when it reports (ProjectChecks; empty: none), one worker's at a time.
+    var checks = ""
+    let checkQueue = DispatchQueue(label: "solanum.project-checks")
+    /// The most tokens its workers may use (ProjectUsage; 0: no limit), and how far they've got, as last told.
+    var budgetTokens = 0
+    var budgetLevel = ProjectUsage.Level.under
+    /// Tokens of its workers that have gone (merged, discarded, closed), still counted.
+    var pastUsage = ProjectUsage.Tokens()
+    /// Its notes board (post_note).
+    var notes: [ProjectNotes.Note] = []
+    /// Files two of its workers (or one and the Lead) have both changed, as last compared, and those the Lead's been told of.
+    var collisions: [ProjectCollisions.Collision] = []
+    var collisionsTold: Set<String> = []
 
     init(lead: TabSession, leadPane: String, name: String, folder: String, ownsGroup: Bool) {
         self.lead = lead
@@ -64,6 +77,18 @@ final class WorkerInfo {
     /// It was a session of its own that joined the project (join_project): merging or discarding it lets it go,
     /// leaving its tab, folder and branch, which the project didn't make.
     var joined = false
+    /// The folder it started in (in its worktree, where the Lead's folder is in the Lead's checkout): checks run there.
+    var cwd: String?
+    /// How the project's checks went on it, last time they ran (ProjectChecks).
+    var check: ProjectChecks.State?
+    /// Its session's tokens, counted as its transcript grows (ProjectUsage).
+    var usage = ProjectUsage.Counter()
+    /// Notes posted on the project's board since it last had a message (post_note).
+    var unreadNotes: [ProjectNotes.Note] = []
+    /// Started as a fork of this session of the Lead's (WarmStart), and the copies of the Lead's transcript made for
+    /// it, removed once it runs.
+    var forkedFrom: String?
+    var forkCopies: [String] = []
 
     struct Live: Equatable {
         var added = 0
@@ -124,7 +149,8 @@ enum Projects {
                     if errno == EINTR { continue }
                     return
                 }
-                DispatchQueue.global(qos: .userInitiated).async { serve(client) }
+                // A thread of its own: a call may wait a long while (wait_for).
+                Thread.detachNewThread { serve(client) }
             }
         }
     }
@@ -162,6 +188,7 @@ enum Projects {
         }
         let reply: Data
         if let line = data.split(separator: 10).first, let req = ProjectTools.Request(Data(line)) {
+            Thread.current.threadDictionary["solanum.client"] = client
             reply = handle(req)
         } else {
             reply = ProjectTools.reply("Solanum couldn't read that call.", error: true)
@@ -200,6 +227,10 @@ enum Projects {
         case "read_tab": return readTab(req)
         case "rename_tab": return renameTab(req)
         case "close_tab": return closeTab(req)
+        case "wait_for": return waitFor(req)
+        case "post_note": return postNote(req)
+        case "read_notes": return readNotes(req)
+        case "project_settings": return projectSettings(req)
         case "list_agents": return onMain { caller(req) == nil ? notInSolanum : ProjectTools.reply(listAgents()) }
         default: return ProjectTools.reply("Solanum has no tool named \(req.tool).", error: true)
         }
@@ -270,20 +301,29 @@ enum Projects {
         let asked = req.args["workers"] as? [[String: Any]] ?? []
         // Their permission mode: auto unless the Lead asked for another (the user wanting one).
         let mode = (req.args["mode"] as? String).flatMap { ProjectTools.workerModes.contains($0) ? $0 : nil } ?? "auto"
-        typealias Ask = (pane: String, folder: String, workers: [(name: String, task: String)], root: String, claims: [String: [String]])
+        typealias Ask = (pane: String, folder: String, workers: [(name: String, task: String)], root: String, claims: [String: [String]],
+                         session: String?, settings: [String: Any])
         let checked: Result<Ask, ProjectTools.ProjectError> = onMain {
             guard let pane = caller(req) else { return .failure(.init(notInSolanumText)) }
             guard let lead = pane.tab, let column = lead.owner as? TabColumn else { return .failure(.init("This tab can't start workers.")) }
             if lead.worker != nil {
                 return .failure(.init("You're a worker: only the project's Lead starts workers. Finish your task and summarize it instead."))
             }
+            // The plan's warm, checks and budget (propose_plan), unless this call says otherwise.
+            var settings = planSettings[pane.paneID] ?? [:]
+            for k in ["warm", "checks", "budget_tokens"] { if let v = req.args[k] { settings[k] = v } }
+            if let p = lead.group?.project, p.budgetLevel == .spent {
+                let raised = ProjectWaits.number(settings["budget_tokens"]).map { ProjectUsage.level(used: usage(of: p).total, budget: Int($0)) != .spent } ?? false
+                if !raised { return .failure(.init("The project's token budget is spent (\(ProjectReports.tokens(usage(of: p).total)) of \(ProjectReports.tokens(p.budgetTokens))), so no more workers start. Raise it with budget_tokens (here or in project_settings) if the user agrees. Nothing was started.")) }
+            }
             let existing = lead.group.map { g in column.tabs(in: g).compactMap { $0.worker?.name } } ?? []
             let running = lead.group.map { g in column.tabs(in: g).filter { $0.worker != nil }.count } ?? 0
             let folder = pane.currentDirectory ?? NSHomeDirectory()
             var claims: [String: [String]] = [:]
             if let g = lead.group { for t in column.tabs(in: g) { if let w = t.worker, !w.claims.isEmpty { claims[w.name] = w.claims } } }
+            let session = leadSession(pane)
             return ProjectTools.validate(asked, existing: existing, room: ProjectTools.maxWorkers - running).map {
-                (pane.paneID, folder, $0, lead.group?.project?.folder ?? folder, claims)
+                (pane.paneID, folder, $0, lead.group?.project?.folder ?? folder, claims, session, settings)
             }
         }
         let ask: Ask
@@ -357,12 +397,31 @@ enum Projects {
             }
         }
 
+        // Warm or cold (WarmStart): a fork of the Lead's conversation, its transcript put where each worker's Claude Code
+        // will look for it.
+        var warm: [String: [String]] = [:]
+        var warmNotes: [String] = []
+        let leadContext = ask.session.flatMap(context(of:))
+        for w in ask.workers where shares(w.name) || prepared[w.name] != nil {
+            let raw = asked.first { ($0["name"] as? String).flatMap(ProjectTools.cleanName) == w.name } ?? [:]
+            let choice = WarmStart.decide(asked: raw["warm"] as? Bool ?? ask.settings["warm"] as? Bool, session: ask.session, context: leadContext)
+            if let n = choice.note, !warmNotes.contains(n) { warmNotes.append(n) }
+            guard choice.warm, let id = ask.session else { continue }
+            if let copies = placeForFork(id, cwd: prepared[w.name]?.cwd ?? ask.folder) {
+                warm[w.name] = copies
+            } else {
+                warmNotes.append("\(w.name) started cold: your conversation's transcript couldn't be found or copied for it to fork.")
+            }
+        }
+
         // Their tabs (main thread again).
         return onMain {
             guard let pane = allPanes.first(where: { $0.paneID == ask.pane }), let lead = pane.tab, let column = lead.owner as? TabColumn else {
+                warm.values.joined().forEach { try? FileManager.default.removeItem(atPath: $0) }
                 return ProjectTools.reply("Your tab closed before the workers could start.", error: true)
             }
             let starting = ask.workers.filter { shares($0.name) || prepared[$0.name] != nil }
+            let hadWorkers = lead.group.map { g in column.tabs(in: g).contains { $0.worker != nil } } ?? false
             guard !starting.isEmpty else { return ProjectTools.reply((failed + notes).joined(separator: "\n"), error: true) }
             let wasProject = lead.group?.project != nil
             let project = promote(lead, pane: pane.paneID, in: column, folder: ask.folder)
@@ -370,6 +429,8 @@ enum Projects {
             if let h = (req.args["handoff"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty { project.handoff = h }
             if let s = (req.args["setup"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { project.setup = s }
             if let e = req.args["env"] as? [String: Any] { project.env = e.compactMapValues { $0 as? String ?? ($0 as? NSNumber)?.stringValue } }
+            applySettings(ask.settings, to: project)
+            planSettings[pane.paneID] = nil
             // Where this conversation is, for workers to search for what their brief leaves out.
             let leadTranscript = session(of: pane).flatMap(ClaudeSessions.transcript)
             // Each worker's place in the project, for its ports: the lowest not taken.
@@ -383,15 +444,23 @@ enum Projects {
                 tab.customTitle = w.name
                 tab.worker = WorkerInfo(name: w.name, task: w.task, worktree: ready?.worktree)
                 tab.worker?.claims = claimed[w.name] ?? []
+                tab.worker?.cwd = ready?.cwd ?? ask.folder
+                let fork = warm[w.name] != nil ? ask.session : nil
+                if let id = fork {
+                    tab.worker?.forkedFrom = id
+                    tab.worker?.forkCopies = warm[w.name] ?? []
+                }
                 let index = (1...ProjectTools.maxWorkers + 4).first { !taken.contains($0) } ?? 1
                 taken.insert(index)
                 tab.worker?.index = index
                 // Headless test runs can start something other than Claude Code (no sessions, no tokens).
                 var agent = Headless.active ? ProcessInfo.processInfo.environment["SOLANUM_DEV_WORKER_COMMAND"] ?? "claude" : "claude"
                 // Auto mode, so nobody has to come back and approve it (another only when asked for, as start_workers' mode).
-                if agent == "claude" { agent += " --permission-mode " + mode }
+                // Warm: a fork of the Lead's session, its brief the first message.
+                if let id = fork { agent = WarmStart.command(agent, session: id) }
+                if agent.hasPrefix("claude") { agent += " --permission-mode " + mode }
                 // Sharing the folder, its edits are checked against the workers' claims first (ProjectClaims).
-                if agent == "claude", ready == nil, let hook = claimHookSettings() { agent += " --settings " + shellQuote(hook) }
+                if agent.hasPrefix("claude"), ready == nil, let hook = claimHookSettings() { agent += " --settings " + shellQuote(hook) }
                 // What the Lead knows of its part, and the code it points to, read from the Lead's folder as it is now.
                 let raw = asked.first { ($0["name"] as? String).flatMap(ProjectTools.cleanName) == w.name } ?? [:]
                 let excerpts = ProjectTools.excerpts(raw["read_first"] as? [[String: Any]] ?? []) { path in
@@ -399,12 +468,14 @@ enum Projects {
                     return (try? String(contentsOfFile: full, encoding: .utf8)) ?? (try? String(contentsOfFile: full, encoding: .isoLatin1))
                 }
                 let brief = ProjectTools.brief(name: w.name, task: w.task, project: project.name, worktree: ready?.worktree, files: claimed[w.name] ?? [], handoff: project.handoff,
-                                                index: index, setup: project.setup, context: raw["context"] as? String ?? "", excerpts: excerpts, leadTranscript: leadTranscript)
+                                                index: index, setup: project.setup, context: raw["context"] as? String ?? "", excerpts: excerpts, leadTranscript: leadTranscript,
+                                                forked: fork != nil)
                 tab.focusedPane.pendingCommand = ProjectTools.launch(agent + " " + briefArgument(brief, project: project.name, worker: w.name), name: w.name, index: index, env: project.env, setup: project.setup)
                 column.startInBackground(tab)
                 if let r = ready {
                     var line = "- \(w.name): branch \(r.worktree.branch), in \(FilePaths.abbreviate(r.cwd, home: NSHomeDirectory()))"
                     var extras: [String] = []
+                    if fork != nil { extras.append("warm: a fork of your conversation") }
                     if !r.brought.isEmpty { extras.append("brought over " + r.brought.joined(separator: ", ")) }
                     if r.memory { extras.append("your Claude Code memory shared") }
                     if !extras.isEmpty { line += " (" + extras.joined(separator: "; ") + ")" }
@@ -423,18 +494,25 @@ enum Projects {
                 wc.rootView.sidebar.mode = .agents
             }
             let names = starting.map(\.name).joined(separator: ", ")
+            let one = starting.count == 1
             var text: String
             if let c = checkout, starting.contains(where: { prepared[$0.name] == nil }) {
-                text = "Started \(starting.count) worker\(starting.count == 1 ? "" : "s"): those with worktrees of their own made from your commit \(c.head), the rest in your folder on their own files:\n" + lines.joined(separator: "\n")
+                text = "Started \(ProjectTools.plural(starting.count, "worker")): those with worktrees of their own made from your commit \(c.head), the rest in your folder on their own files:\n" + lines.joined(separator: "\n")
             } else if let c = checkout {
-                text = "Started \(starting.count) worker\(starting.count == 1 ? "" : "s") in worktrees of their own, made from your commit \(c.head):\n" + lines.joined(separator: "\n")
+                text = "Started \(ProjectTools.plural(starting.count, "worker")) in \(one ? "a worktree of its own" : "worktrees of their own"), made from your commit \(c.head):\n" + lines.joined(separator: "\n")
             } else {
-                text = "Started \(starting.count) worker\(starting.count == 1 ? "" : "s"): \(names), each in a tab beside yours, in \(FilePaths.abbreviate(ask.folder, home: NSHomeDirectory()))."
+                text = "Started \(ProjectTools.plural(starting.count, "worker")): \(names), \(one ? "in a tab" : "each in a tab") beside yours, in \(FilePaths.abbreviate(ask.folder, home: NSHomeDirectory()))."
+                let forks = starting.filter { warm[$0.name] != nil }.map(\.name)
+                if !forks.isEmpty { text += " Warm (forks of your conversation): " + forks.joined(separator: ", ") + "." }
             }
-            for n in failed + notes { text += "\n" + n }
-            text += "\n" + (wasProject ? "They joined the project \"\(project.name)\"." : "This tab is now the Lead of the project \"\(project.name)\".")
-            text += " Carry on with your own part; check on them with project_status."
-            if project.handoff.isEmpty { text += " (No handoff given: each worker starts from its task alone, and explores what it needs.)" }
+            for n in failed + notes + warmNotes { text += "\n" + n }
+            let they = one ? "It" : "They"
+            text += "\n" + (!wasProject ? "This tab is now the Lead of the project \"\(project.name)\"."
+                            : hadWorkers ? "\(they) joined your project \"\(project.name)\"." : "\(they) \(one ? "is" : "are") the first worker\(one ? "" : "s") of your project \"\(project.name)\".")
+            if !project.checks.isEmpty { text += " Checks (\(project.checks)) run in each worker's folder when it reports; its report says how they went." }
+            if project.budgetTokens > 0 { text += " The workers' budget: \(ProjectReports.tokens(project.budgetTokens)) tokens." }
+            text += " Carry on with your own part; their reports come to you (wait_for waits for one)."
+            if project.handoff.isEmpty, warm.count < starting.count { text += " (No handoff given: a worker started cold begins from its task alone, and explores what it needs.)" }
             if checkout != nil { text += " When one is done, look at its branch and merge it." }
             return ProjectTools.reply(text)
         }
@@ -665,6 +743,7 @@ enum Projects {
 
     /// Keeps workers' live facts fresh while any project runs: every 5 seconds, off the main thread.
     static func startLive() {
+        startEngine()
         guard liveTimer == nil else { return }
         liveTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { t in
             let workers = allWorkers()
@@ -775,7 +854,11 @@ enum Projects {
         let sharedFolder = pane.currentDirectory
         // An agent other than Claude Code keeps no transcript Solanum reads: its summary is the end of its screen.
         let screenSummary = pane.agent.map { $0.kind != .claude } == true ? lastLines(of: pane) : nil
-        DispatchQueue.global(qos: .utility).async {
+        // The project's checks, run in its folder before the report goes (ProjectChecks), and its tokens so far.
+        let checks = w.worktree == nil ? nil : p.checks.isEmpty ? nil : (command: p.checks, project: p.name, env: p.env, queue: p.checkQueue)
+        let counter = w.usage
+        // A thread of its own: checks can take minutes, waiting their turn behind another worker's.
+        Thread.detachNewThread {
             var f = ProjectReports.Facts(name: w.name, worked: worked)
             if let wt = w.worktree {
                 f.branch = wt.branch
@@ -797,6 +880,13 @@ enum Projects {
                 if let u = ClaudeTranscript.usage(data) { (f.outputTokens, f.context) = (u.output, u.context) }
                 f.rampUp = ClaudeTranscript.rampUp(data)
                 f.summary = last.reply
+            }
+            if let id = session {
+                let c = count(counter, transcript: id)
+                if c.offset > 0 { f.tokens = c.sum }
+            }
+            if let c = checks, let state = runChecks(w, command: c.command, project: c.project, env: c.env, queue: c.queue) {
+                f.checks = ProjectChecks.reportLine(state, command: c.command)
             }
             let text = ProjectReports.text(f)
             DispatchQueue.main.async {
@@ -869,10 +959,17 @@ enum Projects {
             if case .failure(let e) = ProjectTools.validate(req.args["workers"] as? [[String: Any]] ?? [], existing: existing, room: ProjectTools.maxWorkers - running) {
                 return ProjectTools.reply(e.message, error: true)
             }
+            // Its warm, checks and budget go with the workers when they start (the card's Start passes the workers only).
+            var settings: [String: Any] = [:]
+            for k in ["warm", "checks", "budget_tokens"] { if let v = req.args[k] { settings[k] = v } }
+            planSettings[pane.paneID] = settings.isEmpty ? nil : settings
             let chat = pane.chatShown ? "as a card in the chat with Start, Keep it all here and Edit buttons" : "in their terminal (in Solanum's chat view it's a card with buttons)"
             return ProjectTools.reply("The plan is in front of the user, \(chat). Stop here and wait for their answer. If they start it from the card, Solanum starts the workers and tells you in a \"[Solanum]\" message; if they answer in words, act on that.")
         }
     }
+
+    /// The last plan's warm, checks and budget_tokens, by the Lead's pane, for start_workers.
+    static var planSettings: [String: [String: Any]] = [:]
 
     /// A call to one of the tools, made for `pane` (from its chat's buttons rather than its Claude Code), off the main
     /// thread; `done` gets its answer on the main thread.
@@ -1025,9 +1122,18 @@ enum Projects {
         switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
         let statOnly = req.args["stat_only"] as? Bool ?? false
         guard let wt = found.worker.worktree else {
-            guard let dir = found.leadFolder else { return ProjectTools.reply("Couldn't tell where it works.", error: true) }
-            let r = sh(statOnly ? "git diff --stat HEAD" : "git diff HEAD | head -c 120000", in: dir, timeout: 20)
-            return ProjectTools.reply("\(found.worker.name) works in your folder, so this is everything uncommitted there, yours too:\n" + (r.out.isEmpty ? "(nothing)" : r.out))
+            let claims = found.worker.claims
+            guard !claims.isEmpty else {
+                guard let dir = found.leadFolder else { return ProjectTools.reply("Couldn't tell where it works.", error: true) }
+                let r = sh(statOnly ? "git diff --stat HEAD" : "git diff HEAD | head -c 120000", in: dir, timeout: 20)
+                return ProjectTools.reply("\(found.worker.name) works in your folder with no files of its own, so this is everything uncommitted there, yours too:\n" + (r.out.isEmpty ? "(nothing)" : r.out))
+            }
+            // Its own files only (its claims, relative to the project's folder), against your last commit.
+            let r = sh(ProjectReports.sharedDiffScript(claims: claims, statOnly: statOnly), in: found.project.folder, timeout: 20)
+            let body = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
+            var text = "\(found.worker.name) works in your folder; its files (\(claims.joined(separator: ", "))) against your last commit:\n" + (body.isEmpty ? "(no changes)" : body)
+            if r.out.utf8.count >= 120000 { text += "\n[cut at 120 KB: ask for stat_only]" }
+            return ProjectTools.reply(text)
         }
         let r = sh(ProjectReports.diffScript(base: wt.base, statOnly: statOnly), in: wt.folder, timeout: 20)
         let body = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1053,9 +1159,35 @@ enum Projects {
         var f = ProjectReports.Facts(name: name)
         ProjectReports.parseFacts(sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 15).out, into: &f)
         if f.uncommitted > 0 {
-            return ProjectTools.reply("\(name) has \(f.uncommitted) file\(f.uncommitted == 1 ? "" : "s") with uncommitted changes in \(wt.folder). Ask it to commit them (tell_worker), or commit them there yourself, then merge.", error: true)
+            return ProjectTools.reply("\(name) has \(ProjectTools.plural(f.uncommitted, "file")) with uncommitted changes in \(wt.folder). Ask it to commit them (tell_worker), or commit them there yourself, then merge.", error: true)
         }
         if f.commits == 0 { return ProjectTools.reply("\(name)'s branch \(wt.branch) has no commits to merge.", error: true) }
+        // Its checks (ProjectChecks), on the commit it's at now.
+        let force = req.args["force"] as? Bool ?? false
+        var forced = ""
+        let (checksCommand, checkState) = onMain { (found.project.checks, found.worker.check) }
+        if !checksCommand.isEmpty {
+            let head = sh("git rev-parse --short HEAD", in: wt.folder, timeout: 10).out.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let gate = ProjectChecks.gate(checkState, head: head) {
+                var why: String
+                switch gate {
+                case .running: why = "\(name)'s checks are still running"
+                case .failed: why = "\(name)'s checks failed on \(head)" + (checkState.map { "\n" + ProjectChecks.reportLine($0, command: checksCommand) } ?? "")
+                case .stale(let c): why = "\(name)'s branch has moved since its checks ran (on \(c); it's at \(head))"
+                case .notRun: why = "\(name)'s checks haven't run on it"
+                }
+                if case .stale = gate { onMain { recheck(found.worker, project: found.project) } }
+                if case .notRun = gate { onMain { recheck(found.worker, project: found.project) } }
+                if !force {
+                    switch gate {
+                    case .failed: why += "\nAsk it to fix them (tell_worker), or merge anyway with force: true."
+                    default: why += ". They're running now: wait_for worker \"\(name)\" returns when they're done, then merge; or merge now with force: true."
+                    }
+                    return ProjectTools.reply(why + " Nothing was merged.", error: true)
+                }
+                forced = " (Forced: " + (why.split(separator: "\n").first.map(String.init) ?? why) + ".)"
+            }
+        }
         let check = ProjectReports.parseMergeCheck(sh(ProjectReports.mergeCheckScript(branch: wt.branch), in: lead, timeout: 20).out)
         if case .uncommitted(let files) = check.merge {
             return ProjectTools.reply("\(wt.branch) changes files you have uncommitted changes in: \(files.joined(separator: ", ")). git won't merge over them: commit them (or set them aside with git stash) first, then merge again. Nothing was changed.", error: true)
@@ -1065,10 +1197,10 @@ enum Projects {
         }
         let merged = sh(ProjectReports.mergeScript(branch: wt.branch), in: lead, timeout: 60)
         guard merged.ok else {
-            let why = merged.err.trimmingCharacters(in: .whitespacesAndNewlines)
+            let why = ProjectReports.gitError(merged.err)
             return ProjectTools.reply("Couldn't merge \(wt.branch) (nothing was changed): \(why.isEmpty ? "git failed" : why)", error: true)
         }
-        var text = "Merged \(wt.branch) (\(f.commits) commit\(f.commits == 1 ? "" : "s"); \(f.shortstat)) into your checkout\(check.into.isEmpty ? "" : ", on \(check.into)"), now at \(merged.out.trimmingCharacters(in: .whitespacesAndNewlines))."
+        var text = "Merged \(wt.branch) (\(ProjectTools.plural(f.commits, "commit")); \(f.shortstat)) into your checkout\(check.into.isEmpty ? "" : ", on \(check.into)"), now at \(merged.out.trimmingCharacters(in: .whitespacesAndNewlines))." + forced
         if found.worker.joined {
             text += " \(name) joined on its own, so it keeps its tab, folder and branch" + ((req.args["keep"] as? Bool ?? false) ? "; it's still in the project." : "; it's no longer in the project.")
             if !(req.args["keep"] as? Bool ?? false) { onMain { if let g = found.tab.group { release(found.tab, from: g, in: found.column) } } }
@@ -1099,8 +1231,25 @@ enum Projects {
             }
         }
         guard let wt = found.worker.worktree, let lead = found.leadFolder else {
+            let name = found.worker.name, claims = found.worker.claims
+            guard !claims.isEmpty else {
+                closeWorker(found)
+                return ProjectTools.reply("Closed \(name)'s tab. It worked in your folder with no files of its own, so whatever it changed there stays.")
+            }
+            // Its changes are mixed in with the Lead's: kept or put back only as asked.
+            let changed = sh(ProjectReports.sharedChangedScript(claims: claims), in: found.project.folder, timeout: 20).out.split(separator: "\n").map(String.init)
+            guard !changed.isEmpty else {
+                closeWorker(found)
+                return ProjectTools.reply("Closed \(name)'s tab. It worked in your folder and had changed none of its files.")
+            }
+            let list = changed.prefix(20).joined(separator: ", ") + (changed.count > 20 ? " and \(changed.count - 20) more" : "")
+            guard let revert = req.args["revert"] as? Bool else {
+                return ProjectTools.reply("\(name) works in your folder and has changed \(ProjectTools.plural(changed.count, "file")) of its own: \(list). Say what to do with them: discard_worker again with revert: true puts them back as your last commit has them (its new files removed), or revert: false keeps its changes there. Nothing was done yet.", error: true)
+            }
             closeWorker(found)
-            return ProjectTools.reply("Closed \(found.worker.name)'s tab. It worked in your folder, so whatever it changed there stays.")
+            guard revert else { return ProjectTools.reply("Closed \(name)'s tab. Its changes stay in your folder: \(list).") }
+            let left = sh(ProjectReports.revertScript(claims: claims), in: found.project.folder, timeout: 30).out.split(separator: "\n").map(String.init)
+            return ProjectTools.reply("Closed \(name)'s tab and put its files back as your last commit has them: \(list)." + (left.isEmpty ? "" : " These still differ: " + left.joined(separator: ", ") + "."))
         }
         return ProjectTools.reply(cleanUp(found, branch: wt.branch, lead: lead, merged: false))
     }
@@ -1172,14 +1321,41 @@ enum Projects {
     }
 
     static func tellWorker(_ req: ProjectTools.Request) -> Data {
+        let message = (req.args["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // A worker telling another in its project (the Lead gets a copy).
+        let fromWorker: Data? = onMain {
+            guard let pane = caller(req), let tab = pane.tab, let me = tab.worker, let column = tab.owner as? TabColumn, let g = tab.group, let p = g.project else { return nil }
+            guard !message.isEmpty else { return ProjectTools.reply("Say what to tell it.", error: true) }
+            let name = (req.args["name"] as? String).flatMap(ProjectTools.cleanName) ?? ""
+            let others = column.tabs(in: g).filter { $0.worker != nil && $0 !== tab }
+            guard let t = others.first(where: { $0.worker?.name == name }), let w = t.worker else {
+                if name == me.name { return ProjectTools.reply("That's you.", error: true) }
+                let names = others.compactMap { $0.worker?.name }
+                return ProjectTools.reply("There's no other worker named \"\(name)\" in this project" + (names.isEmpty ? "." : "; the others: " + names.joined(separator: ", ") + ".") + " tell_lead reaches the Lead.", error: true)
+            }
+            let target = t.focusedPane
+            let waiting = waiters[target.paneID] != nil
+            if let why = send(withNotes("[From \(me.name), another worker in the project] " + message, for: w), to: target) {
+                return ProjectTools.reply("Couldn't tell \(name): \(why)", error: true)
+            }
+            p.pending.append("[Solanum] \"\(me.name)\" told \"\(name)\": \(message)")
+            deliverSoon()
+            target.updateAgent()
+            return ProjectTools.reply("Sent to \(name)" + (waiting ? ", which was waiting for messages and has it now" : target.agent?.status == .working ? "; it reads it when it can" : "") + ". The Lead gets a copy.")
+        }
+        if let fromWorker { return fromWorker }
         let found: Found
         switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
-        let message = (req.args["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return ProjectTools.reply("Say what to tell it.", error: true) }
         return onMain {
             let p = found.tab.focusedPane
-            p.updateAgent()
             let name = found.worker.name
+            // Waiting for messages (wait_for): it gets it there.
+            if waiters[p.paneID] != nil {
+                waiters[p.paneID, default: []].append(withNotes("[From the Lead] " + message, for: found.worker))
+                return ProjectTools.reply("Sent to \(name), which was waiting for messages (wait_for) and has it now.")
+            }
+            p.updateAgent()
             guard !p.exited, p.pty?.hasForegroundJob == true, let a = p.agent else {
                 return ProjectTools.reply("Claude Code isn't running in \(name)'s tab any more.", error: true)
             }
@@ -1187,7 +1363,7 @@ enum Projects {
                 return ProjectTools.reply("\(name) is waiting on a question in its tab (a permission or a choice): answer it with answer_worker; a message now would be taken as the answer.", error: true)
             }
             guard p.terminal.bracketedPaste else { return ProjectTools.reply("\(name)'s Claude Code isn't ready for a message yet.", error: true) }
-            p.sendPaste("[From the Lead] " + message)
+            p.sendPaste(withNotes("[From the Lead] " + message, for: found.worker))
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak p] in p?.send("\r") }
             return ProjectTools.reply(a.status == .working ? "Sent; \(name) is working and will read it when it can." : "Sent to \(name).")
         }
@@ -1218,6 +1394,14 @@ enum Projects {
     static func workerClosed(_ tab: TabSession, in column: TabColumn) {
         defer { DispatchQueue.main.async { NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil) } }
         guard let g = tab.group, let p = g.project else { return }
+        if let w = tab.worker {
+            // Its tokens still count against the project's budget.
+            p.pastUsage = p.pastUsage + w.usage.sum
+            w.usage = ProjectUsage.Counter()
+            removeForkCopies(w)
+            // Its collisions went with it.
+            p.collisions.removeAll { $0.a == w.name || $0.b == w.name }
+        }
         if let lead = p.lead, lead !== tab, column.tabs.contains(lead) { return }
         guard !column.tabs(in: g).contains(where: { $0 !== tab && $0.worker != nil }) else { return }
         dissolve(g, in: column, except: tab)
@@ -1241,11 +1425,12 @@ enum Projects {
 
     /// project_status: who's in the caller's project and how each is doing, with each worktree's commits (read here).
     static func projectStatus(_ req: ProjectTools.Request) -> Data {
-        typealias Row = (name: String, state: String, started: Date, worktree: ProjectTools.Worktree?, session: String?)
-        let gathered: Result<(header: String, rows: [Row], lead: String?), ProjectTools.ProjectError> = onMain {
+        typealias Row = (name: String, state: String, started: Date, worktree: ProjectTools.Worktree?, session: String?, usage: ProjectUsage.Tokens?, check: ProjectChecks.State?)
+        typealias Extra = (usage: ProjectUsage.Tokens, settings: String, collisions: [ProjectCollisions.Collision], notes: Int)
+        let gathered: Result<(header: String, rows: [Row], lead: String?, extra: Extra?), ProjectTools.ProjectError> = onMain {
             guard let pane = caller(req) else { return .failure(.init(notInSolanumText)) }
             guard let tab = pane.tab, let column = tab.owner as? TabColumn, let g = tab.group, let p = g.project else {
-                return .success(("This tab isn't in a project yet: it becomes one when you start workers (start_workers).", [], nil))
+                return .success(("This tab isn't in a project yet: it becomes one when you start workers (start_workers).", [], nil, nil))
             }
             var header = "Project \"\(p.name)\"" + (tab === p.lead ? " (you're its Lead)" : tab.worker.map { " (you're its worker \"\($0.name)\")" } ?? "") + ":"
             // Reports not pasted in yet come with it, and so aren't pasted later.
@@ -1257,9 +1442,11 @@ enum Projects {
             let rows: [Row] = column.tabs(in: g).compactMap { w in
                 guard let info = w.worker else { return nil }
                 if let id = session(of: w.focusedPane) { info.session = id }
-                return (info.claims.isEmpty ? info.name : "\(info.name) (files: \(info.claims.joined(separator: ", ")))", state(w.focusedPane), info.started, info.worktree, info.session)
+                return (info.claims.isEmpty ? info.name : "\(info.name) (files: \(info.claims.joined(separator: ", ")))", state(w.focusedPane), info.started, info.worktree, info.session,
+                        usage(of: info), info.check)
             }
-            return .success((header, rows, p.leadSession))
+            let settings = (p.checks.isEmpty && p.budgetTokens == 0) ? "" : settingsText(p).split(separator: "\n").dropFirst().map { String($0.dropFirst(2)) }.joined(separator: " ")
+            return .success((header, rows, p.leadSession, (usage(of: p), settings, p.collisions, p.notes.count)))
         }
         switch gathered {
         case .failure(let e): return ProjectTools.reply(e.message, error: true)
@@ -1272,10 +1459,13 @@ enum Projects {
                 let mins = Int(now.timeIntervalSince(r.started) / 60)
                 var line = "- \(r.name): \(r.state), started \(mins == 0 ? "under a minute" : "\(mins) min") ago"
                 let t = transcript(r.session)
-                let progress = ProjectReports.progressLine(t.activity, usage: t.usage, now: now)
+                // Tokens from the running count (all of the transcript), else from its end.
+                let counted = r.usage.map { (output: $0.output, input: $0.read, context: t.usage?.context ?? 0) } ?? t.usage
+                let progress = ProjectReports.progressLine(t.activity, usage: counted, now: now)
                 if !progress.isEmpty { line += "; " + progress }
-                written += t.usage?.output ?? 0
-                read += t.usage?.input ?? 0
+                if let c = r.check { line += "; " + ProjectChecks.brief(c) }
+                written += counted?.output ?? 0
+                read += counted?.input ?? 0
                 if let wt = r.worktree {
                     line += "; branch \(wt.branch) in \(FilePaths.abbreviate(wt.folder, home: NSHomeDirectory()))"
                     if !FileManager.default.fileExists(atPath: wt.folder) {
@@ -1286,7 +1476,15 @@ enum Projects {
                 }
                 lines.append(line)
             }
-            if !s.rows.isEmpty {
+            if let x = s.extra {
+                // Workers gone from the project still count.
+                let past = x.usage.total - (written + read)
+                if past > 0, x.usage.total > 0 { written = x.usage.output; read = x.usage.read }
+                if !x.settings.isEmpty { lines.append(x.settings) }
+                for c in x.collisions { lines.append("Both changed: " + ProjectCollisions.message(c).replacingOccurrences(of: "[Solanum] ", with: "")) }
+                if x.notes > 0 { lines.append("The notes board has \(ProjectTools.plural(x.notes, "note")) (read_notes).") }
+            }
+            if !s.rows.isEmpty || (s.extra?.usage.total ?? 0) > 0 {
                 let lead = transcript(s.lead).usage
                 var total = "Tokens so far: workers \(ProjectReports.tokens(written)) written, \(ProjectReports.tokens(read)) read"
                 if let lead {
@@ -1331,7 +1529,8 @@ enum Projects {
 
     /// New Project Here: the tab becomes a project at once (its chip and the rail show it), with Claude Code in it as the
     /// Lead, told so. Claude Code already running there is used: as it is, when it has Solanum's tools; else restarted in
-    /// place with --continue (it keeps the conversation), since a session only loads the tools it had when it started.
+    /// place with --resume and its session's id (it keeps the conversation; --continue could pick up another tab's in
+    /// the same folder), since a session only loads the tools it had when it started.
     /// A tab at a shell prompt starts Claude Code; only a tab busy with something else gets a new tab beside it.
     /// Solanum's MCP server is registered with Claude Code first, if it isn't.
     /// The New project sheet comes first (folder, name, a first message, the workers' settings); `setup` is what it chose.
@@ -1363,11 +1562,7 @@ enum Projects {
                     introduce(pane, 0)
                 } else {
                     // Restarted where it is, keeping its conversation, so it loads the tools.
-                    pane.send("/exit")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { pane.send("\r") }
-                    pane.pendingCommand = "claude --continue"
-                    pane.pendingCommandRuns = true
-                    introduce(pane, 2)
+                    restartForTools(pane, session: session(of: pane)) { introduce($0, $1) }
                 }
             } else if !elsewhere, pane.hasStarted, !pane.exited, !pane.terminal.usingAlt, !pane.hasRunningJob {
                 makeProject(tab, pane: pane, column: column, folder: folder, name: setup.name)
@@ -1392,6 +1587,27 @@ enum Projects {
                 }
             }
         }
+    }
+
+    /// Restarts Claude Code in `pane` on the same conversation, to load Solanum's tools: once it's between turns (not
+    /// mid-turn, nor stopped on a question, which /exit would answer), with whatever is typed in its box cleared first.
+    static func restartForTools(_ pane: TerminalView, session: String?, introduce: ((TerminalView, TimeInterval) -> Void)? = nil) {
+        let deadline = Date().addingTimeInterval(30 * 60)
+        let restart = Timer(timeInterval: 1, repeats: true) { [weak pane] t in
+            guard let pane, !pane.exited, Date() < deadline, pane.pty?.hasForegroundJob == true else { return t.invalidate() }
+            pane.updateAgent()
+            guard pane.agent?.status == .done || pane.agent?.status == .failed, Date().timeIntervalSince(pane.lastOutputAt) >= 1.5 else { return }
+            t.invalidate()
+            // Ctrl-U clears a line of the box at a time (and then joins it to the one above).
+            pane.send(String(repeating: "\u{15}", count: 24))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak pane] in pane?.send("/exit") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak pane] in pane?.send("\r") }
+            pane.pendingCommand = session.flatMap { ClaudeSessions.isID($0) ? "claude --resume " + $0 : nil } ?? "claude --continue"
+            pane.pendingCommandRuns = true
+            if let introduce { introduce(pane, 2) } else { tellWhenReady(pane, ProjectTools.leadIntro, after: 2) }
+        }
+        RunLoop.main.add(restart, forMode: .common)
+        restart.fire()
     }
 
     /// The tab made a project's Lead now, before it has workers: its chip, and the rail turned to it.
@@ -1581,6 +1797,7 @@ final class ProjectRelay: MCPTools {
     var mcpServerInfo: [String: Any] { ["name": "solanum", "title": "Solanum projects", "version": "1.0.0"] }
     var mcpInstructions: String { ProjectTools.instructions }
     var mcpDefinitions: [[String: Any]] { ProjectTools.definitions }
+    var mcpLongTools: Set<String> { ["wait_for"] }
 
     func call(_ name: String, _ args: [String: Any]) throws -> Any {
         let env = ProcessInfo.processInfo.environment
@@ -1592,7 +1809,9 @@ final class ProjectRelay: MCPTools {
             throw ProjectTools.ProjectError("Solanum isn't running this session. These tools work in Claude Code started in a Solanum tab.")
         }
         let request = ProjectTools.request(tool: name, args: args, pane: env["SOLANUM_PANE_ID"], ancestors: ancestors)
-        guard let data = Self.send(request, to: path), let reply = ProjectTools.parseReply(data) else {
+        // wait_for takes as long as it waits (and a little more).
+        let wait = name == "wait_for" ? min(ProjectWaits.maxTimeout, ProjectWaits.number(args["timeout_seconds"]) ?? ProjectWaits.defaultTimeout) + 60 : 60
+        guard let data = Self.send(request, to: path, timeout: Int(wait)), let reply = ProjectTools.parseReply(data) else {
             throw ProjectTools.ProjectError("Solanum didn't answer. Is it still running?")
         }
         if reply.error { throw ProjectTools.ProjectError(reply.text) }
@@ -1614,13 +1833,13 @@ final class ProjectRelay: MCPTools {
         return out
     }
 
-    static func send(_ request: Data, to path: String) -> Data? {
+    static func send(_ request: Data, to path: String, timeout: Int = 60) -> Data? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0, var addr = Projects.unixAddress(path) else { return nil }
         defer { close(fd) }
         let ok = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
         guard ok == 0 else { return nil }
-        var tv = timeval(tv_sec: 60, tv_usec: 0)
+        var tv = timeval(tv_sec: timeout, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         let sent = request.withUnsafeBytes { raw in write(fd, raw.baseAddress!, raw.count) }
         guard sent == request.count else { return nil }

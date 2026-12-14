@@ -912,7 +912,7 @@ enum CoreSelfTest {
             func refusal(_ r: Result<[(name: String, task: String)], ProjectTools.ProjectError>) -> String { if case .failure(let e) = r { return e.message } else { return "" } }
             check("projects: a name taken, a missing task, too many", refusal(ProjectTools.validate([["name": "docs", "task": "x"]], existing: ["docs"], room: 6)).contains("already")
                   && refusal(ProjectTools.validate([["name": "a", "task": " "]], existing: [], room: 6)).contains("no task")
-                  && refusal(ProjectTools.validate([["name": "a", "task": "x"], ["name": "b", "task": "x"]], existing: [], room: 1)).contains("Only 1 more"))
+                  && refusal(ProjectTools.validate([["name": "a", "task": "x"], ["name": "b", "task": "x"]], existing: [], room: 1)).contains("so 1 more can start"))
             check("projects: a worker's brief", ProjectTools.brief(name: "docs", task: "Write the export docs.", project: "Solanum").contains("You're \"docs\", a worker in the Solanum project \"Solanum\"")
                   && ProjectTools.brief(name: "docs", task: "Write the export docs.", project: "Solanum").contains("Your task:\nWrite the export docs."))
             let req = ProjectTools.Request(ProjectTools.request(tool: "start_workers", args: ["workers": [["name": "a"]]], pane: "P1", ancestors: [12, 3]).dropLast())
@@ -937,7 +937,8 @@ enum CoreSelfTest {
             """ + "\n").utf8)
             check("projects: a turn that only answered a notice didn't act", !ClaudeTranscript.lastTurnActed(acted)
                   && ClaudeTranscript.lastTurnActed(Data(acted.split(separator: UInt8(ascii: "\n")).prefix(2).joined(separator: [UInt8(ascii: "\n")]))))
-            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["propose_plan", "start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "answer_worker", "tell_worker", "join_project", "leave_project", "tell_lead", "claim_files", "list_agents", "open_tab", "run_in_tab", "read_tab", "rename_tab", "close_tab"])
+            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["propose_plan", "start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "answer_worker", "tell_worker", "join_project", "leave_project", "tell_lead", "claim_files", "list_agents", "open_tab", "run_in_tab", "read_tab", "rename_tab", "close_tab"]
+                  + ProjectTools.engineDefinitions.map { $0["name"] as? String ?? "" })
             // Workers' worktrees.
             let wtBrief = ProjectTools.brief(name: "docs", task: "x", project: "S", worktree: .init(branch: "solanum/docs", folder: "/r/.claude/worktrees/docs", base: "abc1234"))
             check("projects: a worktree worker's brief", wtBrief.contains("on the branch solanum/docs, made from the Lead's commit abc1234") && wtBrief.contains("Commit your work on your branch")
@@ -1344,6 +1345,7 @@ enum CoreSelfTest {
             snippetsAndPaste(results)
             spreadsheets(results)
             windowsProjects(results)
+            projectEngine(results)
         }
     }
 

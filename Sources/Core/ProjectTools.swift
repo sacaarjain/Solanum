@@ -15,7 +15,29 @@ enum ProjectTools {
     static let maxWorkers = 6
 
     /// What Claude Code shows the Lead about the server: when to split, and how.
-    static let instructions = """
+    static let instructions = baseInstructions + engineInstructions
+
+    #if os(Windows)
+    static let engineInstructions = ""
+    #else
+    /// Warm workers, waiting, checks, budgets, collisions and notes: not on Windows yet.
+    static let engineInstructions = """
+
+
+    Warm workers: a worker can start as a fork of this conversation (start_workers' warm), knowing what you know, its \
+    brief its first message; Solanum does that by default while your context is small (under 60k tokens), where it costs \
+    less than catching up. Each task must still stand on its own.
+
+    Don't sleep or poll: wait_for returns when a worker reports or asks, a command or GitHub Actions run finishes, or a \
+    file or branch changes, and other calls go on meanwhile. Give start_workers a checks command (the build and tests) \
+    and Solanum runs it in each worker's folder when it reports, saying in the report whether it passed; merge_worker \
+    refuses a branch whose checks failed. budget_tokens caps the workers' tokens. When two workers (or one and your \
+    uncommitted files) change the same file, Solanum tells you. Workers can tell each other things (tell_worker) and \
+    share facts on the project's notes board (post_note, read_notes).
+    """
+    #endif
+
+    static let baseInstructions = """
     Solanum is the terminal you're running in. These tools let you hand pieces of the user's request to workers: other \
     Claude Code sessions that Solanum starts in tabs beside yours, grouped with your tab as a project. You stay the one \
     the user talks to; workers are separate, full sessions, not subagents, and can't see this conversation.
@@ -130,10 +152,10 @@ enum ProjectTools {
                             "files": ["type": "array", "items": ["type": "string"], "description": "Working in your folder (worktrees: false, or its own worktree: false), the files it may change."],
                             "context": contextProperty,
                             "read_first": readFirstProperty,
-                          ].merging(worktreeProperty) { a, _ in a }]],
+                          ].merging(worktreeProperty) { a, _ in a }.merging(workerEngineProperties) { a, _ in a }]],
               "keep": ["type": "string", "description": "What you'll do yourself, and why (or empty)."],
               "handoff": handoffProperty,
-              "worktrees": ["type": "boolean", "description": "As for start_workers (default true)."]],
+              "worktrees": ["type": "boolean", "description": "As for start_workers (default true)."]].merging(projectEngineProperties) { a, _ in a },
              required: ["summary", "workers"], readOnly: true),
         tool("start_workers", "Start workers",
              "Start workers: Claude Code sessions in new tabs beside yours, each on one independent piece of the work. Your tab becomes the project's Lead. Show the user the plan first.",
@@ -144,30 +166,33 @@ enum ProjectTools {
                             "files": ["type": "array", "items": ["type": "string"], "description": "For workers sharing your folder: the files it may change (paths, folders or globs like src/api/**, relative to your folder). Its edits elsewhere are refused."],
                             "context": contextProperty,
                             "read_first": readFirstProperty,
-                          ].merging(worktreeProperty) { a, _ in a }]],
+                          ].merging(worktreeProperty) { a, _ in a }.merging(workerEngineProperties) { a, _ in a }]],
               "handoff": handoffProperty,
               "setup": ["type": "string", "description": "A shell command each worker's folder runs before its Claude Code starts, with its environment set (SOLANUM_WORKER, SOLANUM_WORKER_INDEX, SOLANUM_PORT and env): to give each its own copy of what it runs, e.g. \"cp test.db test-$SOLANUM_WORKER.db\" or \"npm ci\". Without it, the project's last setup is used."],
               "env": ["type": "object", "additionalProperties": ["type": "string"], "description": "Environment variables for every worker (values may use $SOLANUM_PORT, $SOLANUM_WORKER…): e.g. {\"PORT\": \"$SOLANUM_PORT\", \"DATABASE_URL\": \"sqlite:test-$SOLANUM_WORKER.db\"}."],
               "worktrees": ["type": "boolean", "description": "Give each worker its own git worktree and branch (the default, in a git repository). false: they work in your folder, on your uncommitted changes, so their files must not overlap."],
-              "mode": ["type": "string", "enum": workerModes, "description": "The workers' Claude Code permission mode: auto (the default), so the user needn't come back to approve them. Another only when the user asks for it."]],
+              "mode": ["type": "string", "enum": workerModes, "description": "The workers' Claude Code permission mode: auto (the default), so the user needn't come back to approve them. Another only when the user asks for it."]]
+                .merging(projectEngineProperties) { a, _ in a },
              required: ["workers"], readOnly: false),
         tool("project_status", "Project status",
              "This project's workers: each one's state (working, waiting for an answer, done, ended), how long it's been going, and its branch, folder and commits.",
              readOnly: true),
         tool("worker_diff", "A worker's changes",
-             "A worker's changes since it started, committed and not, as a patch (or just the files and line counts).",
+             "A worker's changes since it started, committed and not, as a patch (or just the files and line counts). For a worker sharing your folder, its own files' changes.",
              ["name": ["type": "string", "description": "The worker's name."],
               "stat_only": ["type": "boolean", "description": "Only the files changed and how much."]],
              required: ["name"], readOnly: true),
         tool("merge_worker", "Merge a worker's branch",
              "Merges a worker's branch into your checkout, then (unless keep) closes its tab and removes its worktree and branch. Refused while it's working, with uncommitted changes, or when it would conflict (merge it yourself then: git merge solanum/<name>).",
              ["name": ["type": "string", "description": "The worker's name."],
-              "keep": ["type": "boolean", "description": "Keep the worker, its tab and worktree after merging (to give it more to do)."]],
+              "keep": ["type": "boolean", "description": "Keep the worker, its tab and worktree after merging (to give it more to do)."]]
+                .merging(mergeEngineProperties) { a, _ in a },
              required: ["name"], readOnly: false),
         tool("discard_worker", "Discard a worker",
              "Closes a worker's tab and throws away its worktree and branch, unmerged commits and uncommitted changes too. Only when the user agrees, or its work is already merged. A worker that joined on its own (join_project) is only let go: its tab, session, folder and branch stay, unless close.",
              ["name": ["type": "string", "description": "The worker's name."],
-              "close": ["type": "boolean", "description": "For a worker that joined on its own, or an agent (Claude Code, Codex, Antigravity…) started in a tab you opened: also end it and close its tab (its folder and branch are left as they are). Use when the user asks to remove or close it, not just to let it go."]],
+              "close": ["type": "boolean", "description": "For a worker that joined on its own, or an agent (Claude Code, Codex, Antigravity…) started in a tab you opened: also end it and close its tab (its folder and branch are left as they are). Use when the user asks to remove or close it, not just to let it go."],
+              "revert": ["type": "boolean", "description": "For a worker sharing your folder, which has changed files there: true puts its files back as your last commit has them; false keeps its changes. Asked for when it has changed any."]],
              required: ["name"], readOnly: false),
         tool("answer_worker", "Answer a worker's question",
              "Answers what a worker is asking on its screen (a permission, a choice from a question), which Solanum told you about in a \"[Solanum] … is asking\" message: picks the option by its number or words, or, when your answer matches none, gives it as the worker's own answer where the question takes one. Ask the user first when it's theirs to decide.",
@@ -175,7 +200,7 @@ enum ProjectTools {
               "answer": ["type": "string", "description": "An option's number (\"1\") or its words, or your own answer."]],
              required: ["name", "answer"], readOnly: false),
         tool("tell_worker", "Tell a worker",
-             "Sends a message to a worker's Claude Code, as if typed in its tab: an answer to its question, a correction, or more to do.",
+             "Sends a message to a worker's Claude Code, as if typed in its tab: an answer to its question, a correction, or more to do." + tellWorkerExtra,
              ["name": ["type": "string", "description": "The worker's name."],
               "message": ["type": "string", "description": "What to tell it."]],
              required: ["name", "message"], readOnly: false),
@@ -229,7 +254,55 @@ enum ProjectTools {
              "Closes a tab you opened, stopping whatever runs in it.",
              ["tab": ["type": "string", "description": "The tab: its id from open_tab (tab-3), or its name."]],
              required: ["tab"], readOnly: false),
+    ] + engineDefinitions
+
+    #if os(Windows)
+    // Not on Windows yet: the tools and options below, until they're ported.
+    static let engineDefinitions: [[String: Any]] = []
+    static let workerEngineProperties: [String: Any] = [:]
+    static let projectEngineProperties: [String: Any] = [:]
+    static let mergeEngineProperties: [String: Any] = [:]
+    static let tellWorkerExtra = ""
+    #else
+    static let workerEngineProperties: [String: Any] = [
+        "warm": ["type": "boolean", "description": "As start_workers' warm, for this worker."]]
+
+    static let projectEngineProperties: [String: Any] = [
+        "warm": ["type": "boolean", "description": "Start workers as forks of this conversation (claude --resume --fork-session), knowing what you know, their briefs their first message. Default: warm while your context is under 60k tokens, else cold (every turn of a fork re-reads your context, which then costs more than catching up)."],
+        "checks": ["type": "string", "description": "A command that checks a worker's work (build and tests), run in its folder with its environment each time it reports, one worker at a time; the report says whether it passed, and merge_worker refuses failed checks. Kept for the project; \"\" turns them off."],
+        "budget_tokens": ["type": "integer", "description": "The most tokens the project's workers may use (read and written, as project_status counts them): you're told at 80%; at 100% those working are told to commit and stop, then interrupted. Kept for the project; 0: none."]]
+
+    static let mergeEngineProperties: [String: Any] = [
+        "force": ["type": "boolean", "description": "Merge though its checks failed, are still running or ran on an older commit."]]
+
+    static let tellWorkerExtra = " A worker can tell another worker in its project (the Lead gets a copy)."
+
+    static let engineDefinitions: [[String: Any]] = [
+        tool("wait_for", "Wait for something",
+             "Waits until something happens, instead of sleeping or polling: whichever you name comes first, up to timeout_seconds (default 600, at most 1800). Returns what happened, or that it's still waiting (call again to keep waiting). Your other calls aren't held up.",
+             ["worker": ["type": "string", "description": "As the Lead: a worker's name, or \"any\": until it reports, asks something or tells you something; what it sent comes back here instead of later. Reports already waiting come back at once."],
+              "command": ["type": "string", "description": "A shell command, run in your folder: until it exits; returns its exit code and last lines. Still running at the timeout, it keeps running as a job."],
+              "job": ["type": "string", "description": "A job an earlier wait_for left running (job-2): until it exits."],
+              "github_run": ["type": "string", "description": "A GitHub Actions run's id, or \"latest\" (the newest on your branch): until it finishes (gh run watch, run by Solanum); returns how it went."],
+              "path": ["type": "string", "description": "A file or folder (absolute, or relative to your folder): until it changes, appears or goes."],
+              "branch": ["type": "string", "description": "A git branch or ref, in your folder's repository: until it moves."],
+              "messages": ["type": "boolean", "description": "As a worker: also until the Lead or another worker tells you something or a note is posted; it comes back here instead of being typed into your tab."],
+              "timeout_seconds": ["type": "integer", "description": "How long to wait at most (default 600, at most 1800)."]],
+             readOnly: true),
+        tool("post_note", "Post a project note",
+             "Posts a fact to the project's notes board, for the Lead and every worker: something others need (\"the API now returns ISO dates\", \"I renamed Session.load to Session.restore\"). Workers that are working get it as they go; the rest with their next message. Short and factual.",
+             ["text": ["type": "string", "description": "The note."]],
+             required: ["text"], readOnly: false),
+        tool("read_notes", "Read the project's notes",
+             "The project's notes board: everything posted with post_note, oldest first.",
+             readOnly: true),
+        tool("project_settings", "Project settings",
+             "As the Lead: sets the project's checks command or token budget (left out: unchanged), and says what they are and how far the budget is used.",
+             ["checks": projectEngineProperties["checks"]!,
+              "budget_tokens": projectEngineProperties["budget_tokens"]!],
+             readOnly: false),
     ]
+    #endif
 
     /// A worker's name as given, made usable: lowercase letters, digits and dashes. nil when nothing's left.
     /// Which of a question's options `answer` picks: by its number ("2", "2."), by its words (the same, or the only one
@@ -252,6 +325,9 @@ enum ProjectTools {
         return open.map { ($0, a) }
     }
 
+    /// "1 worker", "3 workers".
+    static func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+
     static func cleanName(_ s: String) -> String? {
         var out = ""
         for ch in s.lowercased() {
@@ -268,8 +344,10 @@ enum ProjectTools {
     static func validate(_ workers: [[String: Any]], existing: [String], room: Int) -> Result<[(name: String, task: String)], ProjectError> {
         guard !workers.isEmpty else { return .failure(.init("Give at least one worker.")) }
         guard workers.count <= room else {
-            return .failure(.init(room == 0 ? "This project already has \(maxWorkers) workers; wait for some to finish."
-                                            : "Only \(room) more worker\(room == 1 ? "" : "s") can start (at most \(maxWorkers) at once)."))
+            if room == 0 { return .failure(.init("This project already has \(maxWorkers) workers, the most that run at once; wait for some to finish. Nothing was started.")) }
+            if room == maxWorkers { return .failure(.init("You asked for \(workers.count); at most \(maxWorkers) run at once. Nothing was started.")) }
+            let running = maxWorkers - room
+            return .failure(.init("You asked for \(workers.count), but \(plural(running, "worker")) \(running == 1 ? "is" : "are") running and at most \(maxWorkers) run at once, so \(room) more can start. Nothing was started."))
         }
         var out: [(name: String, task: String)] = []
         for w in workers {
@@ -310,7 +388,8 @@ enum ProjectTools {
     }
 
     static func brief(name: String, task: String, project: String, worktree: Worktree? = nil, files: [String] = [], handoff: String = "",
-                      index: Int? = nil, setup: String = "", context: String = "", excerpts: String = "", leadTranscript: String? = nil) -> String {
+                      index: Int? = nil, setup: String = "", context: String = "", excerpts: String = "", leadTranscript: String? = nil,
+                      forked: Bool = false) -> String {
         var place: String
         if let w = worktree {
             place = "You work in a git worktree of your own (this folder), on the branch \(w.branch), made from the Lead's commit \(w.base); nobody else works here."
@@ -328,15 +407,18 @@ enum ProjectTools {
         let finish = worktree == nil
             ? "Don't commit unless the task says to."
             : "Commit your work on your branch (the Lead merges it); leave nothing uncommitted that should go in."
+        // A fork already has the Lead's conversation: the handoff and where that is would only repeat it.
+        let opening = forked
+            ? "[Solanum] Everything above is the Lead's conversation, forked so that you start knowing what it knows. You're not the Lead any more, and the user isn't talking to you: from here on you're \"\(name)\", a worker in the Solanum project \"\(project)\", started for one task (if a start_workers call above looks unfinished, it's the one that started you). Take what's above as background only; don't carry on with the Lead's work or start workers. \(place)"
+            : "You're \"\(name)\", a worker in the Solanum project \"\(project)\". Another Claude Code session, the Lead, started you for this one task; the user talks to the Lead. \(place)"
         return """
-        You're "\(name)", a worker in the Solanum project "\(project)". Another Claude Code session, the Lead, started \
-        you for this one task; the user talks to the Lead. \(place)
+        \(opening)
 
         Your task:
         \(task)
-        \(handoffSection(handoff))\(contextSection(context))\(excerptSection(excerpts))\(transcriptSection(leadTranscript))
+        \(forked ? "" : handoffSection(handoff))\(contextSection(context))\(excerptSection(excerpts))\(forked ? "" : transcriptSection(leadTranscript))
         To tell the Lead something before you're done (a finding it should know, a question only it or the user can \
-        answer), use tell_lead; don't stop to wait for an answer unless you can't go on without it.
+        answer), use tell_lead; don't stop to wait for an answer unless you can't go on without it.\(engineBriefNote)
 
         When you're done, check your work as the task says. \(finish) Then end with a short summary: what you changed \
         (files), how you checked it, and anything left undone or uncertain. If your change breaks, or makes out of \
@@ -344,6 +426,13 @@ enum ProjectTools {
         it: name it and say what it needs, in your summary.
         """
     }
+
+    #if os(Windows)
+    static let engineBriefNote = ""
+    #else
+    /// Messages between workers, notes and waiting, in a worker's brief.
+    static let engineBriefNote = " A fact other workers need (you changed something they use): post_note. Something for one of them: tell_worker. Waiting on something (a build, a CI run, another worker, a file): wait_for, never a sleep loop."
+    #endif
 
     /// What the Lead knows of this worker's own part.
     static func contextSection(_ context: String) -> String {
