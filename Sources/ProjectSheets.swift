@@ -395,15 +395,16 @@ enum ProjectSheets {
             c.segments(modes.map(\.title), picked: mode, id: "mode", x: pad, y: y, width: inner) { mode = $0; s.redraw() }
             y += 40
             y += c.hint(modes[mode].hint, x: pad, y: y, width: inner) + 18
-            c.fieldLabel("Start them from", x: pad, y: y, width: inner)
-            y += 24
+            // A choice only when there's one to make: with uncommitted changes, whether the workers get them too.
             let n = facts?.uncommitted ?? 0
             if n > 0 {
+                c.fieldLabel("Start them from", x: pad, y: y, width: inner)
+                y += 24
                 c.segments(["Last commit", "Include my \(n) change\(n == 1 ? "" : "s")"], picked: include, id: "from", x: pad, y: y, width: inner) { include = $0; s.redraw() }
+                y += 48
             } else {
-                c.segments(["Last commit"], picked: 0, id: "from", x: pad, y: y, width: inner) { _ in }
+                y += c.hint("Workers start from your last commit (you have no uncommitted changes to bring along).", x: pad, y: y, width: inner) + 18
             }
-            y += 48
             c.fieldLabel("At most", x: pad, y: y + 9, width: 80)
             s.place(atMostField, in: NSRect(x: pad + 70, y: y, width: 60, height: 36), on: c)
             c.text("workers at once (each one costs its own tokens)", .systemFont(ofSize: 12.5), th.foreground.withAlphaComponent(0.75), x: pad + 144, y: y + 9, width: inner - 144)
