@@ -464,12 +464,19 @@ final class WebPagesPanel: ColumnPanel {
         }
         let width = min(r.width - 48 * s, 520 * s)
         let x = r.x + (r.width - width) / 2
-        var y = r.y + max(min(r.height * 0.18, 80 * s), 24 * s)
-        p.icon(glyph, UIRect(x: x, y: y, width: 28 * s, height: 28 * s), pixels: 22, alpha: 0.6)
-        y += 40 * s
+        let units = Array(text.utf16)
+        // Where the page is short (a small sub-tab over the terminal), the icon goes and it all starts near the top, so
+        // the buttons stay in view.
+        let textH = sol_canvas_paragraph(canvas.raw, x, 0, width, units, Int32(units.count), 12.5 * s, 0, 0, 0, 1)
+        let body = 32 * s + textH + 14 * s + (mono == nil ? 0 : 56 * s) + 30 * s
+        let roomy = body + 40 * s + 48 * s <= r.height
+        var y = roomy ? r.y + max(min(r.height * 0.18, 80 * s), 24 * s) : r.y + 16 * s
+        if roomy {
+            p.icon(glyph, UIRect(x: x, y: y, width: 28 * s, height: 28 * s), pixels: 22, alpha: 0.6)
+            y += 40 * s
+        }
         p.label(title, UIRect(x: x, y: y, width: width, height: 26 * s), pixels: 17, semibold: true)
         y += 32 * s
-        let units = Array(text.utf16)
         y += sol_canvas_paragraph(canvas.raw, x, y, width, units, Int32(units.count), 12.5 * s, 0, TerminalPalette.foreground, 0.65, 0) + 14 * s
         if let mono {
             p.fill(UIRect(x: x, y: y, width: width, height: 44 * s), TerminalPalette.foreground, 0.05, radius: 6)
