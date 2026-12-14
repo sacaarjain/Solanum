@@ -225,6 +225,56 @@ struct GitWorktree: Equatable {
 
     static let pruneScript = "git worktree prune"
 
+    // MARK: Cleaning up
+
+    /// What removing it throws away, as the Agents side's Clean up sheet says it beside each old worktree.
+    enum Loss: Equatable {
+        /// Its folder's already gone: only git's note of it goes.
+        case folderGone
+        /// Files with uncommitted changes (and commits the main checkout's branch hasn't got, if any): removing it
+        /// needs force, and those changes are lost.
+        case uncommitted(Int, notMerged: Int)
+        /// Commits on its branch that the main checkout's branch hasn't got. The branch stays, but they're easy to forget.
+        case notMerged(Int)
+        /// git won't remove it while it's locked.
+        case locked
+        /// Its changes couldn't be read.
+        case unknown
+        case clean
+    }
+
+    var loss: Loss {
+        if prunable { return .folderGone }
+        if locked { return .locked }
+        guard let changes else { return .unknown }
+        if changes > 0 { return .uncommitted(changes, notMerged: ahead ?? 0) }
+        if let ahead, ahead > 0 { return .notMerged(ahead) }
+        return .clean
+    }
+
+    /// "folder gone", "3 uncommitted", "3 uncommitted · ↑2 not merged", "↑2 not merged", "locked", "clean".
+    var lossText: String {
+        switch loss {
+        case .folderGone: return "folder gone"
+        case .uncommitted(let n, let ahead): return "\(n) uncommitted" + (ahead > 0 ? " · ↑\(ahead) not merged" : "")
+        case .notMerged(let n): return "↑\(n) not merged"
+        case .locked: return "locked"
+        case .unknown: return "couldn't look inside"
+        case .clean: return "clean"
+        }
+    }
+
+    /// Ticked when the sheet opens: those whose removal loses nothing (a gone folder, a clean checkout).
+    var removedByDefault: Bool { loss == .folderGone || loss == .clean }
+
+    /// How the sheet removes it: a gone folder is pruned (which forgets every worktree whose folder is gone); the rest
+    /// are removed, forced only when they have uncommitted changes, which the sheet said would be lost.
+    var cleanupScript: String {
+        if prunable { return Self.pruneScript }
+        if case .uncommitted = loss { return Self.removeScript(path: path, force: true) }
+        return Self.removeScript(path: path, force: false)
+    }
+
     private static func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 }
 
