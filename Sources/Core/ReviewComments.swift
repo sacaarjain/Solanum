@@ -1,8 +1,8 @@
 import Foundation
 
-// The review of a project's workers (ProjectReview.swift on the Mac): a worker's whole change read as one diff, file by
-// file; comments left on its lines, collected for each worker and sent to it as one message; and the way through the
-// ready workers' files. Foundation only, so Windows can have it later.
+// The review of a project's workers (on the Mac, in the Lead's files-changed panel: ProjectReview.swift): each worker's
+// whole change read as one diff, file by file; comments left on its lines, collected for each worker and sent to it as
+// one message; and which workers are listed, in what order. Foundation only, so Windows can have it later.
 
 /// A comment left on a line (or a run of lines) of a worker's diff, waiting to be sent to it.
 struct ReviewComment: Equatable {
@@ -70,36 +70,57 @@ enum ReviewComments {
         (files.map(\.added).reduce(0, +), files.map(\.removed).reduce(0, +))
     }
 
-    // MARK: The review queue
+    // MARK: Which workers, in what order
 
-    /// Where Next (`by` 1) or Prev (-1) goes from file `file` of `name`'s diff: its next file, else the first file of the
-    /// next worker in the queue (Prev: the last file of the one before). A worker no longer in the queue goes on from
-    /// the start. nil: nowhere further.
-    static func step(_ queue: [(name: String, files: Int)], from name: String, file: Int, by: Int) -> (name: String, file: Int)? {
-        guard let i = queue.firstIndex(where: { $0.name == name }) else {
-            let first = by > 0 ? queue.first { $0.files > 0 } : queue.last { $0.files > 0 }
-            return first.map { ($0.name, by > 0 ? 0 : $0.files - 1) }
-        }
-        let f = file + by
-        if f >= 0, f < queue[i].files { return (name, f) }
-        var j = i + by
-        while queue.indices.contains(j) {
-            if queue[j].files > 0 { return (queue[j].name, by > 0 ? 0 : queue[j].files - 1) }
-            j += by
-        }
-        return nil
+    /// The workers a Lead's files-changed panel lists, in its order: those ready for review first, then those still
+    /// working, each in their tabs' order; a worker that hasn't changed anything isn't listed.
+    static func listed<T>(_ workers: [T], ready: (T) -> Bool, changed: (T) -> Bool) -> [T] {
+        let shown = workers.filter(changed)
+        return shown.filter(ready) + shown.filter { !ready($0) }
     }
 
-    /// "1 of 3 files".
-    static func position(_ file: Int, of count: Int) -> String {
-        count == 0 ? "no changes" : "\(file + 1) of \(count) file\(count == 1 ? "" : "s")"
+    // MARK: Comments on a diff's lines
+
+    /// The line number a diff row shows for a comment: its new one, or a removed line's old one.
+    static func number(_ l: DiffFile.Line) -> Int? { l.kind == .removed ? l.old : l.new ?? l.old }
+
+    /// Whether a row can take a comment (not a hunk's header or a note).
+    static func commentable(_ l: DiffFile.Line) -> Bool { l.kind != .hunk && l.kind != .note }
+
+    /// A comment saying `text` on rows `rows` of `file`'s diff; nil when none of them can take one.
+    static func comment(on rows: ClosedRange<Int>, of file: DiffFile, text: String) -> ReviewComment? {
+        let picked = rows.filter { file.lines.indices.contains($0) }.map { file.lines[$0] }.filter(commentable)
+        guard let first = picked.first, let last = picked.last, let n0 = number(first), let n1 = number(last) else { return nil }
+        return ReviewComment(path: file.path, line: n0, endLine: picked.count > 1 ? n1 : nil, removed: first.kind == .removed,
+                             quoted: picked.map(\.text), text: text)
+    }
+
+    /// The row a comment shows under: the last row it's on.
+    static func row(of c: ReviewComment, in file: DiffFile) -> Int? {
+        let end = c.endLine ?? c.line
+        return file.lines.indices.last { r in
+            let l = file.lines[r]
+            guard commentable(l), number(l) == end else { return false }
+            return c.endLine == nil ? (l.kind == .removed) == c.removed : true
+        }
+    }
+
+    /// The rows a comment is on (to pick them again when it's changed).
+    static func rows(of c: ReviewComment, in file: DiffFile) -> ClosedRange<Int>? {
+        let rows = file.lines.indices.filter { r in
+            let l = file.lines[r]
+            guard commentable(l), let n = number(l) else { return false }
+            return n >= c.line && n <= (c.endLine ?? c.line) && (c.endLine != nil || (l.kind == .removed) == c.removed)
+        }
+        guard let lo = rows.first, let hi = rows.last else { return nil }
+        return lo...hi
     }
 
     private static func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 }
 
 extension CoreSelfTest {
-    /// The review: comments as a message, the worker diff, and the way through the ready workers.
+    /// The review: comments as a message, the worker diff, the workers listed, and comments on rows.
     static func projectReview(_ results: Results) {
         func check(_ name: String, _ cond: Bool, _ detail: @autoclosure () -> String = "") { results.check(name, cond, detail()) }
 
@@ -168,14 +189,24 @@ extension CoreSelfTest {
         check("review: a shared folder's diff, in its claimed files", ReviewComments.sharedDiffScript(claims: ["src/*.ts"]).contains("HEAD -- ':(glob)src/*.ts'")
               && !ReviewComments.sharedDiffScript(claims: []).contains(" -- "), ReviewComments.sharedDiffScript(claims: ["src/*.ts"]))
 
-        // The queue: fix-login's 3 files, then csv-export's 2 (a worker with none skipped).
-        let q: [(name: String, files: Int)] = [("fix-login", 3), ("empty", 0), ("csv-export", 2)]
-        func s(_ n: String, _ f: Int, _ by: Int) -> String { ReviewComments.step(q, from: n, file: f, by: by).map { "\($0.name):\($0.file)" } ?? "end" }
-        check("review queue: Next and Prev through files, then on to the next ready worker",
-              s("fix-login", 0, 1) == "fix-login:1" && s("fix-login", 2, 1) == "csv-export:0" && s("csv-export", 1, 1) == "end"
-              && s("csv-export", 0, -1) == "fix-login:2" && s("fix-login", 0, -1) == "end" && s("gone", 0, 1) == "fix-login:0" && s("gone", 0, -1) == "csv-export:1",
-              [s("fix-login", 2, 1), s("csv-export", 0, -1), s("gone", 0, -1)].joined(separator: " "))
-        check("review: the file's place", ReviewComments.position(0, of: 3) == "1 of 3 files" && ReviewComments.position(0, of: 1) == "1 of 1 file"
-              && ReviewComments.position(0, of: 0) == "no changes")
+        // The list: ready workers first, then working ones, in tab order; one with nothing changed left out.
+        let ws: [(String, Bool, Int)] = [("a", false, 3), ("b", true, 2), ("idle", true, 0), ("c", false, 1), ("d", true, 5)]
+        let order = ReviewComments.listed(ws, ready: { $0.1 }, changed: { $0.2 > 0 }).map(\.0)
+        check("review: ready workers listed first, then working ones, none with nothing changed", order == ["b", "d", "a", "c"], order.joined(separator: " "))
+
+        // Comments on the diff's rows: one line, a run with Shift, a removed line, and where each shows again.
+        let f0 = files[0]
+        let one = ReviewComments.comment(on: 4...4, of: f0, text: "x")
+        let run = ReviewComments.comment(on: 1...3, of: f0, text: "y")
+        let gone = ReviewComments.comment(on: 2...2, of: f0, text: "z")
+        check("review: a comment on a line, a run of lines, and a removed line", one?.line == 41 && one?.endLine == nil && one?.quoted.count == 1
+              && run?.line == 39 && run?.endLine == 40 && run?.removed == false && gone?.line == 40 && gone?.removed == true
+              && ReviewComments.comment(on: 0...0, of: f0, text: "hunk") == nil,
+              String(describing: [one, run, gone]))
+        check("review: a comment shows under its last line, and picks its lines again",
+              one.flatMap { ReviewComments.row(of: $0, in: f0) } == 4 && run.flatMap { ReviewComments.row(of: $0, in: f0) } == 3
+              && gone.flatMap { ReviewComments.row(of: $0, in: f0) } == 2 && run.flatMap { ReviewComments.rows(of: $0, in: f0) } == 1...3
+              && gone.flatMap { ReviewComments.rows(of: $0, in: f0) } == 2...2,
+              String(describing: [one, run, gone].map { $0.flatMap { ReviewComments.row(of: $0, in: f0) } }))
     }
 }

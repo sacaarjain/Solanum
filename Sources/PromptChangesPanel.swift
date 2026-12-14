@@ -4,7 +4,8 @@ import AppKit
 // right once the prompt you last sent has changed a file, and clicking it opens a frosted panel there listing the files,
 // each unfolding to show its diff. A click outside the panel, Esc or ✕ folds it back to the pill. What changed comes
 // from git when the pane's in a repository, else from the transcript's record of the agent's edits (see
-// Core/PromptChanges.swift).
+// Core/PromptChanges.swift). On a project's Lead, the pill and panel are its workers' work not yet merged, worker by
+// worker, to comment on and merge (ProjectReview.swift).
 
 /// Follows one pane's Claude Code session: its prompts, a snapshot of the working tree as each was sent, and what's
 /// changed since the latest one.
@@ -512,6 +513,62 @@ final class PromptChangesController {
     enum Showing: Equatable { case following, prompt(String), chat }
     private(set) var showing: Showing = .following
 
+    /// On a project's Lead: its review of the workers' work (ProjectReview.swift).
+    var review: LeadReview? {
+        guard let pane, let p = pane.tab?.group?.project, p.leadPane == pane.paneID else { return nil }
+        let r = ProjectReview.review(for: pane.paneID)
+        r.onChange = { [weak self] in self?.leadChanged() }
+        return r
+    }
+    /// The Lead's own prompt's changes, asked for in the panel instead of its workers' (until it folds).
+    private var ownChanges = false
+    /// The panel shows the workers' work: on a Lead with some not merged, unless its own changes were asked for.
+    var reviewing: Bool { !ownChanges && workTally != nil }
+    /// On a Lead, its workers' work not yet merged, added up; nil with none.
+    private var workTally: (files: Int, added: Int, removed: Int)? { Config.shared.showFilesChangedPill ? review?.tally : nil }
+
+    /// What the pill counts: on a Lead, its workers' work not yet merged; else the latest prompt's changes. nil: no pill.
+    var pillCounts: (files: Int, added: Int, removed: Int)? {
+        if let t = workTally { return t }
+        guard active, !tracker.files.isEmpty else { return nil }
+        let f = tracker.files
+        return (f.count, f.map(\.added).reduce(0, +), f.map(\.removed).reduce(0, +))
+    }
+    /// The pill counts the Lead's workers' work.
+    var pillIsWork: Bool { workTally != nil }
+    private var hasPill: Bool { pillCounts != nil }
+
+    /// The Lead's workers changed (from ProjectReview, or a diff read): the pill, and the panel if it's open.
+    func leadChanged() {
+        if expanded { panel.canvas.reviewChanged() }
+        changed()
+    }
+
+    /// Opens the panel on the Lead's workers' work, unfolded on `worker` (else the first ready one, else the first).
+    func openReview(worker: String?) {
+        guard let r = review else { return }
+        ownChanges = false
+        let listed = r.listed
+        let target = worker.flatMap { n in listed.contains { $0.name == n } ? n : nil } ?? listed.first?.name
+        if expanded { changed() } else { expand(keeping: true) }
+        // Once the panel's on the review (opening it there lets go of what was unfolded for a prompt).
+        panel.canvas.unfold(worker: target)
+        pane?.window?.makeFirstResponder(panel.canvas)
+    }
+
+    /// The panel's switch between the workers' work and the Lead's own prompt's changes.
+    func toggleOwn() {
+        ownChanges.toggle()
+        changed()
+    }
+
+    /// Opens a worker's changed file above the Lead's terminal.
+    func openWorkerFile(_ name: String, _ path: String) {
+        guard let pane, let file = review?.absolute(name, path) else { return }
+        collapse()
+        pane.tab?.openFile(LocalFileSystem.shared, file)
+    }
+
     struct Shown {
         let title: String
         let prompt: AgentPrompt?
@@ -553,13 +610,15 @@ final class PromptChangesController {
     /// Opens the panel at a prompt's changes (from the chip on its box in the terminal).
     func show(prompt id: String) {
         showing = id == tracker.pillEntry?.prompt.id ? .following : .prompt(id)
+        // On a Lead, its own prompt's, not its workers'.
+        ownChanges = review != nil
         if expanded { changed() } else { expand(keeping: true) }
     }
 
     /// ‹ › : the prompt that changed something before (or after) the one shown; past the newest, back to following.
     func step(_ by: Int) {
         let list = steps
-        guard showing != .chat, let p = shown.promptID, let i = list.firstIndex(where: { $0.prompt.id == p }) else { return }
+        guard !reviewing, showing != .chat, let p = shown.promptID, let i = list.firstIndex(where: { $0.prompt.id == p }) else { return }
         let j = i + by
         guard list.indices.contains(j) else { return }
         showing = j == list.count - 1 ? .following : .prompt(list[j].prompt.id)
@@ -573,13 +632,18 @@ final class PromptChangesController {
     }
 
     private func changed() {
-        let s = shown
-        panel.canvas.forget(except: Set(s.files.map(\.path)), prompt: s.key)
+        if reviewing, let r = review {
+            let keys = r.listed.flatMap { w in (r.files(w.name) ?? []).map { PromptChangesCanvas.key(w.name, $0.path) } }
+            panel.canvas.forget(except: Set(keys), prompt: "review")
+        } else {
+            let s = shown
+            panel.canvas.forget(except: Set(s.files.map(\.path)), prompt: s.key)
+        }
         update()
     }
 
     func update() {
-        let show = active && !tracker.files.isEmpty
+        let show = hasPill
         if !show, expanded { collapse(animated: false) }
         pillCard.isHidden = !show || expanded || Config.shared.pillsOnEdge
         (pane?.window?.windowController as? TerminalWindowController)?.rootView.edgeStrip.refresh()
@@ -591,6 +655,7 @@ final class PromptChangesController {
 
     /// A new theme (or other settings): the cards' tint and edge, and what's drawn on them.
     func applyTheme() {
+        panel.canvas.restyle()
         pillCard.refreshCard()
         pill.needsDisplay = true
         panel.refit()
@@ -613,13 +678,15 @@ final class PromptChangesController {
         // On the edge strip instead: hidden, its panel growing from the pane's right edge.
         if Config.shared.pillsOnEdge { pillCard.frame = NSRect(x: bounds.width - 16, y: top + inset, width: 14, height: 40) }
         pill.frame = pillCard.bounds
-        let w = min(560, max(320, bounds.width * 0.5), bounds.width - inset - right)
+        // The workers' work is wider: a worker's name, branch and buttons on one line, and its diffs.
+        let most: CGFloat = reviewing ? 720 : 560, share: CGFloat = reviewing ? 0.6 : 0.5
+        let w = min(most, max(320, bounds.width * share), bounds.width - inset - right)
         let h = max(120, min(panel.contentHeight, bounds.height - top - inset * 2))
         let shown = NSRect(x: bounds.width - w - right, y: top + inset, width: w, height: h)
         targetFrame = shown
         // From the edge strip: just left of it in the window, over whatever pane is there (an editor's, too).
         if let strip = edgeStrip {
-            let ew = min(560, max(320, strip.frame.minX * 0.4))
+            let ew = min(most, max(320, strip.frame.minX * (reviewing ? 0.5 : 0.4)))
             let eh = max(120, min(panel.contentHeight, strip.frame.height - 12))
             targetFrame = NSRect(x: strip.frame.minX - ew - 6, y: strip.frame.minY + 6, width: ew, height: eh)
         }
@@ -658,7 +725,7 @@ final class PromptChangesController {
         guard !expanded, let pane else { return }
         pane.agentsPill?.collapse(animated: false)
         expanded = true
-        if !keeping, showing != .following { showing = .following }
+        if !keeping { showing = .following; ownChanges = false }
         changed()
         panel.refit()
         pane.needsLayout = true
@@ -710,6 +777,8 @@ final class PromptChangesController {
     func collapse(animated: Bool = true) {
         guard expanded else { return }
         expanded = false
+        review?.watching = false
+        panel.canvas.folded()
         watchOutsideClicks(false)
         if let pane, pane.window?.firstResponder === panel.canvas { pane.window?.makeFirstResponder(pane) }
         let showPill = { [weak self] in
@@ -719,7 +788,7 @@ final class PromptChangesController {
             self.ghost = nil
             self.panel.isHidden = true
             self.panel.alphaValue = 1
-            let show = self.active && !self.tracker.files.isEmpty
+            let show = self.hasPill
             self.pillCard.isHidden = !show || Config.shared.pillsOnEdge
             if show { self.pill.refreshPointer() }
             self.pane?.needsLayout = true
@@ -729,7 +798,7 @@ final class PromptChangesController {
         let g = makeGhost(at: panel.frame, picture: picture())
         panel.alphaValue = 0
         let into = (panel.superview ?? pane).map { $0.convert(pillCard.frame, from: pane) } ?? pillCard.frame
-        pillCard.isHidden = !(active && !tracker.files.isEmpty) || Config.shared.pillsOnEdge
+        pillCard.isHidden = !hasPill || Config.shared.pillsOnEdge
         pillCard.alphaValue = 0
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -820,6 +889,13 @@ final class PromptChangesController {
         return "showing=\(sh.title) step=\(sh.step.map { "\($0.0)/\($0.1)" } ?? "-") files=\(sh.files.map(\.path)) git=\(sh.fromGit) | entries=\(list) | chat=\(tracker.chatFiles.map(\.path))"
     }
     var devGhost: String { ghost?.devState ?? "no ghost" }
+    var devPillState: String {
+        "\(pillCounts.map { "\($0.files)f +\($0.added) −\($0.removed)" } ?? "none")\(pillIsWork ? " work" : "") shown=\(!pillCard.isHidden) expanded=\(expanded) reviewing=\(reviewing)"
+    }
+    var devReviewState: String { panel.canvas.devReviewState }
+    func devClickRow(_ row: Int, shift: Bool) -> String { panel.canvas.devClickRow(row, shift: shift) }
+    func devType(_ text: String) { panel.canvas.devType(text) }
+    func devSaveComment() { panel.canvas.saveComment() }
     var devMorph: String {
         let g: NSView = ghost ?? panel
         let now = g.layer?.presentation()?.frame ?? g.frame
@@ -885,18 +961,21 @@ final class PromptChangesGhost: NSView {
 final class PromptChangesPill: PageCanvas {
     weak var controller: PromptChangesController?
 
-    override func tip(for id: String) -> String? { "Files your prompts changed: click to see them, and step back through earlier prompts" }
+    override func tip(for id: String) -> String? {
+        controller?.pillIsWork == true ? "Your workers' changes not merged yet: click to review them, comment and merge"
+            : "Files your prompts changed: click to see them, and step back through earlier prompts"
+    }
     static let height: CGFloat = 30
     private static let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
     private static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
 
     private var label: String {
-        let n = controller?.tracker.files.count ?? 0
+        let n = controller?.pillCounts?.files ?? 0
         return n == 1 ? "1 file changed" : "\(n) files changed"
     }
     private var counts: (String, String) {
-        let f = controller?.tracker.files ?? []
-        return ("+\(f.map(\.added).reduce(0, +))", "−\(f.map(\.removed).reduce(0, +))")
+        let c = controller?.pillCounts
+        return ("+\(c?.added ?? 0)", "−\(c?.removed ?? 0)")
     }
 
     var preferredWidth: CGFloat {
@@ -919,7 +998,11 @@ final class PromptChangesPill: PageCanvas {
         text(c.0, Self.countFont, th.green, x: x, y: cy, width: 60)
         x += PageCanvas.textWidth(c.0, Self.countFont) + 6
         text(c.1, Self.countFont, th.red, x: x, y: cy, width: 60)
-        hit(r, "pill") { [weak self] in self?.controller?.expand() }
+        hit(r, "pill") { [weak self] in
+            guard let c = self?.controller else { return }
+            // On a Lead with its workers' work, unfolded on the first ready worker.
+            if c.pillIsWork { c.openReview(worker: nil) } else { c.expand() }
+        }
         return r.height
     }
 }
@@ -968,6 +1051,12 @@ final class PromptChangesCanvas: PageCanvas {
         if id == "next" { return "A later prompt's changes (→)" }
         if id == "chat" { return controller?.showing == .chat ? "Back to the prompt's changes" : "Everything changed in this chat" }
         if id == "askall" { return "Start a question to \(agent) about these changes" }
+        if id == "own" { return controller?.reviewing == true ? "The Lead's own latest prompt's changes" : "Back to the workers' changes" }
+        if id.hasPrefix("merge.") { return "Merge \(id.dropFirst(6))'s branch into the Lead's checkout, after the project's checks" }
+        if id.hasPrefix("send.") { return "Send the comments to \(id.dropFirst(5)) as one message" }
+        if id.hasPrefix("note.") { return controller?.review?.note(String(id.dropFirst(5))) }
+        if id.hasPrefix("c.edit.") { return "Change this comment" }
+        if id.hasPrefix("c.delete.") { return "Delete this comment" }
         if id.hasPrefix("askfile.") { return "Ask \(agent) about the change to \(name("askfile."))" }
         if id.hasPrefix("openfile.") { return "Open \(name("openfile.")) above the terminal" }
         if id.hasPrefix("file.") { return open.contains(String(id.dropFirst(5))) ? "Hide the changes" : "Show the changes" }
@@ -1001,7 +1090,7 @@ final class PromptChangesCanvas: PageCanvas {
 
     /// How far open a file is: 0 folded, 1 unfolded, part way while it moves (eased out).
     private func openness(_ path: String) -> CGFloat {
-        guard let m = moving[path] else { return open.contains(path) && diffs[path] != nil ? 1 : 0 }
+        guard let m = moving[path] else { return open.contains(path) && diffFor(path) != nil ? 1 : 0 }
         let t = min(1, max(0, (CACurrentMediaTime() - m.start) / Self.foldTime))
         let eased = 1 - pow(1 - t, 3)
         return m.from + (m.to - m.from) * CGFloat(eased)
@@ -1012,7 +1101,7 @@ final class PromptChangesCanvas: PageCanvas {
         let from = openness(path)
         if on {
             open.insert(path)
-            guard diffs[path] != nil else {
+            guard diffFor(path) != nil else {
                 openOnLoad.insert(path)
                 load(path)
                 return refit()
@@ -1043,7 +1132,14 @@ final class PromptChangesCanvas: PageCanvas {
     private var prefetching = false
     func prefetch() {
         // Only while the panel's open (it's asked at every refresh of what's changed).
-        guard let c = controller, c.expanded, !prefetching else { return }
+        guard let c = controller, c.expanded else { return }
+        // A Lead's review: each worker's whole diff, read again as it changes.
+        if c.reviewing, let r = c.review {
+            r.watching = true
+            r.refresh()
+            return
+        }
+        guard !prefetching else { return }
         prefetching = true
         let key = c.shown.key
         c.tracker.diffs(prompt: c.shown.promptID) { [weak self] all in
@@ -1058,6 +1154,7 @@ final class PromptChangesCanvas: PageCanvas {
     }
 
     private func load(_ path: String) {
+        if let (name, _) = reviewKey(path) { return controller?.review?.loadDiff(name) ?? () }
         guard let t = controller?.tracker, !loading.contains(path) else { return }
         loading.insert(path)
         t.diff(path, prompt: controller?.shown.promptID) { [weak self] f in
@@ -1078,7 +1175,8 @@ final class PromptChangesCanvas: PageCanvas {
         if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "c" { return copy(nil) }
         if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "a" { return selectAll(nil) }
         switch e.keyCode {
-        case 53: if ordered != nil { anchor = nil; focus = nil; needsDisplay = true } else { controller?.collapse() }
+        case 53:
+            if composing != nil { cancelComment() } else if ordered != nil { anchor = nil; focus = nil; needsDisplay = true } else { controller?.collapse() }
         case 123: controller?.step(-1)
         case 124: controller?.step(1)
         default: super.keyDown(with: e)
@@ -1087,7 +1185,9 @@ final class PromptChangesCanvas: PageCanvas {
 
     override func render() -> CGFloat {
         guard let c = controller else { return 0 }
-        if !measuring { rows = []; diffAreas = [] }
+        if !measuring { rows = []; diffAreas = []; groupTops = [:] }
+        composeField = nil
+        if c.reviewing, let r = c.review { return renderReview(c, r) }
         let t = c.shown
         let pad: CGFloat = 16
         let w = bounds.width - pad * 2
@@ -1106,6 +1206,10 @@ final class PromptChangesCanvas: PageCanvas {
             let place = "\(i)/\(n)", pf = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
             right -= PageCanvas.textWidth(place, pf) + 6
             text(place, pf, th.dimText, x: right, y: y + 4, width: 60)
+        }
+        // On a Lead with its workers' work, back to it.
+        if c.pillIsWork {
+            right -= button("Workers", id: "own", x: right, y: y - 2, height: 26, symbol: "person.2", style: .plain, rightAligned: true) { [weak c] in c?.toggleOwn() } + 4
         }
         text(t.title, .systemFont(ofSize: 13.5, weight: .bold), th.foreground, x: pad, y: y + 3, width: right - pad - 4)
         y += 28
@@ -1126,95 +1230,479 @@ final class PromptChangesCanvas: PageCanvas {
             y += paragraph("Nothing changed.", .systemFont(ofSize: 12), th.dimText, x: pad, y: y, width: w) + 10
         }
         for f in t.files {
-            let unfolded = open.contains(f.path)
-            // How far open it is (0 to 1): part way while it folds or unfolds.
-            let shown = openness(f.path)
-            let r = NSRect(x: pad, y: y, width: w, height: 32)
-            let id = "file." + f.path
-            fill(r, hover == id ? th.foreground.withAlphaComponent(0.08) : th.surface.withAlphaComponent(0.6), radius: PageCanvas.radius)
-            // The chevron turns from › to ⌄ as it opens.
-            let chev = NSRect(x: r.minX + 8, y: r.minY, width: 12, height: r.height)
-            if visible(chev), let ctx = NSGraphicsContext.current?.cgContext {
-                ctx.saveGState()
-                ctx.translateBy(x: chev.midX, y: chev.midY)
-                ctx.rotate(by: .pi / 2 * shown)
-                ctx.translateBy(x: -chev.midX, y: -chev.midY)
-                symbol("chevron.right", chev, th.dimText, size: 9, weight: .bold)
-                ctx.restoreGState()
-            }
-            let name = (f.path as NSString).lastPathComponent
-            let dir = (f.path as NSString).deletingLastPathComponent
-            let nf = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-            let stat = f.binary ? "binary" : "+\(f.added) −\(f.removed)"
-            let sf = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
-            let sw = PageCanvas.textWidth(stat, sf)
-            var x = r.minX + 26
-            // The kind of change, for a file that's new or gone.
-            if f.change != .modified {
-                x += pill(f.change == .added ? "new" : "deleted", x: x, y: r.minY + 7, height: 18, color: f.change == .added ? th.green : th.red,
-                          font: .systemFont(ofSize: 10, weight: .bold)) + 6
-            }
-            let right = r.maxX - sw - 12 - (hover == id || hover == "openfile." + f.path || hover == "askfile." + f.path ? 60 : 0)
-            let nw = min(PageCanvas.textWidth(name, nf) + 2, right - x - 8)
-            text(name, nf, f.change == .deleted ? th.dimText : th.foreground, x: x, y: r.minY + 8, width: nw)
-            if !dir.isEmpty, nw + 30 < right - x { text(dir, .systemFont(ofSize: 11.5), th.dimText, x: x + nw + 6, y: r.minY + 9, width: right - x - nw - 6) }
-            if f.binary {
-                text(stat, sf, th.dimText, x: r.maxX - sw - 12, y: r.minY + 9, width: sw)
-            } else {
-                let a = "+\(f.added)", d = "−\(f.removed)"
-                text(a, sf, th.green, x: r.maxX - sw - 12, y: r.minY + 9, width: sw)
-                text(d, sf, th.red, x: r.maxX - 12 - PageCanvas.textWidth(d, sf), y: r.minY + 9, width: sw)
-            }
-            hit(r, id) { [weak self] in self?.setOpen(f.path, !unfolded) }
-            // On the row while the pointer's on it: ask the agent about this change, and open the file.
-            let rowHot = hover == id || hover == "openfile." + f.path || hover == "askfile." + f.path
-            if rowHot {
-                var bx = r.maxX - sw - 40
-                if f.change != .deleted {
-                    let o = NSRect(x: bx, y: r.minY + 3, width: 26, height: 26)
-                    if hover == "openfile." + f.path { fill(o, th.foreground.withAlphaComponent(0.1), radius: PageCanvas.radius) }
-                    symbol("arrow.up.right.square", o, th.accent, size: 11)
-                    hit(o, "openfile." + f.path) { [weak c] in c?.open(f.path) }
-                    bx -= 28
-                }
-                let a = NSRect(x: bx, y: r.minY + 3, width: 26, height: 26)
-                if hover == "askfile." + f.path { fill(a, th.foreground.withAlphaComponent(0.1), radius: PageCanvas.radius) }
-                symbol("sparkles", a, th.accent, size: 11)
-                hit(a, "askfile." + f.path) { [weak c] in c?.ask(about: [f.path]) }
-            }
-            y += 36
-            guard shown > 0 else { continue }
-            if let d = diffs[f.path], !d.isBinary {
-                // Its whole height, and as much of it as shows: it unfolds from the top, under its row (or folds up).
-                let full = CGFloat(d.lines.count) * PageCanvas.diffLineH + 10
-                let part = (full * shown).rounded()
-                let clip = NSRect(x: pad, y: y, width: w, height: part)
-                if !measuring { diffAreas.append((f.path, clip)) }
-                if !measuring, visible(clip), let ctx = NSGraphicsContext.current?.cgContext {
-                    ctx.saveGState()
-                    ctx.clip(to: clip)
-                    var n = 0
-                    // Long lines scroll sideways (see `scrollWheel`), each file on its own.
-                    let dx = min(scrollX[f.path] ?? 0, maxScroll(f.path, d, width: w))
-                    _ = diffLines(d, x: pad, y: y, width: w, scrollX: dx) { [unowned self] l, bottom, textX in
-                        // Its lines take a selection once it's all the way open.
-                        if l.kind != .hunk, shown >= 1 {
-                            self.rows.append(Row(key: "\(f.path)#\(n)", rect: NSRect(x: pad, y: bottom - PageCanvas.diffLineH, width: w, height: PageCanvas.diffLineH),
-                                                 textX: textX, column: textX + dx, text: l.text.replacingOccurrences(of: "\t", with: "    ")))
-                        }
-                        n += 1
-                        return bottom
-                    }
-                    ctx.restoreGState()
-                }
-                y += part
-            } else if unfolded {
-                y += paragraph(loading.contains(f.path) ? "Loading…" : f.binary ? "Binary file." : "No changes to show.",
-                               .systemFont(ofSize: 12), th.dimText, x: pad + 26, y: y, width: w - 26) + 10
-            }
+            y = drawFile(f, key: f.path, worker: nil, y: y, pad: pad, w: w)
         }
         drawSelection()
         return y + 6
+    }
+
+    /// One changed file's row, and under it its diff as far as it's unfolded; where what's next goes. `key` names it among
+    /// the files listed (its path; in a Lead's review, its worker's name and its path), and `worker` is whose it is in a
+    /// review: its diff's lines then take comments.
+    private func drawFile(_ f: ChangedFile, key: String, worker: String?, y y0: CGFloat, pad: CGFloat, w: CGFloat) -> CGFloat {
+        guard let c = controller else { return y0 }
+        var y = y0
+        let unfolded = open.contains(key)
+        // How far open it is (0 to 1): part way while it folds or unfolds.
+        let shown = openness(key)
+        let r = NSRect(x: pad, y: y, width: w, height: 32)
+        let id = "file." + key
+        fill(r, hover == id ? th.foreground.withAlphaComponent(0.08) : th.surface.withAlphaComponent(0.6), radius: PageCanvas.radius)
+        // The chevron turns from › to ⌄ as it opens.
+        let chev = NSRect(x: r.minX + 8, y: r.minY, width: 12, height: r.height)
+        if visible(chev), let ctx = NSGraphicsContext.current?.cgContext {
+            ctx.saveGState()
+            ctx.translateBy(x: chev.midX, y: chev.midY)
+            ctx.rotate(by: .pi / 2 * shown)
+            ctx.translateBy(x: -chev.midX, y: -chev.midY)
+            symbol("chevron.right", chev, th.dimText, size: 9, weight: .bold)
+            ctx.restoreGState()
+        }
+        let name = (f.path as NSString).lastPathComponent
+        let dir = (f.path as NSString).deletingLastPathComponent
+        let nf = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        let stat = f.binary ? "binary" : "+\(f.added) −\(f.removed)"
+        let sf = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        let sw = PageCanvas.textWidth(stat, sf)
+        var x = r.minX + 26
+        // The kind of change, for a file that's new or gone.
+        if f.change != .modified {
+            x += pill(f.change == .added ? "new" : "deleted", x: x, y: r.minY + 7, height: 18, color: f.change == .added ? th.green : th.red,
+                      font: .systemFont(ofSize: 10, weight: .bold)) + 6
+        }
+        let rowHot = hover == id || hover == "openfile." + key || hover == "askfile." + key
+        let right = r.maxX - sw - 12 - (rowHot ? (worker == nil ? 60 : 32) : 0)
+        let nw = min(PageCanvas.textWidth(name, nf) + 2, right - x - 8)
+        text(name, nf, f.change == .deleted ? th.dimText : th.foreground, x: x, y: r.minY + 8, width: nw)
+        if !dir.isEmpty, nw + 30 < right - x { text(dir, .systemFont(ofSize: 11.5), th.dimText, x: x + nw + 6, y: r.minY + 9, width: right - x - nw - 6) }
+        if f.binary {
+            text(stat, sf, th.dimText, x: r.maxX - sw - 12, y: r.minY + 9, width: sw)
+        } else {
+            let a = "+\(f.added)", d = "−\(f.removed)"
+            text(a, sf, th.green, x: r.maxX - sw - 12, y: r.minY + 9, width: sw)
+            text(d, sf, th.red, x: r.maxX - 12 - PageCanvas.textWidth(d, sf), y: r.minY + 9, width: sw)
+        }
+        hit(r, id) { [weak self] in self?.setOpen(key, !unfolded) }
+        // On the row while the pointer's on it: open the file, and (for a prompt's changes) ask the agent about this change.
+        if rowHot {
+            var bx = r.maxX - sw - 40
+            if f.change != .deleted {
+                let o = NSRect(x: bx, y: r.minY + 3, width: 26, height: 26)
+                if hover == "openfile." + key { fill(o, th.foreground.withAlphaComponent(0.1), radius: PageCanvas.radius) }
+                symbol("arrow.up.right.square", o, th.accent, size: 11)
+                hit(o, "openfile." + key) { [weak c] in
+                    if let worker { c?.openWorkerFile(worker, f.path) } else { c?.open(f.path) }
+                }
+                bx -= 28
+            }
+            if worker == nil {
+                let a = NSRect(x: bx, y: r.minY + 3, width: 26, height: 26)
+                if hover == "askfile." + key { fill(a, th.foreground.withAlphaComponent(0.1), radius: PageCanvas.radius) }
+                symbol("sparkles", a, th.accent, size: 11)
+                hit(a, "askfile." + key) { [weak c] in c?.ask(about: [f.path]) }
+            }
+        }
+        y += 36
+        guard shown > 0 else { return y }
+        if let d = diffFor(key), !d.isBinary {
+            // Its whole height (with the comments under its lines), and as much of it as shows: it unfolds from the top,
+            // under its row (or folds up).
+            let notes = worker.map { comments(worker: $0, key: key, d) } ?? [:]
+            let room = notes.values.flatMap { $0 }.map { commentHeight($0.1, width: w) + 10 }.reduce(0, +) + (composing?.key == key ? Self.composerH + 10 : 0)
+            let full = CGFloat(d.lines.count) * PageCanvas.diffLineH + 10 + room
+            let part = (full * shown).rounded()
+            let clip = NSRect(x: pad, y: y, width: w, height: part)
+            if !measuring { diffAreas.append((key, clip)) }
+            // Drawn where it shows; and laid out while measuring too when a comment's being written in it (for its box).
+            if (!measuring && visible(clip)) || composing?.key == key {
+                let ctx = measuring ? nil : NSGraphicsContext.current?.cgContext
+                ctx?.saveGState()
+                ctx?.clip(to: clip)
+                var n = 0
+                // Long lines scroll sideways (see `scrollWheel`), each file on its own.
+                let dx = min(scrollX[key] ?? 0, maxScroll(key, d, width: w))
+                _ = diffLines(d, x: pad, y: y, width: w, scrollX: dx) { [unowned self] l, bottom, textX in
+                    let row = n
+                    n += 1
+                    // Its lines take a selection (and in a review, a click for a comment) once it's all the way open.
+                    if l.kind != .hunk, shown >= 1, !self.measuring {
+                        self.rows.append(Row(key: "\(key)#\(row)", rect: NSRect(x: pad, y: bottom - PageCanvas.diffLineH, width: w, height: PageCanvas.diffLineH),
+                                             textX: textX, column: textX + dx, text: l.text.replacingOccurrences(of: "\t", with: "    ")))
+                    }
+                    guard let worker else { return bottom }
+                    var y = bottom
+                    if let picked = self.composing, picked.key == key, picked.rows.contains(row), !self.measuring {
+                        // The lines a comment's being written on, marked.
+                        let band = NSRect(x: pad, y: bottom - PageCanvas.diffLineH, width: w, height: PageCanvas.diffLineH)
+                        self.fill(band, self.th.accent.withAlphaComponent(0.16))
+                        self.fill(NSRect(x: pad, y: band.minY, width: 2, height: band.height), self.th.accent)
+                    }
+                    for (i, cm) in notes[row] ?? [] {
+                        y = self.drawComment(cm, worker: worker, index: i, x: pad + 30, y: y + 4, width: w - 42) + 6
+                    }
+                    if let picked = self.composing, picked.key == key, picked.rows.upperBound == row {
+                        y = self.drawComposer(x: pad + 30, y: y + 4, width: w - 42) + 6
+                    }
+                    return y
+                }
+                ctx?.restoreGState()
+            }
+            y += part
+        } else if unfolded {
+            let reading = worker.map { c.review?.isReading($0) == true } ?? loading.contains(key)
+            y += paragraph(reading ? "Loading…" : f.binary ? "Binary file." : "No changes to show.",
+                           .systemFont(ofSize: 12), th.dimText, x: pad + 26, y: y, width: w - 26) + 10
+        }
+        return y
+    }
+
+    // MARK: A Lead's review
+
+    /// A worker's file among those listed in a Lead's review.
+    static func key(_ worker: String, _ path: String) -> String { worker + ":" + path }
+
+    /// The worker and path a review's key names (a worker's name has no colon); nil outside a review.
+    private func reviewKey(_ key: String) -> (worker: String, path: String)? {
+        guard controller?.reviewing == true, let i = key.firstIndex(of: ":") else { return nil }
+        return (String(key[..<i]), String(key[key.index(after: i)...]))
+    }
+
+    /// A listed file's diff, once it's here.
+    private func diffFor(_ key: String) -> DiffFile? {
+        if let (name, path) = reviewKey(key) { return controller?.review?.files(name)?.first { $0.path == path } }
+        return diffs[key]
+    }
+
+    /// Where each worker's group starts, as last drawn (to bring it into view).
+    private var groupTops: [String: CGFloat] = [:]
+    /// The worker to unfold once its diff is here (the review was opened on it).
+    private var unfoldWorker: String?
+
+    /// The workers' work, worker by worker: ready ones first, each under its header, then its files.
+    private func renderReview(_ c: PromptChangesController, _ r: LeadReview) -> CGFloat {
+        let pad: CGFloat = 16
+        let w = bounds.width - pad * 2
+        var y: CGFloat = 12
+        let listed = r.listed
+        var right = bounds.width - pad + 6
+        right -= button("", id: "close", x: right, y: y - 2, height: 26, symbol: "xmark", style: .plain, rightAligned: true) { [weak c] in c?.collapse() } + 2
+        // The Lead's own latest prompt's changes, when it has some.
+        if c.active, !c.tracker.files.isEmpty {
+            right -= button("Lead's prompt", id: "own", x: right, y: y - 2, height: 26, symbol: "text.bubble", style: .plain, rightAligned: true) { [weak c] in
+                c?.toggleOwn()
+            } + 4
+        }
+        text("Workers' changes", .systemFont(ofSize: 13.5, weight: .bold), th.foreground, x: pad, y: y + 3, width: right - pad - 4)
+        y += 28
+        let files = listed.map(\.files).reduce(0, +), added = listed.map(\.added).reduce(0, +), removed = listed.map(\.removed).reduce(0, +)
+        let workers = listed.count == 1 ? "1 worker" : "\(listed.count) workers"
+        let summary = "\(files) file\(files == 1 ? "" : "s") · +\(added) −\(removed) across \(workers), not merged yet · click a line to comment on it, Shift-click for the lines between"
+        y += paragraph(summary, .systemFont(ofSize: 11.5, weight: .medium), th.dimText, x: pad, y: y, width: w) + 12
+        for wk in listed {
+            if !measuring { groupTops[wk.name] = y }
+            y = drawWorker(wk, r, y: y, pad: pad, w: w)
+            let diff = r.files(wk.name)
+            if let diff {
+                if diff.isEmpty { y += paragraph("Nothing to show.", .systemFont(ofSize: 12), th.dimText, x: pad + 12, y: y, width: w - 12) + 10 }
+                for d in diff {
+                    let f = ChangedFile(path: d.path, change: d.oldPath == nil ? .added : d.newPath == nil ? .deleted : .modified,
+                                        added: d.added, removed: d.removed, binary: d.isBinary)
+                    y = drawFile(f, key: Self.key(wk.name, d.path), worker: wk.name, y: y, pad: pad, w: w)
+                }
+            } else {
+                y += paragraph("Reading \(wk.name)'s changes…", .systemFont(ofSize: 12), th.dimText, x: pad + 12, y: y, width: w - 12) + 10
+            }
+            y += 10
+        }
+        drawSelection()
+        return y + 6
+    }
+
+    /// A worker's header: its chip in its state's color, its state, Send N comments and Approve & merge; under it, its
+    /// branch, +N −M and what just happened. Where its files go.
+    private func drawWorker(_ wk: LeadReview.Worker, _ r: LeadReview, y y0: CGFloat, pad: CGFloat, w: CGFloat) -> CGFloat {
+        let name = wk.name
+        let n = r.comments[name]?.count ?? 0
+        let state = wk.ready ? "Ready to review" : "Working"
+        let cf = NSFont.systemFont(ofSize: 11.5, weight: .semibold), stf = NSFont.systemFont(ofSize: 12, weight: .medium)
+        let bf = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let send = "Send \(n) comment\(n == 1 ? "" : "s")"
+        // The buttons on the name's line when they fit beside it and its state, else on a line of their own under them.
+        let buttonsW = PageCanvas.textWidth("Approve & merge", bf) + 24 + (n > 0 ? PageCanvas.textWidth(send, bf) + 40 + 6 : 0)
+        let inline = 12 + PageCanvas.textWidth(name, cf) + 16 + 10 + PageCanvas.textWidth(state, stf) + 16 + buttonsW + 8 <= w
+        let box = NSRect(x: pad, y: y0, width: w, height: inline ? 54 : 86)
+        let tint = wk.color
+        fill(box, tint.withAlphaComponent(th.isDark ? 0.08 : 0.06), radius: PageCanvas.radius)
+        fill(NSRect(x: box.minX, y: box.minY + 6, width: 3, height: box.height - 12), tint, radius: 1.5)
+        // Right to left: Approve & merge, then Send N comments when there are some.
+        var right = box.maxX - 8
+        let by = inline ? box.minY + 7 : box.minY + 54
+        right -= button("Approve & merge", id: "merge." + name, x: right, y: by, height: 26, style: .primary, rightAligned: true) { [weak r] in
+            r?.merge(name)
+        } + 6
+        if n > 0 {
+            right -= button(send, id: "send." + name, x: right, y: by, height: 26, symbol: "paperplane",
+                            style: .secondary, rightAligned: true) { [weak r] in r?.sendComments(name) } + 6
+        }
+        if !inline { right = box.maxX - 8 }
+        // The worker, in its state's color (a ready one's green).
+        var x = box.minX + 12
+        let cw = min(PageCanvas.textWidth(name, cf) + 16, max(40, right - x - 40))
+        let chip = NSRect(x: x, y: box.minY + 10, width: cw, height: 20)
+        fill(chip, tint.withAlphaComponent(th.isDark ? 0.24 : 0.16), radius: 5)
+        text(name, cf, th.isDark ? tint.mix(.white, 0.55) : tint.mix(.black, 0.4), x: chip.minX + 8, y: chip.minY + 3, width: cw - 16, align: .center)
+        x = chip.maxX + 10
+        if right - x > 30 {
+            text(state, stf, wk.ready ? (th.isDark ? tint : tint.mix(.black, 0.25)) : th.dimText, x: x, y: box.minY + 12, width: right - x - 8)
+        }
+        // Its branch, dim, its lines added and removed, and what just happened ("Merging…", "Not merged: …").
+        let mf = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        let branch = wk.info.worktree?.branch ?? "the Lead's folder"
+        var bx = box.minX + 12
+        let note = r.note(name)
+        bx += text(branch, mf, th.dimText, x: bx, y: box.minY + 35, width: min(260, (box.maxX - bx) * 0.45)) + 10
+        let mono = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        if wk.added + wk.removed > 0 {
+            bx += text("+\(wk.added)", mono, th.green, x: bx, y: box.minY + 34, width: 70) + 5
+            bx += text("−\(wk.removed)", mono, th.red, x: bx, y: box.minY + 34, width: 70) + 12
+        }
+        if let note {
+            let bad = note.hasPrefix("Not ")
+            let nw = text(note, .systemFont(ofSize: 11.5, weight: .medium), bad ? th.red : th.dimText, x: bx, y: box.minY + 34, width: max(0, box.maxX - bx - 10))
+            // All of it under the pointer, when it's cut off.
+            hit(NSRect(x: bx, y: box.minY + 32, width: nw, height: 18), "note." + name) {}
+        } else if n > 0 {
+            text("\(n) comment\(n == 1 ? "" : "s") waiting", .systemFont(ofSize: 11.5), th.dimText, x: bx, y: box.minY + 34, width: max(0, box.maxX - bx - 10))
+        }
+        return box.maxY + 6
+    }
+
+    /// The panel opens on a worker: its first file unfolds once its diff is here, its group brought into view.
+    func unfold(worker: String?) {
+        unfoldWorker = worker
+        if let worker, controller?.review?.files(worker) == nil { controller?.review?.loadDiff(worker) }
+        reviewChanged()
+    }
+
+    /// The workers' diffs or facts changed: what was waiting for a diff unfolds.
+    func reviewChanged() {
+        scrollMax = [:]
+        guard let c = controller, c.reviewing, let r = c.review else { return }
+        for key in openOnLoad where open.contains(key) && diffFor(key) != nil {
+            openOnLoad.remove(key)
+            move(key, from: 0, to: 1)
+        }
+        if let name = unfoldWorker, let files = r.files(name) {
+            unfoldWorker = nil
+            if let first = files.first {
+                let key = Self.key(name, first.path)
+                open.insert(key)
+                move(key, from: 0, to: 1)
+            }
+            // At the top of the panel, once it's laid out with it.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let top = self.groupTops[name] else { return }
+                self.controller?.update()
+                self.scroll(NSPoint(x: 0, y: max(0, top - 6)))
+            }
+        }
+    }
+
+    /// A new theme: the comment box's words in its colors.
+    func restyle() { field.restyle() }
+
+    /// The panel folded: a comment being written is let go (those kept stay with the review).
+    func folded() {
+        composing = nil
+        unfoldWorker = nil
+    }
+
+    // MARK: Comments
+
+    /// The lines a comment's being written on (in a review), and which comment when one's being changed.
+    private struct Composing {
+        let key: String
+        var rows: ClosedRange<Int>
+        var editing: Int?
+    }
+    private var composing: Composing? {
+        didSet {
+            if composing == nil {
+                field.stringValue = ""
+                if field.superview != nil {
+                    let had = window?.firstResponder === field.currentEditor() || window?.firstResponder === field
+                    field.removeFromSuperview()
+                    if had { window?.makeFirstResponder(self) }
+                }
+            }
+        }
+    }
+    private lazy var field: ReviewCommentField = {
+        let f = ReviewCommentField()
+        f.onSave = { [weak self] in self?.saveComment() }
+        f.onCancel = { [weak self] in self?.cancelComment() }
+        return f
+    }()
+    /// Where the comment box's field goes (set as the diffs are laid out).
+    private var composeField: NSRect?
+    private static let composerH: CGFloat = 98
+
+    /// The comments waiting for `worker` on this file, by the row each shows under (with its place in the worker's list);
+    /// not the one being changed.
+    private func comments(worker: String, key: String, _ d: DiffFile) -> [Int: [(Int, ReviewComment)]] {
+        var under: [Int: [(Int, ReviewComment)]] = [:]
+        for (i, cm) in (controller?.review?.comments[worker] ?? []).enumerated() where cm.path == d.path {
+            if let e = composing, e.key == key, e.editing == i { continue }
+            if let row = ReviewComments.row(of: cm, in: d) { under[row, default: []].append((i, cm)) }
+        }
+        return under
+    }
+
+    private static let commentFont = NSFont.systemFont(ofSize: 12.5)
+    private func commentHeight(_ c: ReviewComment, width: CGFloat) -> CGFloat {
+        paragraphHeight(c.text, Self.commentFont, width: width - 42 - 74) + 30
+    }
+
+    /// A comment waiting to be sent, under its line: where, its words, Edit and ×. The box's bottom.
+    private func drawComment(_ c: ReviewComment, worker: String, index: Int, x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
+        let textW = width - 74
+        let box = NSRect(x: x, y: y, width: width, height: commentHeight(c, width: width + 42))
+        fill(box, th.accent.withAlphaComponent(th.isDark ? 0.12 : 0.08), radius: 7)
+        stroke(box, th.accent.withAlphaComponent(0.45), radius: 7)
+        let at = c.endLine.map { $0 != c.line ? "Lines \(c.line)–\($0)" : "Line \(c.line)" } ?? "Line \(c.line)"
+        text(at + " · not sent yet", .systemFont(ofSize: 11, weight: .medium), th.dimText, x: box.minX + 10, y: box.minY + 6, width: textW)
+        paragraph(c.text, Self.commentFont, th.foreground, x: box.minX + 10, y: box.minY + 22, width: textW)
+        let del = NSRect(x: box.maxX - 24, y: box.minY + 4, width: 18, height: 18)
+        let id = "\(worker).\(index)"
+        if hover == "c.delete." + id { fill(del, th.foreground.withAlphaComponent(0.1), radius: 4) }
+        text("×", .systemFont(ofSize: 13, weight: .medium), th.dimText, x: del.minX, y: del.minY, width: del.width, align: .center)
+        let ef = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        let ew = PageCanvas.textWidth("Edit", ef) + 10
+        let edit = NSRect(x: del.minX - ew - 2, y: box.minY + 4, width: ew, height: 18)
+        if hover == "c.edit." + id { fill(edit, th.foreground.withAlphaComponent(0.1), radius: 4) }
+        text("Edit", ef, th.accent, x: edit.minX, y: edit.minY + 2, width: ew, align: .center)
+        hit(edit, "c.edit." + id) { [weak self] in self?.editComment(worker, index) }
+        hit(del, "c.delete." + id) { [weak self] in self?.deleteComment(worker, index) }
+        return box.maxY
+    }
+
+    /// The box a comment's typed in (the field sits in it), with Comment and Cancel under it. Its bottom.
+    private func drawComposer(x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
+        let fieldH: CGFloat = 54
+        let box = NSRect(x: x, y: y, width: width, height: Self.composerH)
+        composeField = NSRect(x: box.minX + 10, y: box.minY + 8, width: box.width - 20, height: fieldH - 6)
+        fill(box, th.isDark ? NSColor.black.withAlphaComponent(0.25) : th.background, radius: 7)
+        stroke(box, th.accent.withAlphaComponent(0.7), radius: 7)
+        let by = box.maxY - 34
+        var right = box.maxX - 8
+        right -= button("Comment", id: "comment.save", x: right, y: by, height: 26, style: .primary, rightAligned: true) { [weak self] in self?.saveComment() } + 6
+        right -= button("Cancel", id: "comment.cancel", x: right, y: by, height: 26, style: .plain, rightAligned: true) { [weak self] in self?.cancelComment() } + 6
+        let hint = "Return keeps it · Shift-Return for a new line · Esc lets it go", hf = NSFont.systemFont(ofSize: 11)
+        let room = right - box.minX - 16
+        text(PageCanvas.textWidth(hint, hf) <= room ? hint : "Return keeps it", hf, th.dimText, x: box.minX + 10, y: by + 6, width: max(0, room))
+        return box.maxY
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        placeField()
+    }
+
+    /// The comment box's field, where the diff left room for it.
+    private func placeField() {
+        guard composing != nil, let r = composeField else {
+            if composing == nil, field.superview != nil { field.removeFromSuperview() }
+            return
+        }
+        if field.superview !== self {
+            addSubview(field)
+            field.restyle()
+            window?.makeFirstResponder(field)
+        }
+        if field.frame != r { field.frame = r }
+    }
+
+    /// A click on row `row` of a review's diff `key` (Shift: taking in the rows from the comment being started).
+    private func clickRow(_ key: String, _ row: Int, extend: Bool) {
+        guard let d = diffFor(key), d.lines.indices.contains(row), ReviewComments.commentable(d.lines[row]) else { return }
+        if extend, let c = composing, c.key == key {
+            compose(key, min(c.rows.lowerBound, row)...max(c.rows.upperBound, row), editing: c.editing, text: field.stringValue)
+        } else {
+            compose(key, row...row)
+        }
+    }
+
+    /// Starts a comment on `rows`, or changes comment `editing`.
+    private func compose(_ key: String, _ rows: ClosedRange<Int>, editing: Int? = nil, text: String = "") {
+        anchor = nil
+        focus = nil
+        composing = Composing(key: key, rows: rows, editing: editing)
+        field.stringValue = text
+        field.placeholderString = rows.count == 1 ? "Comment on this line" : "Comment on these \(rows.count) lines"
+        refit()
+        display()
+        if let r = composeField { scrollToVisible(r.insetBy(dx: 0, dy: -50)) }
+        window?.makeFirstResponder(field)
+    }
+
+    /// Keeps what's typed as a comment for the worker.
+    func saveComment() {
+        guard let c = composing, let (name, _) = reviewKey(c.key), let d = diffFor(c.key), let r = controller?.review else { return }
+        let words = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty, let cm = ReviewComments.comment(on: c.rows, of: d, text: words) else { return cancelComment() }
+        var list = r.comments[name] ?? []
+        if let i = c.editing, list.indices.contains(i) { list[i] = cm } else { list.append(cm) }
+        r.comments[name] = list
+        composing = nil
+        refit()
+        window?.makeFirstResponder(self)
+    }
+
+    func cancelComment() {
+        composing = nil
+        refit()
+        window?.makeFirstResponder(self)
+    }
+
+    private func editComment(_ worker: String, _ index: Int) {
+        guard let cm = controller?.review?.comments[worker]?[safe: index] else { return }
+        let key = Self.key(worker, cm.path)
+        guard let d = diffFor(key), let rows = ReviewComments.rows(of: cm, in: d) else { return }
+        compose(key, rows, editing: index, text: cm.text)
+    }
+
+    private func deleteComment(_ worker: String, _ index: Int) {
+        guard let r = controller?.review, r.comments[worker]?.indices.contains(index) == true else { return }
+        r.comments[worker]?.remove(at: index)
+        if r.comments[worker]?.isEmpty == true { r.comments[worker] = nil }
+        if let c = composing, reviewKey(c.key)?.worker == worker, c.editing != nil { composing = nil }
+        refit()
+    }
+
+    /// Dev aid: a click (Shift-click) on the `row`'th diff line shown, by mouse events.
+    func devClickRow(_ row: Int, shift: Bool) -> String {
+        display()
+        guard let w = window, rows.indices.contains(row) else { return "no row \(row) (\(rows.count))" }
+        let r = rows[row]
+        let p = convert(NSPoint(x: r.textX + 3 * Self.charW, y: r.rect.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: shift ? [.shift] : [], timestamp: 0, windowNumber: w.windowNumber,
+                                             context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
+            type == .leftMouseDown ? mouseDown(with: e) : mouseUp(with: e)
+        }
+        return "composing=\(composing.map { "\($0.key) \($0.rows)" } ?? "-")"
+    }
+
+    func devType(_ text: String) {
+        field.stringValue = text
+        // As if typed: the insertion point after it.
+        field.currentEditor()?.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+        needsDisplay = true
+    }
+
+    var devReviewState: String {
+        "open=\(open.sorted()) composing=\(composing.map { "\($0.key) \($0.rows)" } ?? "-") field=\(field.superview != nil ? "\(Int(field.frame.minX)),\(Int(field.frame.minY)) \(Int(field.frame.width))x\(Int(field.frame.height))" : "-") "
+            + "groups=\(groupTops.mapValues { Int($0) }) rows=\(rows.count) focus=\(window.map { w in w.firstResponder === self ? "list" : (w.firstResponder as? NSView)?.isDescendant(of: field) == true || w.firstResponder === field.currentEditor() ? "field" : "other" } ?? "-")"
     }
 
     // MARK: Scrolling long lines sideways
@@ -1252,7 +1740,7 @@ final class PromptChangesCanvas: PageCanvas {
     /// there's no diff there with lines too long to show.
     @discardableResult
     func scrollSideways(at p: NSPoint, by step: CGFloat) -> Bool {
-        guard let area = diffAreas.first(where: { $0.rect.contains(p) }), let d = diffs[area.path] else { return false }
+        guard let area = diffAreas.first(where: { $0.rect.contains(p) }), let d = diffFor(area.path) else { return false }
         let most = maxScroll(area.path, d, width: area.rect.width)
         guard most > 0 else { return false }
         let now = min(scrollX[area.path] ?? 0, most)
@@ -1409,7 +1897,20 @@ final class PromptChangesCanvas: PageCanvas {
     override func mouseUp(with e: NSEvent) {
         guard selecting else { return super.mouseUp(with: e) }
         selecting = false
-        if ordered == nil { anchor = nil; focus = nil }
+        if ordered == nil {
+            // A click on a line of a Lead's review, without a drag: a comment on it (Shift: on the lines from the one begun).
+            if let at = anchor, controller?.reviewing == true, let hash = at.key.lastIndex(of: "#"), let n = Int(at.key[at.key.index(after: hash)...]) {
+                anchor = nil
+                focus = nil
+                return clickRow(String(at.key[..<hash]), n, extend: e.modifierFlags.contains(.shift))
+            }
+            anchor = nil
+            focus = nil
+        }
         needsDisplay = true
     }
+}
+
+private extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
 }
