@@ -238,7 +238,20 @@ extension Projects {
             let files = changes(script, in: lead)
             if !files.isEmpty { all.append((ProjectCollisions.lead, files)) }
         }
-        return (ProjectCollisions.find(all), bases)
+        // A file that's the same on both sides (one took the other's commit, say) merges without a word from git: left out.
+        let folders = Dictionary(workers.map { ($0.name, $0.folder) }, uniquingKeysWith: { a, _ in a })
+        func blob(_ who: String, _ file: String) -> String? {
+            guard let dir = who == ProjectCollisions.lead ? lead.map({ sh("git rev-parse --show-toplevel", in: $0, timeout: 5).out.trimmingCharacters(in: .whitespacesAndNewlines) }) : folders[who],
+                  !dir.isEmpty else { return nil }
+            let r = sh("git hash-object -- \(shellQuote(file)) 2>/dev/null", in: dir, timeout: 5)
+            let h = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
+            return r.ok && !h.isEmpty ? h : nil
+        }
+        let found = ProjectCollisions.find(all).filter { c in
+            guard let a = blob(c.a, c.file), let b = blob(c.b, c.file) else { return true }
+            return a != b
+        }
+        return (found, bases)
     }
 
     /// The collisions found, kept for the UI; each pair and file the Lead hasn't been told of, told.
