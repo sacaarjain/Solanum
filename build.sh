@@ -173,9 +173,38 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>SolanumRepo</key><string>$(xml "$REPO")</string>
   <key>SolanumCommit</key><string>$COMMIT</string>
   <key>SolanumBranch</key><string>$(xml "$BRANCH")</string>
-  <!-- Listed under Finder's Open With for text files (Alternate rank: never made the default app). -->
+  <!-- Theme files (Name.solanumtheme, a zip of a theme and its pictures: Core/ThemePackFile.swift), Solanum's own. -->
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>app.solanum.theme</string>
+      <key>UTTypeDescription</key><string>Solanum Theme</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.archive</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><array><string>solanumtheme</string></array>
+        <key>public.mime-type</key><string>application/vnd.solanum.theme</string>
+      </dict>
+    </dict>
+  </array>
+  <!-- Theme links (solanum://theme/…), which offer to install the theme they carry. -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>Solanum Theme Link</string>
+      <key>CFBundleURLSchemes</key><array><string>solanum</string></array>
+    </dict>
+  </array>
+  <!-- Listed under Finder's Open With for text files (Alternate rank: never made the default app); theme files open
+       here when double-clicked (Owner). -->
   <key>CFBundleDocumentTypes</key>
   <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Solanum Theme</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>app.solanum.theme</string></array>
+    </dict>
     <dict>
       <key>CFBundleTypeName</key><string>Text</string>
       <key>CFBundleTypeRole</key><string>Editor</string>

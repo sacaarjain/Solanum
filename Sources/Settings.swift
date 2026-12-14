@@ -1638,7 +1638,7 @@ enum SettingsPages {
                 guard Config.shared.theme.isCustom else {
                     let a = NSAlert()
                     a.messageText = "Pick one of your own themes to share"
-                    a.informativeText = "Share Theme… proposes the theme in use to the marketplace. Make one with Customize (or a JSON file in the themes folder), switch to it, and share it from here."
+                    a.informativeText = "Share Theme… shares the theme in use: as a file, as a link, or in the marketplace. Make one with Customize (or a JSON file in the themes folder), switch to it, and share it from here."
                     if let w = v?.window { a.beginSheetModal(for: w) } else { a.runModal() }
                     return
                 }

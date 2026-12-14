@@ -1,6 +1,6 @@
 import Foundation
 
-// The themes marketplace: themes people share, in a GitHub repository (sacaarjain/solanum-themes), one folder each
+// The themes marketplace, before the themes service (ThemeService) is set up: themes people share, in a GitHub repository (sacaarjain/solanum-themes), one folder each
 // holding its theme.json (Solanum's theme format) and the pictures it names, listed in an index.json the repository
 // rebuilds as themes are merged. Both apps read the same files, so a theme looks the same on the Mac and on Windows.
 // Installing one copies its files into the themes folder (pictures renamed after it, so two themes' "background.jpg"
@@ -33,6 +33,12 @@ enum ThemeMarketplace {
         let image: String?
         /// Every file in its folder, as paths in the repository ("hyper-light/theme.json").
         let files: [String]
+        /// From the themes service (ThemeService), which counts these; the repository doesn't.
+        var fromService = false
+        var likes = 0
+        var installs = 0
+        /// Whether you liked it (signed in).
+        var liked = false
     }
 
     static func parseIndex(_ data: Data) -> [Entry] {
@@ -47,6 +53,13 @@ enum ThemeMarketplace {
     }
 
     /// "#RRGGBB" (or with alpha) as 0xRRGGBB, for drawing a theme's colors before it's installed.
+    /// Where its preview picture is read from: the service's copy, or its file in the repository.
+    static func previewURL(_ e: Entry) -> String? {
+        guard let file = e.image else { return nil }
+        if e.fromService { return ThemeService.preview(e.id) }
+        return rawBase + e.id + "/" + (file.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? file)
+    }
+
     static func rgb(_ hex: String) -> UInt32? {
         let h = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
         guard h.count >= 6, let v = UInt32(h.prefix(6), radix: 16) else { return nil }

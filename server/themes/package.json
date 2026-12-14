@@ -1,0 +1,22 @@
+{
+  "name": "solanum-themes",
+  "private": true,
+  "description": "Solanum's themes marketplace: a Cloudflare Worker with GitHub sign-in and a review queue.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "db:local": "wrangler d1 migrations apply solanum-themes --local",
+    "db:remote": "wrangler d1 migrations apply solanum-themes --remote",
+    "import-github": "node scripts/import-github.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "@cloudflare/workers-types": "^5.20261210.1",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.173.1"
+  }
+}

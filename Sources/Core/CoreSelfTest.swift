@@ -1342,6 +1342,7 @@ enum CoreSelfTest {
             markdownDocs(results)
             gitPages(results)
             missionControl(results)
+            themeSharing(results)
             snippetsAndPaste(results)
             spreadsheets(results)
             windowsProjects(results)

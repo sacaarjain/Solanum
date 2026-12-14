@@ -758,6 +758,12 @@ if CommandLine.arguments.contains("--restart-running") {
     exit(AppRestart.askRunningToRestart())
 }
 
+// A theme file double-clicked or a theme link clicked (registered by ThemeMarketShare): "Install it?", then installed.
+if let flag = CommandLine.arguments.firstIndex(of: "--open-theme"), CommandLine.arguments.indices.contains(flag + 1) {
+    exit(ThemeMarketShare.openFromCommandLine(CommandLine.arguments[flag + 1]))
+}
+
+ThemeMarketShare.registerFileTypes()
 // Claude Code in a tab reaches Solanum's projects through this (each tab's shell is told its name).
 Projects.startServer()
 exit(TerminalWindow.runApp())

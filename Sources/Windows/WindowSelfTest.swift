@@ -577,6 +577,22 @@ enum WindowSelfTest {
         results.check("settings: a theme packed to share", packedTheme?.id == "sea-sky" && packedJSON?["author"] as? String == "ann"
                       && packedJSON?["background-image"] as? String == "background.png"
                       && packedTheme.map { FileManager.default.fileExists(atPath: WindowsPath.join($0.folder, "background.png")) } == true)
+        // The same theme as a theme file and back, installed from it; and one without its picture as a link (ThemeMarketShare).
+        let sharePNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 64, 0, 0, 0, 32, 8, 6, 0, 0, 0, 0, 0, 0, 0])
+        try? sharePNG.write(to: URL(fileURLWithPath: sharePicture))
+        let themeFile = (try? ThemeMarketShare.prepare(shareSpec, file: shareFile, author: "ann")).map(ThemePack.file).flatMap { try? ThemePack.read($0) }
+        let installDir = URL(fileURLWithPath: WindowsPath.join(shareDir, "installed"))
+        let installed = themeFile.map { ThemeMarketShare.install($0, into: installDir, apply: false, reload: false) }
+        let installedJSON = FileManager.default.contents(atPath: WindowsPath.join(installDir.path, "sea-sky.json")).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        results.check("settings: a theme file shared and installed", themeFile?.pictures["background.png"] == sharePNG && (try? installed?.get()) == "Sea & Sky"
+                      && installedJSON?["background-image"] as? String == "sea-sky-background.png"
+                      && FileManager.default.contents(atPath: WindowsPath.join(installDir.path, "sea-sky-background.png")) == sharePNG)
+        var plainSpec = shareSpec
+        plainSpec.image = nil
+        try? ThemeFiles.json(plainSpec).write(to: shareFile)
+        let link = (try? ThemeMarketShare.prepare(plainSpec, file: shareFile, author: "")).flatMap { try? ThemePack.link($0) }
+        results.check("settings: a theme link", link.flatMap { try? ThemePack.read(link: $0) }?.name == "Sea & Sky")
+        try? ThemeFiles.json(shareSpec).write(to: shareFile)
         try? FileManager.default.removeItem(atPath: sharePicture)
         results.check("settings: not without its picture", ThemeShare.pack(shareSpec, file: shareFile, author: "ann", in: WindowsPath.join(shareDir, "out")) == nil)
         try? FileManager.default.removeItem(atPath: shareDir)
