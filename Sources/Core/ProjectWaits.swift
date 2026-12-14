@@ -59,7 +59,8 @@ enum ProjectWaits {
     }
 
     /// Run in the caller's folder: watches a GitHub Actions run (the newest on the folder's branch for "latest") until it
-    /// finishes, then shows it; exits as the run ended (0 when it succeeded).
+    /// finishes, then shows it; exits as the run ended (0 when it succeeded). One light look a minute: GitHub's API
+    /// allows an account 5,000 calls an hour, shared by every agent on it (gh run watch makes several every few seconds).
     static func githubScript(_ run: String) -> String {
         let pick = run == "latest"
             ? "b=$(git branch --show-current 2>/dev/null); id=$(gh run list ${b:+--branch \"$b\"} --limit 1 --json databaseId --jq '.[0].databaseId' 2>&1) || { echo \"$id\"; exit 2; }"
@@ -68,9 +69,14 @@ enum ProjectWaits {
 
         [ -n "$id" ] || { echo "No GitHub Actions run found for this branch."; exit 2; }
         echo "GitHub Actions run $id:"
-        gh run watch "$id" --exit-status --interval 20 >/dev/null 2>&1; s=$?
+        while :; do
+          st=$(gh run view "$id" --json status --jq .status 2>&1) || { echo "$st"; exit 2; }
+          [ "$st" = completed ] && break
+          sleep 60
+        done
+        c=$(gh run view "$id" --json conclusion --jq .conclusion 2>/dev/null)
         gh run view "$id" 2>&1 | head -n 40
-        exit $s
+        [ "$c" = success ]
         """
     }
 
