@@ -524,7 +524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         _ = add(view, "Switch Sidebar: Files / Agents", #selector(TerminalWindowController.toggleSidebarMode(_:)), "a", [.command, .control])
         _ = add(view, "Next in Project", #selector(TerminalWindowController.nextInProject(_:)), "`", [.control])
         _ = add(view, "Previous in Project", #selector(TerminalWindowController.previousInProject(_:)), "`", [.control, .shift])
-        _ = add(view, "Mission Control", #selector(TerminalWindowController.toggleMissionControl(_:)), "m", [.command, .control])
+        _ = add(view, "Review", #selector(TerminalWindowController.toggleReview(_:)), "m", [.command, .control])
         _ = add(view, "Pin Sidebar Folder", #selector(TerminalWindowController.togglePinnedSidebarFolder(_:)), "b", [.command, .shift])
         _ = add(view, "Toggle Right Sidebar", #selector(TerminalWindowController.toggleRightSidebar(_:)), "b", [.command, .option])
         _ = add(view, "Refresh Tab", #selector(TerminalWindowController.refreshTab(_:)), "r")

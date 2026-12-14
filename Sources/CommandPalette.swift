@@ -424,13 +424,13 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
             ?? NSApp.windows.lazy.compactMap { $0.windowController as? TerminalWindowController }.first
         let activeTab = front?.activeTab
         if activeTab?.group?.project == nil, activeTab?.worker == nil { out.append(newProject) }
-        // A project's Lead with its workers as cards beside it, and their diffs to review (MissionControl.swift).
+        // A worker's diff over its Lead, to comment on and merge (ProjectReview.swift).
         if let lead = activeTab?.group?.project?.lead {
-            let on = MissionControl.isOn(lead) && lead === activeTab
-            var mission = Item(title: "Projects: Mission Control", path: on ? "hide the workers' cards" : "the workers as cards beside the Lead, their diffs to review",
-                               shortcut: "⌃⌘M") { MissionControl.toggle(in: front) }
-            mission.keywords = "review queue diff workers cards lead merge comments"
-            out.append(mission)
+            let on = ProjectReview.isOpen(lead) && lead === activeTab
+            var review = Item(title: "Projects: Review", path: on ? "close the review" : "a worker's diff over the Lead, to comment on and merge",
+                              shortcut: "⌃⌘M") { ProjectReview.toggle(in: front) }
+            review.keywords = "review queue diff workers lead merge comments approve mission control"
+            out.append(review)
         }
         var chatView = Item(title: "Claude Code: Switch Between Chat and Terminal", path: "Two views of the Claude Code session in the focused pane", shortcut: "") {
             let wc = (NSApp.keyWindow?.windowController ?? NSApp.mainWindow?.windowController) as? TerminalWindowController

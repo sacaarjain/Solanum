@@ -1,9 +1,8 @@
 import Foundation
 
-// Mission Control's review (MissionControl.swift on the Mac): a worker's whole change read as one diff, file by file;
-// comments left on its lines, collected for each worker and sent to it as one message; the review queue's way through
-// the ready workers' files; and what a worker card says of a worker (its question, its last tool calls, its tests).
-// Foundation only, so Windows can have it later.
+// The review of a project's workers (ProjectReview.swift on the Mac): a worker's whole change read as one diff, file by
+// file; comments left on its lines, collected for each worker and sent to it as one message; and the way through the
+// ready workers' files. Foundation only, so Windows can have it later.
 
 /// A comment left on a line (or a run of lines) of a worker's diff, waiting to be sent to it.
 struct ReviewComment: Equatable {
@@ -96,137 +95,12 @@ enum ReviewComments {
         count == 0 ? "no changes" : "\(file + 1) of \(count) file\(count == 1 ? "" : "s")"
     }
 
-    // MARK: What a card says
-
-    /// What a worker's words say of its tests, in a few words: "48 tests pass", "tests pass", "2 tests fail" (nil: they
-    /// don't say). Read from its report today; the Projects engine's own checks (Projects.checkState) are to say it
-    /// for sure once they run.
-    static func testsNote(_ summary: String) -> String? {
-        let s = summary.lowercased()
-        func match(_ pattern: String) -> [String]? {
-            guard let re = try? NSRegularExpression(pattern: pattern),
-                  let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) else { return nil }
-            return (0..<m.numberOfRanges).map { i in Range(m.range(at: i), in: s).map { String(s[$0]) } ?? "" }
-        }
-        if let m = match(#"(\d+)\s+(?:tests?\s+|checks?\s+)?(?:fail(?:ed|ing|s|ures?)?)\b"#), let n = Int(m[1]), n > 0 {
-            return "\(n) test\(n == 1 ? "" : "s") fail"
-        }
-        if let m = match(#"(\d+)\s*/\s*(\d+)\s+(?:tests?|checks?)?\s*(?:pass|passed|passing)"#), let a = Int(m[1]), let b = Int(m[2]) {
-            return a == b ? "\(a) tests pass" : "\(b - a) of \(b) tests fail"
-        }
-        if let m = match(#"(\d+)\s+(?:(?:tests?|checks?)\s+)?(?:all\s+)?(?:pass|passed|passing|green)\b"#), let n = Int(m[1]) {
-            return "\(n) test\(n == 1 ? "" : "s") pass"
-        }
-        if match(#"\b(?:tests?|checks?|selftest)\s+(?:all\s+)?(?:pass|passed|passing|green)\b|\ball[- ]pass\b|\ball (?:tests|checks) pass"#) != nil {
-            return "tests pass"
-        }
-        return nil
-    }
-
-    /// A ready worker's line: "Ready to review · 3 files · tests pass".
-    static func readyLine(files: Int?, tests: String?) -> String {
-        var parts = ["Ready to review"]
-        if let n = files { parts.append(n == 0 ? "no changes" : "\(n) file\(n == 1 ? "" : "s")") }
-        if let t = tests { parts.append(t) }
-        return parts.joined(separator: " · ")
-    }
-
-    /// A worker's question in a line for its card, its command or file apart to be shown as code: "Asks: allow ",
-    /// "npm install", " in its worktree?". Any other question: its last line.
-    static func askLine(_ text: [String]) -> (before: String, code: String?, after: String) {
-        if let p = ChatCards.permission(text), let code = p.code.first {
-            if p.action == "run a command" { return ("Asks: allow ", code, " in its worktree?") }
-            return ("Asks: \(p.action) ", (code as NSString).lastPathComponent, "?")
-        }
-        let lines = text.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        let q = lines.last { $0.hasSuffix("?") } ?? lines.last ?? "a question in its tab"
-        return ("Asks: " + q, nil, "")
-    }
-
-    /// A question's option as a button on a card: "Yes", "Always", "No", or its own words, cut short.
-    static func optionLabel(_ label: String) -> String {
-        let l = label.lowercased()
-        if l == "yes" { return "Yes" }
-        if l.hasPrefix("yes") && (l.contains("don't ask again") || l.contains("allow all") || l.contains("always")) { return "Always" }
-        if l == "no" || l.hasPrefix("no,") || l.hasPrefix("no ") { return "No" }
-        let first = label.split(separator: ",").first.map(String.init) ?? label
-        return first.count > 26 ? String(first.prefix(25)) + "…" : first
-    }
-
-    /// How long something's been going: "40s", "4m", "1h 5m".
-    static func elapsed(_ seconds: TimeInterval) -> String {
-        let s = max(0, Int(seconds))
-        if s < 60 { return "\(s)s" }
-        if s < 3600 { return "\(s / 60)m" }
-        return "\(s / 3600)h \(s % 3600 / 60)m"
-    }
-
-    // MARK: A working worker's last tool calls
-
-    /// One of a session's tool calls, as Claude Code shows it: "Write(Export.swift)", with the lines it wrote.
-    struct ToolLine: Equatable {
-        var text: String
-        var added = 0
-        var removed = 0
-    }
-
-    /// A session's last `count` tool calls, oldest first, from its transcript's tail (its to-do list's updates left out).
-    static func recentTools(_ data: Data, count: Int = 3) -> [ToolLine] {
-        var out: [ToolLine] = []
-        func lines(_ s: Any?) -> Int {
-            guard let s = s as? String, !s.isEmpty else { return 0 }
-            return s.split(separator: "\n", omittingEmptySubsequences: false).count - (s.hasSuffix("\n") ? 1 : 0)
-        }
-        for raw in data.split(separator: UInt8(ascii: "\n")) {
-            guard raw.contains(UInt8(ascii: "t")),
-                  let record = try? JSONSerialization.jsonObject(with: Data(raw)) as? [String: Any],
-                  record["type"] as? String == "assistant", record["isSidechain"] as? Bool != true,
-                  let message = record["message"] as? [String: Any], let parts = message["content"] as? [[String: Any]] else { continue }
-            for part in parts where part["type"] as? String == "tool_use" {
-                let name = part["name"] as? String ?? "Tool"
-                guard name != "TodoWrite" else { continue }
-                let input = part["input"] as? [String: Any] ?? [:]
-                var t = ToolLine(text: toolText(name, input))
-                switch name {
-                case "Write": t.added = lines(input["content"])
-                case "Edit":
-                    t.added = lines(input["new_string"])
-                    t.removed = lines(input["old_string"])
-                case "MultiEdit":
-                    for e in input["edits"] as? [[String: Any]] ?? [] {
-                        t.added += lines(e["new_string"])
-                        t.removed += lines(e["old_string"])
-                    }
-                default: break
-                }
-                out.append(t)
-                if out.count > count * 4 { out.removeFirst(out.count - count) }
-            }
-        }
-        return Array(out.suffix(count))
-    }
-
-    /// "Write(Export.swift)", "Bash(npm test)", "Grep(signIn)".
-    static func toolText(_ name: String, _ input: [String: Any]) -> String {
-        func cut(_ s: String, _ n: Int = 48) -> String {
-            let line = s.split(separator: "\n").first.map(String.init) ?? s
-            return line.count > n ? String(line.prefix(n - 1)) + "…" : line
-        }
-        let shown = name.hasPrefix("mcp__") ? name.components(separatedBy: "__").last ?? name : name
-        if let p = input["file_path"] as? String ?? input["notebook_path"] as? String { return "\(shown)(\((p as NSString).lastPathComponent))" }
-        if let c = input["command"] as? String { return "\(shown)(\(cut(c)))" }
-        if let p = input["pattern"] as? String { return "\(shown)(\(cut(p, 32)))" }
-        if let d = input["description"] as? String { return "\(shown)(\(cut(d)))" }
-        if let u = input["url"] as? String ?? input["query"] as? String { return "\(shown)(\(cut(u)))" }
-        return shown
-    }
-
     private static func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 }
 
 extension CoreSelfTest {
-    /// Mission Control's review: comments as a message, the worker diff, the queue, and what its cards say.
-    static func missionControl(_ results: Results) {
+    /// The review: comments as a message, the worker diff, and the way through the ready workers.
+    static func projectReview(_ results: Results) {
         func check(_ name: String, _ cond: Bool, _ detail: @autoclosure () -> String = "") { results.check(name, cond, detail()) }
 
         let a = ReviewComment(path: "Sources/AuthStore.swift", line: 41, quoted: ["        guard !name.isEmpty else { throw AuthError.emptyUser }"],
@@ -303,41 +177,5 @@ extension CoreSelfTest {
               [s("fix-login", 2, 1), s("csv-export", 0, -1), s("gone", 0, -1)].joined(separator: " "))
         check("review: the file's place", ReviewComments.position(0, of: 3) == "1 of 3 files" && ReviewComments.position(0, of: 1) == "1 of 1 file"
               && ReviewComments.position(0, of: 0) == "no changes")
-
-        // What the cards say.
-        let notes = ["fix-login is done: it trims the name. 48 tests pass.", "All tests pass and the build is clean.", "Selftest all-pass (1,204 checks).",
-                     "3 tests failed; I'm looking.", "12/14 tests passed", "0 failed, 20 passed", "I renamed the menu item.", "Build: OK, 9 checks pass"]
-        let read = notes.map { ReviewComments.testsNote($0) ?? "-" }
-        check("cards: what a report says of its tests", read == ["48 tests pass", "tests pass", "tests pass", "3 tests fail", "2 of 14 tests fail", "20 tests pass", "-", "9 tests pass"],
-              read.joined(separator: " | "))
-        check("cards: a ready worker's line", ReviewComments.readyLine(files: 3, tests: "tests pass") == "Ready to review · 3 files · tests pass"
-              && ReviewComments.readyLine(files: 1, tests: nil) == "Ready to review · 1 file" && ReviewComments.readyLine(files: nil, tests: nil) == "Ready to review")
-        let ask = ReviewComments.askLine(["Bash command", "", "npm install", "Install the dependencies", "", "Do you want to proceed?"])
-        let edit = ReviewComments.askLine(["Edit file", "Sources/App/Export.swift", "Do you want to make this edit to Export.swift?"])
-        let other = ReviewComments.askLine(["Which format should the export use?"])
-        check("cards: a worker's question in a line", ask.before == "Asks: allow " && ask.code == "npm install" && ask.after == " in its worktree?"
-              && edit.before == "Asks: edit a file " && edit.code == "Export.swift" && other.before == "Asks: Which format should the export use?" && other.code == nil,
-              "\(ask) \(edit) \(other)")
-        let labels = ["Yes", "Yes, and don't ask again for npm install commands in /tmp/x", "No, and tell Claude what to do differently (esc)",
-                      "Yes, allow all edits during this session (shift+tab)", "CSV with a header row and quoted fields"].map(ReviewComments.optionLabel)
-        check("cards: a question's options as buttons", labels == ["Yes", "Always", "No", "Always", "CSV with a header row and…"], labels.joined(separator: " | "))
-        check("cards: how long", ReviewComments.elapsed(40) == "40s" && ReviewComments.elapsed(245) == "4m" && ReviewComments.elapsed(3900) == "1h 5m")
-
-        // A working worker's last tool calls, from its transcript.
-        let transcript = [
-            #"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/w/Sources/ExportMenu.swift"}}]}}"#,
-            #"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[]}}]}}"#,
-            #"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","name":"Grep","input":{"pattern":"x"}}]}}"#,
-            #"{"type":"assistant","message":{"content":[{"type":"text","text":"Writing it."},{"type":"tool_use","name":"Write","input":{"file_path":"/w/Sources/Export.swift","content":"a\nb\nc\n"}}]}}"#,
-            #"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}"#,
-            #"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/w/README.md","old_string":"x","new_string":"x\ny"}}]}}"#,
-            #"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"swift build 2>&1 | tail -5","description":"Build"}}]}}"#,
-        ].joined(separator: "\n")
-        let tools = ReviewComments.recentTools(Data(transcript.utf8), count: 3)
-        check("cards: a worker's last tool calls, as Claude Code shows them", tools == [
-            ReviewComments.ToolLine(text: "Write(Export.swift)", added: 3), ReviewComments.ToolLine(text: "Edit(README.md)", added: 2, removed: 1),
-            ReviewComments.ToolLine(text: "Bash(swift build 2>&1 | tail -5)")], String(describing: tools))
-        check("cards: a long command cut short", ReviewComments.toolText("Bash", ["command": String(repeating: "x", count: 80)]).count == 54
-              && ReviewComments.toolText("mcp__solanum__tell_lead", [:]) == "tell_lead", ReviewComments.toolText("mcp__solanum__tell_lead", [:]))
     }
 }

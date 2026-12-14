@@ -746,6 +746,8 @@ final class AgentRailView: PageCanvas {
         }
         item("Go to Tab") { [weak self] in self?.go(h.id) }
         if case .worker(let pane, let w) = target {
+            // Its diff over the Lead's tab (ProjectReview.swift).
+            item("Review Its Changes") { NotificationCenter.default.post(name: Notification.Name("solanumReviewProject"), object: pane) }
             if let wt = w.worktree {
                 item("Show Its Changes") { [weak self] in self?.onOpenGitChanges?(wt.folder) }
                 menu.addItem(.separator())

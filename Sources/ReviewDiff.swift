@@ -1,12 +1,12 @@
 import AppKit
 
-// Mission Control's review panel (MissionControl.swift): a ready worker's diff over the Lead, one file at a time, with
-// ‹ Prev and Next › going on through the review queue. A click on a line (Shift-click for a run of them) opens a box
+// The review's panel (ProjectReview.swift): a worker's diff over its Lead, one file at a time, with ‹ Prev and Next ›
+// going on through the ready workers. A click on a line (Shift-click for a run of them) opens a box
 // for a comment under it; comments collect for each worker until "Send N comments" sends them to it as one message
 // (ReviewComments.message), and "Approve & merge" merges it as the Lead would.
 
 final class ReviewPanelView: NSView {
-    weak var host: MissionControlView?
+    weak var host: ReviewSplit?
     let header = ReviewHeaderCanvas()
     let canvas = ReviewDiffCanvas()
     let footer = ReviewFooterCanvas()
@@ -37,7 +37,7 @@ final class ReviewPanelView: NSView {
 
     override var isFlipped: Bool { true }
 
-    var review: MissionReview? { host?.review }
+    var review: LeadReview? { host?.review }
 
     override func layout() {
         super.layout()
@@ -48,10 +48,29 @@ final class ReviewPanelView: NSView {
         placeField()
     }
 
+    /// Esc closes the review (a comment being written takes it first, to let the comment go).
+    override func keyDown(with e: NSEvent) {
+        if e.keyCode == 53 { return close() }
+        super.keyDown(with: e)
+    }
+
+    override func cancelOperation(_ sender: Any?) { close() }
+
+    private func close() {
+        host?.close()
+    }
+
+    /// The worker's chip's color: a ready worker's green, else its state's.
+    var tint: NSColor {
+        guard let host, let name = review?.worker else { return AgentStatus.done.color }
+        if host.isReady(name) { return AgentStatus.done.color }
+        return host.worker(name).map { AgentWords.worker($0.info, $0.tab.focusedPane).color } ?? AgentStatus.done.color
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        // A ready worker's green edge, inside the window's outline of the card.
+        // The worker's edge (a ready one's green), inside the window's outline of the card.
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: Cards.radius, yRadius: Cards.radius)
-        AgentStatus.done.color.withAlphaComponent(0.35).setStroke()
+        tint.withAlphaComponent(0.35).setStroke()
         path.lineWidth = 1
         path.stroke()
     }
@@ -186,40 +205,53 @@ final class ReviewCommentField: NSTextField, NSTextFieldDelegate {
 
 // MARK: The header and footer
 
-/// The file's name, whose diff it is, where it is in the diff, and ‹ Prev, Next › and ×.
+/// Whose diff it is (the worker's chip, its branch, +N −M), the file showing and where it is in the diff, and ‹ Prev,
+/// Next › and ✕.
 final class ReviewHeaderCanvas: PageCanvas {
     weak var panel: ReviewPanelView?
 
     override func render() -> CGFloat {
         let h = bounds.height
         line(h - 1, from: 0, to: bounds.width, th.foreground.withAlphaComponent(0.06))
-        guard let review = panel?.review, let name = review.worker else { return h }
-        // Right to left: ×, Next ›, ‹ Prev.
-        var right = bounds.width - 10
-        for (title, id, by) in [("×", "close", 0), ("Next ›", "next", 1), ("‹ Prev", "prev", -1)] {
-            let w = small(title, id: id, rightEdge: right, y: (h - 26) / 2) { [weak self] in
-                guard let host = self?.panel?.host else { return }
-                if by == 0 { host.closePanel() } else { host.step(by) }
-            }
-            right -= w + 6
+        guard let panel, let host = panel.host, let review = panel.review, let name = review.worker else { return h }
+        // Right to left: ✕, Next ›, ‹ Prev.
+        let x0 = NSRect(x: bounds.width - 34, y: (h - 24) / 2, width: 24, height: 24)
+        if hover == "close" { fill(x0, th.foreground.withAlphaComponent(isPressed("close") ? 0.14 : 0.08), radius: 6) }
+        symbol("xmark", x0, hover == "close" ? th.foreground : th.dimText, size: 10, weight: .semibold)
+        hit(x0, "close") { [weak host] in host?.close() }
+        var right = x0.minX - 8
+        for (title, id, by) in [("Next ›", "next", 1), ("‹ Prev", "prev", -1)] {
+            right -= small(title, id: id, rightEdge: right, y: (h - 26) / 2) { [weak host] in host?.step(by) } + 6
         }
-        var x: CGFloat = 14
+        right -= 6
+        var x: CGFloat = 12
+        // The worker, in its state's color (a ready one's green).
+        let cf = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        let cw = PageCanvas.textWidth(name, cf) + 16
+        let chip = NSRect(x: x, y: (h - 20) / 2, width: cw, height: 20)
+        let tint = panel.tint
+        fill(chip, tint.withAlphaComponent(th.isDark ? 0.22 : 0.16), radius: 5)
+        let chipText = th.isDark ? tint.mix(.white, 0.55) : tint.mix(.black, 0.4)
+        text(name, cf, chipText, x: chip.minX, y: chip.minY + 3, width: cw, align: .center)
+        x = chip.maxX + 9
+        let mono = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        let w = host.worker(name)?.info
+        if let b = w?.worktree?.branch ?? (w != nil ? "the Lead's folder" : nil), right - x > 120 {
+            x += text(b, mono, th.dimText, x: x, y: (h - 14) / 2, width: min(220, right - x - 100)) + 9
+        }
+        if let c = host.counts, c.added + c.removed > 0, right - x > 90 {
+            x += text("+\(c.added)", mono, th.green, x: x, y: (h - 14) / 2, width: 60) + 5
+            x += text("−\(c.removed)", mono, th.red, x: x, y: (h - 14) / 2, width: 60) + 12
+        }
+        // The file, and where it is: "AuthStore.swift  1 of 3 files".
         let f = review.current
-        let title = f.map { ($0.path as NSString).lastPathComponent } ?? (review.loading ? "Reading \(name)'s changes…" : name)
-        let tf = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-        x += text(title, tf, th.isDark ? .white : th.foreground, x: x, y: (h - 16) / 2, width: max(40, right - x - 160)) + 10
-        // The worker, in a ready worker's green.
-        let cf = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        let cw = PageCanvas.textWidth(name, cf) + 14
-        let chip = NSRect(x: x, y: (h - 19) / 2, width: cw, height: 19)
-        let green = AgentStatus.done.color
-        fill(chip, green.withAlphaComponent(th.isDark ? 0.22 : 0.16), radius: 5)
-        let chipText = th.isDark ? NSColor(srgbRed: 0x9F / 255, green: 0xF0 / 255, blue: 0xB2 / 255, alpha: 1) : green.mix(.black, 0.4)
-        text(name, cf, chipText, x: chip.minX, y: chip.minY + 2.5, width: cw, align: .center)
-        x += cw + 10
-        if !review.loading || f != nil {
-            text(ReviewComments.position(review.file, of: review.files.count), .systemFont(ofSize: 12), th.dimText, x: x, y: (h - 15) / 2, width: max(0, right - x - 8))
+        let pos = review.loading && f == nil ? "Reading its changes…" : ReviewComments.position(review.file, of: review.files.count)
+        let pf = NSFont.systemFont(ofSize: 12), pw = PageCanvas.textWidth(pos, pf)
+        if let f, right - x - pw > 60 {
+            let tf = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+            x += text((f.path as NSString).lastPathComponent, tf, th.isDark ? .white : th.foreground, x: x, y: (h - 16) / 2, width: right - x - pw - 10) + 10
         }
+        text(pos, pf, th.dimText, x: x, y: (h - 15) / 2, width: max(0, right - x))
         return h
     }
 
@@ -227,7 +259,7 @@ final class ReviewHeaderCanvas: PageCanvas {
         switch id {
         case "prev": return "The previous file, or the previous ready worker's last"
         case "next": return "The next file, or the next ready worker's first"
-        case "close": return "Close the diff (comments not sent yet are kept)"
+        case "close": return "Close the review (Esc; comments not sent yet are kept)"
         default: return nil
         }
     }
@@ -262,7 +294,7 @@ final class ReviewFooterCanvas: PageCanvas {
     }
 }
 
-/// The review's buttons, as Mission Control's cards draw theirs.
+/// The review's buttons.
 enum ReviewButtons {
     static func draw(_ c: PageCanvas, _ title: String, id: String, rightEdge: CGFloat, y: CGFloat, primary: Bool, action: @escaping () -> Void) -> CGFloat {
         let th = c.th, font = NSFont.systemFont(ofSize: 12, weight: .medium)
