@@ -424,10 +424,10 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
             ?? NSApp.windows.lazy.compactMap { $0.windowController as? TerminalWindowController }.first
         let activeTab = front?.activeTab
         if activeTab?.group?.project == nil, activeTab?.worker == nil { out.append(newProject) }
-        // A worker's diff over its Lead, to comment on and merge (ProjectReview.swift).
+        // The workers' work in the Lead's files-changed panel, to comment on and merge (ProjectReview.swift).
         if let lead = activeTab?.group?.project?.lead {
             let on = ProjectReview.isOpen(lead) && lead === activeTab
-            var review = Item(title: "Projects: Review", path: on ? "close the review" : "a worker's diff over the Lead, to comment on and merge",
+            var review = Item(title: "Projects: Review", path: on ? "close the review" : "the workers' changes in the Lead's files-changed panel, to comment on and merge",
                               shortcut: "⌃⌘M") { ProjectReview.toggle(in: front) }
             review.keywords = "review queue diff workers lead merge comments approve mission control"
             out.append(review)

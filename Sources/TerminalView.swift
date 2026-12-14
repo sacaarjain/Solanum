@@ -848,6 +848,15 @@ final class TerminalView: NSView, TerminalDelegate {
         promptChanges?.tracker.tick(session: claudeSession?.id, cwd: currentDirectory, working: agent?.status == .working)
     }
 
+    /// A project's Lead's pill and panel, made when its workers first have something to show (ProjectReview.swift):
+    /// there, they're its workers' work not yet merged.
+    func leadPromptChanges() -> PromptChangesController {
+        if let pc = promptChanges { return pc }
+        let pc = PromptChangesController(pane: self)
+        promptChanges = pc
+        return pc
+    }
+
     /// DevTools: shows the pill and panel for `transcript`, as if Claude Code ran here.
     func devFollowPromptChanges(_ transcript: String) {
         devPromptChanges = true

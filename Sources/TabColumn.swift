@@ -109,8 +109,8 @@ final class TabColumn: NSObject, TabOwner {
         tabBar.needsDisplay = true
         // The agents pill goes on the terminal now showing.
         AgentsRunning.shared.setNeedsRefresh()
-        // A project's Lead with a worker's diff open shows it over its tab (ProjectReview.swift).
-        ProjectReview.arrange(self)
+        // A project's Lead's pill follows its workers' work (ProjectReview.swift).
+        ProjectReview.watch()
     }
 
     func closeTab(at index: Int) {

@@ -71,16 +71,15 @@ final class EdgeStripView: PageCanvas {
         let open: () -> Void
     }
 
-    /// The bar's: on a project's Lead, its workers' work not yet merged, added up (each one's branch against where it
-    /// started, uncommitted work too, or a shared folder's worker's own files, as the rail counts them), a click opening
-    /// the review; else (or with none) what the focused pane's latest prompt changed, a click opening its panel.
+    /// The bar's: on a project's Lead, its workers' work not yet merged, added up as the Lead's pill counts it (each
+    /// one's diff once read, else its branch against where it started, uncommitted work too, or a shared folder's
+    /// worker's own files, as the rail counts them), a click opening the Lead's panel on it; else (or with none) what the
+    /// focused pane's latest prompt changed, a click opening its panel.
     private var tally: Tally? {
         guard Config.shared.showFilesChangedPill, let pane else { return nil }
-        if let g = pane.tab?.group, let p = g.project, p.leadPane == pane.paneID {
-            let work = ((NSApp.delegate as? AppDelegate)?.windows ?? []).flatMap(\.allTabs).filter { $0.group === g }.compactMap(\.worker?.live)
-            let files = work.map(\.files).reduce(0, +), added = work.map(\.added).reduce(0, +), removed = work.map(\.removed).reduce(0, +)
-            if files > 0 || added + removed > 0 {
-                return Tally(files: max(files, 1), added: added, removed: removed, project: true) { [weak self, weak pane] in
+        if let p = pane.tab?.group?.project, p.leadPane == pane.paneID {
+            if let t = ProjectReview.review(for: pane.paneID).tally {
+                return Tally(files: t.files, added: t.added, removed: t.removed, project: true) { [weak self, weak pane] in
                     self?.hideSummary()
                     guard let pane else { return }
                     NotificationCenter.default.post(name: Notification.Name("solanumReviewProject"), object: pane)
