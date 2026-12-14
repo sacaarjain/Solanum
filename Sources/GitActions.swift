@@ -121,6 +121,11 @@ final class GitCommitBox: NSView, NSTextViewDelegate {
         text.autoresizingMask = [.width]
         text.textContainer?.widthTracksTextView = true
         text.onCommitKey = { [weak self] in self?.onCommit?(false) }
+        text.onFocus = { [weak self] focused in
+            guard let self else { return }
+            self.compact = !focused && self.message.isEmpty
+            self.needsDisplay = true
+        }
         scroll.documentView = text
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -220,11 +225,8 @@ final class GitCommitBox: NSView, NSTextViewDelegate {
     }
 
     func textDidBeginEditing(_ notification: Notification) { compact = false; needsDisplay = true }
-    func textDidEndEditing(_ notification: Notification) { compact = message.isEmpty; needsDisplay = true }
+    func textDidEndEditing(_ notification: Notification) { needsDisplay = true }
     func textDidChange(_ notification: Notification) { if !message.isEmpty { compact = false } }
-
-    /// Focus came to the message box (a click, or ⌘↩ with no message): grown, ready to write in.
-    func expand() { compact = false }
 
     var devState: String { "\(commit.title)\(commit.isEnabled ? "" : " (off)") · \(push.title)\(push.isEnabled ? "" : " (off)") · \(pull.title)\(pull.isEnabled ? "" : " (off)") · \(status.stringValue)" }
     func devPress(_ title: String) { [commit, commitPush, pull, push].first { $0.title == title && $0.isEnabled }?.onPress?() }
@@ -234,6 +236,20 @@ final class GitCommitBox: NSView, NSTextViewDelegate {
 final class CommitMessageView: NSTextView {
     var placeholder: NSAttributedString?
     var onCommitKey: (() -> Void)?
+    /// It took the focus (true) or let it go.
+    var onFocus: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocus?(true) }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { onFocus?(false) }
+        return ok
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)

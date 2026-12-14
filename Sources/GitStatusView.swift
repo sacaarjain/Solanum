@@ -571,23 +571,13 @@ final class GitStatusView: NSView {
     }
 
     /// Asks for a branch (an existing one, or a new one from the current commit) and adds a worktree for it beside the
-    /// repository: ~/Projects/app.worktrees/<branch>.
+    /// repository: ~/Projects/app.worktrees/<branch>. In a themed card over the window (GitWorktreeSheet).
     private func promptNewWorktree() {
         guard let window, let r = report else { return }
         let main = rowsView.worktrees.first(where: \.isMain)?.path ?? r.root
-        let alert = NSAlert()
-        alert.messageText = "New worktree"
-        alert.informativeText = "Another checkout of this repository, on its own branch, so work there doesn't touch this one. "
+        let text = "Another checkout of this repository, on its own branch, so work there doesn't touch this one. "
             + "A new branch starts at \(r.branch)'s current commit. It goes in \(FilePaths.abbreviate(main + ".worktrees", home: runner.fileSystem.home))."
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-        field.placeholderString = "Branch, e.g. fix-login"
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Add")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = field
-        alert.beginSheetModal(for: window) { [weak self] response in
-            let branch = field.stringValue.trimmingCharacters(in: .whitespaces)
-            guard response == .alertFirstButtonReturn, !branch.isEmpty else { return }
+        GitWorktreeSheet.show(in: window, title: "New Worktree", text: text) { [weak self] branch in
             self?.run(.addWorktree(path: GitWorktree.suggestedPath(repository: main, branch: branch), branch: branch))
         }
     }
@@ -641,12 +631,16 @@ final class GitStatusView: NSView {
 
     var devCommitBox: GitCommitBox { commitBox }
     /// Dev aids: worktree-new:<branch>, worktree-show:<name>, worktree-remove:<name>, worktree-tab:<name>,
-    /// worktree-press:<name>:<button>, worktree-hover:<name>, worktree-more:_, worktree-picker:<repository or _>, worktree-back:_.
+    /// worktree-press:<name>:<button>, worktree-hover:<name>, worktree-more:_, worktree-picker:<repository or _>, worktree-back:_,
+    /// worktree-sheet:<branch> (New Worktree's card, typed in and added).
     func devWorktree(_ what: String, _ arg: String) {
         let main = rowsView.worktrees.first(where: \.isMain)?.path ?? report?.root ?? ""
         if what == "new" { return run(.addWorktree(path: GitWorktree.suggestedPath(repository: main, branch: arg), branch: arg)) }
         if what == "more" { return rowsView.devMore() }
         if what == "hover" { return rowsView.devHover(arg) }
+        if what == "sheet" {
+            return (window?.contentView?.subviews.compactMap { $0 as? GitWorktreeSheet }.first)?.devAdd(arg) ?? ()
+        }
         if what == "back" { return rowsView.onBack?() ?? () }
         if what == "picker" {
             if arg == "_" { return rowsView.devPicker() }
@@ -1432,11 +1426,14 @@ final class GitStatusRowsView: NSView {
 
     private func segmentWidth(_ title: String) -> CGFloat { width(title, [.font: Self.segmentBold]) + 16 }
 
+    /// The segments' box: 2 pt inside it all round, 2 pt between them.
+    private func segmentsWidth(_ titles: [String]) -> CGFloat { titles.reduce(2) { $0 + segmentWidth($1) + 2 } }
+
     /// The Showing: control's width with every choice in it.
     private var showingWidth: CGFloat {
         let c = showingChoices
         guard c.count > 1 else { return 0 }
-        return c.reduce(4) { $0 + segmentWidth($1.title) + 2 } + width("Showing:", [.font: Self.hintFont]) + 10
+        return segmentsWidth(c.map(\.title)) + width("Showing:", [.font: Self.hintFont]) + 10
     }
 
     /// Whether Showing: goes on a line of its own, under the repository and branch (they'd crowd it otherwise).
@@ -1539,14 +1536,13 @@ final class GitStatusRowsView: NSView {
         var choices = showingChoices
         // As many as fit (the one shown among them), the rest behind "…".
         var hidden: [(title: String, worktree: GitWorktree)] = []
-        let room = maxX - x - 4
-        func total(_ c: [(title: String, worktree: GitWorktree)]) -> CGFloat { c.reduce(4) { $0 + segmentWidth($1.title) + 2 } }
-        while choices.count > 1, total(choices) + (hidden.isEmpty ? 0 : segmentWidth("…") + 2) > room {
+        let room = maxX - x
+        while choices.count > 1, segmentsWidth(choices.map(\.title) + (hidden.isEmpty ? [] : ["…"])) > room {
             guard let k = choices.lastIndex(where: { !isShowing($0.worktree) }) else { break }
             hidden.insert(choices.remove(at: k), at: 0)
         }
         let all = choices.map { ($0.title, Optional($0.worktree)) } + (hidden.isEmpty ? [] : [("…", nil)])
-        let w = all.reduce(4) { $0 + segmentWidth($1.0) + 2 } - 2
+        let w = segmentsWidth(all.map(\.0))
         let box = NSRect(x: x, y: y, width: w, height: 28)
         let path = NSBezierPath(roundedRect: pixelAligned(box).insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
         (th.isDark ? NSColor.black.withAlphaComponent(0.25) : th.foreground.withAlphaComponent(0.05)).setFill()

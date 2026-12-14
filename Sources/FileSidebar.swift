@@ -354,7 +354,8 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     override func layout() {
         super.layout()
         // Title, then the buttons, then the folder shown.
-        let switchW = showsModeSwitch ? SidebarModeSwitch.width : 0
+        // Narrower in a narrow sidebar, so the title keeps some room.
+        let switchW = showsModeSwitch ? min(SidebarModeSwitch.width, max(128, bounds.width - 104)) : 0
         modeSwitch.frame = NSRect(x: bounds.width - 8 - switchW, y: 6, width: switchW, height: 22)
         titleLabel.frame = NSRect(x: 12, y: 8, width: max(20, bounds.width - 24 - (switchW > 0 ? switchW + 6 : 0)), height: 18)
         titleEditor.frame = titleLabel.frame
