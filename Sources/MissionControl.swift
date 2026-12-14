@@ -513,6 +513,7 @@ final class MissionControlView: NSSplitView {
     func closePanel() {
         review.worker = nil
         review.files = []
+        review.file = 0
         panel.composing = nil
         guard panel.superview != nil else { return }
         panel.removeFromSuperview()
@@ -544,6 +545,8 @@ final class MissionControlView: NSSplitView {
         Projects.call("merge_worker", ["name": name], for: pane) { [weak self] text, failed in
             guard let self else { return }
             self.review.notes[name] = failed ? "Not merged: " + text : nil
+            // Merged: what was waiting to be said about it has nowhere to go.
+            if !failed { self.review.comments[name] = nil }
             Projects.tell(pane, "[Solanum] The user pressed Merge on \(name)'s card in Mission Control. " + (failed ? "It couldn't be merged: " : "") + text)
             if !failed, wasOpen {
                 if let n = next { self.openDiff(n.name) } else { self.closePanel() }
