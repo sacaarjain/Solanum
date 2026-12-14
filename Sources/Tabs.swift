@@ -229,7 +229,10 @@ final class TabSession: NSObject {
     private(set) var focusedPane: TerminalView
     /// Name set by the user; nil shows the focused pane's title.
     var customTitle: String?
-    var group: TabGroup?
+    var group: TabGroup? {
+        // The sidebar shows the tab's group as a chip (FileSidebar.swift).
+        didSet { if group !== oldValue { NotificationCenter.default.post(name: Notification.Name("solanumTabGroupChanged"), object: self) } }
+    }
     /// Set when the tab is a project's worker (Projects.swift).
     var worker: WorkerInfo?
     /// Set when an agent opened the tab (open_tab, AgentTabs.swift).
@@ -2466,7 +2469,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
         defer { if switched { sidebar.refreshVisible() } }
         let fs = tab.browseFS
         let connecting = tab.browseRemote.map { !$0.isReady } ?? false
-        sidebar.setTab(name: tab.customTitle, folder: connecting ? nil : tab.browseDirectory, home: fs.home)
+        sidebar.setTab(name: tab.customTitle, folder: connecting ? nil : tab.browseDirectory, home: fs.home, tab: tab)
         sidebar.setEditorFile(tab.editor?.path, fs: tab.editor?.fs)
         if switched, sidebar.showsModeSwitch {
             if let m = tab.sidebarMode { sidebar.applyTabMode(m) } else { tab.sidebarMode = sidebar.mode }
@@ -2592,7 +2595,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
     /// ⌃⌘A: the sidebar from its files to its agents or back (shown, if it was hidden).
     @objc func toggleSidebarMode(_ sender: Any?) {
         let s = rootView.sidebar
-        s.mode = s.mode == .files ? .agents : .files
+        s.mode = s.mode == .files ? .agents : s.mode == .agents ? .git : .files
         if !rootView.sidebarVisible { toggleFileSidebar(nil) }
     }
 
@@ -4644,6 +4647,7 @@ final class TabBarView: NSView, NSTextFieldDelegate {
                 // Return on a new group's empty field keeps the suggested "Project N"; clearing a name leaves it unnamed.
                 let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 g.name = name.isEmpty && g.name.isEmpty ? f.placeholderAttributedString?.string ?? "" : name
+                NotificationCenter.default.post(name: Notification.Name("solanumTabGroupChanged"), object: nil)
             }
         }
         f.removeFromSuperview()
@@ -4755,6 +4759,7 @@ final class TabBarView: NSView, NSTextFieldDelegate {
             DropdownItem.item(color.title, checked: g.color == color, color: color.color) { [weak self] in
                 g.color = color
                 self?.needsDisplay = true
+                NotificationCenter.default.post(name: Notification.Name("solanumTabGroupChanged"), object: nil)
             }
         }
         if g.project != nil {

@@ -289,6 +289,12 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
         modeSwitch.onPick = { [weak self] m in self?.mode = m }
         addSubview(modeSwitch)
+        groupChip.isHidden = true
+        addSubview(groupChip)
+        NotificationCenter.default.addObserver(forName: Notification.Name("solanumTabGroupChanged"), object: nil, queue: .main) { [weak self] n in
+            guard let self, n.object == nil || n.object as AnyObject? === self.shownTab else { return }
+            self.updateHeader()
+        }
         railScroll.documentView = rail
         railScroll.drawsBackground = false
         railScroll.hasVerticalScroller = true
@@ -360,7 +366,13 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         // the whole top row.
         let foot: CGFloat = showsModeSwitch ? Self.switchFoot : 0
         modeSwitch.frame = NSRect(x: 8, y: bounds.height - foot + 6, width: max(0, bounds.width - 16), height: 24)
-        titleLabel.frame = NSRect(x: 12, y: 8, width: max(20, bounds.width - 24), height: 18)
+        var titleX: CGFloat = 12
+        if !groupChip.isHidden {
+            let cw = min(groupChip.fittingWidth, max(40, bounds.width * (titleLabel.isHidden ? 1 : 0.55) - 24))
+            groupChip.frame = NSRect(x: 12, y: 7, width: cw, height: 20)
+            titleX = groupChip.frame.maxX + 8
+        }
+        titleLabel.frame = NSRect(x: titleX, y: 8, width: max(20, bounds.width - 12 - titleX), height: 18)
         titleEditor.frame = titleLabel.frame
         window?.invalidateCursorRects(for: self)
         var x: CGFloat = 7
@@ -516,11 +528,26 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         refreshMarks()
     }
 
-    /// The active tab: its own name (nil if it has none) and its shell's folder.
-    func setTab(name: String?, folder: String?, home: String?) {
+    /// The active tab: its own name (nil if it has none) and its shell's folder; its group shows as a chip.
+    func setTab(name: String?, folder: String?, home: String?, tab: TabSession? = nil) {
         tabName = name
         shellFolder = folder.map { ($0, home) }
+        if let tab { shownTab = tab }
         updateHeader()
+    }
+
+    /// The tab this sidebar shows, for its group's chip.
+    private weak var shownTab: TabSession?
+    private let groupChip = SidebarGroupChip()
+
+    /// The group's chip at the head of the title row, as on the tab bar (its name, or the project's, in its color); the
+    /// title follows it, unless it would say the same thing.
+    private func updateGroupChip() {
+        let g = shownTab?.group
+        groupChip.group = g
+        groupChip.isHidden = g == nil
+        titleLabel.isHidden = g != nil && !groupChip.label.isEmpty && groupChip.label == titleLabel.stringValue
+        needsLayout = true
     }
 
     /// The project the active tab is in, if any.
@@ -534,7 +561,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     private func updateHeader() {
         // The tab's name, or else the folder its shell is in (else the folder shown).
-        defer { window?.invalidateCursorRects(for: self); if hoverTitle { needsDisplay = true } }
+        defer { updateGroupChip(); window?.invalidateCursorRects(for: self); if hoverTitle { needsDisplay = true } }
         titleLabel.toolTip = showsTabName ? "Click to rename this tab" : nil
         if mode == .agents, let p = activeProject {
             titleLabel.stringValue = p.name
@@ -2413,4 +2440,34 @@ class SlidingSwitch: NSView {
     }
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+}
+
+
+/// The tab's group, as the tab bar draws it: a rounded chip in the group's color with its name (the project's, for a
+/// project), or a dot for a group with no name.
+final class SidebarGroupChip: NSView {
+    weak var group: TabGroup? { didSet { needsDisplay = true } }
+    private static let font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+    var label: String { group.map { $0.project?.name ?? $0.name } ?? "" }
+    var fittingWidth: CGFloat { label.isEmpty ? 20 : ceil((label as NSString).size(withAttributes: [.font: Self.font]).width) + 16 }
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let g = group else { return }
+        let color = g.color.color
+        if label.isEmpty {
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: bounds.midX - 6, y: bounds.midY - 6, width: 12, height: 12)).fill()
+            return
+        }
+        color.withAlphaComponent(0.88).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byTruncatingTail
+        para.alignment = .center
+        let ink: NSColor = color.luminance > 0.6 ? NSColor(white: 0.1, alpha: 1) : .white
+        (label as NSString).draw(in: NSRect(x: 6, y: bounds.midY - 7.5, width: bounds.width - 12, height: 15),
+                                 withAttributes: [.font: Self.font, .foregroundColor: ink, .paragraphStyle: para])
+    }
 }
