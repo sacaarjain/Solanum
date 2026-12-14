@@ -1273,6 +1273,7 @@ enum CoreSelfTest {
             promptChanges(results)
             markdownDocs(results)
             gitPages(results)
+            themeSharing(results)
             snippetsAndPaste(results)
             spreadsheets(results)
             windowsProjects(results)

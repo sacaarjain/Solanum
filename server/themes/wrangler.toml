@@ -1,0 +1,36 @@
+# Solanum's themes marketplace. Replace the placeholder ids with yours (see README.md), then `npm run deploy`.
+name = "solanum-themes"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Every night: pending uploads older than 14 days go (as the bucket's lifecycle rule also does), and the rate-limit
+# and install-count rows older than two days are pruned.
+[triggers]
+crons = ["17 3 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "solanum-themes"
+database_id = "00000000-0000-0000-0000-000000000000"   # from `wrangler d1 create solanum-themes`
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "solanum-themes"
+
+[vars]
+# Public: the GitHub OAuth app's client id (device flow enabled). Empty turns sign-in off.
+GITHUB_CLIENT_ID = ""
+# Cloudflare Access, which guards /admin: your team's domain and the Access application's audience tag.
+ACCESS_TEAM_DOMAIN = "your-team.cloudflareaccess.com"
+ACCESS_AUD = ""
+# Abuse limits. Uploads for each account and each address; the review queue's size; GitHub accounts younger than
+# this many days can't upload.
+UPLOADS_PER_HOUR = "5"
+UPLOADS_PER_DAY = "20"
+PENDING_MAX_THEMES = "300"
+PENDING_MAX_BYTES = "524288000"
+MIN_ACCOUNT_AGE_DAYS = "7"
+
+# Secrets (never in this file): SESSION_SECRET, from `wrangler secret put SESSION_SECRET` (any long random string).
