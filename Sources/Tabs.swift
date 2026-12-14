@@ -2595,7 +2595,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
     /// ⌃⌘A: the sidebar from its files to its agents or back (shown, if it was hidden).
     @objc func toggleSidebarMode(_ sender: Any?) {
         let s = rootView.sidebar
-        s.mode = s.mode == .files ? .agents : s.mode == .agents ? .git : .files
+        s.mode = s.mode == .files ? .agents : .files
         if !rootView.sidebarVisible { toggleFileSidebar(nil) }
     }
 

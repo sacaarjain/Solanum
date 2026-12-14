@@ -1685,7 +1685,7 @@ final class GitStatusRowsView: NSView {
         // Branch (still named for one whose folder is gone), folder.
         _ = put(w.shownBranch + (w.locked ? " · locked" : ""), Self.tableMono, GitPalette.gold(th), 1, mode: .byTruncatingMiddle, dy: 0.5)
         // Cut from the front by whole folders ("…/gv/repo"), never through a name or at its end.
-        _ = put(GitSidebarView.fit(shownFolder(w), Self.folderMono, cell(2).w), Self.folderMono, th.dimText, 2, mode: .byTruncatingHead, dy: 1)
+        _ = put(GitWho.fit(shownFolder(w), Self.folderMono, cell(2).w), Self.folderMono, th.dimText, 2, mode: .byTruncatingHead, dy: 1)
         // Against the main checkout: ahead green, behind red.
         var vx = cell(3).x
         if w.isMain || w.prunable || w.ahead == nil {

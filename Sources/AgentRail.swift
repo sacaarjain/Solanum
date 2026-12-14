@@ -315,6 +315,7 @@ final class AgentRailView: PageCanvas {
         }
         // Straight under the folder line when its agent isn't above it, with a little more room.
         if tab?.focusedPane.remote == nil, tab?.worker == nil { y = startCard(claudeHere: !here.isEmpty, y: y + (here.isEmpty ? 10 : 2), width: w) }
+        if let folder, tab?.focusedPane.remote == nil { y = oldWorktreesLine(folder: folder, y: y + 4, width: w) }
         // Tabs opened from here by an agent that's since ended.
         let orphans = (tab?.panes ?? []).filter { AgentWords.running($0) == nil }.flatMap { Projects.opened(by: $0) }
         if !orphans.isEmpty {
@@ -346,6 +347,57 @@ final class AgentRailView: PageCanvas {
 
     /// The offer on a tab that isn't a project's: a tinted card with what a project is, its button, and a word on
     /// running Claude yourself.
+    // MARK: Old worktrees
+
+    /// The repository's worktrees no one's in: no worker has it, no tab's shell is in it, and it isn't the main checkout
+    /// (left by a project that ended, or made by hand). Read in the background, again after a minute or a git change.
+    private var worktreesRead: (folder: String, top: String, old: [GitWorktree], at: Date)?
+    private var readingWorktrees = false
+
+    private func readWorktrees(_ folder: String) {
+        guard !readingWorktrees else { return }
+        if let r = worktreesRead, r.folder == folder, Date().timeIntervalSince(r.at) < 60 { return }
+        readingWorktrees = true
+        let script = "git rev-parse --show-toplevel 2>/dev/null || exit 3\nprintf '\\034'\n( \(GitWorktree.script) )"
+        GitRunner(dir: folder, remote: nil).run(script, timeout: 30) { [weak self] status, out, _ in
+            guard let self else { return }
+            self.readingWorktrees = false
+            let parts = out.split(separator: 0x1C, omittingEmptySubsequences: false)
+            guard status == 0, parts.count >= 2 else {
+                self.worktreesRead = (folder, "", [], Date())
+                return
+            }
+            let top = String(decoding: parts[0], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let all = GitWorktree.parse(Data(parts[1]))
+            let paths = all.map(\.path)
+            let workers = GitWho.workers()
+            let held = Set(((NSApp.delegate as? AppDelegate)?.windows ?? []).flatMap(\.allTabs).flatMap(\.panes)
+                .compactMap { $0.currentDirectory.flatMap { GitWho.holder(of: $0, in: paths) } }.map(GitWho.key))
+            let old = all.filter { !$0.isMain && workers[GitWho.key($0.path)] == nil && !held.contains(GitWho.key($0.path)) }
+            let changed = self.worktreesRead.map { $0.top != top || $0.old.map(\.path) != old.map(\.path) } ?? true
+            self.worktreesRead = (folder, top, old, Date())
+            if changed { self.resize() }
+        }
+    }
+
+    /// "3 old worktrees · Clean up…": opens Git Changes, whose worktree table removes or prunes them. Nothing with none.
+    private func oldWorktreesLine(folder: String, y y0: CGFloat, width w: CGFloat) -> CGFloat {
+        if !measuring { readWorktrees(folder) }
+        guard let r = worktreesRead, r.folder == folder, !r.old.isEmpty, !r.top.isEmpty else { return y0 }
+        let n = r.old.count
+        let lead = "\(n) old worktree\(n == 1 ? "" : "s") · ", link = "Clean up…"
+        let id = "oldWorktrees"
+        let y = y0 + 8
+        let lw = PageCanvas.textWidth(lead, Self.lineFont), kw = PageCanvas.textWidth(link, Self.lineFont)
+        symbol("arrow.triangle.branch", NSRect(x: Self.innerX, y: y, width: 13, height: 17), th.dimText, size: 10)
+        text(lead, Self.lineFont, th.dimText, x: Self.innerX + 20, y: y, width: lw + 1)
+        let lr = NSRect(x: Self.innerX + 20 + lw, y: y, width: kw + 2, height: 17)
+        text(link, Self.lineFont, hover == id ? th.foreground : th.accent, x: lr.minX, y: lr.minY, width: lr.width)
+        let top = r.top
+        hit(NSRect(x: Self.innerX, y: y - 2, width: 20 + lw + kw + 4, height: 21), id) { [weak self] in self?.onOpenGitChanges?(top) }
+        return y + 24
+    }
+
     private func startCard(claudeHere: Bool, y y0: CGFloat, width w: CGFloat) -> CGFloat {
         let x: CGFloat = 10, inner = w - x * 2 - 28
         let title = claudeHere ? "Make this tab a project" : "Start a project here"
@@ -459,6 +511,7 @@ final class AgentRailView: PageCanvas {
                 y += 32
             }
         }
+        y = oldWorktreesLine(folder: p.info.folder, y: y, width: w)
         return footer(p, ready: ready, y: y, width: w)
     }
 
