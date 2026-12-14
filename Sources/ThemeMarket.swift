@@ -1,8 +1,9 @@
 import AppKit
 
-// The themes side of the Extensions page (and Settings › Themes' Share Theme…): themes people share, from the
-// repository ThemeMarketplace names, installed into the themes folder; and a custom theme proposed to it as a pull
-// request. See Core/ThemeMarketplace.swift for the files and the rules both apps follow.
+// The themes side of the Extensions page (and Settings › Themes' Share Theme…): themes people share, from the themes
+// service (Core/ThemeService.swift) with likes, install counts and Report, or, until one is set up, from the GitHub
+// repository ThemeMarketplace names; installed into the themes folder. Share Theme… opens ThemeSheet (a theme file, a
+// link, or the marketplace); proposing one as a pull request is left only for when there's no service.
 
 final class ThemeMarket {
     static let shared = ThemeMarket()
@@ -21,6 +22,20 @@ final class ThemeMarket {
         guard force || state == .idle || { if case .failed = state { return true } else { return false } }() else { return }
         state = .loading
         onChange?()
+        if ThemeService.enabled, let r = ThemeService.list(session: ThemeAccount.shared.session) {
+            ThemeHTTP.send(r, timeout: 20) { [weak self] data, status in
+                guard let self else { return }
+                if status == 401 { ThemeAccount.shared.expired() }
+                if status == 200, let data {
+                    self.entries = ThemeService.parseList(data)
+                    self.state = .loaded
+                } else {
+                    self.state = .failed(ThemeService.message(data, status: status))
+                }
+                self.onChange?()
+            }
+            return
+        }
         // Past GitHub's cache of a few minutes, so a theme just merged shows.
         guard let url = URL(string: ThemeMarketplace.indexURL + "?t=\(Int(Date().timeIntervalSince1970))") else { return }
         // Never from a cache: the list changes as themes are merged.
@@ -55,6 +70,7 @@ final class ThemeMarket {
         busy.insert(e.id)
         messages[e.id] = nil
         onChange?()
+        if e.fromService { return installFromService(e, apply: apply) }
         let dir = Config.shared.themesDir
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let group = DispatchGroup()
@@ -88,6 +104,54 @@ final class ThemeMarket {
         }
     }
 
+    /// Its theme file from the service, checked as any theme file is, then installed under its id.
+    private func installFromService(_ e: ThemeMarketplace.Entry, apply: Bool) {
+        guard let r = ThemeService.download(e.id) else { return }
+        ThemeHTTP.send(r, timeout: 60) { [weak self] data, status in
+            guard let self else { return }
+            self.busy.remove(e.id)
+            do {
+                guard status == 200, let data else { throw ThemePack.Problem(ThemeService.message(data, status: status)) }
+                let c = try ThemePack.read(data)
+                if let problem = ThemeImport.install(c, marketplace: e.id, apply: apply) { throw ThemePack.Problem(problem) }
+                if let i = self.entries.firstIndex(where: { $0.id == e.id }) { self.entries[i].installs += 1 }
+                self.messages[e.id] = ("Installed", true)
+            } catch {
+                self.messages[e.id] = ((error as? ThemePack.Problem)?.message ?? "Couldn't install it.", false)
+            }
+            self.onChange?()
+        }
+    }
+
+    /// Likes it (or not), signing in first if needed; the count changes at once, and back if the service says no.
+    func toggleLike(_ e: ThemeMarketplace.Entry, from window: NSWindow?) {
+        guard let session = ThemeAccount.shared.session else {
+            let sheet = ThemeSheet.show(.signIn, in: window)
+            sheet?.signedIn { [weak self, weak sheet] in
+                sheet?.close()
+                self?.load(force: true)
+            }
+            return
+        }
+        guard let i = entries.firstIndex(where: { $0.id == e.id }), let r = ThemeService.like(e.id, on: !e.liked, session: session) else { return }
+        let was = entries[i]
+        entries[i].liked.toggle()
+        entries[i].likes = max(0, was.likes + (was.liked ? -1 : 1))
+        onChange?()
+        ThemeHTTP.send(r) { [weak self] data, status in
+            guard let self, let k = self.entries.firstIndex(where: { $0.id == e.id }) else { return }
+            if status == 200, let j = data.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) {
+                self.entries[k].likes = j["likes"] as? Int ?? self.entries[k].likes
+            } else {
+                if status == 401 { ThemeAccount.shared.expired() }
+                self.entries[k].liked = was.liked
+                self.entries[k].likes = was.likes
+                self.messages[e.id] = (ThemeService.message(data, status: status), false)
+            }
+            self.onChange?()
+        }
+    }
+
     func apply(_ name: String) {
         Config.shared.themeName = name
         Config.shared.commit()
@@ -105,9 +169,18 @@ final class ThemeMarket {
 
     // MARK: Sharing
 
-    /// Proposes a custom theme to the marketplace: packed as its folder, then a pull request with gh if it's signed
-    /// in; else the folder zipped (in Downloads) and the repository's upload page opened.
+    /// Share Theme…: a custom theme as a file, a link, or (with the service) published to the marketplace.
     static func share(_ theme: Theme, from window: NSWindow?) {
+        let ready: Result<ThemePack.Contents, ThemePack.Problem>
+        do { ready = .success(try ThemeImport.prepare(theme, author: ThemeAccount.shared.login ?? "")) } catch {
+            ready = .failure(error as? ThemePack.Problem ?? ThemePack.Problem(error.localizedDescription))
+        }
+        ThemeSheet.show(.share(name: theme.name, ready), in: window)?.showShare(theme)
+    }
+
+    /// Without the themes service: proposes a custom theme to the GitHub repository, packed as its folder, as a pull
+    /// request with gh if it's signed in; else the folder zipped (in Downloads) and the repository's upload page opened.
+    static func proposeOnGitHub(_ theme: Theme, from window: NSWindow?) {
         guard let file = theme.file, let data = try? Data(contentsOf: file) else { return NSSound.beep() }
         let dir = Config.shared.themesDir
         DispatchQueue.global(qos: .userInitiated).async {
@@ -138,10 +211,7 @@ final class ThemeMarket {
             DispatchQueue.main.async {
                 if let url = result.url { NSWorkspace.shared.open(url) }
                 guard !Headless.active else { return FileHandle.standardError.write("share: \(result.message)\n".data(using: .utf8)!) }
-                let alert = NSAlert()
-                alert.messageText = result.ok ? "Theme shared" : "Couldn't share the theme"
-                alert.informativeText = result.message
-                if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
+                ThemeSheet.show(.message(title: result.ok ? "Theme shared" : "Couldn't share the theme", text: result.message, ok: result.ok), in: window)
             }
         }
     }
@@ -204,33 +274,22 @@ extension MarketplaceCanvas {
         stroke(r, th.border, radius: PageCanvas.radius)
         // Its preview: the theme's own background (and picture), a prompt and a few colored words.
         let pv = NSRect(x: r.minX + 10, y: r.minY + 10, width: r.width - 20, height: 120)
-        if visible(pv) {
-            NSGraphicsContext.saveGraphicsState()
-            NSBezierPath(roundedRect: pv, xRadius: 6, yRadius: 6).addClip()
-            let bg = NSColor(hex: e.background).withAlphaComponent(1), bg2 = NSColor(hex: e.background2 ?? e.background).withAlphaComponent(1)
-            NSGradient(starting: bg, ending: bg2)?.draw(in: pv, angle: 90)
-            if let file = e.image, let url = URL(string: ThemeMarketplace.rawBase + e.id + "/" + file), let img = RemoteImages.shared.image(url) {
-                let s = img.size, k = max(pv.width / max(1, s.width), pv.height / max(1, s.height))
-                img.draw(in: NSRect(x: pv.midX - s.width * k / 2, y: pv.midY - s.height * k / 2, width: s.width * k, height: s.height * k),
-                         from: .zero, operation: .sourceOver, fraction: 0.45, respectFlipped: true, hints: nil)
-            }
-            NSGraphicsContext.restoreGraphicsState()
-            let fg = NSColor(hex: e.foreground), mono = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-            func c(_ i: Int) -> NSColor { e.ansi.indices.contains(i) ? NSColor(hex: e.ansi[i]) : fg }
-            let accent = e.accent.map { NSColor(hex: $0) } ?? c(4)
-            var lx = pv.minX + 10
-            lx += text("~/projects", mono, c(4), x: lx, y: pv.minY + 10, width: 100) + 6
-            text("main", mono, c(2), x: lx, y: pv.minY + 10, width: 60)
-            text("$ git status", mono, fg, x: pv.minX + 10, y: pv.minY + 28, width: pv.width - 20)
-            text("modified: theme.json", mono, c(1), x: pv.minX + 10, y: pv.minY + 46, width: pv.width - 20)
-            text("new file: background.jpg", mono, c(2), x: pv.minX + 10, y: pv.minY + 64, width: pv.width - 20)
-            // Its sixteen colors along the foot.
-            let sw = (pv.width - 20) / 16
-            for i in 0..<16 { fill(NSRect(x: pv.minX + 10 + CGFloat(i) * sw, y: pv.maxY - 18, width: sw - 2, height: 8), c(i), radius: 2) }
-            fill(NSRect(x: pv.maxX - 26, y: pv.minY + 10, width: 14, height: 14), accent, radius: 7)
+        if visible(pv) { themePreview(e, pv, image: ThemeMarketplace.previewURL(e).flatMap(URL.init(string:)).flatMap { RemoteImages.shared.image($0) }) }
+        // From the service: a heart with its likes (yours filled), beside the name.
+        var nameW = r.width - 24
+        if e.fromService {
+            let likes = "\(e.likes)", lw = PageCanvas.textWidth(likes, .systemFont(ofSize: 11.5, weight: .semibold)) + 30
+            let lr = NSRect(x: r.maxX - 12 - lw, y: pv.maxY + 7, width: lw, height: 22)
+            let hot = hover == "theme.like." + e.id
+            if hot { fill(lr, th.foreground.withAlphaComponent(0.08), radius: PageCanvas.radius) }
+            symbol(e.liked ? "heart.fill" : "heart", NSRect(x: lr.minX + 4, y: lr.minY, width: 16, height: 22), e.liked ? th.red : th.dimText, size: 11.5)
+            text(likes, .systemFont(ofSize: 11.5, weight: .semibold), e.liked ? th.red : th.dimText, x: lr.minX + 22, y: lr.minY + 3, width: lw - 22)
+            hit(lr, "theme.like." + e.id) { [weak self] in m.toggleLike(e, from: self?.window) }
+            nameW -= lw + 6
         }
-        text(e.name, .systemFont(ofSize: 13.5, weight: .semibold), th.foreground, x: r.minX + 12, y: pv.maxY + 10, width: r.width - 24)
-        text((e.author.isEmpty ? "" : "by " + e.author) + (e.image != nil ? (e.author.isEmpty ? "" : " · ") + "with a picture" : ""),
+        text(e.name, .systemFont(ofSize: 13.5, weight: .semibold), th.foreground, x: r.minX + 12, y: pv.maxY + 10, width: nameW)
+        let installs = e.fromService ? (e.installs == 1 ? "1 install" : "\(e.installs) installs") : ""
+        text([e.author.isEmpty ? "" : "by " + e.author, installs, e.image != nil ? "with a picture" : ""].filter { !$0.isEmpty }.joined(separator: " · "),
              .systemFont(ofSize: 11), th.dimText, x: r.minX + 12, y: pv.maxY + 29, width: r.width - 24)
         if !e.description.isEmpty {
             text(e.description, .systemFont(ofSize: 11.5), th.foreground.withAlphaComponent(0.8), x: r.minX + 12, y: pv.maxY + 46, width: r.width - 24)
@@ -244,13 +303,51 @@ extension MarketplaceCanvas {
             } else {
                 button("Apply", id: "theme.apply." + e.id, x: r.minX + 12, y: by, height: 26, style: .primary) { m.apply(name) }
             }
-            button("Remove", id: "theme.remove." + e.id, x: r.maxX - 12, y: by, height: 26, style: .plain, rightAligned: true) { m.remove(e) }
+            let rw = button("Remove", id: "theme.remove." + e.id, x: r.maxX - 12, y: by, height: 26, style: .plain, rightAligned: true) { m.remove(e) }
+            if e.fromService { reportButton(e, right: r.maxX - 16 - rw, y: by) }
         } else {
             let iw = button("Install & Apply", id: "theme.install." + e.id, x: r.minX + 12, y: by, height: 26, style: .primary) { m.install(e, apply: true) }
             button("Install", id: "theme.get." + e.id, x: r.minX + 20 + iw, y: by, height: 26, style: .secondary) { m.install(e, apply: false) }
+            if e.fromService { reportButton(e, right: r.maxX - 12, y: by) }
         }
         if let (msg, ok) = m.messages[e.id], !ok {
             text(msg, .systemFont(ofSize: 11), th.red, x: r.minX + 12, y: by - 16, width: r.width - 24)
         }
+    }
+
+    /// A flag that asks what's wrong with it (ThemeSheet), for the reviewers.
+    private func reportButton(_ e: ThemeMarketplace.Entry, right: CGFloat, y: CGFloat) {
+        button("", id: "theme.report." + e.id, x: right, y: y, height: 26, symbol: "flag", style: .plain, rightAligned: true) { [weak self] in
+            ThemeSheet.show(.report(e), in: self?.window)
+        }
+    }
+}
+
+extension PageCanvas {
+    /// A theme as a little terminal in its own colors (its picture behind, if it has one): a prompt, a few colored
+    /// words and its sixteen colors along the foot. For marketplace cards and ThemeSheet.
+    func themePreview(_ e: ThemeMarketplace.Entry, _ pv: NSRect, image: NSImage?) {
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(roundedRect: pv, xRadius: 6, yRadius: 6).addClip()
+        let bg = NSColor(hex: e.background).withAlphaComponent(1), bg2 = NSColor(hex: e.background2 ?? e.background).withAlphaComponent(1)
+        NSGradient(starting: bg, ending: bg2)?.draw(in: pv, angle: 90)
+        if let img = image {
+            let s = img.size, k = max(pv.width / max(1, s.width), pv.height / max(1, s.height))
+            img.draw(in: NSRect(x: pv.midX - s.width * k / 2, y: pv.midY - s.height * k / 2, width: s.width * k, height: s.height * k),
+                     from: .zero, operation: .sourceOver, fraction: 0.45, respectFlipped: true, hints: nil)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let fg = NSColor(hex: e.foreground), mono = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        func c(_ i: Int) -> NSColor { e.ansi.indices.contains(i) ? NSColor(hex: e.ansi[i]) : fg }
+        let accent = e.accent.map { NSColor(hex: $0) } ?? c(4)
+        var lx = pv.minX + 10
+        lx += text("~/projects", mono, c(4), x: lx, y: pv.minY + 10, width: 100) + 6
+        text("main", mono, c(2), x: lx, y: pv.minY + 10, width: 60)
+        text("$ git status", mono, fg, x: pv.minX + 10, y: pv.minY + 28, width: pv.width - 20)
+        text("modified: theme.json", mono, c(1), x: pv.minX + 10, y: pv.minY + 46, width: pv.width - 20)
+        text("new file: background.jpg", mono, c(2), x: pv.minX + 10, y: pv.minY + 64, width: pv.width - 20)
+        let sw = (pv.width - 20) / 16
+        for i in 0..<16 { fill(NSRect(x: pv.minX + 10 + CGFloat(i) * sw, y: pv.maxY - 18, width: sw - 2, height: 8), c(i), radius: 2) }
+        fill(NSRect(x: pv.maxX - 26, y: pv.minY + 10, width: 14, height: 14), accent, radius: 7)
     }
 }

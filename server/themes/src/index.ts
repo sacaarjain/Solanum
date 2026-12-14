@@ -257,8 +257,8 @@ async function upload(req: Request, env: Env, session: Session): Promise<Respons
     JSON.stringify(listMeta(file)), session.uid, session.login, bytes.length, now()).run();
   return json({
     id, status: "pending",
-    message: approved ? "Sent for review. Once it's approved, it replaces your theme in the marketplace."
-      : "Sent for review. It appears in the marketplace once it's approved.",
+    message: approved ? "Once it's approved, it replaces your theme of that name in the marketplace."
+      : "It appears in the marketplace once it's approved.",
   }, 202);
 }
 

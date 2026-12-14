@@ -92,7 +92,7 @@ enum ZipArchive {
                 guard csize == usize else { throw bad }
                 raw = packed
             } else {
-                guard let r = Deflate.inflate(packed, limit: usize), r.count == usize else { throw bad }
+                guard let r = Deflate.inflate(packed, limit: usize + 1), r.count == usize else { throw bad }
                 raw = r
             }
             guard Deflate.crc32(raw) == crc else { throw bad }

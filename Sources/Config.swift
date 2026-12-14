@@ -96,6 +96,8 @@ final class Config {
     var checkForUpdates = true
     /// Where files passing between two ssh hosts are staged on this Mac; empty for the default (see `transferStagingDir`).
     var transferFolder = ""
+    /// The themes service's address (ThemeService), for trying one before it's built in; empty for the built-in one.
+    var themesService = "" { didSet { ThemeService.configured = themesService.isEmpty ? nil : themesService } }
     var windowColumns = 110
     var windowRows = 32
     var padding: CGFloat = 16
@@ -179,6 +181,7 @@ final class Config {
         case "new-tab-folder": newTabFolder = value.lowercased() == "home" ? "home" : "current"
         case "check-for-updates": checkForUpdates = bool()
         case "transfer-folder": transferFolder = value
+        case "themes-service": themesService = value
         case "window-columns": if let n = Int(value) { windowColumns = min(max(n, 40), 400) }
         case "window-rows": if let n = Int(value) { windowRows = min(max(n, 10), 200) }
         case "padding": if let n = num() { padding = min(max(n, 0), 60) }
@@ -280,6 +283,9 @@ final class Config {
         # Files copied between two ssh hosts land here on this Mac first and are deleted once delivered.
         # Leave empty for ~/Library/Caches/Solanum/Transfers.
         transfer-folder = \(transferFolder)
+
+        # The themes marketplace's service (server/themes), if not the built-in one. Empty for the built-in one.
+        themes-service = \(themesService)
 
         window-columns = \(windowColumns)
         window-rows = \(windowRows)

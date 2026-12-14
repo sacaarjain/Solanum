@@ -74,20 +74,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if ProcessInfo.processInfo.environment["SOLANUM_SNAPSHOT"] == nil { NSApp.activate(ignoringOtherApps: true) }
         let opens = pendingOpens ?? []
         pendingOpens = nil
-        opens.forEach { openInEditor($0.path) }
+        opens.forEach(open)
         StartupTrace.mark("open files")
         SnapshotHelper.runIfRequested()
         StartupTrace.mark("done")
     }
 
-    /// Finder "Open With › Solanum", or dropping files on the Dock icon.
+    /// Finder "Open With › Solanum", or dropping files on the Dock icon; and theme files and links (solanum://theme/…),
+    /// which offer to install their theme.
     func application(_ application: NSApplication, open urls: [URL]) {
-        let files = urls.filter(\.isFileURL)
+        let files = urls.filter { $0.isFileURL || ThemeImport.isThemeLink($0) }
         if pendingOpens != nil { pendingOpens? += files; return }
-        files.forEach { openInEditor($0.path) }
+        files.forEach(open)
         // A snapshot run (DevTools) stays behind, so it doesn't take the keyboard from whoever's typing.
         if ProcessInfo.processInfo.environment["SOLANUM_SNAPSHOT"] == nil { NSApp.activate(ignoringOtherApps: true) }
     }
+
+    private func open(_ url: URL) {
+        if ThemeImport.isThemeLink(url) { return ThemeImport.open(link: url.absoluteString, in: frontWindow()) }
+        if ThemeImport.isThemeFile(url) { return ThemeImport.open(file: url, in: frontWindow()) }
+        openInEditor(url.path)
+    }
+
+    /// The front terminal window (opening one if there is none), for a theme's "Install?" to show over.
+    private func frontWindow() -> NSWindow? {
+        let front = [NSApp.keyWindow, NSApp.mainWindow].lazy.compactMap { $0?.windowController as? TerminalWindowController }.first
+        if front == nil && windows.isEmpty { reopenWorkspace() }
+        let w = (front ?? windows.last)?.window
+        w?.makeKeyAndOrderFront(nil)
+        return w
+    }
+
+    /// File › Import Theme…: a theme file (.solanumtheme) chosen, then offered for installing.
+    @objc func importTheme(_ sender: Any?) { ThemeImport.runPanel(in: frontWindow()) }
+
+    /// Install Theme from Link… (File menu and the command palette): the theme link on the clipboard.
+    @objc func installThemeFromLink(_ sender: Any?) { ThemeImport.fromClipboard(in: frontWindow()) }
 
     /// Opens a local file in the editor beside the front window's panes (opening a window if there is none).
     func openInEditor(_ path: String) {
@@ -454,6 +476,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         _ = add(shell, "Save File", #selector(FileEditorView.saveDocument(_:)), "s")
         _ = add(shell, "Beautify / Format Document", #selector(TerminalWindowController.beautifyDocument(_:)), "f", [.command, .option])
         _ = add(shell, "Import Log Format…", #selector(TerminalWindowController.importLogFormat(_:)), "")
+        _ = add(shell, "Import Theme…", #selector(AppDelegate.importTheme(_:)), "")
+        _ = add(shell, "Install Theme from Link…", #selector(AppDelegate.installThemeFromLink(_:)), "")
         shell.addItem(.separator())
         // Two columns, each with its own tabs (like VS Code's editor groups).
         _ = add(shell, "Split Right", #selector(TerminalWindowController.splitIntoColumns(_:)), "d")

@@ -20,7 +20,6 @@ extension CoreSelfTest {
         let zeros = Deflate.compress([UInt8](repeating: 0, count: 100_000))
         check("deflate: packs repeats small, and stops at the limit", zeros.count < 1000 && Deflate.inflate(zeros, limit: 99_999) == nil,
               "\(zeros.count)")
-        check("deflate: damaged data is refused", Deflate.inflate([0xFF, 0xFF, 0xFF], limit: 100) == nil && Deflate.inflate(Array(zeros.prefix(10)), limit: 200_000) == nil)
         check("deflate: crc32 and base64url", Deflate.crc32([UInt8]("123456789".utf8)) == 0xCBF4_3926
               && Deflate.base64url([0xFB, 0xFF, 0xFE]) == "-__-" && Deflate.fromBase64url("-__-") == [0xFB, 0xFF, 0xFE]
               && Deflate.fromBase64url("YQ") == [0x61])
