@@ -44,25 +44,28 @@ final class AgentsRunning {
         let window: Int
         /// What it left running (background tasks), oldest first.
         var tasks: [AgentTask] = []
+        /// What it's doing in the rail's words (AgentWords): "Working · Edit Foo.swift", "Asking · …"; for a project
+        /// folded into one entry, what its agents are doing ("1 ready · 2 working").
+        var words: String? = nil
+        /// A worker done with work to review: the pill counts it "ready".
+        var ready = false
+        /// The state it shows (TerminalView.shownStatus: still waiting on something is working), when it differs.
+        var shownState: AgentStatus? = nil
+        /// Its project's group, or its tab's (the pill and the edge strip keep a project's dots together).
+        weak var cluster: TabGroup? = nil
 
         /// What it's still waiting on, stopped (see AgentHold): a project's entry is its Lead's.
         var hold: AgentHold? { info.status == .done ? pane?.hold : nil }
-        var color: NSColor { hold?.color ?? info.status.color }
-        var label: String { hold?.label ?? info.status.label }
+        var shown: AgentStatus { shownState ?? info.status }
+        var color: NSColor { shown.color }
+        var label: String { words ?? hold?.label ?? info.status.label }
 
-        /// Its dot in `d`: filled in its state's color, or a ring while it waits on something; stopped otherwise with
-        /// background tasks running, its right half in the working color.
+        /// Its dot in `d`, filled in the color of the state it shows; stopped otherwise with background tasks running
+        /// (a server, a watcher), its right half in the working color.
         func drawDot(in d: NSRect) {
-            if let hold {
-                let ring = NSBezierPath(ovalIn: d.insetBy(dx: 0.75, dy: 0.75))
-                ring.lineWidth = 1.5
-                hold.color.setStroke()
-                ring.stroke()
-                return
-            }
-            info.status.color.setFill()
+            shown.color.setFill()
             NSBezierPath(ovalIn: d).fill()
-            guard !tasks.isEmpty, info.status != .working, let ctx = NSGraphicsContext.current?.cgContext else { return }
+            guard !tasks.isEmpty, shown != .working, let ctx = NSGraphicsContext.current?.cgContext else { return }
             ctx.saveGState()
             ctx.clip(to: NSRect(x: d.midX, y: d.minY, width: d.width / 2, height: d.height))
             AgentStatus.working.color.setFill()
@@ -71,7 +74,10 @@ final class AgentsRunning {
         }
     }
 
+    /// One for each tab running an agent, a project folded into its Lead's (the agents list's rows).
     private(set) var entries: [Entry] = []
+    /// Every agent, a project's workers each on their own (the pill's count and dots).
+    private(set) var all: [Entry] = []
     /// The note the pills are announcing now, and whose (for a few seconds after it comes).
     private(set) var announcing: (pane: TerminalView, note: Note)?
     private var announceEnd: DispatchWorkItem?
@@ -187,9 +193,11 @@ final class AgentsRunning {
                     }
                     // Seen once you're looking at it; stale once it's working again.
                     if p.agentNote != nil, p.isWatched || info.status == .working { p.agentNote = nil }
+                    let said = AgentWords.said(for: p)
                     list.append(Entry(pane: p, info: info, note: p.agentNote, place: Self.place(of: tab), title: tab.title,
                                       group: tab.group.map { ($0.displayName, $0.color.color) }, window: w + 1,
-                                      tasks: tasks[ObjectIdentifier(p)] ?? []))
+                                      tasks: tasks[ObjectIdentifier(p)] ?? [], words: said?.text, ready: said?.ready ?? false,
+                                      shownState: p.shownStatus, cluster: tab.group))
                 }
             }
         }
@@ -203,6 +211,18 @@ final class AgentsRunning {
             // A tab's dot shows what its agent waits on (see AgentHold), which another tab's agent can change.
             for wc in windows { wc.columns.forEach { $0.tabBar.needsDisplay = true } }
         }
+        // Each project's (or group's) agents together, the window's own first, in tab order within each.
+        let mine = (NSApp.keyWindow?.windowController as? TerminalWindowController ?? windows.first)?.activeTab?.group
+        var firstAt: [ObjectIdentifier: Int] = [:]
+        for (i, e) in list.enumerated() { if let g = e.cluster { firstAt[ObjectIdentifier(g)] = firstAt[ObjectIdentifier(g)] ?? i } }
+        all = list.enumerated().sorted { a, b in
+            func key(_ x: (offset: Int, element: Entry)) -> (Int, Int) {
+                guard let g = x.element.cluster else { return (2, x.offset) }
+                return (g === mine ? 0 : 1, firstAt[ObjectIdentifier(g)] ?? x.offset)
+            }
+            let ka = key(a), kb = key(b)
+            return ka != kb ? ka < kb : a.offset < b.offset
+        }.map(\.element)
         list = Self.foldProjects(list)
         // In the order you've put them in (dragged in the list), any not placed yet after; else the ones that need you
         // first, then those working, then the rest; in tab order within each.
@@ -213,17 +233,18 @@ final class AgentsRunning {
             let pa = a.element.pane.flatMap { placed[ObjectIdentifier($0)] } ?? Int.max
             let pb = b.element.pane.flatMap { placed[ObjectIdentifier($0)] } ?? Int.max
             if pa != pb { return pa < pb }
-            let ua = Self.order(a.element.info.status), ub = Self.order(b.element.info.status)
+            let ua = Self.order(a.element.shown), ub = Self.order(b.element.shown)
             return ua != ub ? ua < ub : a.offset < b.offset
         }.map(\.element)
         if let a = announcing, a.pane.agentNote == nil || !list.contains(where: { $0.pane === a.pane }) { announcing = nil }
         scanTasks(list.compactMap(\.pane))
         // (Each task by its minutes running too, so the list's "12m" moves on.)
         let sig = list.map { e in
-            "\(e.pane.map { ObjectIdentifier($0).hashValue } ?? 0) \(e.info.status) \(e.place) \(e.note != nil) \(e.hold?.label ?? "") "
+            "\(e.pane.map { ObjectIdentifier($0).hashValue } ?? 0) \(e.info.status) \(e.place) \(e.note != nil) \(e.hold?.label ?? "") \(e.label) "
                 + e.tasks.map { "\($0.pid):\(Int(-$0.started.timeIntervalSinceNow / 60))" }.joined(separator: ",")
         }
             + [announcing.map { "announcing \(ObjectIdentifier($0.pane).hashValue)" } ?? "-"]
+            + [Self.label(all)] + all.map { "\($0.shown)\($0.ready)" }
         let changed = sig != signature
         entries = list
         signature = sig
@@ -237,9 +258,10 @@ final class AgentsRunning {
         }
     }
 
-    /// A project is one entry, its Lead's: the most pressing state among its Lead and workers (needing you, then
-    /// working), news from any of them, and "name · Lead + 3 workers" for its place. Workers whose Lead isn't running
-    /// Claude Code stay entries of their own.
+    /// A project is one entry, its Lead's: the most pressing state among its Lead and workers (asking, then working),
+    /// news from any of them, what they're doing counted ("1 ready · 2 working"), and "Lead + 3 workers" for its name
+    /// (beside its group's chip). A Lead without workers is "Lead". Workers whose Lead isn't running Claude Code stay
+    /// entries of their own.
     static func foldProjects(_ list: [Entry]) -> [Entry] {
         var byLead: [String: Int] = [:]
         for (i, e) in list.enumerated() {
@@ -254,14 +276,19 @@ final class AgentsRunning {
             members[lead, default: []].append(e)
             drop.insert(i)
         }
-        for (lead, workers) in members {
+        for lead in byLead.values {
             let e = list[lead]
+            let workers = members[lead] ?? []
             let all = [e] + workers
             let status = all.map(\.info.status).min { order($0) < order($1) } ?? e.info.status
+            let shown = all.map(\.shown).min { order($0) < order($1) } ?? e.shown
             let name = e.pane?.tab?.group?.project?.name ?? e.title
+            let n = workers.count
             out[lead] = Entry(pane: e.pane, info: AgentInfo(kind: e.info.kind, status: status), note: all.compactMap(\.note).first,
-                              place: "\(name) · Lead + \(workers.count) worker\(workers.count == 1 ? "" : "s")", title: e.title,
-                              group: e.group, window: e.window, tasks: all.flatMap(\.tasks))
+                              place: n == 0 ? "\(name) · Lead" : "\(name) · Lead + \(n) worker\(n == 1 ? "" : "s")",
+                              title: n == 0 ? "Lead" : "Lead + \(n) worker\(n == 1 ? "" : "s")",
+                              group: e.group, window: e.window, tasks: all.flatMap(\.tasks),
+                              words: n == 0 ? e.words : label(all), shownState: shown, cluster: e.cluster)
         }
         return out.enumerated().filter { !drop.contains($0.offset) }.map(\.element)
     }
@@ -325,7 +352,9 @@ final class AgentsRunning {
     /// What the agents are doing in a few words: "2 need you · 1 working · 1 running a command · 3 done". Stopped ones
     /// still waiting (see AgentHold) aren't counted done: on a command, "running a command"; a Lead on its workers,
     /// "waiting on workers".
-    static func label(_ entries: [Entry]) -> String { label(entries.map(\.info.status), holds: entries.map(\.hold)) }
+    static func label(_ entries: [Entry]) -> String {
+        AgentSummary.label(entries.map(\.shown), holds: entries.map { _ in nil }, ready: entries.map(\.ready))
+    }
 
     static func label(_ statuses: [AgentStatus], holds: [AgentHold?]) -> String { AgentSummary.label(statuses, holds: holds) }
 
@@ -627,7 +656,8 @@ final class AgentsPill: PageCanvas {
         AgentsRunning.shared.announcing != nil ? "Go to this agent's tab" : "Tabs running agents, in every window: click to see them and go to one"
     }
 
-    private var entries: [AgentsRunning.Entry] { AgentsRunning.shared.entries }
+    /// Every agent, each worker on its own: "1 ready · 2 working ●●●".
+    private var entries: [AgentsRunning.Entry] { AgentsRunning.shared.all }
     private var label: String {
         if let a = AgentsRunning.shared.announcing { return Self.announcement(a.note, a.pane) }
         return AgentsRunning.label(entries)
@@ -637,15 +667,27 @@ final class AgentsPill: PageCanvas {
         return n > 0 && AgentsRunning.shared.announcing == nil ? "\(n) new" : nil
     }
 
-    /// "T1 finished · 4m", "T2 needs you", "T1 · pytest finished".
+    /// "T1 finished · 4m", "T2 asks", "T1 · pytest finished".
     static func announcement(_ n: AgentsRunning.Note, _ pane: TerminalView) -> String {
         let name = pane.tab?.title ?? pane.agent?.kind.name ?? "Agent"
         if let t = n.task { return "\(name) · \(t.count > 32 ? String(t.prefix(30)) + "…" : t) finished" }
-        return n.status == .waiting ? "\(name) needs you" : "\(name) finished · \(TerminalView.formatDuration(n.worked))"
+        return n.status == .waiting ? "\(name) asks" : "\(name) finished · \(TerminalView.formatDuration(n.worked))"
     }
 
     /// The room an agent's dot takes: 10 points, or 15 with a ring round it (11 across) for unseen news.
     private static func slot(_ e: AgentsRunning.Entry) -> CGFloat { e.note != nil ? 15 : 10 }
+
+    /// The dots shown, cut into runs that share a project (or group): each run's group (nil for tabs in none) and its
+    /// entries, in order.
+    static func runs(_ list: [AgentsRunning.Entry]) -> [(group: TabGroup?, entries: [AgentsRunning.Entry])] {
+        var out: [(group: TabGroup?, entries: [AgentsRunning.Entry])] = []
+        for e in list {
+            if let last = out.last, last.group === e.cluster { out[out.count - 1].entries.append(e) } else { out.append((e.cluster, [e])) }
+        }
+        return out
+    }
+    /// The room between two runs of dots.
+    private static let runGap: CGFloat = 5
 
     /// Past the dots shown, how many more agents there are ("+2").
     private var more: String? { entries.count > Self.maxDots ? "+\(entries.count - Self.maxDots)" : nil }
@@ -653,7 +695,8 @@ final class AgentsPill: PageCanvas {
 
     var preferredWidth: CGFloat {
         if AgentsRunning.shared.announcing != nil { return 34 + PageCanvas.textWidth(label, Self.font) + 14 }
-        let dots = entries.prefix(Self.maxDots).reduce(CGFloat(0)) { $0 + Self.slot($1) }
+        let shown = Array(entries.prefix(Self.maxDots))
+        let dots = shown.reduce(CGFloat(0)) { $0 + Self.slot($1) } + CGFloat(max(0, Self.runs(shown).count - 1)) * Self.runGap
         var w = 32 + PageCanvas.textWidth(label, Self.font) + (dots > 0 ? 8 + dots : 0) + 12
         if let m = more { w += 2 + PageCanvas.textWidth(m, Self.moreFont) + 2 }
         if let b = badge { w += 6 + PageCanvas.textWidth(b, Self.badgeFont) + 12 }
@@ -677,24 +720,33 @@ final class AgentsPill: PageCanvas {
             return r.height
         }
         if hover == "agents" { fill(r, th.foreground.withAlphaComponent(0.08), radius: PageCanvas.radius) }
-        symbol("sparkles", NSRect(x: 10, y: 0, width: 16, height: r.height), th.accent, size: 11, weight: .semibold)
+        // Claude's ✳, as on the tabs, and a frame tinted its orange.
+        stroke(r, NSColor(srgbRed: 232 / 255, green: 135 / 255, blue: 90 / 255, alpha: 0.35), radius: PageCanvas.radius)
+        if !measuring { AgentKind.claude.drawMark(in: NSRect(x: 11, y: (r.midY - 6.5).rounded(), width: 13, height: 13)) }
         text(label, Self.font, th.foreground, x: 32, y: ty, width: r.width - 32)
         var x = 32 + PageCanvas.textWidth(label, Self.font) + 8
-        if !measuring {
-            for e in entries.prefix(Self.maxDots) {
+        // Each agent's dot, a project's (or group's) together over a short line in its chip's color, so other
+        // projects' agents read as theirs.
+        for (k, run) in Self.runs(Array(entries.prefix(Self.maxDots))).enumerated() {
+            if k > 0 { x += Self.runGap }
+            let start = x
+            for e in run.entries {
                 // Centered in its slot: a ringed one's wider, so its ring keeps clear of the dots beside it.
                 let slot = Self.slot(e)
                 let dot = NSRect(x: (x + (slot - 10) / 2).rounded(), y: (r.midY - 3).rounded(), width: 6, height: 6)
-                e.drawDot(in: dot)
-                // Unseen news: a ring around its dot.
-                if e.note != nil {
-                    e.color.setStroke()
-                    let ring = NSBezierPath(ovalIn: dot.insetBy(dx: -2.5, dy: -2.5))
-                    ring.lineWidth = 1.2
-                    ring.stroke()
+                if !measuring {
+                    e.drawDot(in: dot)
+                    // Unseen news: a ring around its dot.
+                    if e.note != nil {
+                        e.color.setStroke()
+                        let ring = NSBezierPath(ovalIn: dot.insetBy(dx: -2.5, dy: -2.5))
+                        ring.lineWidth = 1.2
+                        ring.stroke()
+                    }
                 }
                 x += slot
             }
+            if let g = run.group { fill(NSRect(x: start, y: (r.midY + 6).rounded(), width: x - start - 4, height: 2), g.color.color.withAlphaComponent(0.9), radius: 1) }
         }
         if let m = more {
             x += 2
@@ -788,7 +840,7 @@ final class AgentsListCanvas: PageCanvas {
                 AgentsRunning.shared.resetOrder()
             } + 4
         }
-        text(AgentsRunning.label(list), .systemFont(ofSize: 13.5, weight: .bold), th.foreground, x: pad, y: y + 3, width: right - pad - 4)
+        text(AgentsRunning.label(AgentsRunning.shared.all), .systemFont(ofSize: 13.5, weight: .bold), th.foreground, x: pad, y: y + 3, width: right - pad - 4)
         y += 32
         listTop = y
         let several = Set(list.map(\.window)).count > 1
@@ -845,7 +897,7 @@ final class AgentsListCanvas: PageCanvas {
         let base = e.note != nil ? e.info.status.color.withAlphaComponent(th.isDark ? 0.16 : 0.12) : th.surface.withAlphaComponent(0.5)
         fill(full, base, radius: PageCanvas.radius)
         if lit { fill(full, th.foreground.withAlphaComponent(0.07), radius: PageCanvas.radius) }
-        if !measuring, visible(r) { e.info.draw(at: r.minX + 10, midY: r.midY, hold: e.hold) }
+        if !measuring, visible(r) { e.info.draw(at: r.minX + 10, midY: r.midY, shown: e.shown) }
         let nameX = r.minX + 10 + AgentInfo.markSide + 3 + 6 + 10
         // What it's doing, in its state's color, on the right; where it is (this pane, or another window) after it.
         var status = e.label

@@ -28,13 +28,8 @@ enum AgentHold: Equatable {
         }
     }
 
-    /// Its ring's color, as the Mac's system colors: orange on a command, teal on workers.
-    var rgb: UInt32 {
-        switch self {
-        case .command: return 0xFF9F0A
-        case .workers: return 0x40C8E0
-        }
-    }
+    /// Its color: the working orange, whatever it waits on (it's still at work on your behalf; see AgentShown).
+    var rgb: UInt32 { 0xFF9F0A }
 
     /// The oldest of the commands an agent started that will end (not a server or a watcher).
     static func waited(_ commands: [(command: String, since: Date)]) -> (command: String, since: Date)? {
@@ -57,18 +52,36 @@ enum AgentHold: Equatable {
     }
 }
 
+/// The one rule for the state an agent shows, wherever it's shown (its tab's dot, the rail, the chip's menu, the pill and
+/// its list, the edge strip): an agent that has finished its turn but still waits on something it started (its workers,
+/// a command, reports coming in) is working, on your behalf; a Lead whose worker asks something asks too (it's what
+/// holds the project up); only when nothing's left going is it done.
+enum AgentShown {
+    static func status(_ status: AgentStatus, hold: AgentHold?, workerAsks: Bool = false) -> AgentStatus {
+        guard status == .done else { return status }
+        if workerAsks { return .waiting }
+        return hold == nil ? .done : .working
+    }
+}
+
 enum AgentSummary {
-    /// What the agents are doing in a few words: "2 need you · 1 working · 1 running a command · 3 done", "1 agent
-    /// working". Stopped ones still waiting (see AgentHold) aren't counted done: on a command, "running a command"; a
-    /// Lead on its workers, "waiting on workers".
-    static func label(_ statuses: [AgentStatus], holds: [AgentHold?]) -> String {
-        let waiting = statuses.filter { $0 == .waiting }.count
-        let working = statuses.filter { $0 == .working }.count
-        let running = holds.filter { if case .command? = $0 { return true }; return false }.count
-        let onWorkers = holds.filter { if case .workers? = $0 { return true }; return false }.count
-        let done = statuses.count - waiting - working - running - onWorkers
-        let parts = [(waiting, waiting == 1 ? "needs you" : "need you"), (working, "working"), (running, running == 1 ? "running a command" : "running commands"),
-                     (onWorkers, "waiting on workers"), (done, "done")].filter { $0.0 > 0 }
+    /// What the agents are doing in a few words: "1 ready · 2 working · 1 asks", "1 agent working". Stopped ones still
+    /// waiting on something (see AgentHold, AgentShown) are counted working. A worker done with work to review
+    /// (`ready`) is "ready", not "done".
+    static func label(_ statuses: [AgentStatus], holds: [AgentHold?]) -> String { label(statuses, holds: holds, ready: []) }
+
+    static func label(_ statuses: [AgentStatus], holds: [AgentHold?], ready: [Bool]) -> String {
+        let held = { (i: Int) in i < holds.count ? holds[i] : nil }
+        var asking = 0, working = 0, readyN = 0, done = 0
+        for (i, s) in statuses.enumerated() {
+            switch AgentShown.status(s, hold: held(i)) {
+            case .waiting: asking += 1
+            case .working: working += 1
+            default:
+                if s == .done, i < ready.count, ready[i] { readyN += 1 } else { done += 1 }
+            }
+        }
+        let parts = [(readyN, "ready"), (working, "working"), (asking, asking == 1 ? "asks" : "ask"), (done, "done")].filter { $0.0 > 0 }
         if parts.count == 1, let only = parts.first { return "\(only.0) agent\(only.0 == 1 ? "" : "s") \(only.1)" }
         return parts.map { "\($0.0) \($0.1)" }.joined(separator: " · ")
     }
@@ -104,19 +117,47 @@ enum AgentRailStatus {
         var commits = 0
         var uncommitted = 0
         var lastMerge: ProjectReports.MergeCheck?
+        /// What it's asking, as its screen says it (ChatLog.question's text), when it's stopped on a question.
+        var question: [String]? = nil
+        /// It shares the Lead's folder (no worktree): its changes are in the Lead's checkout already.
+        var shared = false
+        /// Lines it has added and removed (for a shared worker, in its own files).
+        var changed = 0
     }
 
-    /// A worker's state in words: "Working · Edit Foo.swift", "Ready to review · merges cleanly · 2 uncommitted", …
+    /// A worker that's done with work to look at: commits on its branch, or (sharing the folder) changes in its files.
+    static func ready(_ w: Worker) -> Bool {
+        guard !w.exited, !w.starting, w.status == .done, w.hold == nil else { return false }
+        return w.commits > 0 || (w.shared && w.changed > 0)
+    }
+
+    /// What a question on a screen asks, in a few words: its own question when it says one ("Run npm install?"), else
+    /// what it's about (the line under "Bash command"), else its first line.
+    static func asks(_ lines: [String]?) -> String? {
+        let l = (lines ?? []).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard let first = l.first else { return nil }
+        let generic = ["do you want to", "would you like to"]
+        if let q = l.last(where: { line in line.hasSuffix("?") && !generic.contains { line.lowercased().hasPrefix($0) } }) { return q }
+        let headers = ["bash command", "edit file", "create file", "write", "read file", "fetch", "tool use"]
+        if l.count > 1, headers.contains(where: { first.lowercased().hasPrefix($0) }) { return l[1] }
+        return first
+    }
+
+    /// A worker's state in words, the one vocabulary the rail, the chip's menu and the agents list use: "Working ·
+    /// Edit Foo.swift", "Asking · Run npm install?", "Ready to review · merges cleanly · 2 uncommitted", …
     static func worker(_ w: Worker) -> (String, Tint) {
         if w.exited { return ("Ended", .dim) }
         if w.starting { return ("Starting…", .dim) }
         guard let s = w.status else { return ("Claude Code ended", .dim) }
         switch s {
         case .working: return ("Working" + (w.activity.map { " · " + $0 } ?? ""), .status(s))
-        case .waiting: return ("Needs you · in its tab", .status(s))
+        case .waiting: return ("Asking · " + (asks(w.question) ?? "in its tab"), .status(s))
         case .failed: return ("Stopped with an error", .status(s))
         case .done:
             if let h = w.hold { return (h.label, .hold(h)) }
+            if w.shared {
+                return (w.changed > 0 ? "Ready to review · in your checkout" : "Done", .status(s))
+            }
             var text = w.commits > 0 ? "Ready to review" : "Done"
             if case .uncommitted(let files)? = w.lastMerge, w.commits > 0 {
                 text += " · commit your changes to \(files.count == 1 ? files[0] : "\(files.count) files") first"
@@ -130,27 +171,36 @@ enum AgentRailStatus {
         }
     }
 
-    /// The Lead's state: a worker that needs you first (it's what holds the project up), then a command it waits on, then
-    /// reports to read, then the workers it waits on.
+    /// The Lead's state: a worker that asks something first (it's what holds the project up), then a command it waits
+    /// on, then reports to read, then the workers it waits on.
     static func lead(status: AgentStatus?, asking: [String], hold: AgentHold?, pending: Int) -> (String, Tint) {
+        lead(status: status, asking: asking, hold: hold, pending: pending, activity: nil, question: nil)
+    }
+
+    /// With what it's doing (`activity`), what it asks (`question`), and how many of its workers are ready: done
+    /// with nothing left going, it's "Ready to review · 2 ready".
+    static func lead(status: AgentStatus?, asking: [String], hold: AgentHold?, pending: Int, activity: String?, question: [String]?,
+                     ready: Int = 0) -> (String, Tint) {
         guard let status else { return ("Claude Code isn't running", .dim) }
         switch status {
-        case .working: return ("Working", .status(status))
-        case .waiting: return ("Needs you", .status(status))
+        case .working: return ("Working" + (activity.map { " · " + $0 } ?? ""), .status(status))
+        case .waiting: return (asks(question).map { "Asking · " + $0 } ?? "Asking you", .status(status))
         case .failed: return ("Stopped with an error", .status(status))
         case .done:
             if !asking.isEmpty { return (asking.joined(separator: ", ") + (asking.count == 1 ? " needs you" : " need you"), .status(.waiting)) }
             if case .command? = hold, let hold { return (hold.label, .hold(hold)) }
             if pending > 0 { return ("\(pending) report\(pending == 1 ? "" : "s") to read", .hold(.workers([]))) }
             if case .workers(let names)? = hold, !names.isEmpty, let hold { return (hold.label, .hold(hold)) }
+            if ready > 0 { return ("Ready to review · \(ready) ready", .status(status)) }
             return ("Done", .status(status))
         }
     }
 
-    /// How long a worker's been going: "<1m", "12m", "1h 5m".
+    /// How long a worker's been going: "12s", "4m", "1h 5m".
     static func elapsed(_ since: Date, now: Date = Date()) -> String {
-        let m = Int(now.timeIntervalSince(since) / 60)
-        return m < 1 ? "<1m" : m < 60 ? "\(m)m" : "\(m / 60)h \(m % 60)m"
+        let s = max(0, Int(now.timeIntervalSince(since)))
+        let m = s / 60
+        return s < 60 ? "\(s)s" : m < 60 ? "\(m)m" : "\(m / 60)h \(m % 60)m"
     }
 }
 
@@ -247,15 +297,35 @@ extension AgentHold {
         check("holds: a Lead with reports to come", AgentHold.of(status: .done, commands: [], lead: ([("w1", false)], 2)) == .workers([])
               && AgentHold.of(status: .done, commands: [], lead: ([("w1", false)], 0)) == nil, "")
         let summary = AgentSummary.label([.done, .done, .working, .done], holds: [.workers(["w1"]), .command("make", since: t0), nil, nil])
-        check("holds: the pill counts them apart", summary == "1 working · 1 running a command · 1 waiting on workers · 1 done"
-              && AgentSummary.label([.done], holds: [.workers([])]) == "1 agent waiting on workers"
-              && AgentSummary.label([.waiting, .waiting], holds: [nil, nil]) == "2 agents need you", summary)
+        check("holds: what waits on something counts as working", summary == "3 working · 1 done"
+              && AgentSummary.label([.done], holds: [.workers([])]) == "1 agent working"
+              && AgentSummary.label([.waiting, .waiting], holds: [nil, nil]) == "2 agents ask"
+              && AgentSummary.label([.done, .working, .working, .waiting], holds: [nil, nil, nil, nil], ready: [true, false, false, false]) == "1 ready · 2 working · 1 asks", summary)
+        // The one rule: a Lead done with its workers still going is working; one whose worker asks, asks; all done, done.
+        let leadHold = AgentHold.of(status: .done, commands: [], lead: ([("w1", true), ("w2", false)], 0))
+        check("shown: a Lead done while its workers work is working, its worker asking asks, all done is done",
+              AgentShown.status(.done, hold: leadHold) == .working
+              && AgentShown.status(.done, hold: leadHold, workerAsks: true) == .waiting
+              && AgentShown.status(.done, hold: AgentHold.of(status: .done, commands: [], lead: ([("w1", false)], 0))) == .done
+              && AgentShown.status(.done, hold: .command("gh run watch", since: t0)) == .working
+              && AgentShown.status(.working, hold: nil, workerAsks: true) == .working
+              && AgentHold.workers(["a"]).rgb == AgentStatus.working.rgb
+              && AgentRailStatus.lead(status: .done, asking: [], hold: nil, pending: 0, activity: nil, question: nil, ready: 2).0 == "Ready to review · 2 ready"
+              && AgentRailStatus.lead(status: .done, asking: [], hold: .workers(["a", "b", "c", "d", "e"]), pending: 0).0 == "Waiting on 5 workers"
+              && AgentSummary.label([.working, .done, .done, .done], holds: [nil, leadHold, nil, nil], ready: [false, false, true, false]) == "1 ready · 2 working · 1 done", "\(String(describing: leadHold))")
         let (ws, wt) = AgentRailStatus.worker(.init(status: .done, commits: 2, uncommitted: 1, lastMerge: .clean))
         let (ls, lt) = AgentRailStatus.lead(status: .done, asking: [], hold: .workers(["w1", "w2"]), pending: 0)
         check("rail: a worker ready to review, and its Lead waiting", ws == "Ready to review · merges cleanly · 1 uncommitted" && wt == .status(.done)
               && ls == "Waiting on w1 and w2" && lt == .hold(.workers(["w1", "w2"]))
               && AgentRailStatus.lead(status: .done, asking: [], hold: nil, pending: 3).0 == "3 reports to read"
               && AgentRailStatus.lead(status: .done, asking: ["w2"], hold: .workers(["w1"]), pending: 0).0 == "w2 needs you"
+              && AgentRailStatus.lead(status: .working, asking: [], hold: nil, pending: 0, activity: "Read README.md", question: nil).0 == "Working · Read README.md"
+              && AgentRailStatus.worker(.init(status: .waiting, question: ["Bash command", "npm install", "Do you want to proceed?"])).0 == "Asking · npm install"
+              && AgentRailStatus.worker(.init(status: .waiting, question: ["Which branch should I base it on?"])).0 == "Asking · Which branch should I base it on?"
+              && AgentRailStatus.worker(.init(status: .done, shared: true, changed: 12)).0 == "Ready to review · in your checkout"
+              && AgentRailStatus.ready(.init(status: .done, commits: 1)) && !AgentRailStatus.ready(.init(status: .done))
+              && AgentRailStatus.elapsed(Date(timeIntervalSince1970: 0), now: Date(timeIntervalSince1970: 12)) == "12s"
+              && AgentRailStatus.elapsed(Date(timeIntervalSince1970: 0), now: Date(timeIntervalSince1970: 245)) == "4m"
               && AgentRailStatus.worker(.init(status: .working, activity: "Edit a.swift")).0 == "Working · Edit a.swift", "\(ws) | \(ls)")
         let names = ["w1", "lead", "w2", "other"]
         let next = ProjectCycle.step(Array(names.prefix(3)), lead: { $0 == "lead" }, current: { $0 == "w2" }, by: 1)

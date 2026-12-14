@@ -43,6 +43,8 @@ final class EdgeStripView: PageCanvas {
     /// The pane whose files-changed bar shows: the window's focused terminal.
     private var pane: TerminalView? { windowController?.activeTab?.focusedPane }
     private var entries: [AgentsRunning.Entry] { Config.shared.showAgentsPill ? AgentsRunning.shared.entries : [] }
+    /// The dots: every agent, each worker on its own, in the pill's order (a project's together).
+    private var dots: [AgentsRunning.Entry] { Config.shared.showAgentsPill ? AgentsRunning.shared.all : [] }
     /// The focused pane's changes, when it has some to show.
     private var changes: PromptChangesController? {
         guard Config.shared.showFilesChangedPill, let pc = pane?.promptChanges, pc.active, !pc.tracker.files.isEmpty else { return nil }
@@ -63,24 +65,32 @@ final class EdgeStripView: PageCanvas {
         let r = bounds
         // The strip's own column, centered in its width (which takes in the gap beside the terminals).
         let cx = (r.minX + Self.width / 2 + 3).rounded()
-        let list = entries
+        let list = dots
         var y: CGFloat = 8
-        // The agents pill's mark over the dots, as the pill had it.
+        // The agents pill's mark over the dots, as the pill has it.
         if !list.isEmpty {
-            if !measuring { symbol("sparkles", NSRect(x: cx - 7, y: y, width: 14, height: 14), th.accent, size: 10, weight: .semibold) }
+            if !measuring { AgentKind.claude.drawMark(in: NSRect(x: cx - 6.5, y: y, width: 13, height: 13)) }
             y += 20
         }
         // Room for the dots above the files' bar (and its mark).
         let room = max(0, Int((r.height - y - (changes == nil ? 100 : 170)) / Self.step))
         let shown = list.count > room ? max(0, room - 1) : list.count
-        for e in list.prefix(shown) {
-            let d = NSRect(x: cx - Self.dot / 2, y: y, width: Self.dot, height: Self.dot)
-            if !measuring {
-                drawDot(e, in: d)
-                // This tab's agent: a short tick at its left.
-                if e.pane != nil, e.pane === pane { fill(NSRect(x: d.minX - 5, y: d.minY, width: 2, height: d.height), th.accent, radius: 1) }
+        // As in the pill: a project's (or group's) dots together, a short line in its chip's color beside them.
+        for (k, run) in AgentsPill.runs(Array(list.prefix(shown))).enumerated() {
+            if k > 0 { y += 5 }
+            let top = y
+            for e in run.entries {
+                let d = NSRect(x: cx - Self.dot / 2, y: y, width: Self.dot, height: Self.dot)
+                if !measuring {
+                    drawDot(e, in: d)
+                    // This tab's agent: a short tick at its left.
+                    if e.pane != nil, e.pane === pane { fill(NSRect(x: d.minX - 5, y: d.minY, width: 2, height: d.height), th.accent, radius: 1) }
+                }
+                y += Self.step
             }
-            y += Self.step
+            if let g = run.group {
+                fill(NSRect(x: cx + Self.dot / 2 + 3, y: top, width: 2, height: y - top - (Self.step - Self.dot)), g.color.color.withAlphaComponent(0.9), radius: 1)
+            }
         }
         if shown < list.count {
             // The rest, as a count.
@@ -317,7 +327,7 @@ final class EdgeStripView: PageCanvas {
 
     /// Dev aid: what it shows, and whether the card's up.
     var devState: String {
-        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(entries.count) files=\(changes?.tracker.files.count ?? 0) card=\(!card.isHidden) notes=\(notices.filter { !$0.card.isHidden }.count) announcing=\(AgentsRunning.shared.announcing != nil) hover=\(hover ?? "-")"
+        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(dots.count) files=\(changes?.tracker.files.count ?? 0) card=\(!card.isHidden) notes=\(notices.filter { !$0.card.isHidden }.count) announcing=\(AgentsRunning.shared.announcing != nil) hover=\(hover ?? "-")"
     }
 }
 

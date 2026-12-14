@@ -1,18 +1,14 @@
 import AppKit
 
 // An agent that has finished its turn isn't necessarily done. It may be waiting on a command it started (tests in the
-// background, or in a tab it opened) or, as a project's Lead, on its workers. Its dot then shows that it's still
-// waiting (a ring rather than a filled dot), and its status says what it's waiting on. Commands that keep running until
+// background, or in a tab it opened) or, as a project's Lead, on its workers. It's then shown working (an orange dot,
+// everywhere: see Core's AgentShown), and its status says what it's waiting on. Commands that keep running until
 // they're stopped (dev servers, watchers, see CommandKind) don't count: nothing waits for them to end.
 
 // The enum itself, its words and the logic are Core's (AgentWaits.swift), shared with Windows; here, its colors.
 extension AgentHold {
-    var color: NSColor {
-        switch self {
-        case .command: return .systemOrange
-        case .workers: return .systemTeal
-        }
-    }
+    /// The working orange: it's still at work on your behalf.
+    var color: NSColor { AgentStatus.working.color }
 }
 
 extension TerminalView {
@@ -26,6 +22,21 @@ extension TerminalView {
             return (w.name, s == .working || s == .waiting || t.focusedPane.waitedCommand != nil)
         }
         return AgentHold.lead(workers: workers, pending: p.pending.count)
+    }
+
+    /// A project's Lead whose worker is stopped on a question.
+    var leadsAskingWorker: Bool {
+        guard let tab, let g = tab.group, let p = g.project, p.leadPane == paneID, let column = tab.owner as? TabColumn else { return false }
+        return column.tabs(in: g).contains { t in
+            t.worker != nil && !t.focusedPane.exited && t.focusedPane.agent?.status == .waiting
+        }
+    }
+
+    /// The state this pane's agent shows everywhere (its tab's dot, the rail, the pill, the edge strip): Core's one rule
+    /// (AgentShown), so they never disagree.
+    var shownStatus: AgentStatus? {
+        guard let a = agent else { return nil }
+        return AgentShown.status(a.status, hold: hold, workerAsks: a.status == .done && leadsAskingWorker)
     }
 
     /// The oldest command this pane's agent started that's still running and will end: one of its background tasks,
@@ -46,6 +57,13 @@ extension TerminalView {
 }
 
 extension TabSession {
+    /// The state the tab's dot shows: the most pressing of its agents' (as AgentShown has it).
+    var shownStatus: AgentStatus? {
+        guard let a = agent else { return nil }
+        let all = panes.compactMap { $0.agent == nil ? nil : $0.shownStatus }
+        return all.min { AgentSummary.order($0) < AgentSummary.order($1) } ?? a.status
+    }
+
     /// What the tab's agent (the one its dot shows) is waiting on, stopped.
     var agentHold: AgentHold? {
         guard let a = agent, a.status == .done else { return nil }
@@ -60,17 +78,9 @@ extension TabSession {
 }
 
 extension AgentInfo {
-    /// As `draw(at:midY:height:)`, its dot a ring in the hold's color while it waits on something.
+    /// As `draw(at:midY:height:)`, its dot in the state it shows (TerminalView.shownStatus), not the one it's in.
     @discardableResult
-    func draw(at x: CGFloat, midY: CGFloat, hold: AgentHold?) -> CGFloat {
-        guard let hold else { return draw(at: x, midY: midY) }
-        let height = Self.markSide
-        kind.drawMark(in: NSRect(x: x, y: midY - height / 2, width: height, height: height))
-        let d: CGFloat = 6
-        let ring = NSBezierPath(ovalIn: NSRect(x: x + height + 3, y: midY - d / 2, width: d, height: d).insetBy(dx: 0.75, dy: 0.75))
-        ring.lineWidth = 1.5
-        hold.color.setStroke()
-        ring.stroke()
-        return height + 3 + d
+    func draw(at x: CGFloat, midY: CGFloat, shown: AgentStatus?) -> CGFloat {
+        AgentInfo(kind: kind, status: shown ?? status).draw(at: x, midY: midY)
     }
 }

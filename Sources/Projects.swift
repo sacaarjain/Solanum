@@ -16,7 +16,8 @@ final class ProjectInfo {
     weak var lead: TabSession?
     /// The Lead's pane (its tab may be split).
     let leadPane: String
-    let name: String
+    /// As the New project sheet named it (the folder's name by default).
+    var name: String
     /// The Lead's folder when the project began: workers' claims are relative to it.
     let folder: String
     /// The group was made for the project (the Lead wasn't in one), so it goes when the project does.
@@ -1333,7 +1334,8 @@ enum Projects {
     /// place with --continue (it keeps the conversation), since a session only loads the tools it had when it started.
     /// A tab at a shell prompt starts Claude Code; only a tab busy with something else gets a new tab beside it.
     /// Solanum's MCP server is registered with Claude Code first, if it isn't.
-    static func newProjectHere(_ controller: TerminalWindowController?, tab picked: TabSession? = nil) {
+    /// The New project sheet comes first (folder, name, a first message, the workers' settings); `setup` is what it chose.
+    static func newProjectHere(_ controller: TerminalWindowController?, tab picked: TabSession? = nil, setup: ProjectSetup? = nil) {
         guard let controller, let tab = picked ?? controller.focused.activeTab, let column = tab.owner as? TabColumn else { return NSSound.beep() }
         let pane = tab.focusedPane
         guard pane.remote == nil else {
@@ -1341,31 +1343,42 @@ enum Projects {
             return
         }
         if tab.group?.project != nil || tab.worker != nil { return NSSound.beep() }
+        guard let setup else {
+            return ProjectSheets.newProject(for: tab, in: controller.window) { [weak controller] s in newProjectHere(controller, tab: tab, setup: s) }
+        }
+        // The Lead's introduction, then the user's choices for its workers, then their first message, as each can go in.
+        let introduce = { (lead: TerminalView, after: TimeInterval) in
+            ProjectSetup.chosen[lead.paneID] = setup
+            tellWhenReady(lead, ProjectTools.leadIntro + "\n\n" + setup.note, after: after)
+            if !setup.firstMessage.isEmpty { tellWhenReady(lead, setup.firstMessage, after: after + 6) }
+        }
         let go = {
             pane.updateAgent()
-            let folder = pane.currentDirectory ?? NSHomeDirectory()
-            if pane.pty?.foregroundAgent == .claude, pane.pty?.hasForegroundJob == true {
-                makeProject(tab, pane: pane, column: column, folder: folder)
+            let here = pane.currentDirectory ?? NSHomeDirectory()
+            let folder = setup.folder
+            let elsewhere = (folder as NSString).standardizingPath != (here as NSString).standardizingPath
+            if !elsewhere, pane.pty?.foregroundAgent == .claude, pane.pty?.hasForegroundJob == true {
+                makeProject(tab, pane: pane, column: column, folder: folder, name: setup.name)
                 if pane.pty?.foregroundPID.map(sessionHasTools) == true {
-                    tellWhenReady(pane, ProjectTools.leadIntro)
+                    introduce(pane, 0)
                 } else {
                     // Restarted where it is, keeping its conversation, so it loads the tools.
                     pane.send("/exit")
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { pane.send("\r") }
                     pane.pendingCommand = "claude --continue"
                     pane.pendingCommandRuns = true
-                    tellWhenReady(pane, ProjectTools.leadIntro, after: 2)
+                    introduce(pane, 2)
                 }
-            } else if pane.hasStarted, !pane.exited, !pane.terminal.usingAlt, !pane.hasRunningJob {
-                makeProject(tab, pane: pane, column: column, folder: folder)
+            } else if !elsewhere, pane.hasStarted, !pane.exited, !pane.terminal.usingAlt, !pane.hasRunningJob {
+                makeProject(tab, pane: pane, column: column, folder: folder, name: setup.name)
                 pane.send("\u{15}claude\r")
-                tellWhenReady(pane, ProjectTools.leadIntro, after: 1)
+                introduce(pane, 1)
             } else {
-                // Busy with something else: Claude Code beside it.
+                // Busy with something else, or in another folder: Claude Code in a tab of its own beside it.
                 let t = column.addTab(cwd: folder)
                 t.focusedPane.pendingCommand = "claude"
-                makeProject(t, pane: t.focusedPane, column: column, folder: folder)
-                tellWhenReady(t.focusedPane, ProjectTools.leadIntro, after: 1)
+                makeProject(t, pane: t.focusedPane, column: column, folder: folder, name: setup.name)
+                introduce(t.focusedPane, 1)
             }
             pane.window?.makeFirstResponder(pane)
         }
@@ -1382,8 +1395,19 @@ enum Projects {
     }
 
     /// The tab made a project's Lead now, before it has workers: its chip, and the rail turned to it.
-    static func makeProject(_ tab: TabSession, pane: TerminalView, column: TabColumn, folder: String) {
+    /// "This tab is now a project · Undo" shows for a few seconds; Undo turns it back.
+    static func makeProject(_ tab: TabSession, pane: TerminalView, column: TabColumn, folder: String, name: String? = nil) {
         let p = promote(tab, pane: pane.paneID, in: column, folder: folder)
+        if let name, !name.isEmpty, name != p.name {
+            p.name = name
+            if p.ownsGroup { tab.group?.name = name }
+        }
+        if let g = tab.group {
+            ProjectSheets.promoted(g, in: column) { [weak column, weak g] in
+                guard let column, let g, g.project === p else { return }
+                dissolve(g, in: column)
+            }
+        }
         // Idle at its prompt already: messages for it (a worker joining, a question) can go in now, not only after
         // its first turn.
         pane.updateAgent()
@@ -1525,7 +1549,7 @@ enum Projects {
         }
     }
 
-    private static func dissolve(_ g: TabGroup, in column: TabColumn, except closing: TabSession? = nil) {
+    static func dissolve(_ g: TabGroup, in column: TabColumn, except closing: TabSession? = nil) {
         guard let p = g.project else { return }
         g.project = nil
         if p.ownsGroup { column.tabs(in: g).filter { $0 !== closing }.forEach { $0.group = nil } }
