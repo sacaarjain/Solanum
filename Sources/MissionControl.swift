@@ -114,7 +114,7 @@ enum MissionControl {
     static var devTranscripts: [String: String] = [:]
 
     /// Snapshot actions: mission-control (on in the active tab's Lead), mission-review (the rail's "Review N ready"),
-    /// mission-diff:<worker>, mission-transcript:<worker>:<path>, mission-line:<row>[:<shift>], mission-type:<text>,
+    /// mission-diff:<worker>, mission-transcript:<worker>:<path>, mission-line:<row>[:<shift>], mission-type:<text>, mission-drag:<share>,
     /// mission-comment (saves what's typed), mission-press:<hit id>, print-mission.
     static func devAction(_ action: String, in c: TerminalWindowController) {
         func say(_ s: String) { FileHandle.standardError.write((s + "\n").data(using: .utf8)!) }
@@ -136,6 +136,12 @@ enum MissionControl {
             if let row = f.first { host?.panel.canvas.clickRow(row, extend: f.count > 1) }
         case "mission-type": host?.panel.field.stringValue = arg.replacingOccurrences(of: "\\n", with: "\n")
         case "mission-comment": host?.panel.saveComment()
+        case "mission-drag":
+            // As a drag of the diff's divider to that share of the Lead's side.
+            if let host, let f = Double(arg) {
+                host.left.setPosition(CGFloat(f) * host.left.bounds.height, ofDividerAt: 0)
+                host.panelDragged()
+            }
         case "mission-press":
             guard let host else { return say("mission: not showing") }
             let canvases: [PageCanvas] = host.cardViews + [host.panel.header, host.panel.canvas, host.panel.footer]
@@ -531,11 +537,30 @@ final class MissionControlView: NSSplitView {
         guard panel.superview !== left else { return }
         left.insertArrangedSubview(panel, at: 0)
         left.adjustSubviews()
-        // As tall as its diff needs, up to a little over half the room.
         left.layoutSubtreeIfNeeded()
-        let want = panel.preferredHeight
-        left.setPosition(min(max(180, want), (left.bounds.height * 0.55).rounded()), ofDividerAt: 0)
+        left.setPosition(panelHeight(), ofDividerAt: 0)
         windowRoot(of: self)?.updateCards()
+    }
+
+    /// The diff's height share the divider was dragged to, by window, for the rest of the session.
+    static var draggedShare: [ObjectIdentifier: CGFloat] = [:]
+
+    /// How tall the diff opens: where its divider was last dragged in this window, else 45% of the room, and at least a
+    /// dozen of its lines; but never so tall the Lead's terminal shows fewer than 8 rows.
+    private func panelHeight() -> CGFloat {
+        let room = left.bounds.height - left.dividerThickness
+        let share = window.flatMap { Self.draggedShare[ObjectIdentifier($0)] } ?? 0.45
+        let dozen = ReviewPanelView.headerH + ReviewPanelView.footerH + 12 * ReviewDiffCanvas.rowH + 12
+        let want = window.flatMap { Self.draggedShare[ObjectIdentifier($0)] } != nil ? room * share : max(room * share, dozen)
+        let lead = leadPane
+        let leadMin = (lead.map { $0.padTop + 8 * $0.fonts.cellH + 10 } ?? 160) + (lead?.chatShown == true ? 90 : 0)
+        return max(120, min(want, room - leadMin)).rounded()
+    }
+
+    /// The user dragged the diff's divider: kept for the next diff opened in this window.
+    func panelDragged() {
+        guard panel.superview === left, let w = window, left.bounds.height > 0 else { return }
+        Self.draggedShare[ObjectIdentifier(w)] = panel.frame.height / max(1, left.bounds.height - left.dividerThickness)
     }
 
     /// Merges a worker (merge_worker, as the Lead would), telling the Lead; then on to the next ready one if its diff
@@ -623,7 +648,7 @@ final class MissionControlView: NSSplitView {
         let shownCards = cardViews.filter { !$0.isHidden }.count
         return "cards=[\(c.joined(separator: " "))] shown=\(shownCards)/\(cardViews.count) diff=\(review.worker ?? "-"):\(review.file)/\(review.files.count) "
             + "comments=\(review.comments.mapValues(\.count)) composing=\(panel.composing.map { "\($0.first)-\($0.last)" } ?? "-") "
-            + "lead=\(Int(left.frame.width)) cards.w=\(Int(column.frame.width)) panel.h=\(panel.superview == nil ? 0 : Int(panel.frame.height))"
+            + "left.h=\(Int(left.bounds.height)) lead.h=\(Int(tab?.view.frame.height ?? 0)) lead=\(Int(left.frame.width)) cards.w=\(Int(column.frame.width)) panel.h=\(panel.superview == nil ? 0 : Int(panel.frame.height))"
     }
 }
 
@@ -645,6 +670,10 @@ final class MissionLeftSplit: NSSplitView {
 
     private final class Delegate: NSObject, NSSplitViewDelegate {
         func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt i: Int) -> CGFloat { max(proposed, 120) }
+        func splitViewDidResizeSubviews(_ notification: Notification) {
+            guard let s = notification.object as? NSSplitView, NSApp.currentEvent?.type == .leftMouseDragged else { return }
+            (s.superview as? MissionControlView)?.panelDragged()
+        }
         func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt i: Int) -> CGFloat {
             min(proposed, splitView.bounds.height - 140)
         }
