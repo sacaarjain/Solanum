@@ -131,14 +131,18 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
         web?.certificateForTest(secure, der: other) == false && web?.certificateForTest("https://127.0.0.1:8444/", der: certificate) == false
     })
     step("(back to the page)", { web?.press("msg:retry") }, done: { web?.state == .page })
-    step("another site at the same address doesn't share the trust, nor the page", {
+    var traced = ""
+    func trace() -> Bool {
+        let now = "state \(String(describing: web?.state)), ready \(web?.isReady ?? false), shown \(web?.webShown ?? false), title '\(web?.title ?? "")', at \(web?.address ?? "")"
+        if now != traced { traced = now; print("    web: \(now)") }
+        return true
+    }
+    step("another site at the same address opens in a page of its own", {
         WebPagesStore.update { $0.append(WebSite(name: "Same place", url: server?.url ?? "")) }
         if let id = WebPagesStore.sites.last?.id { window.showWebPages(site: id) }
-    }, done: {
-        web?.site?.name == "Same place" && web?.state == .page && web?.title == "Solanum web test" && web?.webShown == true
-            && web?.certificateForTest(secure, der: certificate) == false
-    })
-
+    }, done: { trace() && web?.site?.name == "Same place" && web?.state == .page && web?.isReady == true })
+    step("and loads", done: { trace() && web?.title == "Solanum web test" && web?.webShown == true })
+    step("without the first site's trust", done: { snapshot("web-same-place.png") && web?.certificateForTest(secure, der: certificate) == false })
     // A site that doesn't answer.
     step("a site that can't be reached", {
         WebPagesStore.update { $0.append(WebSite(name: "Nowhere", url: "http://127.0.0.1:\(closedPort)/")) }
