@@ -325,6 +325,13 @@ enum SelfTest {
                       h([.working, .done, .done, .done], [nil, .command("npm test", since: Date()), .workers(["a"]), nil]) == "3 working · 1 done"
                       && h([.done], [.workers([])]) == "1 agent working",
                       h([.working, .done, .done, .done], [nil, .command("npm test", since: Date()), .workers(["a"]), nil]))
+                // The edge strip's dots: in tab order, a project's (or group's) together where its first tab is, whichever
+                // tab you're on; its mark the agents' kind when they're all one, else the sparkles (nil).
+                check("edge strip: tab order, groups together", AgentsRunning.tabOrder(["p", nil, "p", "g", nil, "g"]) == [0, 2, 1, 3, 5, 4]
+                      && AgentsRunning.tabOrder([nil, "p", nil]) == [0, 1, 2], "\(AgentsRunning.tabOrder(["p", nil, "p", "g", nil, "g"]))")
+                check("edge strip: the mark is the agents' kind, or the sparkles when mixed",
+                      EdgeStripView.headerKind([.claude, .claude]) == .claude && EdgeStripView.headerKind([.codex]) == .codex
+                      && EdgeStripView.headerKind([.claude, .antigravity]) == nil && EdgeStripView.headerKind([]) == nil)
             }
             do {
                 // Background tasks: the command in Claude Code's wrapper shell, quoting and all; other processes aren't.
@@ -1210,9 +1217,11 @@ enum SnapshotHelper {
                 case "pane-up": pane.send("\u{1b}[A")
                 case "pretend-claude": pane.devPretendClaude()
                 case let a where a.hasPrefix("pretend-claude:"):
-                    // pretend-claude:<working|waiting|done>
-                    let s = a.dropFirst(15)
-                    pane.devPretendClaude(s == "working" ? .working : s == "done" ? .done : .waiting)
+                    // pretend-claude:<working|waiting|done>[:<agent, as its command: codex, agy, …>]
+                    let f = a.dropFirst(15).split(separator: ":").map(String.init)
+                    let s = f.first ?? ""
+                    let kind = f.count > 1 ? AgentKind.detect(name: f[1], path: f[1], args: [f[1]]) ?? .other(f[1]) : .claude
+                    pane.devPretendClaude(s == "working" ? .working : s == "done" ? .done : .waiting, kind: kind)
                 case let a where a.hasPrefix("left-click:"):
                     // left-click:<fx>:<fy> — a click at that spot (fractions of the window).
                     let f = a.dropFirst(11).split(separator: ":").compactMap { Double($0) }

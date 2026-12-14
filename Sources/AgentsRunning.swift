@@ -78,6 +78,9 @@ final class AgentsRunning {
     private(set) var entries: [Entry] = []
     /// Every agent, a project's workers each on their own (the pill's count and dots).
     private(set) var all: [Entry] = []
+    /// Every agent as `all` has them, each project's (or group's) together, but in tab order across the windows rather
+    /// than the window's own first: the edge strip's, which stay put as you go from tab to tab.
+    private(set) var inTabOrder: [Entry] = []
     /// The note the pills are announcing now, and whose (for a few seconds after it comes).
     private(set) var announcing: (pane: TerminalView, note: Note)?
     private var announceEnd: DispatchWorkItem?
@@ -215,6 +218,7 @@ final class AgentsRunning {
         let mine = (NSApp.keyWindow?.windowController as? TerminalWindowController ?? windows.first)?.activeTab?.group
         var firstAt: [ObjectIdentifier: Int] = [:]
         for (i, e) in list.enumerated() { if let g = e.cluster { firstAt[ObjectIdentifier(g)] = firstAt[ObjectIdentifier(g)] ?? i } }
+        inTabOrder = Self.tabOrder(list.map { $0.cluster.map(ObjectIdentifier.init) }).map { list[$0] }
         all = list.enumerated().sorted { a, b in
             func key(_ x: (offset: Int, element: Entry)) -> (Int, Int) {
                 guard let g = x.element.cluster else { return (2, x.offset) }
@@ -255,6 +259,17 @@ final class AgentsRunning {
             let host = !list.isEmpty && Config.shared.showAgentsPill && wc.activeTab?.showsTerminal == true ? wc.activeTab?.focusedPane : nil
             if host == nil, wc.agentsPillIfMade == nil { continue }
             wc.agentsPill.set(host: host, changed: changed)
+        }
+    }
+
+    /// The order of agents in tab order (`clusters`: each one's project or group, nil for none) with each project's (or
+    /// group's) together where its first tab is: as indices into `clusters`.
+    static func tabOrder<G: Hashable>(_ clusters: [G?]) -> [Int] {
+        var firstAt: [G: Int] = [:]
+        for (i, g) in clusters.enumerated() { if let g, firstAt[g] == nil { firstAt[g] = i } }
+        return clusters.indices.sorted { a, b in
+            let ka = clusters[a].flatMap { firstAt[$0] } ?? a, kb = clusters[b].flatMap { firstAt[$0] } ?? b
+            return ka != kb ? ka < kb : a < b
         }
     }
 
