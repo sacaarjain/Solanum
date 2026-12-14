@@ -1401,8 +1401,9 @@ enum Projects {
             p.pastUsage = p.pastUsage + w.usage.sum
             w.usage = ProjectUsage.Counter()
             removeForkCopies(w)
-            // Its collisions went with it.
+            // Its collisions went with it, and any word of them not yet delivered.
             p.collisions.removeAll { $0.a == w.name || $0.b == w.name }
+            p.pending.removeAll { ProjectCollisions.isAbout($0, worker: w.name) }
         }
         if let lead = p.lead, lead !== tab, column.tabs.contains(lead) { return }
         guard !column.tabs(in: g).contains(where: { $0 !== tab && $0.worker != nil }) else { return }

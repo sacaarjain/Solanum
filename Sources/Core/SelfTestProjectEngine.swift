@@ -68,6 +68,10 @@ extension CoreSelfTest {
         let m1 = ProjectCollisions.message(found[0]), m2 = ProjectCollisions.message(found[2])
         check("engine: what the Lead's told of a collision", m1.hasPrefix("[Solanum] csv-export and fix-login both changed Sources/Session.swift (lines 40–60 overlap).")
               && m2.hasPrefix("[Solanum] csv-export changed b.swift, which you have uncommitted changes in, in different places") && found[0].key != found[1].key, m1 + " | " + m2)
+        check("engine: a collision's message is about its workers, to take back once one's gone",
+              ProjectCollisions.isAbout(m1, worker: "csv-export") && ProjectCollisions.isAbout(m1, worker: "fix-login")
+              && ProjectCollisions.isAbout(m2, worker: "csv-export") && !ProjectCollisions.isAbout(m2, worker: "fix-login")
+              && !ProjectCollisions.isAbout("[Solanum] fix-login finished its turn (6 min).", worker: "fix-login"))
 
         // Usage and the budget.
         func line(_ id: String, _ out: Int, _ read: Int, side: Bool = false) -> String {

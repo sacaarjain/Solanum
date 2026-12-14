@@ -131,7 +131,7 @@ extension Projects {
                 engineBusy = false
                 for (info, c) in counted where c.offset != info.usage.offset { info.usage = c }
                 for p in projects { keepBudget(p) }
-                for (p, collisions) in found { noteCollisions(collisions, in: p) }
+                for (p, collisions) in found { if let collisions { noteCollisions(collisions, in: p) } }
                 if !counted.isEmpty || !found.isEmpty { changed() }
             }
         }
@@ -191,7 +191,13 @@ extension Projects {
 
     /// Each worker's changed files and lines (against the commit it started from), and the Lead's uncommitted ones, compared
     /// (off the main thread).
-    static func compareChanges(workers: [(name: String, folder: String, base: String)], lead: String?) -> [ProjectCollisions.Collision] {
+    /// Nil while the Lead's folder is partway through a merge, rebase, cherry-pick or revert: what git has put in its working
+    /// tree then isn't the Lead's own work, and would read as every merged file colliding.
+    static func compareChanges(workers: [(name: String, folder: String, base: String)], lead: String?) -> [ProjectCollisions.Collision]? {
+        if let lead {
+            let busy = "g=$(git rev-parse --git-dir 2>/dev/null) || exit 1; for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do [ -e \"$g/$f\" ] && exit 0; done; exit 1"
+            if sh(busy, in: lead, timeout: 5).ok { return nil }
+        }
         func changes(_ script: String, in dir: String) -> [String: [ProjectCollisions.Hunk]] {
             let parts = sh(script, in: dir, timeout: 20).out.components(separatedBy: "\u{1E}")
             let new = parts.count > 1 ? parts[1].split(separator: "\n").map(String.init) : []
@@ -214,6 +220,9 @@ extension Projects {
 
     /// The collisions found, kept for the UI; each pair and file the Lead hasn't been told of, told.
     static func noteCollisions(_ found: [ProjectCollisions.Collision], in p: ProjectInfo) {
+        // Only workers still in the project (one merged or closed while this was being read is gone).
+        let here = Set(projectWorkers(p).map(\.info.name) + [ProjectCollisions.lead])
+        let found = found.filter { here.contains($0.a) && here.contains($0.b) }
         p.collisions = found
         var told = false
         for c in found where p.collisionsTold.insert(c.key).inserted {

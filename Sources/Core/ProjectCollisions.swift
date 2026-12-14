@@ -99,6 +99,11 @@ enum ProjectCollisions {
     }
 
     /// What the Lead's told.
+    /// Whether a message from `message(_:)` is about `worker` (to take it back once that worker's merged or gone).
+    static func isAbout(_ message: String, worker w: String) -> Bool {
+        message.hasPrefix("[Solanum] \(w) changed ") || message.hasPrefix("[Solanum] \(w) and ") || message.contains(" and \(w) both changed ")
+    }
+
     static func message(_ c: Collision) -> String {
         let who = c.b == lead ? "\(c.a) changed \(c.file), which you have uncommitted changes in" : "\(c.a) and \(c.b) both changed \(c.file)"
         guard let r = c.lines else {
