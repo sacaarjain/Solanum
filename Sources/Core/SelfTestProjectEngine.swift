@@ -9,6 +9,8 @@ extension CoreSelfTest {
         // Checks.
         let noisy = "\u{1B}[32mCompiling\u{1B}[0m a\r\nprogress 10%\rprogress 100%\nerror: boom   \n\n\n"
         check("engine: a command's last lines, colour and redraws taken out", ProjectChecks.tail(noisy) == "Compiling a\nprogress 100%\nerror: boom", ProjectChecks.tail(noisy))
+        check("engine: lines split the same on every system", ProjectChecks.lines("a\r\nb\nc\rd\r") == ["a", "b", "c\rd\r"]
+              && ProjectChecks.lines("x\ry\r\nz", redraws: true) == ["y", "z"] && ProjectChecks.lines("") == [""])
         let long = (1...40).map { "line \($0)" }.joined(separator: "\n")
         check("engine: only the end of long output", ProjectChecks.tail(long, lines: 3) == "[…]\nline 38\nline 39\nline 40", ProjectChecks.tail(long, lines: 3))
         let passed = ProjectChecks.State.passed(seconds: 130, commit: "abc1234", log: "/t/l.log")

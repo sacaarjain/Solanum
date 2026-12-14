@@ -37,8 +37,8 @@ enum ProjectCollisions {
         var out: [String: [Hunk]] = [:]
         var file: String?
         var from: String?
-        // By UTF-16 lines: a file with Windows line endings has \r\n in its lines, one Character to Swift.
-        for line in diff.components(separatedBy: "\n") {
+        // A file with Windows line endings has \r\n in its lines, one Character to Swift.
+        for line in ProjectChecks.lines(diff) {
             if line.hasPrefix("diff --git ") {
                 file = nil
                 from = nil

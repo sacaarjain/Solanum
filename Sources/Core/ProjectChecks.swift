@@ -59,10 +59,9 @@ enum ProjectChecks {
             if ch == "\u{1B}" { esc = true; continue }
             clean.append(ch)
         }
-        // Split by UTF-16 (\r\n is one Character to Swift, which a split on "\n" would miss).
-        var kept = clean.components(separatedBy: "\n").map { line -> String in
-            // A line redrawn with \r keeps what was drawn last; spaces at its end go.
-            var l = Substring(line.components(separatedBy: "\r").last(where: { !$0.isEmpty }) ?? "")
+        var kept = Self.lines(clean, redraws: true).map { line -> String in
+            // Spaces at a line's end go.
+            var l = Substring(line)
             while let c = l.last, c == " " || c == "\t" { l = l.dropLast() }
             return l.count > 300 ? String(l.prefix(300)) + "…" : String(l)
         }
@@ -79,6 +78,29 @@ enum ProjectChecks {
         case .passed(_, let c, _): return "checks passed ✓ on \(c)"
         case .failed(_, let c, let exit, _, _): return "checks FAILED ✗ on \(c) (exit \(exit))"
         }
+    }
+
+    /// `text`'s lines, split by Unicode scalars (to Swift \r\n is one Character, which a split on "\n" misses, and
+    /// Foundation's splitting differs between systems), \r\n or \n ending one. `redraws`: a lone \r starts its line
+    /// again, as a terminal draws progress; otherwise it's kept.
+    static func lines(_ text: String, redraws: Bool = false) -> [String] {
+        let sc = Array(text.unicodeScalars)
+        var out: [String] = []
+        var cur = String.UnicodeScalarView()
+        for (i, c) in sc.enumerated() {
+            if c == "\n" {
+                out.append(String(cur))
+                cur = String.UnicodeScalarView()
+            } else if c == "\r", i + 1 < sc.count, sc[i + 1] == "\n" {
+                continue
+            } else if c == "\r", redraws {
+                if i + 1 < sc.count { cur = String.UnicodeScalarView() }
+            } else {
+                cur.append(c)
+            }
+        }
+        out.append(String(cur))
+        return out
     }
 
     /// The line in a worker's report, as a fact.

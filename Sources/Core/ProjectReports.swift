@@ -253,7 +253,7 @@ enum ProjectReports {
     /// git's complaint, cut to the lines that say what's wrong: errors, conflicts and the files they name, without its
     /// progress ("Updating 724901c..bff4727", "Fast-forward", "Auto-merging x") and hints. All of it when nothing's left.
     static func gitError(_ output: String) -> String {
-        let lines = output.components(separatedBy: "\n").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\r")) }
+        let lines = ProjectChecks.lines(output)
         var kept: [String] = []
         var inList = false
         for l in lines {
