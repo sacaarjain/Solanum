@@ -1282,6 +1282,7 @@ enum CoreSelfTest {
             promptChanges(results)
             markdownDocs(results)
             gitPages(results)
+            missionControl(results)
             snippetsAndPaste(results)
             spreadsheets(results)
             windowsProjects(results)

@@ -58,6 +58,8 @@ struct TabState: Codable {
     var pinnedSSH: String?
     /// The sidebar's Files or Agents while this tab was active ("files" / "agents"), shown again on returning to it.
     var sidebar: String?
+    /// A project's Lead showing Mission Control (MissionControl.swift).
+    var missionControl: Bool?
 }
 
 extension TabState {
@@ -264,6 +266,7 @@ extension TabSession {
                  pinnedHost: pinHost?.hostLabel,
                  pinnedSSH: pinHost.map { $0.sshArgs ?? "" })
         state.sidebar = sidebarMode?.rawValue
+        state.missionControl = MissionControl.isOn(self) ? true : nil
         if let w = worker {
             state.worker = WorkerState(name: w.name, task: w.task, branch: w.worktree?.branch, folder: w.worktree?.folder, base: w.worktree?.base,
                                        claims: w.claims.isEmpty ? nil : w.claims, session: w.session, index: w.index, joined: w.joined ? true : nil)
