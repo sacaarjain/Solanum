@@ -40,6 +40,10 @@ enum ProjectReports {
         var rampUp: ClaudeTranscript.RampUp?
         /// Shares the Lead's folder (no worktree of its own).
         var shared = false
+        /// How the project's checks went on it (ProjectChecks.reportLine), when it has some.
+        var checks: String?
+        /// Its session's tokens in all, when counted (ProjectUsage).
+        var tokens: ProjectUsage.Tokens?
     }
 
     // MARK: Gathering
@@ -164,7 +168,10 @@ enum ProjectReports {
         } else if f.shared {
             lines.append("It works in your folder" + (f.shortstat.isEmpty ? "." : ", where git shows: " + f.shortstat + "."))
         }
-        if let o = f.outputTokens {
+        if let c = f.checks { lines.append(c) }
+        if let t = f.tokens, t.total > 0 {
+            lines.append("Tokens: \(tokens(t.total)) in all (\(tokens(t.read)) read, \(tokens(t.output)) written)" + (f.context.map { ", \(tokens($0)) of context now" } ?? "") + ".")
+        } else if let o = f.outputTokens {
             lines.append("Tokens: \(tokens(o)) written" + (f.context.map { ", \(tokens($0)) of context" } ?? "") + ".")
         }
         if let r = f.rampUp, r.total > 0 { lines.append(rampUpLine(r)) }
@@ -242,6 +249,58 @@ enum ProjectReports {
     }
 
     // MARK: Merging and throwing away
+
+    /// git's complaint, cut to the lines that say what's wrong: errors, conflicts and the files they name, without its
+    /// progress ("Updating 724901c..bff4727", "Fast-forward", "Auto-merging x") and hints. All of it when nothing's left.
+    static func gitError(_ output: String) -> String {
+        let lines = output.components(separatedBy: "\n").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\r")) }
+        var kept: [String] = []
+        var inList = false
+        for l in lines {
+            let t = l.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty { inList = false; continue }
+            if t.hasPrefix("error:") || t.hasPrefix("fatal:") || t.hasPrefix("CONFLICT") || t.hasPrefix("Automatic merge failed") || t.hasPrefix("Aborting") {
+                kept.append(t)
+                inList = t.hasSuffix(":")
+                continue
+            }
+            if inList, l.hasPrefix("\t") || l.hasPrefix("    ") { kept.append("  " + t); continue }
+            inList = false
+        }
+        let out = kept.isEmpty ? lines.filter { !$0.hasPrefix("hint:") && !$0.hasPrefix("Updating ") && $0 != "Fast-forward" && !$0.hasPrefix("Auto-merging") }.joined(separator: "\n") : kept.joined(separator: "\n")
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// git pathspecs for a sharing worker's claims (relative to the project's folder, where it's run).
+    private static func pathspecs(_ claims: [String]) -> String { claims.map { quote(":(glob)" + $0) }.joined(separator: " ") }
+
+    /// Run in the project's folder: a sharing worker's changes, to its own files only (committed nowhere; against HEAD),
+    /// with untracked files among them named.
+    static func sharedDiffScript(claims: [String], statOnly: Bool) -> String {
+        let p = pathspecs(claims)
+        return statOnly
+            ? "git diff --stat=120,80 HEAD -- \(p); git ls-files --others --exclude-standard -- \(p) | sed 's/$/ (new, not added)/'"
+            : "git diff HEAD -- \(p) | head -c 120000; u=$(git ls-files --others --exclude-standard -- \(p)); [ -n \"$u\" ] && printf '\\nUntracked (not added yet):\\n%s\\n' \"$u\""
+    }
+
+    /// Run in the project's folder: the files among a sharing worker's claims that differ from HEAD or are new, one a line.
+    static func sharedChangedScript(claims: [String]) -> String {
+        let p = pathspecs(claims)
+        return "{ git diff --name-only --relative HEAD -- \(p); git ls-files --others --exclude-standard -- \(p); } | sort -u"
+    }
+
+    /// Run in the project's folder: puts a sharing worker's files back as HEAD has them (and removes those it made).
+    static func revertScript(claims: [String]) -> String {
+        let p = pathspecs(claims)
+        // File by file: one pathspec git doesn't know would stop a checkout of them all. Files it added go back to
+        // untracked first, and then, with its new ones, are removed. What's still changed after is printed.
+        return """
+        git diff --name-only --relative --diff-filter=a HEAD -- \(p) | while IFS= read -r f; do git checkout -q HEAD -- "$f"; done
+        git diff --name-only --relative --diff-filter=A HEAD -- \(p) | while IFS= read -r f; do git rm -q --cached -- "$f" >/dev/null; done
+        git clean -fq -- \(p)
+        { git diff --name-only --relative HEAD -- \(p); git ls-files --others --exclude-standard -- \(p); } | sort -u
+        """
+    }
 
     /// Run in the Lead's folder: merges `branch` into its checkout (a merge commit unless it fast-forwards), printing the
     /// commit it's on after; a merge that stops is undone.
