@@ -115,7 +115,7 @@ extension Projects {
         let compare = engineTicks % 3 == 1
         // What to read, gathered here; read off the main thread.
         let counting: [(WorkerInfo, String?, ProjectUsage.Counter)] = projects.flatMap(projectWorkers).map { w in
-            if let id = session(of: w.tab.focusedPane) { w.info.session = id }
+            if let id = session(of: w.tab.focusedPane) ?? devSession(w.info.name) { w.info.session = id }
             return (w.info, w.info.session, w.info.usage)
         }
         let scans: [(ProjectInfo, [(String, String, String)], String?)] = compare ? projects.map { p in
@@ -139,7 +139,7 @@ extension Projects {
 
     /// A counter brought up to date with what's been added to a session's transcript (off the main thread).
     static func count(_ counter: ProjectUsage.Counter, transcript id: String) -> ProjectUsage.Counter {
-        guard let path = ClaudeSessions.transcript(id), let h = FileHandle(forReadingAtPath: path) else { return counter }
+        guard let path = transcriptPath(id), let h = FileHandle(forReadingAtPath: path) else { return counter }
         defer { try? h.close() }
         var c = counter
         let size = (try? h.seekToEnd()) ?? 0
@@ -321,9 +321,9 @@ extension Projects {
         if let c = args["checks"] as? String { p.checks = c.trimmingCharacters(in: .whitespacesAndNewlines) }
         if let b = ProjectWaits.number(args["budget_tokens"]).map({ Int($0) }) {
             p.budgetTokens = max(0, b)
-            // Raised (or lowered), it's told again as it's passed.
-            p.budgetLevel = ProjectUsage.level(used: usage(of: p).total, budget: p.budgetTokens)
-            if p.budgetLevel == .warned { p.budgetLevel = .under }
+            // Raised or lowered, it's told (and kept) again from where it stands now.
+            p.budgetLevel = .under
+            keepBudget(p)
             startEngine()
         }
     }
@@ -346,6 +346,13 @@ extension Projects {
     /// Where Claude Code's sessions are (a headless test run can point it elsewhere).
     static var claudeHome: String {
         Headless.active ? ProcessInfo.processInfo.environment["SOLANUM_DEV_CLAUDE_HOME"] ?? NSHomeDirectory() : NSHomeDirectory()
+    }
+
+    /// A worker's session named by a headless test run (SOLANUM_DEV_WORKER_SESSIONS="alpha=<id>,beta=<id>"), whose
+    /// transcript is under `claudeHome`: fake workers run no Claude Code.
+    static func devSession(_ name: String) -> String? {
+        guard Headless.active, let spec = ProcessInfo.processInfo.environment["SOLANUM_DEV_WORKER_SESSIONS"] else { return nil }
+        return spec.split(separator: ",").map { $0.split(separator: "=", maxSplits: 1).map(String.init) }.first { $0.count == 2 && $0[0] == name }?[1]
     }
 
     /// The Lead's Claude Code session (a headless test run can name one).

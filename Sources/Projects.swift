@@ -499,7 +499,7 @@ enum Projects {
             if !project.checks.isEmpty { text += " Checks (\(project.checks)) run in each worker's folder when it reports; its report says how they went." }
             if project.budgetTokens > 0 { text += " The workers' budget: \(ProjectReports.tokens(project.budgetTokens)) tokens." }
             text += " Carry on with your own part; their reports come to you (wait_for waits for one)."
-            if project.handoff.isEmpty, warm.count < starting.count { text += " (No handoff given: each worker started cold starts from its task alone, and explores what it needs.)" }
+            if project.handoff.isEmpty, warm.count < starting.count { text += " (No handoff given: a worker started cold begins from its task alone, and explores what it needs.)" }
             if checkout != nil { text += " When one is done, look at its branch and merge it." }
             return ProjectTools.reply(text)
         }
@@ -1386,6 +1386,8 @@ enum Projects {
             p.pastUsage = p.pastUsage + w.usage.sum
             w.usage = ProjectUsage.Counter()
             removeForkCopies(w)
+            // Its collisions went with it.
+            p.collisions.removeAll { $0.a == w.name || $0.b == w.name }
         }
         if let lead = p.lead, lead !== tab, column.tabs.contains(lead) { return }
         guard !column.tabs(in: g).contains(where: { $0 !== tab && $0.worker != nil }) else { return }

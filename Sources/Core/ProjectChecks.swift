@@ -119,8 +119,9 @@ enum ProjectChecks {
     /// after `timeout` (exit 124).
     static func script(_ command: String, name: String, index: Int, env: [String: String], timeout: TimeInterval = timeout) -> String {
         let run = ProjectTools.launch("( " + command + " )", name: name, index: index, env: env, setup: "")
-        // A watchdog stops the whole group if it runs too long.
-        return "set -m; ( \(run) ) & pid=$!; ( sleep \(Int(timeout)); kill -TERM -$pid 2>/dev/null; sleep 5; kill -KILL -$pid 2>/dev/null ) >/dev/null 2>&1 & dog=$!; "
+        // A watchdog stops the whole group if it runs too long. The shell's own messages about its jobs ("[1] Done …")
+        // go nowhere; the command's go where this script's output goes.
+        return "set -m; exec 3>&2 2>/dev/null; ( \(run) ) 2>&3 & pid=$!; ( sleep \(Int(timeout)); kill -TERM -$pid 2>/dev/null; sleep 5; kill -KILL -$pid 2>/dev/null ) >/dev/null 2>&1 & dog=$!; "
             + "wait $pid; s=$?; kill $dog 2>/dev/null; [ $s -eq 143 ] || [ $s -eq 137 ] && s=124; exit $s"
     }
 }
