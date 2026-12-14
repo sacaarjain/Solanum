@@ -132,9 +132,12 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
             guard mode != oldValue else { return }
             if showsModeSwitch, !Headless.active { UserDefaults.standard.set(mode.rawValue, forKey: "solanum.sidebar.mode") }
             if showsModeSwitch { onModeChanged?(mode) }
+            // Files or Agents chosen (⌃⌘A, say) while an extension's side shows: that's what shows now.
+            let from: Side = showingExtension ? .ext : Side(oldValue)
+            showingExtension = false
             applyMode()
             updateHeader()
-            if !switchingTab { slideIn(from: oldValue, to: mode) }
+            if !switchingTab, !picking { slideIn(from: from, to: side) }
         }
     }
     /// Told when Files or Agents is chosen, to keep it with the active tab (see `applyTabMode`).
@@ -147,27 +150,99 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         switchingTab = true
         defer { switchingTab = false }
         slideGeneration += 1
-        for v in [scroll, subtitleLabel, railScroll] + buttons { v.layer?.removeAnimation(forKey: "slide") }
+        for v in allSideViews { v.layer?.removeAnimation(forKey: "slide") }
         mode = m
         modeSwitch.mode = m
+    }
+
+    // MARK: An extension's side
+
+    /// The three things the switch along the foot can show: Files, Agents, and an extension page's own view.
+    private enum Side: Int {
+        case files, agents, ext
+        init(_ m: Mode) { self = m == .files ? .files : .agents }
+    }
+    /// An extension page's own view (see `ExtensionSidebar.custom`) and its name, for the switch's third segment.
+    private var extensionSide: (name: String, view: NSView & ExtensionSidebarView)?
+    /// The extension's side is picked (else Files or Agents, as `mode` says).
+    private var showingExtension = false
+    private let extensionSubtitle = NSTextField(labelWithString: "")
+    private var picking = false
+    private var side: Side { showingExtension && extensionSide != nil ? .ext : Side(mode) }
+    private var allSideViews: [NSView] { [scroll, subtitleLabel, railScroll, extensionSubtitle] + buttons + [extensionSide?.view].compactMap { $0 } }
+
+    /// What the extension page showing wants here: its view, put straight in place and picked when it's new (the page
+    /// just came up); nil while no such page shows. The same view again only catches up its title.
+    func setExtensionSide(name: String, view: (NSView & ExtensionSidebarView)?) {
+        guard showsModeSwitch else { return }
+        if let view, view === extensionSide?.view {
+            extensionSide?.name = name
+            modeSwitch.extensionName = name
+            updateHeader()
+            needsLayout = true
+            return
+        }
+        slideGeneration += 1
+        for v in allSideViews { v.layer?.removeAnimation(forKey: "slide") }
+        extensionSide?.view.removeFromSuperview()
+        extensionSide = view.map { (name, $0) }
+        modeSwitch.extensionName = view == nil ? nil : name
+        if let view {
+            view.isHidden = true
+            addSubview(view, positioned: .below, relativeTo: modeSwitch)
+            view.applyTheme()
+        }
+        showingExtension = view != nil
+        applyMode()
+        updateHeader()
+    }
+
+    /// Dev aids (DevTools sidebar-pick, print-ext-sidebar): a segment of the switch picked as a click would, and what shows.
+    func devPick(_ i: Int) { modeSwitch.onPickIndex?(i) }
+    var devExtensionState: String {
+        "side=\(side) mode=\(mode) switch=\(modeSwitch.titles.joined(separator: "|"))@\(modeSwitch.selected) thumb=\(modeSwitch.devThumb) title=\(titleLabel.stringValue) "
+            + "extView=\(extensionSide.map { "\(type(of: $0.view)) hidden=\($0.view.isHidden) frame=\(NSStringFromRect($0.view.frame))" } ?? "none")"
+    }
+
+    /// A segment of the switch picked: Files, Agents or the extension's, sliding in.
+    private func pick(_ new: Side) {
+        let old = side
+        guard new != old else { return }
+        picking = true
+        if new == .ext {
+            showingExtension = true
+        } else {
+            showingExtension = false
+            let m: Mode = new == .files ? .files : .agents
+            if m != mode { mode = m }
+        }
+        picking = false
+        applyMode()
+        updateHeader()
+        slideIn(from: old, to: new)
     }
 
     /// Switched while on screen: the two sides are on one strip in the switch's order (Files, Agents), so the one
     /// picked comes in from the side it's on, pushing the other out. Moved on their layers, so the sidebar laying itself
     /// out meanwhile (the agents' list refreshes often) can't cut it short, as it did moving their frames.
-    private func slideIn(from old: Mode, to new: Mode) {
-        guard window != nil, showsModeSwitch, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+    private func slideIn(from old: Side, to new: Side) {
+        guard window != nil, showsModeSwitch, old != new, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         layoutSubtreeIfNeeded()
         let files: [NSView] = [scroll, subtitleLabel] + buttons
-        func views(_ m: Mode) -> [NSView] { m == .files ? files : [railScroll] }
-        let order: [Mode] = [.files, .agents]
-        let forward = (order.firstIndex(of: new) ?? 0) > (order.firstIndex(of: old) ?? 0)
+        func views(_ s: Side) -> [NSView] {
+            switch s {
+            case .files: return files
+            case .agents: return [railScroll]
+            case .ext: return [extensionSubtitle] + [extensionSide?.view].compactMap { $0 }
+            }
+        }
+        let forward = new.rawValue > old.rawValue
         let incoming = views(new), outgoing = views(old)
         let shift = (forward ? 1 : -1) * bounds.width
         slideGeneration += 1
         let generation = slideGeneration
         clipsToBounds = true
-        for v in files + [railScroll] {
+        for v in allSideViews {
             v.wantsLayer = true
             v.layer?.removeAnimation(forKey: "slide")
         }
@@ -282,8 +357,13 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         scroll.borderType = .noBorder
         addSubview(scroll)
 
-        modeSwitch.onPick = { [weak self] m in self?.mode = m }
+        modeSwitch.onPick = { [weak self] m in self?.pick(Side(m)) }
+        modeSwitch.onPickExtension = { [weak self] in self?.pick(.ext) }
         addSubview(modeSwitch)
+        extensionSubtitle.font = .systemFont(ofSize: 10.5)
+        extensionSubtitle.lineBreakMode = .byTruncatingTail
+        extensionSubtitle.isHidden = true
+        addSubview(extensionSubtitle)
         groupChip.isHidden = true
         addSubview(groupChip)
         NotificationCenter.default.addObserver(forName: Notification.Name("solanumTabGroupChanged"), object: nil, queue: .main) { [weak self] n in
@@ -330,14 +410,17 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     /// Shows the tree and its buttons, or the rail or the Git side in their place.
     private func applyMode() {
-        let files = mode == .files
+        let shown = side
+        let files = shown == .files
         modeSwitch.isHidden = !showsModeSwitch
-        modeSwitch.mode = mode
+        if shown == .ext { modeSwitch.showExtension() } else { modeSwitch.mode = mode }
         buttons.forEach { $0.isHidden = !files }
         subtitleLabel.isHidden = !files
         scroll.isHidden = !files
         if !files { placeholder.isHidden = true }
-        railScroll.isHidden = mode != .agents
+        railScroll.isHidden = shown != .agents
+        extensionSide?.view.isHidden = shown != .ext
+        extensionSubtitle.isHidden = shown != .ext || (extensionSide?.view.subtitle ?? "").isEmpty
         needsLayout = true
     }
 
@@ -371,6 +454,11 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         railScroll.frame = NSRect(x: 0, y: 32, width: bounds.width, height: max(0, bounds.height - 32 - foot))
         rail.frame.size.width = railScroll.contentSize.width
         if mode == .agents { rail.resize() }
+        if let v = extensionSide?.view {
+            extensionSubtitle.frame = NSRect(x: 12, y: 29, width: max(0, bounds.width - 24), height: 14)
+            let top: CGFloat = extensionSubtitle.isHidden ? 32 : 48
+            v.frame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top - foot))
+        }
     }
 
     func applyTheme() {
@@ -379,6 +467,8 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         titleEditor.textColor = th.foreground
         titleEditor.backgroundColor = th.background
         subtitleLabel.textColor = th.dimText
+        extensionSubtitle.textColor = th.dimText
+        extensionSide?.view.applyTheme()
         placeholder.textColor = th.dimText
         buttons.forEach { $0.tint = th.foreground }
         updatePinButton()
@@ -532,13 +622,23 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     /// The project the active tab is in, if any.
     private var activeProject: ProjectInfo? { (window?.windowController as? TerminalWindowController)?.activeTab?.group?.project }
 
-    /// The title row names the tab, which a click renames.
-    private var showsTabName: Bool { true }
+    /// The title row names the tab, which a click renames (but for an extension's side, which names itself).
+    private var showsTabName: Bool { side != .ext }
 
     private func updateHeader() {
         // The tab's name, or else the folder its shell is in (else the folder shown).
         defer { updateGroupChip(); window?.invalidateCursorRects(for: self); if hoverTitle { needsDisplay = true } }
         titleLabel.toolTip = showsTabName ? "Click to rename this tab" : nil
+        if side == .ext, let v = extensionSide?.view {
+            titleLabel.stringValue = v.title
+            extensionSubtitle.stringValue = v.subtitle ?? ""
+            let none = (v.subtitle ?? "").isEmpty
+            if extensionSubtitle.isHidden != none {
+                extensionSubtitle.isHidden = none
+                needsLayout = true
+            }
+            return
+        }
         // A project's name is on its chip, so Agents names the tab, as Files does.
         if let tabName {
             titleLabel.stringValue = tabName
@@ -689,7 +789,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     private func showPlaceholder(_ text: String?) {
         placeholder.stringValue = text ?? ""
-        placeholder.isHidden = text == nil || mode == .agents
+        placeholder.isHidden = text == nil || side != .files
     }
 
     // MARK: Loading
@@ -2291,11 +2391,25 @@ final class SidebarModeSwitch: SlidingSwitch {
         set { selected = Self.modes.firstIndex(of: newValue) ?? 0 }
     }
     var onPick: ((FileSidebarView.Mode) -> Void)?
+    /// The third segment, for an extension page's own side of the sidebar (nil: just Files | Agents).
+    var extensionName: String? {
+        didSet {
+            guard extensionName != oldValue else { return }
+            if extensionName == nil, selected >= Self.modes.count { selected = 0 }
+            titles = ["Files", "Agents"] + [extensionName].compactMap { $0 }
+        }
+    }
+    var onPickExtension: (() -> Void)?
+    /// The extension's segment picked.
+    func showExtension() { if extensionName != nil { selected = Self.modes.count } }
 
     init() {
         super.init(titles: ["Files", "Agents"], font: .systemFont(ofSize: 11.5, weight: .medium), backed: false)
         cornerRadius = 7
-        onPickIndex = { [weak self] i in self?.onPick?(Self.modes[min(i, Self.modes.count - 1)]) }
+        onPickIndex = { [weak self] i in
+            guard let self else { return }
+            if i >= Self.modes.count { self.onPickExtension?() } else { self.onPick?(Self.modes[i]) }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -2305,7 +2419,7 @@ final class SidebarModeSwitch: SlidingSwitch {
 /// dragged across (let go, it settles on the nearer). The sidebar's Files | Agents and the chat's Chat | Terminal: the
 /// same shape, its corners the panes' cards' and the thumb's just inside them.
 class SlidingSwitch: NSView {
-    let titles: [String]
+    var titles: [String] { didSet { needsDisplay = true } }
     let font: NSFont
     /// Drawn over something busy (the terminal): the theme's background under its tint.
     let backed: Bool
@@ -2315,6 +2429,8 @@ class SlidingSwitch: NSView {
     var cornerRadius: CGFloat?
     /// Where the thumb is: 0 over the first word, 1 over the second.
     private var thumb: CGFloat = 0
+    /// Dev aid (print-ext-sidebar): where the thumb is.
+    var devThumb: CGFloat { thumb }
     private var drag: (startX: CGFloat, thumbAt: CGFloat, moved: Bool)?
     private var timer: Timer?
     private var from: CGFloat = 0, started: CFTimeInterval = 0

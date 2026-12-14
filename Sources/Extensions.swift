@@ -46,6 +46,54 @@ protocol ExtensionPage: AnyObject {
     var onSubtitleChanged: (() -> Void)? { get set }
     /// What takes the keyboard focus.
     var focusView: NSView { get }
+    /// What the window's left sidebar does while this page shows (see `ExtensionSidebar`).
+    var sidebar: ExtensionSidebar { get }
+}
+
+/// The left sidebar, for an extension's page: while the page is the active sub-tab of the window's active tab (its left
+/// column's, when split), the sidebar does what the page's `sidebar` says.
+///
+/// - `standard` (what a page that says nothing gets): Files | Agents, as for any other tab.
+/// - `hidden`: the sidebar steps aside while the page shows, as if hidden with ⌘B, but the user's own choice is kept:
+///   it comes back on another sub-tab or tab, and showing it with ⌘B (or its button) keeps it for this page until
+///   they leave it.
+/// - `custom(view)`: the sidebar shows `view` in place of the Files | Agents content, the view's `title` on its title
+///   row. The switch along its foot gets a third segment named for the extension, picked while the page shows; the
+///   user can still pick Files or Agents and come back. Make the view once and give back the same one each time.
+///
+/// A page whose preference changes (a board choosing to show its filters, say) posts
+/// `.solanumExtensionSidebarChanged` with itself as the object, and the window asks it again:
+///
+///     var sidebar: ExtensionSidebar { showsFilters ? .custom(filters) : .standard }
+///     func filtersToggled() { NotificationCenter.default.post(name: .solanumExtensionSidebarChanged, object: self) }
+enum ExtensionSidebar {
+    case standard
+    case hidden
+    case custom(NSView & ExtensionSidebarView)
+}
+
+/// What an extension puts in the left sidebar (`ExtensionSidebar.custom`). The sidebar sizes it to the space under its
+/// title row (and subtitle, if any) and above the switch.
+protocol ExtensionSidebarView: AnyObject {
+    /// What the sidebar's title row says.
+    var title: String { get }
+    /// A dim line under the title, if any.
+    var subtitle: String? { get }
+    /// Called when the theme changes, and when the view is put in the sidebar.
+    func applyTheme()
+}
+
+extension ExtensionSidebarView {
+    var subtitle: String? { nil }
+}
+
+extension ExtensionPage {
+    var sidebar: ExtensionSidebar { .standard }
+}
+
+extension Notification.Name {
+    /// Posted by an extension's page (the object) when its `sidebar` changes, or its custom view's title or subtitle.
+    static let solanumExtensionSidebarChanged = Notification.Name("SolanumExtensionSidebarChanged")
 }
 
 enum Extensions {

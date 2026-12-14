@@ -1784,9 +1784,20 @@ final class WindowRootView: NSView {
     /// The right column's own status bar while split (folder, git), beside the left column's.
     let rightStatusBar = StatusBarView()
     var tabBarHeight: CGFloat = 40
+    /// The user's own choice (⌘B), saved; `sidebarShowing` is whether it shows.
     var sidebarVisible = false {
-        didSet { statusBar.sidebarVisible = sidebarVisible; slideSidebars() }
+        didSet { statusBar.sidebarVisible = sidebarShowing; slideSidebars() }
     }
+    /// An extension's page that wants no sidebar shows (`ExtensionSidebar.hidden`): the sidebar steps aside without
+    /// changing `sidebarVisible`, and comes back when this is cleared.
+    var sidebarStepsAside = false {
+        didSet {
+            guard sidebarStepsAside != oldValue else { return }
+            statusBar.sidebarVisible = sidebarShowing
+            slideSidebars()
+        }
+    }
+    var sidebarShowing: Bool { sidebarVisible && !sidebarStepsAside }
     var sidebarWidth: CGFloat = 240 {
         didSet { sidebarWidth = min(max(sidebarWidth, 160), 640).rounded() }
     }
@@ -1804,7 +1815,7 @@ final class WindowRootView: NSView {
     private var slideFrom: (left: CGFloat, right: CGFloat) = (0, 0)
     private var slideStart: CFTimeInterval = 0
     private var slideLink: CADisplayLink?
-    private var leftTarget: CGFloat { sidebarVisible ? 1 : 0 }
+    private var leftTarget: CGFloat { sidebarShowing ? 1 : 0 }
     private var rightTarget: CGFloat { columns.count > 1 && rightSidebarVisible ? 1 : 0 }
 
     private func slideSidebars() {
@@ -2228,6 +2239,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
     private var themeFadeObserver: NSObjectProtocol?
     /// The tab each sidebar last showed (see `updateSidebar`).
     private var sidebarTabs: [ObjectIdentifier: ObjectIdentifier] = [:]
+    /// The extension page whose wish the left sidebar last followed (see `followExtensionPage`).
+    private weak var sidebarPage: AnyObject?
+    /// That page wanted no sidebar, but the user showed it anyway: it stays until they leave the page.
+    private var sidebarShownOverPage = false
+    private var extensionSidebarObserver: NSObjectProtocol?
     private(set) var git: GitController?
     /// The right column's, while split.
     private(set) var rightGit: GitController?
@@ -2295,6 +2311,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
 
     deinit {
         if let o = configObserver { NotificationCenter.default.removeObserver(o) }
+        if let o = extensionSidebarObserver { NotificationCenter.default.removeObserver(o) }
     }
 
     /// Rebuilds the window's columns from a saved session. Returns false if nothing usable was saved.
@@ -2411,6 +2428,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
             }
         }
         rootView.rightSidebarVisible = d.bool(forKey: "solanum.sidebar.right.visible")
+        // An extension's page changing what it wants of the sidebar (or its own view's title).
+        extensionSidebarObserver = NotificationCenter.default.addObserver(forName: .solanumExtensionSidebarChanged, object: nil, queue: .main) { [weak self] n in
+            guard let self, let page = n.object as AnyObject?, page === self.shownExtensionPage?.page else { return }
+            self.updateFileChrome()
+        }
     }
 
     /// Breadcrumbs and git for column `i` on `bar`: its active tab's focused pane's folder, branch and changes.
@@ -2429,7 +2451,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
             guard let self, let tab = column()?.activeTab else { return }
             let sidebar = i == 0 ? self.rootView.sidebar : self.rootView.rightSidebar
             guard let dir else { return sidebar.unpin() }
-            if i == 0, !self.rootView.sidebarVisible { self.toggleFileSidebar(nil) }
+            if i == 0, !self.rootView.sidebarShowing { self.toggleFileSidebar(nil) }
             if i == 1, !self.rootView.rightSidebarVisible { self.toggleRightSidebar(nil) }
             sidebar.pin(dir, fs: tab.browseFS)
         }
@@ -2466,8 +2488,41 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
         }
         git?.update()
         rightGit?.update()
+        followExtensionPage()
         if rootView.sidebarVisible { updateSidebar(rootView.sidebar, for: columns[0]) }
         if columns.count > 1 && rootView.rightSidebarVisible { updateSidebar(rootView.rightSidebar, for: columns[1]) }
+    }
+
+    /// The extension page showing in the left column's active tab (its active sub-tab), if any.
+    private var shownExtensionPage: (page: NSView & ExtensionPage, name: String)? {
+        guard let ed = columns.first?.activeTab?.editor, let page = ed.pageView else { return nil }
+        let name: String
+        switch ed.mode {
+        case .extensionPage(let id): name = Extensions.find(id)?.name ?? ed.displayName
+        default: name = ed.displayName
+        }
+        return (page, name)
+    }
+
+    /// Does what the extension page showing wants of the left sidebar (see `ExtensionSidebar`): nothing different, step
+    /// aside, or show its own view. Leaving the page puts the sidebar back as the user has it.
+    private func followExtensionPage() {
+        let shown = shownExtensionPage
+        if shown?.page !== sidebarPage {
+            sidebarPage = shown?.page
+            sidebarShownOverPage = false
+        }
+        let wish = shown.map { DevExtensionSidebar.forced(for: $0.page) ?? $0.page.sidebar } ?? .standard
+        if case .hidden = wish {
+            rootView.sidebarStepsAside = !sidebarShownOverPage
+        } else {
+            rootView.sidebarStepsAside = false
+        }
+        if case .custom(let view) = wish, let shown {
+            rootView.sidebar.setExtensionSide(name: shown.name, view: view)
+        } else {
+            rootView.sidebar.setExtensionSide(name: "", view: nil)
+        }
     }
 
     /// Points a sidebar at its column's active tab: header, open file, and folder (local, or remote inside ssh).
@@ -2588,7 +2643,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
 
     /// ⇧⌘B: pins the sidebar to the folder it shows (opening the sidebar if needed), or unpins it.
     @objc func togglePinnedSidebarFolder(_ sender: Any?) {
-        if !rootView.sidebarVisible {
+        if !rootView.sidebarShowing {
             toggleFileSidebar(nil)
             if !rootView.sidebar.isPinned { rootView.sidebar.pin() }
             return
@@ -2597,6 +2652,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
     }
 
     @objc func toggleFileSidebar(_ sender: Any?) {
+        // Stepped aside for an extension's page: showing it again is for that page only, the user's choice unchanged.
+        if rootView.sidebarStepsAside {
+            sidebarShownOverPage = true
+            if rootView.sidebarVisible { return updateFileChrome() }
+        }
         rootView.sidebarVisible.toggle()
         UserDefaults.standard.set(rootView.sidebarVisible, forKey: "solanum.sidebar.visible")
         updateFileChrome()
@@ -2606,7 +2666,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
     @objc func toggleSidebarMode(_ sender: Any?) {
         let s = rootView.sidebar
         s.mode = s.mode == .files ? .agents : .files
-        if !rootView.sidebarVisible { toggleFileSidebar(nil) }
+        if !rootView.sidebarShowing { toggleFileSidebar(nil) }
     }
 
     /// ⌃` (⌃⇧` back): through the project the tab you're in belongs to, its Lead then each worker in turn.
