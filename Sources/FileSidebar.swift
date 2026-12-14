@@ -863,10 +863,12 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         guard !outline.isItemExpanded(n) else { return nil }
         // Worktrees count with their repository; a folder holding only worktrees (Solanum.worktrees) says so.
         let all = Array(repos.values)
-        let k = GitRepoScan.inside(n.item.path, GitRepoScan.folded(all))
-        if k > 0, GitRepoScan.inside(n.item.path, all.filter { !$0.linked }) == 0 {
-            return .init(branch: "", changes: 0, ahead: 0, behind: 0, inside: k, worktrees: true)
+        // Counted before folding: folded, the worktrees of a repository found elsewhere in the tree go into its count.
+        let linked = GitRepoScan.inside(n.item.path, all.filter(\.linked))
+        if linked > 0, GitRepoScan.inside(n.item.path, all.filter { !$0.linked }) == 0 {
+            return .init(branch: "", changes: 0, ahead: 0, behind: 0, inside: linked, worktrees: true)
         }
+        let k = GitRepoScan.inside(n.item.path, GitRepoScan.folded(all))
         return k > 0 ? .init(branch: "", changes: 0, ahead: 0, behind: 0, inside: k) : nil
     }
 
@@ -2100,11 +2102,12 @@ final class SidebarRowView: NSTableRowView {
             var out: [Part] = []
             if let keep {
                 let name = branch.count > keep * 2 + 1 ? String(branch.prefix(keep)) + "…" + String(branch.suffix(keep)) : branch
-                out.append((name, Self.font, th.dimText))
+                out.append((name, Self.font, GitPalette.gold(th)))
             }
-            if changes > 0 { out.append(("●\(changes)", Self.countFont, GitTreeStatus.badge("M").color)) }
-            if ahead > 0 { out.append(("↑\(ahead)", Self.countFont, th.accent)) }
-            if behind > 0 { out.append(("↓\(behind)", Self.countFont, GitTreeStatus.badge("M").color)) }
+            // As in the Git views: changes gold, ahead green, behind red.
+            if changes > 0 { out.append(("●\(changes)", Self.countFont, GitPalette.gold(th))) }
+            if ahead > 0 { out.append(("↑\(ahead)", Self.countFont, GitPalette.ahead(th))) }
+            if behind > 0 { out.append(("↓\(behind)", Self.countFont, GitPalette.behind(th))) }
             return out
         }
 
