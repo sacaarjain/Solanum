@@ -398,6 +398,7 @@ final class TabColumn: NSObject, TabOwner {
             info.session = w.session
             info.index = w.index ?? 0
             info.joined = w.joined ?? false
+            info.reports = w.quiet != true
             t.worker = info
         }
         var anyProject = false

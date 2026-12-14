@@ -74,6 +74,9 @@ final class WorkerInfo {
     var live = Live()
     /// Its branch against the Lead's checkout, as its last report found.
     var lastMerge: ProjectReports.MergeCheck?
+    /// Its reports and questions go to the Lead (the New worker sheet's "Reports to the Lead"); off, it's the user's: they
+    /// show in its own tab only, and the Lead isn't told when it finishes or asks.
+    var reports = true
     /// It was a session of its own that joined the project (join_project): merging or discarding it lets it go,
     /// leaving its tab, folder and branch, which the project didn't make.
     var joined = false
@@ -447,6 +450,7 @@ enum Projects {
                 tab.worker = WorkerInfo(name: w.name, task: w.task, worktree: ready?.worktree)
                 tab.worker?.claims = claimed[w.name] ?? []
                 tab.worker?.cwd = ready?.cwd ?? ask.folder
+                if (asked.first { ($0["name"] as? String).flatMap(ProjectTools.cleanName) == w.name }?["reports"] as? Bool) == false { tab.worker?.reports = false }
                 let fork = warm[w.name] != nil ? ask.session : nil
                 if let id = fork {
                     tab.worker?.forkedFrom = id
@@ -831,7 +835,7 @@ enum Projects {
                     .filter { !$0.isEmpty && !$0.allSatisfy { "─│╭╮╰╯ ".contains($0) } }.suffix(6).map { $0 }
             }
             let asked = text + (q?.options.map(\.label) ?? [])
-            guard asked != w.askedAbout else { return }
+            guard asked != w.askedAbout, w.reports else { return }
             w.askedAbout = asked
             p.pending.append(ProjectReports.question(worker: w.name, text: text, options: q?.options.map { ($0.key, $0.label) } ?? []))
             deliverSoon()
@@ -893,7 +897,7 @@ enum Projects {
             let text = ProjectReports.text(f)
             DispatchQueue.main.async {
                 if f.branch != nil { w.lastMerge = f.merge }
-                p.pending.append(text)
+                if w.reports { p.pending.append(text) }
                 then?(text)
                 deliverSoon()
             }

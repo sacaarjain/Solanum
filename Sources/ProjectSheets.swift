@@ -434,6 +434,7 @@ enum ProjectSheets {
         let taskField = sheet.field("", placeholder: "What it should do, and how to check it", mono: true, lines: 4)
         let filesField = sheet.field("", placeholder: "Sources/Export/**, docs/export.md", mono: true)
         var own = true
+        var reports = true
         var problem: String?
         var starting = false
         let submit = {
@@ -441,7 +442,7 @@ enum ProjectSheets {
             let name = ProjectTools.cleanName(nameField.stringValue.isEmpty ? suggested : nameField.stringValue) ?? suggested
             let task = taskField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !task.isEmpty else { problem = "Give it a task."; return sheet.redraw() }
-            var worker: [String: Any] = ["name": name, "task": task, "worktree": own]
+            var worker: [String: Any] = ["name": name, "task": task, "worktree": own, "reports": reports]
             let files = filesField.stringValue.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
             if !own, !files.isEmpty { worker["files"] = files }
             var args: [String: Any] = ["workers": [worker], "worktrees": own]
@@ -456,7 +457,9 @@ enum ProjectSheets {
                     return sheet.redraw()
                 }
                 sheet.close()
-                Projects.tell(lead, "[Solanum] The user started a worker of their own, \(name), with this task: \"\(task)\". It reports to you when it's done, like the others.")
+                Projects.tell(lead, "[Solanum] The user started a worker of their own, \(name), with this task: \"\(task)\". " + (reports
+                    ? "It reports to you when it's done, like the others."
+                    : "It's theirs: its results and questions stay in its tab, so you won't hear from it unless it tells you."))
             }
         }
         sheet.onSubmit = submit
@@ -486,8 +489,8 @@ enum ProjectSheets {
             } else {
                 filesField.isHidden = true
             }
-            y += c.checkbox("Reports to the Lead", detail: "Its result and questions go to the Lead's chat", on: true, id: "reports",
-                            x: pad, y: y, width: inner) {} + 18
+            y += c.checkbox("Reports to the Lead", detail: reports ? "Its result and questions go to the Lead's chat" : "Yours: its result and questions stay in its own tab",
+                            on: reports, id: "reports", x: pad, y: y, width: inner) { reports.toggle(); s.redraw() } + 18
             if let problem {
                 y += c.paragraph(problem, ProjectFormCanvas.hintFont, th.red, x: pad, y: y, width: inner) + 12
             }
