@@ -544,7 +544,9 @@ class PageCanvas: NSView {
         // None may overlap: where two cursor rects do, AppKit doesn't say which wins, and the pointer flickered between
         // them as it moved (a hand and an arrow, all over the pill). So the hands, then the canvas's own (less the hands),
         // then the arrow over what's left.
-        let shown = visibleRect
+        // Within its bounds: where nothing above it clips, its visible rect runs on past them (over the whole window,
+        // for the edge strip), and an arrow there fought the pointer of whatever was under it (a web page's hand).
+        let shown = visibleRect.intersection(bounds)
         let hands = hits.map { $0.rect.intersection(shown) }.filter { !$0.isEmpty }
         var claimed = hands.map { ($0, NSCursor.pointingHand) }
         for (r, c) in extraCursorRects() {

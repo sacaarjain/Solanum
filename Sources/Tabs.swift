@@ -1448,7 +1448,9 @@ final class StatusBarView: NSView {
             }
             needsDisplay = true
         }
-        (h != nil || hb != nil ? NSCursor.pointingHand : NSCursor.arrow).set()
+        // Only over the bar: its tracking area follows its visible rect, which runs on over the whole window where
+        // nothing clips it, and an arrow set there fought the pointer of whatever was under it (a web page's hand).
+        if bounds.contains(p) { (h != nil || hb != nil ? NSCursor.pointingHand : NSCursor.arrow).set() }
     }
 
     override func mouseExited(with e: NSEvent) {
@@ -4894,6 +4896,8 @@ final class TabBarView: NSView, NSTextFieldDelegate {
     /// A pointing hand over the flower (it opens Settings), the arrow elsewhere: without this the strip keeps
     /// whatever cursor the view below set, such as the terminal's I-beam.
     private func updateCursor(at p: NSPoint) {
+        // Only over the bar (see StatusBarView.mouseMoved): below it, the terminals and pages pick their own pointer.
+        guard bounds.contains(p) else { return }
         if let ed = editor, ed.frame.contains(p) { return }  // renaming a tab: the field's I-beam
         (flowerRect.contains(p) ? NSCursor.pointingHand : NSCursor.arrow).set()
     }
