@@ -283,7 +283,7 @@ enum ProjectTools {
              ["worker": ["type": "string", "description": "As the Lead: a worker's name, or \"any\": until it reports, asks something or tells you something; what it sent comes back here instead of later. Reports already waiting come back at once."],
               "command": ["type": "string", "description": "A shell command, run in your folder: until it exits; returns its exit code and last lines. Still running at the timeout, it keeps running as a job."],
               "job": ["type": "string", "description": "A job an earlier wait_for left running (job-2): until it exits."],
-              "github_run": ["type": "string", "description": "A GitHub Actions run's id, or \"latest\" (the newest on your branch): until it finishes (gh run watch, run by Solanum); returns how it went."],
+              "github_run": ["type": "string", "description": "A GitHub Actions run's id, or \"latest\" (the newest on your branch): until it finishes (Solanum looks once a minute); returns how it went."],
               "path": ["type": "string", "description": "A file or folder (absolute, or relative to your folder): until it changes, appears or goes."],
               "branch": ["type": "string", "description": "A git branch or ref, in your folder's repository: until it moves."],
               "messages": ["type": "boolean", "description": "As a worker: also until the Lead or another worker tells you something or a note is posted; it comes back here instead of being typed into your tab."],

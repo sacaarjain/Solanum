@@ -96,7 +96,7 @@ extension CoreSelfTest {
               && ProjectWaits.about("[Solanum] \"api\" is asking something", worker: "api") && ProjectWaits.about("[Solanum] From \"api\": hi", worker: "api")
               && !ProjectWaits.about("apis finished its turn", worker: "api") && !ProjectWaits.about("[Solanum] From \"web\": api", worker: "api"))
         let gh = ProjectWaits.githubScript("latest")
-        check("engine: a GitHub run watched by Solanum", gh.contains("gh run list ${b:+--branch \"$b\"}") && gh.contains("gh run watch \"$id\" --exit-status") && ProjectWaits.githubScript("42").hasPrefix("id=42"), gh)
+        check("engine: a GitHub run watched by Solanum", gh.contains("gh run list ${b:+--branch \"$b\"}") && gh.contains("sleep 60") && !gh.contains("gh run watch") && ProjectWaits.githubScript("42").hasPrefix("id=42"), gh)
         let tmp = NSTemporaryDirectory() + "solanum-selftest-wait-\(ProcessInfo.processInfo.processIdentifier)"
         let before = ProjectWaits.signature(tmp)
         try? "a".write(toFile: tmp, atomically: true, encoding: .utf8)
