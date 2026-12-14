@@ -245,7 +245,7 @@ final class WebPagesPanel: ColumnPanel {
         if ok {
             state = .page
             if let id = siteID, let at = web?.url, !at.isEmpty { WebPagesStore.lastURL[id] = at }
-        } else if downloadSinceStart {
+        } else if downloadSinceStart || isDownload() {
             // A link to a file: it downloads, and the page it was on stays.
             downloadSinceStart = false
             if let at = web?.url, !at.isEmpty { loadingURL = at }
@@ -259,6 +259,14 @@ final class WebPagesPanel: ColumnPanel {
             state = .unreachable
         }
         invalidate()
+    }
+
+    /// A navigation that failed while the page it left is still showing: one that became a download (WebView2 says it
+    /// failed before it says the download started). One that really failed shows its error in place of the page, so the
+    /// page's address is then the one asked for.
+    private func isDownload() -> Bool {
+        guard let at = web?.url, !at.isEmpty, at != "about:blank", let asked = loadingURL else { return false }
+        return at != asked
     }
 
     /// An untrusted certificate: accepted only when the site whose page met it has pinned exactly it, for that host and

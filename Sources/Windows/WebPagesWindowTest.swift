@@ -65,7 +65,10 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
 
     guard runtime != nil else {
         step("without WebView2, the page says so", done: { web?.state == .noRuntime && snapshot("web-no-runtime.png") })
-        step("closes", { if let w = web { window.closeEditor(w, in: pane) } }, done: { web == nil })
+        step("closes", {
+            if let w = web { window.closeEditor(w, in: pane) }
+            if let ext = pane.editors.first(where: { $0.panel is ExtensionsPanel })?.panel { window.closeEditor(ext, in: pane) }
+        }, done: { pane.editors.isEmpty && !pane.editorFocused })
         return steps
     }
     step("the site loads", done: { web?.state == .page && web?.title == "Solanum web test" && web?.webShown == true })
@@ -96,7 +99,7 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
     step("a second one gets a name of its own", { web?.navigateForTest((server?.url ?? "") + "download") }, done: {
         web?.lastDownload?.lowercased() == (downloads + "\\report (2).txt").lowercased() && FileManager.default.fileExists(atPath: web?.lastDownload ?? "")
     })
-    step("with its note", done: { snapshot("web-download.png") })
+    step("with its note, the page staying", done: { web?.state == .page && web?.webShown == true && snapshot("web-download.png") })
 
     // Plain http to a public address isn't loaded (stopped before it connects).
     step("plain http to a public address is refused", { web?.navigateForTest("http://203.0.113.5/") }, done: {
@@ -104,7 +107,10 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
         return false
     })
     step("its page", done: { snapshot("web-refused.png") })
-    step("Retry goes back to the site", { web?.press("msg:retry") }, done: { web?.state == .page && web?.webShown == true })
+    step("Retry goes back to the site, not the download", { web?.press("msg:retry") }, done: {
+        web?.state == .page && web?.webShown == true && web?.title == "Solanum web test"
+            && !FileManager.default.fileExists(atPath: downloads + "\\report (3).txt")
+    })
 
     // A certificate the system doesn't trust: refused, shown, and trusted for this site's host and port only.
     let certificate: [UInt8] = Array("a self-signed certificate".utf8), other: [UInt8] = Array("another one".utf8)
@@ -142,6 +148,9 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
     step("its chip goes back to the first", { web?.press("site:" + (WebPagesStore.sites.first?.id ?? "")) },
          done: { web?.state == .page && web?.site?.name == "Test page" && web?.title == "Solanum web test" })
     step("closes", { if let w = web { window.closeEditor(w, in: pane) } }, done: { web == nil })
-    step("(the server stops)", { server?.stop() }, done: { true })
+    step("(the server stops, and Extensions closes)", {
+        server?.stop()
+        if let ext = pane.editors.first(where: { $0.panel is ExtensionsPanel })?.panel { window.closeEditor(ext, in: pane) }
+    }, done: { pane.editors.isEmpty && !pane.editorFocused })
     return steps
 }
