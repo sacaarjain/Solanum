@@ -449,6 +449,8 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
             item.optionAlternate = { controller()?.connect(h, inNewTab: false) }
             out.append(item)
         }
+        // Web Pages: "Web: Open <site>" for each saved site, and "Web: Add Site…".
+        out += webPagesItems()
         if let main = NSApp.mainMenu {
             // App menu (About/Quit…) goes last so everyday commands appear first.
             let tops = Array(main.items.dropFirst()) + main.items.prefix(1)

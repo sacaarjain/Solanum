@@ -1359,7 +1359,60 @@ enum CoreSelfTest {
             spreadsheets(results)
             windowsProjects(results)
             projectEngine(results)
+            webSites(results)
         }
+    }
+
+    /// The Web Pages extension's saved sites and the rules its pages follow (WebSites.swift).
+    static func webSites(_ results: Results) {
+        func check(_ name: String, _ cond: Bool, _ detail: @autoclosure () -> String = "") { results.check(name, cond, detail()) }
+        func valid(_ s: String) -> String? { if case .success(let u) = WebSites.validate(s) { return u.absoluteString }; return nil }
+        func problem(_ s: String) -> String { if case .failure(let p) = WebSites.validate(s) { return p.message }; return "" }
+        check("web: SHA-256", WebSites.fingerprint([]) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+              && WebSites.fingerprint(Array("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+              && WebSites.fingerprint(Array("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".utf8)) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+              && WebSites.fingerprint([UInt8](repeating: 0x61, count: 1000)) == "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3",
+              WebSites.fingerprint(Array("abc".utf8)))
+        check("web: addresses that can be saved", valid("  http://192.168.1.20:8080/ ") == "http://192.168.1.20:8080/" && valid("https://example.com") == "https://example.com"
+              && valid("HTTPS://nas.local:8443/drop") == "HTTPS://nas.local:8443/drop" && valid("http://[fe80::1]:8000") != nil && valid("https://203.0.113.9:8443") != nil,
+              String(describing: [valid("http://192.168.1.20:8080/"), valid("http://[fe80::1]:8000")]))
+        check("web: addresses that can't, and why", problem("192.168.1.20:8080").hasPrefix("Start the address with http://") && problem("").hasPrefix("Enter")
+              && problem("ftp://x.local").hasPrefix("Only http://") && problem("http://example.com").hasPrefix("Plain http://")
+              && problem("http://") == "That isn't an address that can be opened." && problem("javascript:alert(1)").hasPrefix("Start"), problem("http://"))
+        let local = ["localhost", "foo.localhost", "127.0.0.1", "127.9.9.9", "10.0.0.5", "172.16.0.1", "172.31.255.255", "192.168.0.1", "169.254.3.4",
+                     "nas.local", "::1", "fd12:3456::1", "fc00::", "fe80::1", "febf::1", "::ffff:192.168.1.1"]
+        let public_ = ["example.com", "8.8.8.8", "172.15.0.1", "172.32.0.1", "192.169.0.1", "11.0.0.1", "2001:db8::1", "fec0::1", "::", "127.1",
+                       "192.168.1.300", "localhost.example.com", "local", "::ffff:8.8.8.8", "1.2.3.4.5"]
+        check("web: local addresses for plain http", local.allSatisfy { WebSites.isLocal(host: $0) }, local.filter { !WebSites.isLocal(host: $0) }.description)
+        check("web: everything else needs https", public_.allSatisfy { !WebSites.isLocal(host: $0) }, public_.filter { WebSites.isLocal(host: $0) }.description)
+        check("web: allowsInsecure looks at the scheme and the host", WebSites.allowsInsecure(URL(string: "http://[fe80::1%25en0]:80/")!)
+              && WebSites.allowsInsecure(URL(string: "http://NAS.Local./x")!) && !WebSites.allowsInsecure(URL(string: "https://192.168.1.2")!)
+              && !WebSites.allowsInsecure(URL(string: "http://example.com")!) && !WebSites.allowsInsecure(URL(string: "file:///etc/hosts")!))
+        check("web: ports", WebSites.port(of: URL(string: "https://a.local")!) == 443 && WebSites.port(of: URL(string: "http://a.local")!) == 80
+              && WebSites.port(of: URL(string: "https://a.local:8443")!) == 8443)
+        var site = WebSite(name: "Drop", url: "https://192.168.1.20:8443/")
+        let fp = String(repeating: "ab", count: 32)
+        site.trust(WebSites.displayFingerprint(fp), host: "192.168.1.20", port: 8443)
+        check("web: a trusted certificate is trusted only there", site.trusts(fp, host: "192.168.1.20", port: 8443) && site.trusts(fp.uppercased(), host: "192.168.1.20", port: 8443)
+              && !site.trusts(fp, host: "192.168.1.20", port: 8444) && !site.trusts(fp, host: "192.168.1.21", port: 8443)
+              && !site.trusts(String(repeating: "cd", count: 32), host: "192.168.1.20", port: 8443)
+              && !WebSite(name: "Other", url: "https://192.168.1.20:8443/").trusts(fp, host: "192.168.1.20", port: 8443), site.pins.description)
+        site.trust(String(repeating: "cd", count: 32), host: "192.168.1.20", port: 8443)
+        check("web: trusting a new certificate replaces the old one", site.pins.count == 1 && !site.trusts(fp, host: "192.168.1.20", port: 8443))
+        check("web: fingerprints shown in pairs", WebSites.displayFingerprint("0aff10") == "0A:FF:10" && WebSites.origin(host: "fe80::1", port: 80) == "[fe80::1]:80")
+        let other = WebSite(id: "2", name: "Router", url: "http://10.0.0.1/")
+        let saved = WebSites.decode(WebSites.encode([site, other]))
+        check("web: sites saved and read back", saved == [site, other] && WebSites.decode(Data(#"{"sites":[{"name":"A","url":"http://a.local/"}]}"#.utf8)).first?.pins == [:]
+              && WebSites.decode(Data("not json".utf8)).isEmpty, String(describing: saved))
+        check("web: the sites file", WebSites.file(in: URL(fileURLWithPath: "/c")).path == "/c/extensions/web-pages/sites.json")
+        let names: (String) -> Result<String, WebSiteProblem> = { WebSites.checkName($0, among: [site, other]) }
+        check("web: names", (try? names("  Printer ").get()) == "Printer" && (try? names("router").get()) == nil && (try? names(" ").get()) == nil
+              && (try? WebSites.checkName("Router", among: [site, other], except: "2").get()) == "Router")
+        let taken: Set<String> = ["a.pdf", "a (2).pdf", "notes", "Download"]
+        check("web: download names", WebSites.downloadName("a.pdf", exists: taken.contains) == "a (3).pdf" && WebSites.downloadName("../../x/b.txt", exists: taken.contains) == "b.txt"
+              && WebSites.downloadName("notes", exists: taken.contains) == "notes (2)" && WebSites.downloadName(".hidden", exists: taken.contains) == "hidden"
+              && WebSites.downloadName("", exists: taken.contains) == "Download (2)" && WebSites.downloadName("a:b?.txt", exists: taken.contains) == "b.txt",
+              WebSites.downloadName("a:b?.txt", exists: taken.contains))
     }
 
     /// CSV and .xlsx files read as spreadsheets (Spreadsheet.swift).

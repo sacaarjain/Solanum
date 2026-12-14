@@ -49,7 +49,7 @@ protocol ExtensionPage: AnyObject {
 }
 
 enum Extensions {
-    static let catalog: [SolanumExtension] = [AtlassianExtension.info, SleeperExtension.info]
+    static let catalog: [SolanumExtension] = [AtlassianExtension.info, SleeperExtension.info, WebPagesExtension.info]
 
     static func find(_ id: String) -> SolanumExtension? { catalog.first { $0.id == id } }
 
