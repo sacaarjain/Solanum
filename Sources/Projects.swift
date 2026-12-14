@@ -3,8 +3,8 @@ import AppKit
 // Projects (ProjectTools.swift has what's shared): Claude Code in a tab calls Solanum's MCP tools, and the tab becomes a
 // project's Lead the moment it starts its first worker: it's put in a tab group named for its folder (or its own group,
 // if it was in one), and each worker is a tab in that group running Claude Code on its brief, started in the background
-// without taking focus. When the last worker's tab closes, a group made for the project goes, and the Lead is a plain tab
-// again.
+// without taking focus. With its last worker's tab closed the Lead is still one, ready for the next: the project ends
+// when its Lead's tab closes, or with Stop Project.
 //
 // The MCP process (`Solanum --mcp solanum`, run by Claude Code) is ProjectRelay: it passes each call to this app over a
 // Unix socket in the user's temp folder named for the app's process, found through the session's environment
@@ -599,14 +599,12 @@ enum Projects {
         }
     }
 
-    /// A worker that joined, let go: out of the group, a plain tab again (the project ends with its last worker).
+    /// A worker that joined, let go: out of the group, a plain tab again.
     static func release(_ tab: TabSession, from g: TabGroup, in column: TabColumn) {
-        let last = !column.tabs(in: g).contains { $0 !== tab && $0.worker != nil }
         tab.worker = nil
         tab.group = nil
         if let i = column.tabs.firstIndex(of: tab), let end = column.tabs.lastIndex(where: { $0.group === g }), i < end { column.moveTab(from: i, to: end) }
         tab.group = nil
-        if last { dissolve(g, in: column) }
         column.refreshTabBar()
         AgentsRunning.shared.setNeedsRefresh()
         NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)
@@ -1202,10 +1200,12 @@ enum Projects {
         return p
     }
 
-    /// A worker's tab closed: when it was the project's last, the project ends (its group too, if made for it).
+    /// A project's tab closed. With its last worker gone the Lead stays one; without its Lead, and no workers left, the
+    /// project ends (its group too, if made for it).
     static func workerClosed(_ tab: TabSession, in column: TabColumn) {
         defer { DispatchQueue.main.async { NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil) } }
-        guard tab.worker != nil, let g = tab.group, g.project != nil else { return }
+        guard let g = tab.group, let p = g.project else { return }
+        if let lead = p.lead, lead !== tab, column.tabs.contains(lead) { return }
         guard !column.tabs(in: g).contains(where: { $0 !== tab && $0.worker != nil }) else { return }
         dissolve(g, in: column, except: tab)
     }
@@ -1422,11 +1422,11 @@ enum Projects {
         }
     }
 
-    /// Stop Project: the workers' tabs closed (asking first if they're busy), and the project ends with the last;
+    /// Stop Project: the workers' tabs closed (asking first if they're busy), and then the project ends;
     /// one without workers ends now.
     static func endProject(_ g: TabGroup, in column: TabColumn) {
         let workers = column.tabs(in: g).filter { $0.worker != nil }
-        guard workers.isEmpty else { return stopWorkers(workers, in: column) }
+        guard workers.isEmpty else { return stopWorkers(workers, in: column) { dissolve(g, in: column) } }
         dissolve(g, in: column)
     }
 
@@ -1434,7 +1434,8 @@ enum Projects {
     /// (commits it doesn't have, or uncommitted changes) are named first, with what to do with it: keep it on its
     /// branch (the worktree stays, and the Lead is told where), or throw it away. The rest just close, their worktrees
     /// and branches removed (nothing's lost).
-    static func stopWorkers(_ tabs: [TabSession], in column: TabColumn) {
+    /// `then` is run once they've stopped (not if it's called off).
+    static func stopWorkers(_ tabs: [TabSession], in column: TabColumn, then: (() -> Void)? = nil) {
         let lead = tabs.first?.group?.project.flatMap { p in allPanes.first { $0.paneID == p.leadPane } }
         let leadFolder = lead?.currentDirectory
         let workers = tabs.compactMap { t in t.worker.map { (tab: t, info: $0) } }
@@ -1476,6 +1477,7 @@ enum Projects {
                             : " Their unmerged work was thrown away."
                     }
                     if let lead, !lead.exited, lead.pty?.foregroundAgent == .claude { tell(lead, note) }
+                    then?()
                 }
                 guard !unmerged.isEmpty else {
                     // Nothing to lose: asked only if something's still running there, as closing any tab is.

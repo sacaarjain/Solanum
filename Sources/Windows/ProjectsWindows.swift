@@ -427,7 +427,11 @@ enum Projects {
     /// Makes `lead` a project's Lead (once): in its own group if it has one, else in a new purple group named for its folder.
     @discardableResult
     static func promote(_ lead: TerminalPane, folder: String) -> ProjectInfo {
-        if let p = ProjectBook.led(by: lead) { return p }
+        if let p = ProjectBook.led(by: lead) {
+            // One left with no workers whose Lead has since gone to another group, or out of them: begun again where it is.
+            guard p.workers.isEmpty, p.group == nil || p.group !== lead.group else { return p }
+            ProjectBook.remove(p)
+        }
         if let p = ProjectBook.project(for: lead.group) { return p }
         let last = ProjectPaths.normalize(folder).split(separator: "/").last.map(String.init) ?? ""
         let name = last.isEmpty || last.hasSuffix(":") ? "Project" : last
@@ -455,8 +459,7 @@ enum Projects {
         changed()
     }
 
-    /// A tab is going (its shell ended): a worker's tab that was its project's last ends the project; a Lead's ends
-    /// its project; an opened tab is no longer anyone's.
+    /// A tab is going (its shell ended): a worker's leaves its project, and a Lead's ends it.
     static func paneClosed(_ pane: TerminalPane) {
         openedTabEnded(pane)
         ProjectBook.removeOpener(of: pane)
@@ -464,9 +467,8 @@ enum Projects {
         workingSince[pane.paneID] = nil
         stopChecks[pane.paneID] = nil
         if let found = ProjectBook.worker(pane) {
-            let (p, w) = (found.project, found.worker)
-            p.workers.removeAll { $0 === w }
-            if !p.workers.contains(where: { $0.pane != nil && $0.pane !== pane }) { dissolve(p, except: pane) }
+            // Its last one too: the Lead stays one.
+            found.project.workers.removeAll { $0 === found.worker }
         } else if let p = ProjectBook.led(by: pane) {
             // Its workers stay as tabs of their own.
             p.lead = nil

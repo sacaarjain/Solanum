@@ -368,12 +368,10 @@ extension Projects {
         }
     }
 
-    /// A worker that joined, let go: out of the group, a plain tab again (the project ends with its last worker).
+    /// A worker that joined, let go: out of the group, a plain tab again.
     static func release(_ w: WorkerInfo, from p: ProjectInfo) {
-        let last = !p.workers.contains { $0 !== w && $0.pane != nil }
         p.workers.removeAll { $0 === w }
         if let pane = w.pane { pane.host?.regroupForProject(pane, into: nil) }
-        if last { dissolve(p) }
         changed()
     }
 
@@ -554,6 +552,56 @@ extension Projects {
             return ProjectTools.reply("Closed \(found.worker.name)'s tab. It worked in your folder, so whatever it changed there stays.")
         }
         return ProjectTools.reply(cleanUp(found, branch: wt.branch, lead: lead, merged: false))
+    }
+
+    /// Work of a worker's that its Lead's checkout doesn't have, in words; nil when there's none. (Off the window's thread.)
+    private static func unmergedWork(_ w: WorkerInfo, lead: String) -> String? {
+        guard let wt = w.worktree, FileManager.default.fileExists(atPath: wt.folder) else { return nil }
+        let ahead = sh("git rev-list --count HEAD..\(RemoteConnection.quote(wt.branch))", in: lead, timeout: 15)
+        let status = sh("git status --porcelain", in: wt.folder, timeout: 15)
+        guard ahead.ok, status.ok, let commits = Int(ahead.out.trimmingCharacters(in: .whitespacesAndNewlines)) else { return "work that couldn't be checked" }
+        let files = status.out.split(separator: "\n").count
+        var parts: [String] = []
+        if commits > 0 { parts.append("\(commits) unmerged commit\(commits == 1 ? "" : "s")") }
+        if files > 0 { parts.append("\(files) uncommitted file\(files == 1 ? "" : "s")") }
+        return parts.isEmpty ? nil : parts.joined(separator: " and ")
+    }
+
+    /// Stop Project, from its chip's menu: its workers' tabs close, after asking, and the project ends, its Lead a plain tab
+    /// again. Work that isn't merged is kept on its branch, its worktree left, or thrown away, as the user says. A worker that
+    /// joined on its own is only let go.
+    static func stopProject(_ p: ProjectInfo, in window: TerminalWindow) {
+        let workers = p.workers.compactMap { w in w.pane.map { (pane: $0, info: w) } }
+        guard !workers.isEmpty else { return dissolve(p) }
+        let lead = p.lead.flatMap(folder(of:)) ?? p.folder
+        func finish(discard: Bool) {
+            startThread {
+                for w in workers {
+                    let found = Found(project: p, pane: w.pane, worker: w.info, leadFolder: lead)
+                    if w.info.joined {
+                        onMain { release(w.info, from: p) }
+                        continue
+                    }
+                    closeWorker(found)
+                    // Looked at again now it's stopped: it may have gone on working while this asked.
+                    if let wt = w.info.worktree, discard || unmergedWork(w.info, lead: lead) == nil { _ = cleanUp(found, branch: wt.branch, lead: lead, merged: false) }
+                }
+                onMain { dissolve(p) }
+            }
+        }
+        startThread {
+            let unmerged = workers.compactMap { w in unmergedWork(w.info, lead: lead).map { (name: w.info.name, what: $0) } }
+            onMain {
+                let n = workers.count, tabs = n == 1 ? "\(workers[0].info.name)'s tab closes" : "Its \(n) workers' tabs close"
+                guard !unmerged.isEmpty else {
+                    return window.ask(DialogModel(title: "Stop the project \u{201C}\(p.name)\u{201D}?",
+                                                  message: "\(tabs), and the Lead is an ordinary tab again. Nothing of theirs is unmerged.", primary: "Stop Project") { finish(discard: false) })
+                }
+                window.ask(DialogModel(title: unmerged.count == 1 ? "\(unmerged[0].name) has work that isn't merged" : "\(unmerged.count) workers have work that isn't merged",
+                                       message: unmerged.map { "\($0.name): \($0.what)" }.joined(separator: "\n") + "\n\(tabs). Keep that work on its branch, to merge later, or throw it away?",
+                                       primary: "Keep Their Work", other: ("Discard It", { finish(discard: true) })) { finish(discard: false) })
+            }
+        }
     }
 
     /// Closes a worker's tab and removes its worktree and branch; what was done, for the Lead.

@@ -196,6 +196,8 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   - Folders of packages and build output (node_modules and the like) aren't brought into a worker's worktree, as Windows
     has no APFS clones and a copy takes minutes; `.env` files and local settings are copied. Claude Code's memory is
     shared as a link, or failing that (links need Developer Mode) a directory junction.
+  - A project outlives its last worker: its Lead, name and group stay for the next ones. It ends when the Lead's tab
+    closes, or with Stop Project… in its chip's menu (`Projects.stopProject`), which asks what to do with unmerged work.
   - Removing a worker's worktree waits for its tab's shell to go and tries again, as Windows won't delete a folder a
     process is still in.
   - An opened tab whose shell ends closes (Windows tabs go with their shell), and its agent is told so.

@@ -159,12 +159,21 @@ enum ProjectsSelfTest {
             ("projects: close_tab closes the tab it opened", {
                 probe.ask("close_tab", ["tab": "probe"], for: lead)
             }, { probe.says("Closed tab-") && window.panes.count == tabsBefore + 1 && ProjectBook.openers.isEmpty }),
-            ("projects: discard_worker closes its tab, and the project ends with it", {
+            ("projects: discard_worker closes its tab, and the Lead stays one", {
                 probe.ask("discard_worker", ["name": "w1"], for: lead)
             }, {
                 guard let lead, probe.says("Closed w1's tab") else { return false }
-                return window.panes.count == tabsBefore && ProjectBook.led(by: lead) == nil && lead.group == nil && worker.map { w in !window.panes.contains { $0 === w } } == true
+                return window.panes.count == tabsBefore && ProjectBook.led(by: lead)?.workers.isEmpty == true && lead.group != nil
+                    && worker.map { w in !window.panes.contains { $0 === w } } == true
             }),
+            ("projects: the saved session keeps a project with no workers", {}, {
+                guard let lead else { return false }
+                let saved = window.savedSessionForTest()
+                return saved.groups.compactMap(\.project).contains { saved.tabs.indices.contains($0.leadTab) && saved.tabs[$0.leadTab].id == lead.paneID }
+            }),
+            ("projects: Stop Project ends it, the Lead a plain tab again", {
+                if let lead, let p = ProjectBook.led(by: lead) { Projects.stopProject(p, in: window) }
+            }, { lead.map { ProjectBook.led(by: $0) == nil && $0.group == nil } == true }),
             ("projects: a worker's tool from a tab that isn't one says so", {
                 probe.ask("tell_lead", ["message": "x"], for: lead)
             }, { probe.says("You're not a worker in a project", error: true) }),
@@ -211,11 +220,29 @@ enum ProjectsSelfTest {
                 return FileManager.default.fileExists(atPath: repo + "\\fix.txt") && !FileManager.default.fileExists(atPath: repo + "\\.claude\\worktrees\\login-fix")
                     && ProjectBook.led(by: repoLead!)?.workers.count == 1
             }),
-            ("projects: discard_worker throws the other away, and the project ends", {
+            ("projects: discard_worker throws the other away, and the Lead stays one", {
                 probe.ask("discard_worker", ["name": "docs"], for: repoLead)
             }, {
                 guard let l = repoLead, probe.says("removed its worktree and branch solanum/docs") else { return false }
-                return ProjectBook.led(by: l) == nil && l.group == nil && !FileManager.default.fileExists(atPath: repo + "\\.claude\\worktrees\\docs")
+                return ProjectBook.led(by: l)?.workers.isEmpty == true && l.group != nil && !FileManager.default.fileExists(atPath: repo + "\\.claude\\worktrees\\docs")
+            }),
+            ("projects: two more workers start in the same project", {
+                probe.ask("start_workers", ["workers": [["name": "idle", "task": "Nothing."], ["name": "busy", "task": "Something."]]], for: repoLead)
+            }, { repoLead.flatMap { ProjectBook.led(by: $0) }?.workers.filter { $0.pane != nil && $0.worktree != nil }.count == 2 }),
+            ("projects: Stop Project says what isn't merged", {
+                guard let l = repoLead, let p = ProjectBook.led(by: l), let wt = p.workers.first(where: { $0.name == "busy" })?.worktree else { return }
+                startThread {
+                    _ = Projects.sh("echo more > more.txt && git add more.txt && git commit -qm more", in: wt.folder)
+                    TerminalWindow.onAnyWindowThread { Projects.stopProject(p, in: window) }
+                }
+            }, { window.dialogTitle == "busy has work that isn't merged" }),
+            ("projects: kept, its branch and worktree stay, the other's go, and the project ends", {
+                _ = window.keyDown(Win.VK_RETURN, shift: false, ctrl: false, alt: false)
+            }, {
+                guard let l = repoLead else { return false }
+                let trees = repo + "\\.claude\\worktrees\\"
+                return ProjectBook.led(by: l) == nil && l.group == nil && window.panes.contains { $0 === l }
+                    && FileManager.default.fileExists(atPath: trees + "busy\\more.txt") && !FileManager.default.fileExists(atPath: trees + "idle")
             }),
             ("projects: (done)", {
                 Projects.devWorkerCommand = nil

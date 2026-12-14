@@ -6578,6 +6578,8 @@ final class TerminalWindow {
 
     private func ungroup(_ group: TabGroup) {
         group.collapsed = false
+        // A project with no workers is only its group: it ends with it.
+        if let p = ProjectBook.project(for: group), p.workers.isEmpty { Projects.dissolve(p) }
         panes.filter { $0.group === group }.forEach { $0.group = nil }
         settleTabScroll()
         invalidate()
@@ -6751,7 +6753,7 @@ final class TerminalWindow {
                 if t === p.lead { item.icon = 0xE734 }
                 items.append(item)
             }
-            items.append(.separator)
+            items += [.separator, MenuItem(title: "Stop Project…") { [weak self] in if let self { Projects.stopProject(p, in: self) } }, .separator]
         }
         items += [MenuItem(title: "Rename Group…") { [weak self] in self?.beginNaming(.group(group), text: group.name) }, .separator]
         for color in TabGroupColor.allCases {

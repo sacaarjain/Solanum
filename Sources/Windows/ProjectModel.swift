@@ -6,8 +6,8 @@ import Foundation
 // Agents side of the sidebar and the chat all read the same thing.
 //
 // A Claude Code tab becomes a project's Lead the moment it starts its first worker: it's put in a tab group named for
-// its folder (or keeps its own group), and each worker is a tab in that group. When the last worker goes, a group made
-// for the project goes too and the Lead is a plain tab again.
+// its folder (or keeps its own group), and each worker is a tab in that group. With its last worker gone the Lead
+// is still one, ready for the next: the project ends when its Lead's tab closes, or with Stop Project.
 
 /// A project: its Lead, the group its tabs are in, and workers' reports waiting to be pasted into the Lead.
 final class ProjectInfo {
