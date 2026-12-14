@@ -368,7 +368,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         modeSwitch.frame = NSRect(x: 8, y: bounds.height - foot + 6, width: max(0, bounds.width - 16), height: 24)
         var titleX: CGFloat = 12
         if !groupChip.isHidden {
-            let cw = min(groupChip.fittingWidth, max(40, bounds.width * (titleLabel.isHidden ? 1 : 0.55) - 24))
+            let cw = min(groupChip.fittingWidth, max(40, bounds.width * 0.55 - 24))
             groupChip.frame = NSRect(x: 12, y: 7, width: cw, height: 20)
             titleX = groupChip.frame.maxX + 8
         }
@@ -540,13 +540,12 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     private weak var shownTab: TabSession?
     private let groupChip = SidebarGroupChip()
 
-    /// The group's chip at the head of the title row, as on the tab bar (its name, or the project's, in its color); the
-    /// title follows it, unless it would say the same thing.
+    /// The group's chip at the head of the title row, as on the tab bar (its name, or the project's, in its color), the
+    /// tab's title after it.
     private func updateGroupChip() {
         let g = shownTab?.group
         groupChip.group = g
         groupChip.isHidden = g == nil
-        titleLabel.isHidden = g != nil && !groupChip.label.isEmpty && groupChip.label == titleLabel.stringValue
         needsLayout = true
     }
 
@@ -556,16 +555,15 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     /// The title row names the tab (which a click renames), unless Agents shows a project or Git a repository: then it
     /// names that.
     private var showsTabName: Bool {
-        !(mode == .agents && activeProject != nil) && !(mode == .git && gitTop != nil)
+        !(mode == .git && gitTop != nil)
     }
 
     private func updateHeader() {
         // The tab's name, or else the folder its shell is in (else the folder shown).
         defer { updateGroupChip(); window?.invalidateCursorRects(for: self); if hoverTitle { needsDisplay = true } }
         titleLabel.toolTip = showsTabName ? "Click to rename this tab" : nil
-        if mode == .agents, let p = activeProject {
-            titleLabel.stringValue = p.name
-        } else if mode == .git, let top = gitTop {
+        // A project's name is on its chip, so Agents names the tab, as Files does.
+        if mode == .git, let top = gitTop {
             titleLabel.stringValue = (top as NSString).lastPathComponent
         } else if let tabName {
             titleLabel.stringValue = tabName

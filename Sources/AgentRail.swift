@@ -433,7 +433,8 @@ final class AgentRailView: PageCanvas {
             targets[id] = .pane(lp)
             let said = AgentWords.lead(p.info, pane: lp)
             let branch = lp.currentDirectory.flatMap { AgentWords.branch(of: $0) }
-            y = row(id: id, name: "Lead", right: branch.map { [($0, th.dimText)] }, status: said.text, dot: said.color, mark: .lead,
+            // Its branch as a chip under its state, as a worker's is: a long branch name beside "Lead" ran over it.
+            y = row(id: id, name: "Lead", right: nil, status: said.text, dot: said.color, mark: .lead, branch: branch,
                     tasks: tasks(of: lp), y: y, width: w, current: lp.tab === activeTab)
             for pane in lp.tab?.panes ?? [lp] { y = openedRows(pane, y: y, width: w) }
         }
@@ -618,16 +619,17 @@ final class AgentRailView: PageCanvas {
     private func chipText(_ tint: NSColor) -> NSColor { th.isDark ? tint.mix(.white, 0.45) : tint.mix(.black, 0.5) }
 
     /// Spot for each worker's tokens ("4k tok"), once they're known.
-    private func tokens(of w: WorkerInfo) -> String? { nil }
+    /// What it has written so far ("52k"), from its transcript (the engine's usage), beside its chip.
+    private func tokens(of w: WorkerInfo) -> String? { Projects.usage(of: w).map { ProjectReports.tokens($0.output) } }
 
     /// A row: its mark, dot and name, what's on the right (its branch, lines changed, how long, or a chip), its state under
     /// the name, a worker's branch or files, then what it left running. The y after it.
     private func row(id: String, name: String, right: [(String, NSColor)]?, rightWidth: CGFloat = 0, status: String, dot: NSColor,
-                     mark: Mark?, entry: AgentsRunning.Entry? = nil, worker: WorkerInfo? = nil, tasks: [AgentTask],
+                     mark: Mark?, entry: AgentsRunning.Entry? = nil, worker: WorkerInfo? = nil, branch: String? = nil, tasks: [AgentTask],
                      y y0: CGFloat, width w: CGFloat, current: Bool = false) -> CGFloat {
         // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
         let lines = TaskLines.group(tasks.map { ($0.shown, $0.started) }).map { $0.shown() }
-        let chipH: CGFloat = worker == nil ? 0 : 22
+        let chipH: CGFloat = worker == nil && branch == nil ? 0 : 22
         let h: CGFloat = 50 + chipH + CGFloat(lines.count) * 17
         let r = NSRect(x: Self.rowX, y: y0, width: w - Self.rowX * 2, height: h)
         markCurrent(r, current: current, hovered: hover == id)
@@ -644,7 +646,9 @@ final class AgentRailView: PageCanvas {
         if let entry, !measuring, visible(dotRect) { entry.drawDot(in: dotRect) } else { fill(dotRect, dot, radius: 3.5) }
         lastDot = mid - 3.5
         var rightW = rightWidth
-        if let right {
+        // The right column is for short things (+42 −7, 38s): one that would take more than ~40% of the row is left out
+        // rather than run over the name.
+        if let right, right.reduce(0, { $0 + PageCanvas.textWidth($1.0, Self.monoFont) }) <= (w - Self.innerX - Self.nameX) * 0.4 {
             rightW = right.reduce(0) { $0 + PageCanvas.textWidth($1.0, Self.monoFont) }
             var x = w - Self.innerX - rightW
             for (s, c) in right {
@@ -656,16 +660,18 @@ final class AgentRailView: PageCanvas {
         text(name, Self.nameFont, th.foreground, x: Self.nameX, y: nameY, width: w - Self.innerX - Self.nameX - rightW)
         text(status, Self.lineFont, statusColor, x: Self.nameX, y: nameY + 19, width: w - Self.innerX - Self.nameX)
         var ty = nameY + 38
-        if let worker {
-            // Its own branch (yellow), or the files it keeps to in the Lead's folder (blue).
+        if worker != nil || branch != nil {
+            // Its own branch (yellow), or the files it keeps to in the Lead's folder (blue); the Lead's branch (yellow).
             let label: String, tint: NSColor, sym: String
-            if let wt = worker.worktree {
+            if let branch, worker == nil {
+                (label, tint, sym) = (branch, branchTint, "arrow.triangle.branch")
+            } else if let wt = worker?.worktree {
                 (label, tint, sym) = (wt.branch, branchTint, "arrow.triangle.branch")
             } else {
-                let files = worker.claims.joined(separator: ", ")
+                let files = worker?.claims.joined(separator: ", ") ?? ""
                 (label, tint, sym) = ("same worktree" + (files.isEmpty ? "" : " · " + files), sharedTint, "rectangle.split.2x1")
             }
-            let tok = tokens(of: worker)
+            let tok = worker.flatMap { tokens(of: $0) }
             let tokW = tok.map { PageCanvas.textWidth($0, Self.monoFont) + 8 } ?? 0
             let room = w - Self.innerX - Self.nameX - tokW
             let cw = min(room, PageCanvas.textWidth(label, Self.chipFont) + 14 + 18)
