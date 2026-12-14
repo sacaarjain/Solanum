@@ -269,17 +269,26 @@ final class EdgeStripView: PageCanvas {
             _ = text("+\(list.count - drawn)", Self.countFont, th.dimText, x: 0, y: y - 3, width: Self.width + 2, align: .center)
             y += Self.step
         }
-        // One handle under all the dots, a short line in the accent, when a project is folded into one dot: a click opens
-        // every project out to its Lead and workers, or folds them all back.
+        // One handle under all the dots when a project is folded into one: a chevron in the accent, pointing down to open
+        // every project out to its Lead and workers, up to fold them back. It morphs as they move: down, flat, then up.
         var handle: NSRect?
         let dotsEnd = y
         if anyFold {
-            let a = NSRect(x: cx - 6, y: y + 1, width: 12, height: 7)
+            let a = NSRect(x: cx - 5.5, y: y - Self.spotGap + 6, width: 11, height: 6)
             if !measuring {
-                fill(NSRect(x: a.minX, y: a.midY - 1.25, width: a.width, height: 2.5),
-                     th.accent.withAlphaComponent(hover == "fold" ? 1 : Self.allOpen ? 0.55 : 0.85), radius: 1.25)
+                let flip = 1 - 2 * Self.openness()      // 1 pointing down, 0 flat, -1 pointing up
+                let half = a.height / 2 * flip
+                let path = NSBezierPath()
+                path.move(to: NSPoint(x: a.minX, y: a.midY - half))
+                path.line(to: NSPoint(x: a.midX, y: a.midY + half))
+                path.line(to: NSPoint(x: a.maxX, y: a.midY - half))
+                path.lineWidth = 2.2
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                th.accent.withAlphaComponent(hover == "fold" ? 1 : 0.85).setStroke()
+                path.stroke()
             }
-            handle = NSRect(x: 0, y: a.minY - 4, width: r.width, height: a.height + 8)
+            handle = NSRect(x: 0, y: a.minY - 5, width: r.width, height: a.height + 10)
             y = a.maxY + Self.spotGap
         }
         // This tab's agent: a short bar at its left, gliding to another as you go from tab to tab.
