@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Slim rail, closed</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.t{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:13px;line-height:21px;color:#d9d5e3;white-space:pre}
+.d{color:#8a8696}
+.tile{width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;font:600 11px system-ui,sans-serif;color:#e6e3ee;position:relative;background:#1a1726;border:0;padding:0}
+</style>
+</helmet>
+<div style="width:1100px;height:700px;box-sizing:border-box;background:#0d0b16;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;font-family:system-ui,-apple-system,sans-serif;color:#e6e3ee">
+  <div style="height:40px;display:flex;align-items:flex-end;gap:4px;padding:0 12px 0 220px;border-bottom:1px solid #23202e">
+    <div style="height:32px;padding:0 14px;display:flex;align-items:center;gap:8px;background:#0b0c0c;border-radius:8px 8px 0 0;font-size:12.5px"><span style="color:#e8875a;font-weight:700">✳</span>ezio-upload</div>
+    <div style="height:32px;padding:0 14px;display:flex;align-items:center;gap:8px;font-size:12.5px;color:#8a8696"><span style="width:7px;height:7px;border-radius:50%;background:#6cc070"></span>api-tests</div>
+    <div style="height:32px;padding:0 14px;display:flex;align-items:center;gap:8px;font-size:12.5px;color:#8a8696"><span style="width:7px;height:7px;border-radius:50%;background:#f0a050"></span>viewer</div>
+    <div style="height:32px;padding:0 14px;display:flex;align-items:center;gap:8px;font-size:12.5px;color:#8a8696"><span style="width:7px;height:7px;border-radius:50%;background:#9b87f5"></span>docs</div>
+  </div>
+  <div style="flex:1;display:flex;min-height:0">
+    <div style="width:208px;border-right:1px solid #23202e;padding:16px;box-sizing:border-box;font-size:12px;color:#8a8696;display:flex;flex-direction:column;gap:10px">
+      <div style="font-weight:600;letter-spacing:.06em;font-size:10.5px">FILES</div>
+      <div>▸ Sources</div><div>▸ Tests</div><div style="color:#d9d5e3">README.md</div><div>build.sh</div>
+    </div>
+    <div style="flex:1;background:#0b0c0c;display:flex;flex-direction:column;min-width:0">
+      <div style="height:44px;display:flex;align-items:center;gap:10px;padding:0 18px;border-bottom:1px solid #1c1a24;font-size:14px;font-weight:600"><span style="color:#e8875a">✳</span>ezio-upload<span style="font:500 12px ui-monospace,monospace;color:#8a8696">main</span></div>
+      <div style="padding:14px 20px" class="t">> fix the flaky upload test and rerun it
+
+<span class="d">⏺</span> Read(Tests/UploadTests.swift)
+<span class="d">⏺</span> Update(Sources/Upload/Retry.swift)
+  <span class="d">⎿</span>  Updated with 12 additions and 3 removals
+<span class="d">⏺</span> Bash(swift test --filter UploadTests)
+  <span class="d">⎿</span>  Executed 14 tests, with 0 failures (2.3s)
+
+<span class="d">⏺</span> Fixed: the retry now waits for the socket to close
+  before reconnecting, so the second upload no longer
+  races the first one's teardown.</div>
+    </div>
+    <div style="width:44px;background:#0e0b18;border-left:1px solid #23202e;display:flex;flex-direction:column;align-items:center;padding:12px 0;gap:8px;box-sizing:border-box">
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#9b87f5" stroke-width="1.5" stroke-linecap="round"><path d="M8 1.5v4M8 10.5v4M1.5 8h4M10.5 8h4"></path></svg>
+      <button class="tile" aria-label="api-tests: done, 4 minutes, new" style="box-shadow:inset 0 0 0 2px #6cc070">T2<span style="position:absolute;top:-3px;right:-3px;width:9px;height:9px;border-radius:50%;background:#6cc070;border:2px solid #0e0b18"></span></button>
+      <button class="tile" aria-label="viewer: waiting on you" style="box-shadow:inset 0 0 0 2px #f0a050">T3</button>
+      <button class="tile" aria-label="docs: working, 1 minute" style="box-shadow:inset 0 0 0 2px #9b87f5;opacity:.85">T4</button>
+      <div style="width:22px;height:1px;background:#23202e;margin:6px 0"></div>
+      <button class="tile" aria-label="3 files changed this prompt, 42 added, 7 removed" style="flex-direction:column;height:auto;padding:7px 0;gap:3px;background:#15131f">
+        <svg aria-hidden="true" width="14" height="16" viewBox="0 0 14 16" fill="none" stroke="#c9c4d6" stroke-width="1.4" stroke-linejoin="round"><path d="M2 1.5h6.5L12 5v9.5H2z"></path><path d="M8.5 1.5V5H12"></path></svg>
+        <span style="font-size:12px;font-weight:700">3</span>
+        <span style="font:600 9.5px ui-monospace,monospace;color:#6cc070">+42</span>
+        <span style="font:600 9.5px ui-monospace,monospace;color:#e06c75">−7</span>
+      </button>
+      <div style="flex:1"></div>
+      <button aria-label="Hide the rail" style="background:none;border:0;color:#6d6979;font-size:14px;width:30px;height:30px">»</button>
+    </div>
+  </div>
+  <div style="height:28px;border-top:1px solid #23202e;display:flex;align-items:center;padding:0 14px;gap:16px;font-size:11.5px;color:#8a8696"><span>2 repos</span><span>/ Users › sjain › ezio</span></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1100,"height":700}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

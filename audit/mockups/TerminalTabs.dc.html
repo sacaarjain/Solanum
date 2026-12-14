@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>B · Agent tabs on the terminal half</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#120f1d}
+a{color:#C9B3FF}a:hover{color:#E2D6FF}
+.bg{background:radial-gradient(ellipse 55% 45% at 68% 78%,rgba(236,122,58,.55),transparent 70%),radial-gradient(ellipse 45% 55% at 30% 62%,rgba(178,72,146,.42),transparent 70%),radial-gradient(ellipse 60% 55% at 82% 18%,rgba(86,74,170,.55),transparent 70%),radial-gradient(ellipse 40% 40% at 12% 85%,rgba(60,90,170,.35),transparent 70%),linear-gradient(180deg,#1c1836 0%,#29204a 45%,#3a2142 75%,#24182a 100%)}
+.glass{background:rgba(20,16,36,.58);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border:1px solid rgba(255,255,255,.08);border-radius:10px}
+.m{font-family:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;flex:0 0 auto}
+.tab{display:flex;align-items:center;gap:7px;height:30px;padding:0 12px;border-radius:8px;font:500 13px Inter,sans-serif;color:#d6d0e4;white-space:nowrap}
+.tab.on{background:rgba(255,255,255,.10);color:#fff}
+.gl{font:600 12.5px Inter,sans-serif;padding:3px 9px;border-radius:6px;white-space:nowrap}
+.ast{color:#E8875A;font-size:14px}
+.pt{display:flex;align-items:center;gap:7px;padding:5px 11px;border-radius:7px;font:500 12.5px Inter,sans-serif;color:#cfc8de;background:none;border:0;cursor:pointer;white-space:nowrap}
+.pt.on{background:rgba(255,255,255,.10);color:#fff;box-shadow:inset 0 -2px 0 #A584E8}
+.btn{font:500 12px Inter,sans-serif;color:#ece6f6;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);border-radius:7px;padding:5px 11px;cursor:pointer;white-space:nowrap}
+.btn.primary{background:#A584E8;border-color:#A584E8;color:#170f28}
+.ln{display:flex;font:12.5px/21px "JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;white-space:pre;color:#e6e0f0}
+.no{width:44px;text-align:right;padding-right:14px;color:#8d86a0;flex:0 0 auto}
+.sg{width:14px;flex:0 0 auto}
+.add{background:rgba(120,200,120,.14)}
+.del{background:rgba(240,90,90,.14)}
+.tl{font:12.5px/21px "JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;white-space:pre-wrap;color:#ebe6f3}
+.dim{color:#aaa3bc}
+.chip{font:600 11px Inter,sans-serif;padding:2px 7px;border-radius:5px;white-space:nowrap}
+.pill{display:flex;align-items:center;gap:8px;background:rgba(40,28,30,.72);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid rgba(232,135,90,.35);border-radius:9px;padding:6px 12px;font:600 12.5px Inter,sans-serif;color:#fff;white-space:nowrap}
+</style>
+</helmet>
+<div class="bg" style="width: 100%; min-height: 800px; box-sizing: border-box; display: flex; flex-direction: column; font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif; color: #ebe6f3; border-radius: 12px; overflow: hidden">
+
+<div style="display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 10px; overflow: hidden">
+<div style="display: flex; gap: 8px; padding: 0 12px 0 4px" aria-hidden="true">
+<span class="dot" style="width: 12px; height: 12px; background: #ff5f57"></span>
+<span class="dot" style="width: 12px; height: 12px; background: #febc2e"></span>
+<span class="dot" style="width: 12px; height: 12px; background: #28c840"></span>
+</div>
+<div class="tab"><span class="m dim">❯_</span>zsh</div>
+<div style="display: flex; align-items: center; gap: 4px; height: 44px; box-shadow: inset 0 2px 0 #A584E8; padding: 0 2px">
+<div class="tab on"><span class="gl" style="background: #A584E8; color: #170f28">Solanum</span>
+<span style="display: flex; gap: 4px" role="img" aria-label="1 ready, 1 working, 1 asking"><span class="dot" style="background: #34C759"></span><span class="dot" style="background: #FF9F0A"></span><span class="dot" style="background: #BF5AF2"></span></span>
+<span class="dim" style="font-size: 12px">×</span></div>
+</div>
+<div style="display: flex; align-items: center; gap: 4px; height: 44px; box-shadow: inset 0 2px 0 #E8B93C; padding: 0 2px">
+<span class="gl" style="background: #E8B93C; color: #2a1d00">Viewer</span>
+<div class="tab"><span class="ast">✳</span><span class="dot" style="background: #34C759"></span>Viewer</div>
+</div>
+<div class="tab"><span class="dot" style="background: #34C759"></span>Frontend</div>
+<div class="tab"><span class="dot" style="background: #34C759"></span>Backend</div>
+<div style="display: flex; align-items: center; gap: 4px; height: 44px; box-shadow: inset 0 2px 0 #E0874A; padding: 0 2px">
+<span class="gl" style="background: #E0874A; color: #2a1200">Support</span>
+<div class="tab"><span class="ast">✳</span><span class="dot" style="background: #34C759"></span>Germli…</div>
+</div>
+<div style="flex: 1"></div>
+<button style="background: none; border: 0; color: #cfc8de; font-size: 20px; cursor: pointer; padding: 0 10px" aria-label="New tab">+</button>
+</div>
+
+<div style="flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 0 8px; min-height: 0; position: relative">
+
+<div class="glass" style="flex: 1.05; min-height: 250px; display: flex; flex-direction: column; overflow: hidden">
+<div style="display: flex; align-items: flex-end; gap: 4px; padding: 6px 8px 0; flex-wrap: wrap">
+<div style="display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 7px 7px 0 0; background: rgba(255,255,255,.08); font-size: 12.5px; color: #fff">AuthStore.swift<span class="chip" style="background: rgba(52,199,89,.22); color: #9ff0b2">fix-login</span><span class="dim">×</span></div>
+<div class="dim" style="display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12.5px">Export.swift<span class="chip" style="background: rgba(255,159,10,.2); color: #ffc878">csv-export</span></div>
+<div class="dim" style="padding: 6px 12px; font-size: 12.5px">README.md</div>
+<div style="flex: 1"></div>
+<div style="display: flex; gap: 6px; padding: 0 4px 6px">
+<button class="btn">Compare with main</button>
+<button class="btn">Go to fix-login</button>
+</div>
+</div>
+<div style="padding: 8px 0; overflow: hidden; border-top: 1px solid rgba(255,255,255,.06)">
+<div class="ln"><span class="no">39</span><span class="sg"></span><span>    <span style="color: #d7a6f0">func</span> <span style="color: #f2d98a">signIn</span>(_ user: <span style="color: #9cc7ff">String</span>, password: <span style="color: #9cc7ff">String</span>) <span style="color: #d7a6f0">async throws</span> -&gt; <span style="color: #9cc7ff">Session</span> {</span></div>
+<div class="ln del"><span class="no">40</span><span class="sg" style="color: #ff8a8a">−</span><span>        <span style="color: #d7a6f0">let</span> session = <span style="color: #d7a6f0">try await</span> api.login(user, password)</span></div>
+<div class="ln add"><span class="no">40</span><span class="sg" style="color: #8ee08e">+</span><span>        <span style="color: #d7a6f0">let</span> name = user.trimmingCharacters(in: .whitespaces)</span></div>
+<div class="ln add"><span class="no">41</span><span class="sg" style="color: #8ee08e">+</span><span>        <span style="color: #d7a6f0">guard</span> !name.isEmpty <span style="color: #d7a6f0">else</span> { <span style="color: #d7a6f0">throw</span> <span style="color: #9cc7ff">AuthError</span>.emptyUser }</span></div>
+<div class="ln add"><span class="no">42</span><span class="sg" style="color: #8ee08e">+</span><span>        <span style="color: #d7a6f0">let</span> session = <span style="color: #d7a6f0">try await</span> api.login(name, password)</span></div>
+<div class="ln"><span class="no">43</span><span class="sg"></span><span>        store.save(session)</span></div>
+<div class="ln add"><span class="no">44</span><span class="sg" style="color: #8ee08e">+</span><span>        lastError = <span style="color: #d7a6f0">nil</span></span></div>
+<div class="ln"><span class="no">45</span><span class="sg"></span><span>        <span style="color: #d7a6f0">return</span> session</span></div>
+</div>
+</div>
+
+<div class="glass" style="flex: 1; min-height: 300px; display: flex; flex-direction: column; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 2px; padding: 6px 8px; border-bottom: 1px solid rgba(255,255,255,.06); flex-wrap: wrap">
+<button class="pt on">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#C9B3FF" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"></path></svg>
+Lead
+</button>
+<button class="pt"><span class="ast">✳</span><span class="dot" style="background: #34C759"></span>fix-login<span class="m" style="font-size: 11px; color: #8ee08e">+42 −7</span></button>
+<button class="pt"><span class="ast">✳</span><span class="dot" style="background: #FF9F0A"></span>csv-export</button>
+<button class="pt"><span class="ast">✳</span><span class="dot" style="background: #BF5AF2"></span>bump-deps<span style="font-size: 11px; color: #e2b8f8">asks</span></button>
+<span style="width: 1px; height: 18px; background: rgba(255,255,255,.14); margin: 0 6px" aria-hidden="true"></span>
+<button class="pt"><span class="m dim">❯_</span>dev server</button>
+<button class="pt" aria-label="New worker" style="font-size: 15px">+</button>
+<div style="flex: 1"></div>
+<span class="dim" style="font-size: 12px; padding-right: 6px">The files above stay put as you switch agents</span>
+</div>
+<div style="padding: 12px 18px; display: flex; flex-direction: column; gap: 6px">
+<div class="tl dim">❯ fix login, add CSV export and bump the deps, in parallel</div>
+<div class="tl">● Started 3 workers: fix-login, csv-export, bump-deps.</div>
+<div style="border: 1px solid rgba(52,199,89,.35); background: rgba(52,199,89,.08); border-radius: 8px; padding: 8px 12px; display: flex; flex-direction: column; gap: 2px">
+<div style="display: flex; align-items: center; gap: 8px; font-size: 12.5px; flex-wrap: wrap"><span class="dot" style="background: #34C759"></span><span style="font-weight: 600; color: #fff">fix-login finished</span><span class="m dim">solanum/fix-login · 3 files</span><span class="m" style="color: #8ee08e">+42</span><span class="m" style="color: #ff8a8a">−7</span></div>
+<div class="tl" style="color: #d6d0e4">signIn trims the name and rejects an empty one. Added testEmptyUser. 48 tests pass.</div>
+</div>
+<div style="border: 1px solid rgba(191,90,242,.4); background: rgba(191,90,242,.09); border-radius: 8px; padding: 8px 12px; display: flex; flex-direction: column; gap: 2px">
+<div style="display: flex; align-items: center; gap: 8px; font-size: 12.5px"><span class="dot" style="background: #BF5AF2"></span><span style="font-weight: 600; color: #fff">bump-deps asks</span></div>
+<div class="tl" style="color: #d6d0e4">Allow `npm install` in its worktree?   1 Yes   2 Yes, and don't ask again   3 No</div>
+</div>
+<div class="tl">● fix-login looks good: small and tested. Merge it into main? And bump-deps wants to run npm install. Allow it?</div>
+<div style="margin-top: 4px; border-top: 1px solid rgba(255,255,255,.16); border-bottom: 1px solid rgba(255,255,255,.16); padding: 6px 0" class="tl">❯ merge it, and yes to npm<span style="background: #ff5f57; width: 2px; display: inline-block"> </span></div>
+</div>
+</div>
+
+<div style="position: absolute; top: 8px; right: 20px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px">
+<div class="pill"><span style="color: #E8875A">✳</span>1 ready · 1 working · 1 asks<span style="display: flex; gap: 4px; padding-left: 2px" aria-hidden="true"><span class="dot" style="background: #34C759"></span><span class="dot" style="background: #FF9F0A"></span><span class="dot" style="background: #BF5AF2"></span></span></div>
+</div>
+
+</div>
+
+<div style="display: flex; align-items: center; gap: 14px; height: 32px; padding: 0 16px; font-size: 13px; color: #ebe6f3; white-space: nowrap; overflow: hidden">
+<span class="dim">▢ ▤</span>
+<span style="color: #E8B93C">⑂</span><span style="font-weight: 600">main</span>
+<span class="dim">↻</span>
+<span class="dim">▭ / › Users › sjain › Projects ›</span><span style="font-weight: 600">Solanum</span>
+<div style="flex: 1"></div>
+<span class="dim" style="font-size: 12px">File chips say which worktree a file is from</span>
+<span style="font-size: 11px; letter-spacing: .08em; color: #d6d0e4">NEW YORK CITY</span>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>
