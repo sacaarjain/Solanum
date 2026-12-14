@@ -5199,6 +5199,8 @@ final class TerminalWindow {
         _ = DragQueryPoint(handle, &point)
         let paths = FileOps.paths(in: handle)
         DragFinish(handle)
+        // Over a web page the drop is the page's (an upload), never Solanum's.
+        guard !WebPagesPanel.covers(Float(point.x), Float(point.y), in: panes) else { return }
         guard !paths.isEmpty, let spot = dropSpot(atX: Float(point.x), y: Float(point.y)) else { return }
         // From Explorer, a drop copies, as it does between drives there.
         drop(paths, at: spot, from: nil, copy: true)

@@ -35,8 +35,9 @@ final class WebPagesView {
         return String(decoding: buffer.prefix { $0 != 0 }, as: UTF16.self)
     }
 
-    /// Starts making it in `parent`, hidden; `onReady` (or `failure`) says how that went.
-    init(parent: HWND, userData: String) {
+    /// Starts making it in `parent`, hidden, in a WebView2 profile of its own named `profile` (a site's id); `onReady` (or
+    /// `failure`) says how that went.
+    init(parent: HWND, userData: String, profile: String) {
         try? FileManager.default.createDirectory(atPath: userData, withIntermediateDirectories: true)
         var callbacks = SolWebViewCallbacks()
         callbacks.context = Unmanaged.passUnretained(self).toOpaque()
@@ -71,7 +72,9 @@ final class WebPagesView {
         callbacks.focused = { context in WebPagesView.from(context)?.onFocused() }
         callbacks.captured = { context, hr in WebPagesView.from(context)?.onCaptured(hr) }
         var hr: Int32 = 0
-        view = wide(userData).withUnsafeBufferPointer { sol_webview_create(UnsafeMutableRawPointer(parent), $0.baseAddress, callbacks, &hr) }
+        view = wide(userData).withUnsafeBufferPointer { data in
+            wide(profile).withUnsafeBufferPointer { sol_webview_create(UnsafeMutableRawPointer(parent), data.baseAddress, $0.baseAddress, callbacks, &hr) }
+        }
         if view == nil { failure = hr < 0 ? hr : -1 }
     }
 
@@ -102,10 +105,7 @@ final class WebPagesView {
         return String(decoding: buffer.prefix(Int(min(got, n))), as: UTF16.self)
     }
 
-    /// Loads `url`; with `forget`, after forgetting certificates accepted before (see sol_webview_navigate).
-    func navigate(_ url: String, forget: Bool = false) {
-        if let view { wide(url).withUnsafeBufferPointer { sol_webview_navigate(view, $0.baseAddress, forget ? 1 : 0) } }
-    }
+    func navigate(_ url: String) { if let view { wide(url).withUnsafeBufferPointer { sol_webview_navigate(view, $0.baseAddress) } } }
     func show(_ shown: Bool) { if let view { sol_webview_show(view, shown ? 1 : 0) } }
     func place(_ r: UIRect) {
         if let view { sol_webview_resize(view, Int32(r.x.rounded()), Int32(r.y.rounded()), Int32(r.width.rounded()), Int32(r.height.rounded())) }

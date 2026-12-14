@@ -78,6 +78,13 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
     step("the address shows", done: { web?.address.hasPrefix(server?.url ?? "-") == true })
     step("hidden under the palette", { key(0x50, ctrl: true, shift: true) }, done: { window.isPaletteOpen && web?.webShown == false })
     step("and back after", { key(Win.VK_ESCAPE) }, done: { !window.isPaletteOpen && web?.webShown == true })
+    var editorsBefore = 0
+    step("a file dropped on the page is left to it", {
+        editorsBefore = pane.editors.count
+        let file = scratch + "\\dropped.txt"
+        FileManager.default.createFile(atPath: file, contents: Data("dropped".utf8))
+        if let r = web?.webArea { window.dropFilesForTest([file], atX: r.x + r.width / 2, y: r.y + r.height / 2) }
+    }, done: { pane.editors.count == editorsBefore && web != nil && web?.webShown == true && !pane.visibleText.contains("dropped.txt") })
     step("kept with the tab", done: { window.savedPagesForTest(of: window.activeIndex).contains("web-pages") })
 
     // A download goes to Downloads, under its own name, with a note that shows it.
@@ -118,6 +125,13 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
         web?.certificateForTest(secure, der: other) == false && web?.certificateForTest("https://127.0.0.1:8444/", der: certificate) == false
     })
     step("(back to the page)", { web?.press("msg:retry") }, done: { web?.state == .page })
+    step("another site at the same address doesn't share the trust, nor the page", {
+        WebPagesStore.update { $0.append(WebSite(name: "Same place", url: server?.url ?? "")) }
+        if let id = WebPagesStore.sites.last?.id { window.showWebPages(site: id) }
+    }, done: {
+        web?.site?.name == "Same place" && web?.state == .page && web?.title == "Solanum web test" && web?.webShown == true
+            && web?.certificateForTest(secure, der: certificate) == false
+    })
 
     // A site that doesn't answer.
     step("a site that can't be reached", {

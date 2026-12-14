@@ -102,6 +102,9 @@ struct SolWebViewState {
     HWND parent = nullptr;
     bool closed = false;
     bool shown = false;
+    /// The disk cache is being cleared before the first page: a page asked for waits in `pendingURL`.
+    bool clearing = false;
+    std::wstring profile;
     RECT bounds{0, 0, 0, 0};
     std::wstring pendingURL;
     Ref<ICoreWebView2Environment> environment;
@@ -313,7 +316,29 @@ static void attach(const State &s, ICoreWebView2Controller *controller) {
     controller->add_GotFocus(focus, &token);
     focus->Release();
 
-    if (!s->pendingURL.empty()) {
+    // The first page comes from the server, never from a copy cached on an earlier run: that copy would show without
+    // the server's certificate being checked again.
+    Ref<ICoreWebView2_13> webview13;
+    Ref<ICoreWebView2Profile> profile;
+    Ref<ICoreWebView2Profile2> profile2;
+    if (SUCCEEDED(s->webview->QueryInterface(__uuidof(ICoreWebView2_13), reinterpret_cast<void **>(webview13.out()))) && webview13 &&
+        SUCCEEDED(webview13->get_Profile(profile.out())) && profile &&
+        SUCCEEDED(profile->QueryInterface(__uuidof(ICoreWebView2Profile2), reinterpret_cast<void **>(profile2.out()))) && profile2) {
+        auto cleared = new Handler<ICoreWebView2ClearBrowsingDataCompletedHandler, HRESULT>([weak](HRESULT) -> HRESULT {
+            State s = weak.lock();
+            if (!s || s->closed) return S_OK;
+            s->clearing = false;
+            if (s->webview && !s->pendingURL.empty()) {
+                s->webview->Navigate(s->pendingURL.c_str());
+                s->pendingURL.clear();
+            }
+            return S_OK;
+        });
+        s->clearing = true;
+        if (FAILED(profile2->ClearBrowsingData(COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE, cleared))) s->clearing = false;
+        cleared->Release();
+    }
+    if (!s->clearing && !s->pendingURL.empty()) {
         s->webview->Navigate(s->pendingURL.c_str());
         s->pendingURL.clear();
     }
@@ -335,11 +360,12 @@ int32_t sol_webview_runtime_version(uint16_t *buffer, int32_t capacity) {
     return n > 0 ? n : 1;
 }
 
-SolWebView *sol_webview_create(void *parent, const uint16_t *userData, SolWebViewCallbacks callbacks, int32_t *result) {
+SolWebView *sol_webview_create(void *parent, const uint16_t *userData, const uint16_t *profile, SolWebViewCallbacks callbacks, int32_t *result) {
     auto view = new SolWebView{std::make_shared<SolWebViewState>()};
     State s = view->state;
     s->callbacks = callbacks;
     s->parent = static_cast<HWND>(parent);
+    if (profile) s->profile = reinterpret_cast<const wchar_t *>(profile);
     // The window's own drawing stays out from under the page.
     LONG_PTR style = GetWindowLongPtrW(s->parent, GWL_STYLE);
     if (!(style & WS_CLIPCHILDREN)) SetWindowLongPtrW(s->parent, GWL_STYLE, style | WS_CLIPCHILDREN);
@@ -371,7 +397,17 @@ SolWebView *sol_webview_create(void *parent, const uint16_t *userData, SolWebVie
                     if (s->callbacks.ready) s->callbacks.ready(s->callbacks.context, 0);
                     return S_OK;
                 });
-            HRESULT made = environment->CreateCoreWebView2Controller(s->parent, controllerMade);
+            // A profile of its own (cookies, cache, connections, certificates accepted), when the runtime has profiles.
+            HRESULT made = E_NOINTERFACE;
+            Ref<ICoreWebView2Environment10> environment10;
+            Ref<ICoreWebView2ControllerOptions> options;
+            if (!s->profile.empty() &&
+                SUCCEEDED(environment->QueryInterface(__uuidof(ICoreWebView2Environment10), reinterpret_cast<void **>(environment10.out()))) && environment10 &&
+                SUCCEEDED(environment10->CreateCoreWebView2ControllerOptions(options.out())) && options &&
+                SUCCEEDED(options->put_ProfileName(s->profile.c_str()))) {
+                made = environment10->CreateCoreWebView2ControllerWithOptions(s->parent, options.p, controllerMade);
+            }
+            if (FAILED(made)) made = environment->CreateCoreWebView2Controller(s->parent, controllerMade);
             controllerMade->Release();
             if (FAILED(made)) fail(made);
             return S_OK;
@@ -398,27 +434,12 @@ void sol_webview_destroy(SolWebView *view) {
     delete view;
 }
 
-void sol_webview_navigate(SolWebView *view, const uint16_t *url, int32_t forget) {
+void sol_webview_navigate(SolWebView *view, const uint16_t *url) {
     if (!view || !url) return;
     State s = view->state;
     std::wstring u = reinterpret_cast<const wchar_t *>(url);
-    if (!s->webview) {
-        s->pendingURL = u;
-        return;
-    }
-    Ref<ICoreWebView2_14> webview14;
-    if (forget && SUCCEEDED(s->webview->QueryInterface(__uuidof(ICoreWebView2_14), reinterpret_cast<void **>(webview14.out()))) && webview14) {
-        std::weak_ptr<SolWebViewState> weak = s;
-        auto cleared = new Handler<ICoreWebView2ClearServerCertificateErrorActionsCompletedHandler, HRESULT>([weak, u](HRESULT) -> HRESULT {
-            State s = weak.lock();
-            if (s && !s->closed && s->webview) s->webview->Navigate(u.c_str());
-            return S_OK;
-        });
-        HRESULT hr = webview14->ClearServerCertificateErrorActions(cleared);
-        cleared->Release();
-        if (SUCCEEDED(hr)) return;
-    }
-    s->webview->Navigate(u.c_str());
+    if (!s->webview || s->clearing) s->pendingURL = u;
+    else s->webview->Navigate(u.c_str());
 }
 
 void sol_webview_resize(SolWebView *view, int32_t x, int32_t y, int32_t width, int32_t height) {

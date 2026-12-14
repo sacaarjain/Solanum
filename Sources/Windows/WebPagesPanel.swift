@@ -39,7 +39,10 @@ final class WebPagesPanel: ColumnPanel {
     private let parent: HWND
     private(set) var siteID: String?
     private(set) var state: State = .empty
-    private var web: WebPagesView?
+    /// Each site's page, made the first time it's shown: each in a WebView2 profile of its own (the site's id), so no
+    /// site shares another's cookies, cache, connections or accepted certificates.
+    private var webs: [String: WebPagesView] = [:]
+    private var web: WebPagesView? { siteID.flatMap { webs[$0] } }
     /// Where the page goes, from the last frame drawn; and that frame (see `placeAll`).
     private(set) var webArea: UIRect?
     private var drawnFrame = -1
@@ -71,12 +74,21 @@ final class WebPagesPanel: ColumnPanel {
         Self.all = Self.all.filter { $0.panel != nil } + [Weak(panel: self)]
     }
 
-    deinit { web?.close() }
+    deinit { webs.values.forEach { $0.close() } }
 
     /// Every page redraws after the sites change (in any page, or from the palette).
     static func sitesChanged() {
         for case let panel? in all.map(\.panel) {
-            if let id = panel.siteID, WebPagesStore.site(id) == nil { panel.siteID = nil; panel.show(nil) }
+            // A site removed: its page goes.
+            for id in panel.webs.keys where WebPagesStore.site(id) == nil {
+                panel.webs[id]?.close()
+                panel.webs[id] = nil
+            }
+            if let id = panel.siteID, WebPagesStore.site(id) == nil {
+                panel.siteID = nil
+                panel.webShown = false
+                panel.show(nil)
+            }
             panel.invalidate()
         }
     }
@@ -97,15 +109,28 @@ final class WebPagesPanel: ColumnPanel {
             invalidate()
             return
         }
-        // Where the site was left, unless it's another site's page.
-        if let id = siteID, id != wanted.id, let at = web?.url, !at.isEmpty { WebPagesStore.lastURL[id] = at }
-        let switching = siteID != wanted.id
+        // The site shown before keeps its page, hidden, where it was left.
+        if let id = siteID, id != wanted.id {
+            if let at = web?.url, !at.isEmpty { WebPagesStore.lastURL[id] = at }
+            web?.show(false)
+            webShown = false
+            if hasKeyboard { hasKeyboard = false; SetFocus(parent) }
+            siteID = wanted.id
+            WebPagesStore.lastSite = wanted.id
+            // Already open: it shows as it was.
+            if let open = web, open.isReady, !open.url.isEmpty {
+                state = .page
+                loadingURL = open.url
+                invalidate()
+                return
+            }
+        }
         siteID = wanted.id
         WebPagesStore.lastSite = wanted.id
-        load(WebPagesStore.lastURL[wanted.id] ?? wanted.url, forget: switching)
+        load(WebPagesStore.lastURL[wanted.id] ?? wanted.url)
     }
 
-    private func load(_ url: String, forget: Bool = false) {
+    private func load(_ url: String) {
         guard site != nil else { return }
         note = nil
         switch WebSites.validate(url) {
@@ -121,7 +146,7 @@ final class WebPagesPanel: ColumnPanel {
             invalidate()
             return
         }
-        if web == nil { makeWeb() }
+        if web == nil, let id = siteID { webs[id] = makeWeb(profile: id) }
         if let failure = web?.failure {
             state = .failed(failure)
             invalidate()
@@ -130,29 +155,48 @@ final class WebPagesPanel: ColumnPanel {
         refusedCertificate = nil
         loadingURL = url
         state = .page
-        web?.navigate(url, forget: forget)
+        web?.navigate(url)
         invalidate()
     }
 
-    private func makeWeb() {
+    private func makeWeb(profile: String) -> WebPagesView {
         let folder = Self.userDataOverride ?? ((ProcessInfo.processInfo.environment["LOCALAPPDATA"] ?? NSTemporaryDirectory()) + "\\Solanum\\WebView2")
-        let web = WebPagesView(parent: parent, userData: folder)
-        self.web = web
+        let web = WebPagesView(parent: parent, userData: folder, profile: profile)
+        // What a page tells counts only while it's the one shown (a site's page left behind can still finish loading).
         web.onReady = { [weak self, weak web] in
-            guard let self, let web else { return }
+            guard let self, let web, web === self.web else { return }
             if let failure = web.failure { self.state = failure == Self.fileNotFound ? .noRuntime : .failed(failure) }
             self.invalidate()
         }
-        web.onStarting = { [weak self] url in self?.starting(url) ?? true }
-        web.onFinished = { [weak self] ok, error in self?.finished(ok, error) }
-        web.onChanged = { [weak self] in self?.invalidate() }
-        web.onCertificate = { [weak self] url, der in self?.certificate(url, der) ?? false }
-        web.onSaveAs = { name in
-            let folder = FileOps.downloadsFolder
-            let chosen = WebSites.downloadName(name) { FileManager.default.fileExists(atPath: WindowsPath.join(folder, $0)) }
-            return WindowsPath.join(folder, chosen)
+        let site = profile
+        web.onStarting = { [weak self, weak web] url in
+            guard let self, let web else { return true }
+            return self.starting(url, for: site, shown: web === self.web)
         }
-        web.onDownload = { [weak self] path, state in self?.downloaded(path, state) }
+        web.onFinished = { [weak self, weak web] ok, error in
+            guard let self, let web, web === self.web else { return }
+            self.finished(ok, error)
+        }
+        web.onChanged = { [weak self] in self?.invalidate() }
+        web.onCertificate = { [weak self, weak web] url, der in
+            guard let self, let web else { return false }
+            return self.certificate(url, der, for: site, shown: web === self.web)
+        }
+        web.onSaveAs = { name in
+            // Taken: a file there, or a download still on its way to that name.
+            let folder = FileOps.downloadsFolder
+            let chosen = WebSites.downloadName(name) { taken in
+                let path = WindowsPath.join(folder, taken)
+                return FileManager.default.fileExists(atPath: path) || Self.saving.contains(path.lowercased())
+            }
+            let path = WindowsPath.join(folder, chosen)
+            Self.saving.insert(path.lowercased())
+            return path
+        }
+        web.onDownload = { [weak self] path, state in
+            if state != Int32(SOL_WEB_DOWNLOAD_STARTED) { Self.saving.remove(path.lowercased()) }
+            self?.downloaded(path, state)
+        }
         web.onKey = { [weak self] key, shift, ctrl, alt in
             guard let self, Self.isSolanumShortcut(key, shift: shift, ctrl: ctrl, alt: alt) else { return false }
             return self.shortcut(key, shift, ctrl, alt)
@@ -162,7 +206,11 @@ final class WebPagesPanel: ColumnPanel {
             self?.tookKeyboard()
         }
         web.onCaptured = { [weak self] hr in self?.captured?(hr) }
+        return web
     }
+
+    /// Downloads on their way, by their path (lowercased), in every page: their names are taken.
+    nonisolated(unsafe) private static var saving: Set<String> = []
 
     /// HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND): what WebView2 says when its runtime isn't installed.
     private static let fileNotFound = Int32(bitPattern: 0x8007_0002)
@@ -176,14 +224,15 @@ final class WebPagesPanel: ColumnPanel {
     }
 
     /// Plain http goes only to this computer and the local network; other addresses (about:blank, data:) load.
-    private func starting(_ url: String) -> Bool {
+    private func starting(_ url: String, for site: String, shown: Bool) -> Bool {
         guard let u = URL(string: url), let scheme = u.scheme?.lowercased() else { return true }
         if scheme == "http" && !WebSites.allowsInsecure(u) {
+            guard shown else { return false }
             state = .refused("\(WebSites.host(of: u) ?? url) uses plain http, which Solanum allows only to this computer and your local network. Use its https:// address.")
             invalidate()
             return false
         }
-        if scheme == "http" || scheme == "https" {
+        if (scheme == "http" || scheme == "https") && shown {
             refusedCertificate = nil
             downloadSinceStart = false
             loadingURL = url
@@ -212,13 +261,14 @@ final class WebPagesPanel: ColumnPanel {
         invalidate()
     }
 
-    /// An untrusted certificate: accepted only when this site has pinned exactly it, for that host and port.
-    private func certificate(_ url: String, _ der: [UInt8]) -> Bool {
+    /// An untrusted certificate: accepted only when the site whose page met it has pinned exactly it, for that host and
+    /// port.
+    private func certificate(_ url: String, _ der: [UInt8], for id: String, shown: Bool) -> Bool {
         let fingerprint = WebSites.fingerprint(der)
         guard let u = URL(string: url), let host = WebSites.host(of: u) else { return false }
         let port = WebSites.port(of: u)
-        if site?.trusts(fingerprint, host: host, port: port) == true { return true }
-        refusedCertificate = (fingerprint, host, port)
+        if WebPagesStore.site(id)?.trusts(fingerprint, host: host, port: port) == true { return true }
+        if shown { refusedCertificate = (fingerprint, host, port) }
         return false
     }
 
@@ -264,6 +314,16 @@ final class WebPagesPanel: ColumnPanel {
             }
         }
         frame += 1
+    }
+
+    /// Whether a point of the window is on a web page that's showing.
+    static func covers(_ x: Float, _ y: Float, in panes: [TerminalPane]) -> Bool {
+        panes.contains { pane in
+            pane.editors.contains { item in
+                guard let panel = item.panel as? WebPagesPanel, panel.webShown, let r = panel.webArea else { return false }
+                return r.contains(x, y)
+            }
+        }
     }
 
     private func place(shown wanted: Bool, keyboard: Bool) {
@@ -574,7 +634,7 @@ final class WebPagesPanel: ColumnPanel {
     }
 
     /// As if the server sent this certificate (its DER bytes) for `url`: true if it would be accepted.
-    func certificateForTest(_ url: String, der: [UInt8]) -> Bool { certificate(url, der) }
+    func certificateForTest(_ url: String, der: [UInt8]) -> Bool { siteID.map { certificate(url, der, for: $0, shown: true) } ?? false }
     func finishedForTest(ok: Bool, error: Int32) { finished(ok, error) }
     func navigateForTest(_ url: String) { web?.navigate(url) }
 }

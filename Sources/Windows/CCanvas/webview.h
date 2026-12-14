@@ -56,13 +56,14 @@ typedef struct {
 int32_t sol_webview_runtime_version(uint16_t *buffer, int32_t capacity);
 
 /// Starts making a page in `parent` (an HWND), hidden; `ready` says when it's made. `userData` (NUL-terminated UTF-16)
-/// is the folder WebView2 keeps its profile in. Null, with `hr` set, if it couldn't even start.
-SolWebView *sol_webview_create(void *parent, const uint16_t *userData, SolWebViewCallbacks callbacks, int32_t *hr);
+/// is the folder WebView2 keeps its data in, and `profile` (NUL-terminated, or null) the name of a profile of the page's
+/// own in it: its cookies, cache, connections and accepted certificates kept apart from every other profile's. Its disk
+/// cache is cleared before the first page loads. Null, with `hr` set, if it couldn't even start.
+SolWebView *sol_webview_create(void *parent, const uint16_t *userData, const uint16_t *profile, SolWebViewCallbacks callbacks, int32_t *hr);
 void sol_webview_destroy(SolWebView *view);
 
-/// NUL-terminated UTF-16. With `forget`, certificates accepted before (by any page, as they share a browser) are
-/// forgotten first, so another site at the same address asks again.
-void sol_webview_navigate(SolWebView *view, const uint16_t *url, int32_t forget);
+/// NUL-terminated UTF-16.
+void sol_webview_navigate(SolWebView *view, const uint16_t *url);
 /// Where the page goes in the parent's client area, in pixels.
 void sol_webview_resize(SolWebView *view, int32_t x, int32_t y, int32_t width, int32_t height);
 void sol_webview_show(SolWebView *view, int32_t shown);
