@@ -544,7 +544,7 @@ final class PromptChangesController {
         changed()
     }
 
-    /// Opens the panel on the Lead's workers' work, unfolded on `worker` (else the first ready one, else the first).
+    /// Opens the panel on the Lead's workers' work, scrolled to `worker` (else the first ready one, else the first).
     func openReview(worker: String?) {
         guard let r = review else { return }
         ownChanges = false
@@ -1000,7 +1000,7 @@ final class PromptChangesPill: PageCanvas {
         text(c.1, Self.countFont, th.red, x: x, y: cy, width: 60)
         hit(r, "pill") { [weak self] in
             guard let c = self?.controller else { return }
-            // On a Lead with its workers' work, unfolded on the first ready worker.
+            // On a Lead with its workers' work, scrolled to the first ready worker.
             if c.pillIsWork { c.openReview(worker: nil) } else { c.expand() }
         }
         return r.height
@@ -1494,12 +1494,8 @@ final class PromptChangesCanvas: PageCanvas {
         }
         if let name = unfoldWorker, let files = r.files(name) {
             unfoldWorker = nil
-            if let first = files.first {
-                let key = Self.key(name, first.path)
-                open.insert(key)
-                move(key, from: 0, to: 1)
-            }
-            // At the top of the panel, once it's laid out with it.
+            _ = files
+            // Its files stay folded until one's clicked; the panel scrolls to its group, at the top once laid out.
             DispatchQueue.main.async { [weak self] in
                 guard let self, let top = self.groupTops[name] else { return }
                 self.controller?.update()
