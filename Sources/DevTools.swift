@@ -334,6 +334,32 @@ enum SelfTest {
                       && EdgeStripView.headerKind([.claude, .antigravity]) == nil && EdgeStripView.headerKind([]) == nil)
             }
             do {
+                // A prompt sent before Solanum was watching (after a restart) is measured with git from the commit checked
+                // out when it was sent: what's committed since and what's uncommitted, however it was changed.
+                var scan = PromptChanges.Scan()
+                PromptChanges.scan(Data(#"{"type":"user","promptId":"p1","timestamp":"2026-12-14T18:45:57.000Z","message":{"content":"[From the Lead] go"}}"#.utf8 + [10]), into: &scan)
+                check("prompt changes: a prompt's time from the transcript", scan.latest?.time == Date(timeIntervalSince1970: 1_797_273_957), "\(String(describing: scan.latest?.time))")
+                let dir = NSTemporaryDirectory() + "solanum-history-" + UUID().uuidString
+                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(atPath: dir) }
+                let me = ["-c", "user.name=t", "-c", "user.email=t@t"]
+                let old = ["GIT_AUTHOR_DATE": "1700000000 +0000", "GIT_COMMITTER_DATE": "1700000000 +0000"]
+                _ = LocalGit.runNow(dir, ["init", "-q"])
+                try? "one\ntwo\nthree\n".write(toFile: dir + "/x.txt", atomically: true, encoding: .utf8)
+                _ = LocalGit.runNow(dir, ["add", "-A"])
+                _ = LocalGit.runNow(dir, me + ["commit", "-qm", "base"], env: old)
+                try? "1\n2\n".write(toFile: dir + "/y.txt", atomically: true, encoding: .utf8)
+                _ = LocalGit.runNow(dir, ["add", "-A"])
+                _ = LocalGit.runNow(dir, me + ["commit", "-qm", "after"])
+                try? "one\n".write(toFile: dir + "/x.txt", atomically: true, encoding: .utf8)
+                let from = PromptChangesTracker.snapshot(dir, before: Date(timeIntervalSince1970: 1_700_000_100), else: nil)
+                let files = from.flatMap { f in PromptChangesTracker.snapshot(dir).flatMap { PromptChangesTracker.changes(dir, f, $0) } } ?? []
+                check("prompt changes: from the commit checked out when it was sent", files.map { "\($0.path) +\($0.added) -\($0.removed)" }.sorted() == ["x.txt +0 -2", "y.txt +2 -0"],
+                      "\(files)")
+                check("prompt changes: none before the first commit, unless a base is given",
+                      PromptChangesTracker.snapshot(dir, before: Date(timeIntervalSince1970: 1_000_000_000), else: nil) == nil)
+            }
+            do {
                 // Background tasks: the command in Claude Code's wrapper shell, quoting and all; other processes aren't.
                 let wrapper = #"source /Users/me/.claude/shell-snapshots/snapshot-bash-1-x.sh 2>/dev/null || true && \builtin shopt -u extglob 2>/dev/null || true && eval 'ps -o command= -p $$ | tr '"'"'&'"'"' '"'"'\n'"'"' | grep -n "eval"' < /dev/null && pwd -P >| /tmp/claude-22db-cwd"#
                 let cmd = AgentTasks.command(fromWrapper: ["/bin/bash", "-c", wrapper])

@@ -52,6 +52,40 @@ final class EdgeStripView: PageCanvas {
         return pc
     }
 
+    /// What the files' bar adds up: how many files and lines changed, and what a click on it opens.
+    private struct Tally {
+        let files: Int
+        let added: Int
+        let removed: Int
+        /// The project's workers' work, not the pane's latest prompt.
+        let project: Bool
+        let open: () -> Void
+    }
+
+    /// The bar's: on a project's Lead, its workers' work not yet merged, added up (each one's branch against where it
+    /// started, uncommitted work too, or a shared folder's worker's own files, as the rail counts them), a click opening
+    /// the review; else (or with none) what the focused pane's latest prompt changed, a click opening its panel.
+    private var tally: Tally? {
+        guard Config.shared.showFilesChangedPill, let pane else { return nil }
+        if let g = pane.tab?.group, let p = g.project, p.leadPane == pane.paneID {
+            let work = ((NSApp.delegate as? AppDelegate)?.windows ?? []).flatMap(\.allTabs).filter { $0.group === g }.compactMap(\.worker?.live)
+            let files = work.map(\.files).reduce(0, +), added = work.map(\.added).reduce(0, +), removed = work.map(\.removed).reduce(0, +)
+            if files > 0 || added + removed > 0 {
+                return Tally(files: max(files, 1), added: added, removed: removed, project: true) { [weak self, weak pane] in
+                    self?.hideSummary()
+                    guard let pane else { return }
+                    NotificationCenter.default.post(name: Notification.Name("solanumReviewProject"), object: pane)
+                }
+            }
+        }
+        guard let pc = changes else { return nil }
+        let files = pc.tracker.files
+        return Tally(files: files.count, added: files.map(\.added).reduce(0, +), removed: files.map(\.removed).reduce(0, +), project: false) { [weak self, weak pc] in
+            self?.hideSummary()
+            pc?.expand()
+        }
+    }
+
     /// What it shows changed (agents, news, the focused pane's changes): redraw, and the card with it.
     func refresh() {
         guard !isHidden else { return hideSummary() }
@@ -178,7 +212,8 @@ final class EdgeStripView: PageCanvas {
             y += 20
         }
         // The dots stop short of the files' bar (and its mark), leaving a line for how many more there are.
-        let bottom = r.height - (changes == nil ? 100 : 170)
+        let shownTally = tally
+        let bottom = r.height - (shownTally == nil ? 100 : 170)
         let here = pane.map(ObjectIdentifier.init)
         var barY: CGFloat?
         var drawn = 0, folds: [(NSRect, String)] = []
@@ -231,7 +266,7 @@ final class EdgeStripView: PageCanvas {
                 for wc in (NSApp.delegate as? AppDelegate)?.windows ?? [] { wc.rootView.edgeStrip.needsDisplay = true }
             }
         }
-        if let pc = changes {
+        if let t = shownTally {
             if !list.isEmpty {
                 fill(NSRect(x: cx - 3, y: y + 2, width: 6, height: 1), th.dimText.withAlphaComponent(0.5))
                 y += 11
@@ -239,8 +274,7 @@ final class EdgeStripView: PageCanvas {
             // The files-changed pill's mark over the bar, as the pill had it.
             if !measuring { symbol("doc.text.magnifyingglass", NSRect(x: cx - 7, y: y, width: 14, height: 14), th.accent, size: 10, weight: .semibold) }
             y += 20
-            let files = pc.tracker.files
-            let added = CGFloat(files.map(\.added).reduce(0, +)), removed = CGFloat(files.map(\.removed).reduce(0, +))
+            let added = CGFloat(t.added), removed = CGFloat(t.removed)
             let bar = NSRect(x: cx - 1.5, y: y, width: 3, height: 38)
             if !measuring {
                 let total = added + removed
@@ -251,7 +285,7 @@ final class EdgeStripView: PageCanvas {
                 fill(NSRect(x: bar.minX, y: bar.minY + greenH, width: bar.width, height: bar.height - greenH), th.red)
                 NSGraphicsContext.restoreGraphicsState()
             }
-            let n = "\(files.count)"
+            let n = "\(t.files)"
             // Centered by its ink (a "1" sits right of its advance's middle), as the sideways numbers under it are.
             let tw = PageCanvas.textWidth(n, Self.countFont)
             _ = text(n, Self.countFont, th.foreground, x: cx - Self.ink(NSAttributedString(string: n, attributes: [.font: Self.countFont])).midX, y: bar.maxY + 4, width: tw + 2)
@@ -273,10 +307,7 @@ final class EdgeStripView: PageCanvas {
             }
             let runLength = ceil(plus.size().width + minus.size().width)
             let spot = NSRect(x: 0, y: bar.minY - 24, width: r.width, height: top + runLength + 4 - (bar.minY - 24))
-            hit(spot, "files") { [weak self, weak pc] in
-                self?.hideSummary()
-                pc?.expand()
-            }
+            hit(spot, "files", t.open)
             y = spot.maxY
         }
         return r.height
@@ -469,7 +500,7 @@ final class EdgeStripView: PageCanvas {
 
     /// Dev aid: what it shows, and whether the card's up.
     var devState: String {
-        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(dots.count) [\(devSpots)] files=\(changes?.tracker.files.count ?? 0) card=\(!card.isHidden) notes=\(notices.filter { !$0.card.isHidden }.count) announcing=\(AgentsRunning.shared.announcing != nil) hover=\(hover ?? "-")"
+        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(dots.count) [\(devSpots)] files=\(tally.map { "\($0.files) +\($0.added) -\($0.removed)\($0.project ? " (project)" : "")" } ?? "0") card=\(!card.isHidden) notes=\(notices.filter { !$0.card.isHidden }.count) announcing=\(AgentsRunning.shared.announcing != nil) hover=\(hover ?? "-")"
     }
 }
 

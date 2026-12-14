@@ -63,8 +63,13 @@ final class PromptChangesTracker {
     /// The working tree as each prompt was sent, by prompt.
     private var snapshots: [String: Snapshot] = [:]
     private var reading = false
-    /// A prompt sent before the repository's folder was known: snapshotted once it is.
+    /// A prompt sent before the repository's folder was known: snapshotted once it is (from git's history, for one
+    /// sent before Solanum was watching).
     private var pendingSnapshot: String?
+    private var pendingFromHistory = false
+    /// The commit to measure from when none was checked out yet as the latest prompt was sent (a worker's worktree's
+    /// base, for a brief older than its branch's first commit).
+    var baseCommit: (() -> String?)?
     private var refreshing = false
     private var refreshAgain = false
     private var lastLookForTranscript = Date.distantPast
@@ -115,7 +120,9 @@ final class PromptChangesTracker {
             DispatchQueue.main.async {
                 guard let self, let top, self.root == nil else { return }
                 self.root = top
-                if let id = self.pendingSnapshot, id == self.entries.last?.prompt.id { self.snapshot(id, root: top) }
+                if let id = self.pendingSnapshot, let latest = self.entries.last?.prompt, id == latest.id {
+                    if self.pendingFromHistory { self.snapshot(before: latest, root: top) } else { self.snapshot(id, root: top) }
+                }
                 self.pendingSnapshot = nil
             }
         }
@@ -167,9 +174,11 @@ final class PromptChangesTracker {
         if latest.id != before {
             onChange?()
             // A prompt just sent: the working tree as it is now is what its changes are measured from, and where the one
-            // before it ended. (One already in the transcript when Solanum started watching is too late for that: its
-            // edits stand in.)
-            if !first { if let root { snapshot(latest.id, root: root) } else { pendingSnapshot = latest.id } }
+            // before it ended. One already in the transcript when Solanum started watching (after a restart) is too late
+            // for that: it's measured from the commit checked out when it was sent, committed work and all, as its edits
+            // alone miss what its shell commands and scripts changed.
+            if let root { if first { snapshot(before: latest, root: root) } else { snapshot(latest.id, root: root) } }
+            else { pendingSnapshot = latest.id; pendingFromHistory = first }
         }
         refresh()
     }
@@ -279,6 +288,33 @@ final class PromptChangesTracker {
                 self.refresh()
             }
         }
+    }
+
+    /// For a prompt sent before Solanum was watching: the commit checked out when it was sent (the latest made before
+    /// then, else `baseCommit`), as the tree its changes are measured from. Work left uncommitted then counts as its.
+    private func snapshot(before prompt: AgentPrompt, root: String) {
+        guard let time = prompt.time else { return }
+        let fallback = baseCommit?()
+        queue.async { [weak self] in
+            guard let snap = Self.snapshot(root, before: time, else: fallback) else { return }
+            DispatchQueue.main.async {
+                guard let self, self.snapshots[prompt.id] == nil, self.entries.contains(where: { $0.prompt.id == prompt.id }) else { return }
+                self.snapshots[prompt.id] = snap
+                self.refresh()
+            }
+        }
+    }
+
+    /// The tree of the commit checked out at `time` (the latest on HEAD made before it, else `fallback`).
+    static func snapshot(_ root: String, before time: Date, else fallback: String?) -> Snapshot? {
+        let found = LocalGit.runNow(root, ["rev-list", "-1", "--before=@\(Int(time.timeIntervalSince1970))", "HEAD"])
+        var commit = found.ok ? found.out.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        if commit.isEmpty, let fallback { commit = fallback }
+        guard !commit.isEmpty else { return nil }
+        let tree = LocalGit.runNow(root, ["rev-parse", "--verify", "-q", commit + "^{tree}"])
+        let t = tree.out.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard tree.ok, !t.isEmpty else { return nil }
+        return Snapshot(tree: t, head: commit, time: time)
     }
 
     /// The prompt before `id` is over: what it changed is fixed now, from its snapshot to `id`'s.
@@ -462,6 +498,7 @@ final class PromptChangesController {
         pill.usesCursorRects = true
         panel.canvas.usesCursorRects = true
         tracker.onChange = { [weak self] in self?.changed() }
+        tracker.baseCommit = { [weak pane] in pane?.tab?.worker?.worktree?.base }
         pillCard.isHidden = true
         panel.isHidden = true
         pillCard.body.addSubview(pill)

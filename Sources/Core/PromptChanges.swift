@@ -15,6 +15,8 @@ import Foundation
 struct AgentPrompt: Equatable {
     let id: String
     let text: String
+    /// When it was sent, as the transcript has it.
+    var time: Date? = nil
 }
 
 /// A file changed since a prompt was sent, with git's counts (`path` relative to the repository's top folder, or
@@ -43,7 +45,7 @@ enum PromptChanges {
             let id = j["promptId"] as? String ?? j["uuid"] as? String
             if let text = promptText(j), let id {
                 // A prompt goes in once (Claude Code writes some twice, the second with attachments).
-                if !s.prompts.contains(where: { $0.id == id }) { s.prompts.append(AgentPrompt(id: id, text: text)) }
+                if !s.prompts.contains(where: { $0.id == id }) { s.prompts.append(AgentPrompt(id: id, text: text, time: time(j["timestamp"] as? String))) }
                 continue
             }
             guard let r = j["toolUseResult"] as? [String: Any], let file = edit(r), let owner = id ?? s.latest?.id else { continue }
@@ -56,6 +58,16 @@ enum PromptChanges {
             }
             s.edits[owner] = list
         }
+    }
+
+    /// A transcript line's time ("2026-12-14T09:12:33.123Z").
+    static func time(_ s: String?) -> Date? {
+        guard let s else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s)
     }
 
     /// The text of a prompt you typed, or nil for anything else on a "user" line: a tool's result, a slash command's
