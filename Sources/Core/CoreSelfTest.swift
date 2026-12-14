@@ -1298,6 +1298,44 @@ enum CoreSelfTest {
                   == ["Allow once", "Allow for this project", "Deny"], "\(String(describing: perm))")
             let gapped = ChatLog.question(["", " Bash command", "", "   npm install", "   Install it", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No (esc)"])
             check("chat: a permission prompt's header a gap up", gapped.flatMap { ChatCards.permission($0.text) }?.code == ["npm install"], "\(String(describing: gapped))")
+            // Claude's questions are cards in the conversation; a menu a "/" command opened stays over the box.
+            let across = String(repeating: "─", count: 40)
+            let bashAsk = ["● I'll build it first.", "", across, " Bash command", "", "   swift build -c release", "   Build the app in release mode", "",
+                           " Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and don't ask again for swift build commands in /Users/me/app",
+                           "   3. No, and tell Claude what to do differently (esc)", "", " Esc to cancel · Tab to amend"]
+            let editAsk = ["● Now the store.", "", across, " Edit file", " Sources/Auth/AuthStore.swift", " ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌", "  12 -  let token = cache[id]",
+                           "  12 +  let token = try cache.load(id)", " ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌", " Do you want to make this edit to AuthStore.swift?", " ❯ 1. Yes",
+                           "   2. Yes, allow all edits during this session (shift+tab)", "   3. No, and tell Claude what to do differently (esc)", "", " Esc to cancel"]
+            let choiceAsk = ["❯ /review", "", "● A question before I start.", "", across, " ☐ Sign-in", "", " Which sign-in should the app use?", "",
+                             " ❯ 1. OAuth", "      Sign in through the provider's page", "   2. API key", "      A key kept in the settings file",
+                             "   3. Magic link", "      A one-time link sent by email", "   4. Type something.", "", " Enter to select · ↑/↓ to navigate · Esc to cancel"]
+            let modelMenu = ["● Done.", "", "❯ /model", "", across, " Select model", " Switch between Claude models. Applies to this session and future ones.", "",
+                             " ❯ 1. Default (recommended) ✔  Opus 5.5 · Most capable for complex work", "   2. Sonnet                    Sonnet 5.5 · Best for everyday tasks",
+                             "   3. Haiku                     Haiku 5.5 · Fastest for quick answers", "", " Enter to confirm · Esc to exit"]
+            func asked(_ s: ChatAsk.Shown?) -> ChatAsk.Question? { if case .question(let q)? = s { return q } else { return nil } }
+            let bash = asked(ChatAsk.read(bashAsk, waiting: true, fromCommand: true))
+            check("chat ask: a Bash permission prompt", bash?.kind == .permission && bash?.action == "run a command" && bash?.code == ["swift build -c release"]
+                  && bash?.context == "Build the app in release mode" && bash?.options.map { $0.key } == ["1", "2", "3"]
+                  && bash.map { $0.options.map { ChatCards.shortLabel($0.label) } } == ["Allow once", "Allow for this project", "Deny"] && bash?.takesWords == true,
+                  "\(String(describing: bash))")
+            let edit = asked(ChatAsk.read(editAsk, waiting: true, fromCommand: false))
+            check("chat ask: an Edit permission prompt", edit?.kind == .permission && edit?.action == "edit AuthStore.swift" && edit?.code == ["Sources/Auth/AuthStore.swift"]
+                  && edit?.options.count == 3, "\(String(describing: edit))")
+            // Read as not waiting (its keys too far under its first option), it's still Claude's question.
+            let choice = asked(ChatAsk.read(choiceAsk, waiting: false, fromCommand: false))
+            check("chat ask: an AskUserQuestion with three options", choice?.kind == .choice && choice?.title == "Which sign-in should the app use?" && choice?.header == "Sign-in"
+                  && choice?.options.map { $0.label + "|" + $0.detail } == ["OAuth|Sign in through the provider's page", "API key|A key kept in the settings file",
+                                                                             "Magic link|A one-time link sent by email", "Type something.|"]
+                  && choice?.options.first?.selected == true && choice?.takesWords == true, "\(String(describing: choice))")
+            let model = ChatAsk.read(modelMenu, waiting: true, fromCommand: false)
+            let modelSent = ChatAsk.read(Array(modelMenu.dropFirst(4)), waiting: true, fromCommand: true)
+            if case .menu(let m)? = model, case .menu? = modelSent {
+                check("chat ask: /model's menu stays over the box", m.title.first == "Select model" && m.items.count == 3 && m.items.first?.selected == true, "\(m)")
+            } else {
+                check("chat ask: /model's menu stays over the box", false, "\(String(describing: model)) / \(String(describing: modelSent))")
+            }
+            check("chat ask: nothing with the prompt back", ChatAsk.read(prompt, waiting: false, fromCommand: true) == nil
+                  && ChatAsk.read(["● 1. one", "  2. two", "", across, "❯ ", across], waiting: false, fromCommand: false) == nil)
             let usage = ChatLog.usage(["> hi", "✓ │ Solanum │ ███░░░░ 34% │ $1.20 │ 🤖 Opus 5.5 │ 5h █████████░ 96% 🚨(2h 10m) │ wk ████░░░ 61%"])
             check("chat: usage from the status line", usage == .init(context: 34, fiveHour: 96, week: 61, reset: "2h 10m") && ChatLog.usage(["50% done"]) == nil, "\(String(describing: usage))")
             check("chat: Claude Code's input box", ChatLog.promptBox(["⏺ Hi", "──────", "❯ fix the login", "  and the tests", "──────"], cursorRow: 3) == "fix the login\nand the tests"

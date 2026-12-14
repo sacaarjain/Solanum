@@ -84,8 +84,38 @@ enum ImageTokens {
     /// How tall a strip of thumbnails grows: about three times what fits in the blank rows it's given (at least eight
     /// rows' worth), but no taller than its tallest image or 45% of the terminal. Never less than it's given.
     static func grownHeight(available: Double, cell: Double, tallest: Double, view: Double) -> Double {
-        let want = max(available * 3, cell * 8 - 6)
+        let want = max(available * 3, thumbnailHeight(cell: cell))
         return max(available, min(want, tallest, view * 0.45))
+    }
+
+    /// How tall a picture's thumbnail is, in the terminal's strips and the chat's alike: eight rows of the terminal's
+    /// text (less a little), and no taller than the tallest picture, so a small one isn't blown up.
+    static func thumbnailHeight(cell: Double, tallest: Double = .infinity) -> Double {
+        max(min(cell * 8 - 6, tallest), min(cell * 2, cell * 8 - 6))
+    }
+
+    /// A thumbnail's width at height `h`, keeping its picture's shape, within limits (no narrower than 3:4, no wider
+    /// than 5:2); a picture with no size is taken as 3:2.
+    static func thumbnailWidth(_ width: Double, _ height: Double, at h: Double) -> Double {
+        guard width > 0, height > 0 else { return (h * 1.5).rounded() }
+        return (h * min(max(width / height, 0.75), 2.5)).rounded()
+    }
+
+    /// Thumbnails in one row, `gap` apart from `start`: each one's left edge and width, and the row's whole width.
+    static func row(_ sizes: [(width: Double, height: Double)], height h: Double, gap: Double, start: Double = 0) -> (xs: [(x: Double, width: Double)], width: Double) {
+        var x = start
+        var out: [(x: Double, width: Double)] = []
+        for s in sizes {
+            let w = thumbnailWidth(s.width, s.height, at: h)
+            out.append((x, w))
+            x += w + gap
+        }
+        return (out, out.isEmpty ? 0 : x - gap - start)
+    }
+
+    /// A row `content` wide shown in `visible`: how far it can scroll, and `offset` kept within that.
+    static func clampScroll(_ offset: Double, content: Double, visible: Double) -> Double {
+        max(0, min(offset, content - visible))
     }
 
     /// A strip that grows: the text above `top` (its first row's top, as the terminal lays rows out) is drawn `by` higher.
