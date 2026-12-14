@@ -228,6 +228,7 @@ enum Projects {
         case "leave_project": return leaveProject(req)
         case "tell_lead": return tellLead(req)
         case "open_tab": return openTab(req)
+        case "open_file": return openFile(req)
         case "run_in_tab": return runInTab(req)
         case "read_tab": return readTab(req)
         case "rename_tab": return renameTab(req)

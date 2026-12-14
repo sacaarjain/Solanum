@@ -1552,6 +1552,12 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         let view = MediaPreviewView(kind: kind, url: url)
         guard let info = view.info else { return showMessage("This file couldn't be opened.") }
         header.subtitle = "\(location) · \(info)"
+        // An image's zoom follows its size and dimensions.
+        view.onZoom = { [weak self, weak view] in
+            guard let self, let view, view === self.media else { return }
+            self.header.subtitle = "\(self.location) · \(info)" + (view.zoomPercent.map { " · \($0)%" } ?? "")
+        }
+        media?.removeFromSuperview()
         media = view
         message.isHidden = true
         scroll.isHidden = true

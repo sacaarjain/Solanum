@@ -27,6 +27,8 @@ extension TabSession {
 
     func openedState() -> (text: String, state: OpenedState) {
         let p = focusedPane
+        // A file shown alone (open_file), its shell not started.
+        if !showsTerminal, !p.hasStarted, let ed = editor { return (ed.mode == .preview ? "preview" : "file", .idle) }
         if p.exited { return ("ended", .ended) }
         if let c = p.pendingCommand { return ("starting " + Self.short(c), .starting) }
         let t = p.terminal
@@ -119,6 +121,20 @@ extension Projects {
 
     // MARK: open_tab
 
+    /// Just after the last tab of group `g`.
+    private static func end(of g: TabGroup, in column: TabColumn) -> Int {
+        (column.tabs.lastIndex { $0.group === g } ?? column.tabs.count - 1) + 1
+    }
+
+    /// Where a tab the caller opens goes: after the caller's group, or (outside any) after the caller and the tabs it
+    /// opened beside it.
+    private static func besideCaller(_ tab: TabSession, at mineAt: Int, pane: TerminalView, in column: TabColumn) -> Int {
+        if let g = tab.group { return end(of: g, in: column) }
+        var at = mineAt + 1
+        while at < column.tabs.count, column.tabs[at].group == nil, column.tabs[at].opener?.pane == pane.paneID { at += 1 }
+        return at
+    }
+
     static func openTab(_ req: ProjectTools.Request) -> Data {
         onMain {
             guard let pane = caller(req) else { return notInSolanum }
@@ -142,13 +158,8 @@ extension Projects {
 
             // Where it goes: after the caller's group (or the caller, and the tabs it opened beside it), or at the end
             // of the group asked for.
-            func end(of g: TabGroup) -> Int { (column.tabs.lastIndex { $0.group === g } ?? column.tabs.count - 1) + 1 }
-            func besideCaller() -> Int {
-                if let g = tab.group { return end(of: g) }
-                var at = mineAt + 1
-                while at < column.tabs.count, column.tabs[at].group == nil, column.tabs[at].opener?.pane == pane.paneID { at += 1 }
-                return at
-            }
+            func end(of g: TabGroup) -> Int { Self.end(of: g, in: column) }
+            func besideCaller() -> Int { Self.besideCaller(tab, at: mineAt, pane: pane, in: column) }
             let asked = (req.args["group"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             var group: TabGroup?
             var at: Int
@@ -192,6 +203,76 @@ extension Projects {
             text += focus ? " It's showing now." : " It opened in the background; it shows under you in the Agents side."
             text += " read_tab \(id) for its output."
             return ProjectTools.reply(text)
+        }
+    }
+
+    // MARK: open_file
+
+    /// Shows a file in Solanum's file view: an image or PDF as itself, Markdown rendered, other text in the editor (at
+    /// `line`). In a tab of its own beside the caller (its terminal closed, listed under the agent as a tab it opened),
+    /// or above the caller's own terminal.
+    static func openFile(_ req: ProjectTools.Request) -> Data {
+        onMain {
+            guard let pane = caller(req) else { return notInSolanum }
+            guard let tab = pane.tab else { return ProjectTools.reply("This tab can't show files.", error: true) }
+            let raw = (req.args["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { return ProjectTools.reply("Give the file's path.", error: true) }
+            let here = pane.currentDirectory ?? NSHomeDirectory()
+            let expanded = (raw as NSString).expandingTildeInPath
+            let path = ((expanded.hasPrefix("/") ? expanded : (here as NSString).appendingPathComponent(expanded)) as NSString).standardizingPath
+            var dir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &dir) else {
+                return ProjectTools.reply("There's no file \(path).", error: true)
+            }
+            if dir.boolValue { return ProjectTools.reply("\(path) is a folder, not a file.", error: true) }
+            let whereTo = (req.args["where"] as? String ?? "new_tab").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["new_tab", "here", ""].contains(whereTo) else {
+                return ProjectTools.reply("where is new_tab or here, not \(whereTo).", error: true)
+            }
+            let line = (req.args["line"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+
+            let fs = LocalFileSystem.shared
+            let markdown = MarkdownHTML.isMarkdown(path: path)
+            let mode: EditorMode = markdown ? .preview : .file
+            let kind = MediaKind(path: path)
+            let shown: String
+            switch kind {
+            case .image: shown = " (an image)"
+            case .pdf: shown = " (a PDF)"
+            case .video: shown = " (a video)"
+            case .audio: shown = " (audio)"
+            case nil: shown = markdown ? " (Markdown, rendered)" : ""
+            }
+            let at = line != nil && kind == nil && !markdown ? " at line \(line!)" : ""
+            let name = FilePaths.abbreviate(path, home: NSHomeDirectory())
+            let what = name + shown
+            func reveal(_ ed: FileEditorView?) { if let line, kind == nil, !markdown { ed?.reveal(line: line, text: "") } }
+
+            if whereTo == "here" {
+                tab.openFile(fs, path, mode: mode, focus: false)
+                reveal(tab.editor)
+                return ProjectTools.reply("Opened \(what)\(at) above your terminal, in your own tab.")
+            }
+
+            // Already showing in a tab this agent opened for it: that tab again.
+            if let t = opened(by: pane).first(where: { !$0.showsTerminal && $0.editors.count == 1 && $0.editors[0].path == path && $0.editors[0].mode == mode }) {
+                reveal(t.editors[0])
+                return ProjectTools.reply("\(name) is already open in \(t.opener?.id ?? t.title), a tab of its own\(at.isEmpty ? "" : "; it's" + at).")
+            }
+            guard let column = tab.owner as? TabColumn, let mineAt = column.tabs.firstIndex(of: tab) else {
+                return ProjectTools.reply("This tab can't open tabs; open it here instead (where: here).", error: true)
+            }
+            let id = "tab-\(tabCount + 1)"
+            let new = column.insertTab(cwd: (path as NSString).deletingLastPathComponent, at: min(besideCaller(tab, at: mineAt, pane: pane, in: column), column.tabs.count),
+                                       group: tab.group, select: false)
+            new.opener = TabOpener(pane: pane.paneID, id: id)
+            new.openFile(fs, path, mode: mode, focus: false)
+            // The file alone, as an extension's page shows; Show Terminal opens a shell in its folder.
+            new.hideTerminal()
+            reveal(new.editor)
+            column.refreshTabBar()
+            changed()
+            return ProjectTools.reply("Opened \(what)\(at) in \(id), a tab of its own beside you, in the background; it shows under you in the Agents side. close_tab \(id) closes it.")
         }
     }
 
