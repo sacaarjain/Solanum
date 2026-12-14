@@ -2737,7 +2737,7 @@ final class ChatCanvas: PageCanvas {
                     if let b = wk.branch {
                         tx += badge(b, symbol: "arrow.triangle.branch", color: Self.branchTint, x: tx, y: y, maxWidth: inner * 0.45) + 10
                     } else if wk.shared {
-                        tx += badge("same worktree", symbol: "rectangle.split.2x1", color: Self.sharedTint, x: tx, y: y) + 10
+                        tx += badge("Lead's folder", symbol: "rectangle.split.2x1", color: Self.sharedTint, x: tx, y: y) + 10
                     }
                     if wk.added + wk.removed > 0 {
                         let a = "+\(wk.added)", d = " −\(wk.removed)"

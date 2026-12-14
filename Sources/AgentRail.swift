@@ -469,6 +469,7 @@ final class AgentRailView: PageCanvas {
             for pane in lp.tab?.panes ?? [lp] { y = openedRows(pane, y: y, width: w) }
         }
 
+        let leadBranch = leadPane?.currentDirectory.flatMap { AgentWords.branch(of: $0) }
         var ready: [(TerminalView, WorkerInfo)] = []
         if !workers.isEmpty {
             y = section("WORKERS", y: y)
@@ -484,8 +485,12 @@ final class AgentRailView: PageCanvas {
                 } else {
                     right = [(AgentRailStatus.elapsed(info.started), th.dimText)]
                 }
+                // Its branch: its own worktree's, or, for one that joined from a folder of its own (no worktree Solanum
+                // made), the branch checked out there when that isn't the Lead's; nil when it works in the Lead's folder.
+                let ownBranch: String? = info.worktree == nil ? pane.currentDirectory.flatMap { AgentWords.branch(of: $0) }
+                    .flatMap { b in b == leadBranch ? nil : b } : nil
                 y = row(id: id, name: info.name, right: right, status: said.text, dot: said.color, mark: .agent(AgentWords.running(pane)?.kind ?? .claude),
-                        worker: info, tasks: tasks(of: pane), y: y, width: w, current: t === activeTab)
+                        worker: info, branch: ownBranch, tasks: tasks(of: pane), y: y, width: w, current: t === activeTab)
                 for p in t.panes { y = openedRows(p, y: y, width: w) }
             }
         } else {
@@ -695,15 +700,16 @@ final class AgentRailView: PageCanvas {
         text(status, Self.lineFont, statusColor, x: Self.nameX, y: nameY + 19, width: w - Self.innerX - Self.nameX)
         var ty = nameY + 38
         if worker != nil || branch != nil {
-            // Its own branch (yellow), or the files it keeps to in the Lead's folder (blue); the Lead's branch (yellow).
+            // Its branch (yellow): its own worktree's, or the one it's on in a folder of its own, or the Lead's. Else it works
+            // in the Lead's folder (blue), on the files it keeps to.
             let label: String, tint: NSColor, sym: String
-            if let branch, worker == nil {
-                (label, tint, sym) = (branch, branchTint, "arrow.triangle.branch")
-            } else if let wt = worker?.worktree {
+            if let wt = worker?.worktree {
                 (label, tint, sym) = (wt.branch, branchTint, "arrow.triangle.branch")
+            } else if let branch {
+                (label, tint, sym) = (branch, branchTint, "arrow.triangle.branch")
             } else {
                 let files = worker?.claims.joined(separator: ", ") ?? ""
-                (label, tint, sym) = ("same worktree" + (files.isEmpty ? "" : " · " + files), sharedTint, "rectangle.split.2x1")
+                (label, tint, sym) = ("Lead's folder" + (files.isEmpty ? "" : " · " + files), sharedTint, "rectangle.split.2x1")
             }
             let tok = worker.flatMap { tokens(of: $0) }
             let tokW = tok.map { PageCanvas.textWidth($0, Self.monoFont) + 8 } ?? 0

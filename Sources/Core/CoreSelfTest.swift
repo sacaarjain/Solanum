@@ -1243,8 +1243,8 @@ enum CoreSelfTest {
             check("chat: a plan's workers each say where they work", mixed.ownWorktree(mixed.workers[0]) && !mixed.ownWorktree(mixed.workers[1])
                   && !allShared.ownWorktree(allShared.workers[0]) && allShared.ownWorktree(allShared.workers[1])
                   && ChatText.planChip(mixed.workers[0], in: mixed).text == "own worktree · solanum/fix-login"
-                  && ChatText.planChip(mixed.workers[1], in: mixed).text == "same worktree · Sources/Export/**"
-                  && ChatText.planChip(allShared.workers[0], in: allShared).text == "same worktree"
+                  && ChatText.planChip(mixed.workers[1], in: mixed).text == "Lead's folder · Sources/Export/**"
+                  && ChatText.planChip(allShared.workers[0], in: allShared).text == "Lead's folder"
                   && startArgs.first?["worktree"] == nil && startArgs.last?["worktree"] as? Bool == false, "\(startArgs)")
             #if !os(Windows)
             let perWorker = ["propose_plan", "start_workers"].map { name -> Bool in
