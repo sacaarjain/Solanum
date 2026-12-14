@@ -872,6 +872,8 @@ enum CoreSelfTest {
             sortable.append(GitWorktree(path: "/r/gone", prunable: true))
             check("worktrees: in the order they're listed", GitWorktree.sortedForDisplay(sortable.reversed(), now: 1700000600).map(\.name) == ["app", "fix-login", "b", "metal", "gone"],
                   GitWorktree.sortedForDisplay(sortable.reversed(), now: 1700000600).map(\.name).joined(separator: " "))
+            check("worktrees: Solanum's worktrees folder isn't a change", GitWorktree.script.contains("status --porcelain -- ':/' ':(top,exclude).claude/worktrees'")
+                  && GitRepoScan.script(root: "/p", home: nil).contains(":(top,exclude).claude/worktrees"))
             // Local branches: the one checked out, against their upstreams (one gone, one with none).
             let branches = GitLocalBranch.parse(Data(("*\u{1f}main\u{1f}origin/main\u{1f}[ahead 2, behind 1]\u{1f}1700000000\n"
                 + " \u{1f}solanum/fix\u{1f}\u{1f}\u{1f}1690000000\n \u{1f}old\u{1f}origin/old\u{1f}[gone]\u{1f}1600000000\n \u{1f}rel\u{1f}origin/rel\u{1f}\u{1f}1500000000\n").utf8))

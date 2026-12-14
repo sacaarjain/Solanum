@@ -110,7 +110,7 @@ enum GitRepoScan {
           printf '\\037'
           { git -C "$d" symbolic-ref -q --short HEAD 2>/dev/null || { printf @; git -C "$d" rev-parse -q --short HEAD 2>/dev/null; }; } | tr -d '\\n'
           printf '\\037'
-          git -C "$d" status --porcelain 2>/dev/null | wc -l | tr -d ' \\n'
+          git -C "$d" status --porcelain \(GitWorktree.statusPathspec) 2>/dev/null | wc -l | tr -d ' \\n'
           printf '\\037'
           git -C "$d" rev-list --left-right --count '@{u}...HEAD' 2>/dev/null | tr -d '\\n'
           printf '\\037'

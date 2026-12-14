@@ -56,7 +56,7 @@ struct GitStatusReport: Equatable {
 
     /// The top folder; status; staged and unstaged line counts; the last commit, split by the record separator.
     static let script = """
-    git rev-parse --show-toplevel && git status --porcelain=v2 --branch -z && printf '\\036' && git diff --cached --numstat -z \
+    git rev-parse --show-toplevel && git status --porcelain=v2 --branch -z \(GitWorktree.statusPathspec) && printf '\\036' && git diff --cached --numstat -z \
     && printf '\\036' && git diff --numstat -z && printf '\\036' && { git log -1 --format='%s%x00%cr' 2>/dev/null; true; }
     """
 
@@ -757,6 +757,7 @@ final class GitStatusRowsView: NSView {
     }
     private var toggleAllRect = NSRect.zero
     private var builtWidth: CGFloat = 0
+    private var builtHeight: CGFloat = 0
     private static let left: CGFloat = 24
     private static let lineHeight: CGFloat = 18
 
@@ -782,18 +783,19 @@ final class GitStatusRowsView: NSView {
     private func rebuild() {
         rows = []
         hovered = nil
+        builtHeight = enclosingScrollView?.contentSize.height ?? 0
         if let r = report {
             if let backTitle { rows.append(.back(backTitle)) }
             rows.append(.top)
             if worktrees.count > 1, r.commit == nil {
                 rows.append(.section("Worktrees", worktrees.count))
                 rows.append(.worktreeHeading)
-                // Past five, the first four (the one shown among them) and "+N more".
-                var shown = allWorktrees || worktrees.count <= 5 ? worktrees : Array(worktrees.prefix(4))
+                let (limit, hint) = worktreeRoom(r)
+                var shown = Array(worktrees.prefix(limit))
                 if let s = worktrees.first(where: isShowing), !shown.contains(where: { $0.path == s.path }) { shown[shown.count - 1] = s }
                 rows += worktrees.filter { w in shown.contains { $0.path == w.path } }.map { .worktree($0) }
-                if worktrees.count > 5 { rows.append(.moreWorktrees(allWorktrees ? 0 : worktrees.count - shown.count)) }
-                rows.append(.worktreeHint)
+                if allWorktrees || shown.count < worktrees.count { rows.append(.moreWorktrees(allWorktrees ? 0 : worktrees.count - shown.count)) }
+                if hint { rows.append(.worktreeHint) }
                 rows.append(.gap)
             }
             if r.isClean { rows.append(.clean) }
@@ -931,8 +933,36 @@ final class GitStatusRowsView: NSView {
         return out
     }
 
+    /// How many worktrees the table lists before "+N more", and whether the line under it fits: past five, four; and
+    /// fewer (the line going first) when the page is too short for the first changed file to show under them as it
+    /// opens.
+    private func worktreeRoom(_ r: GitStatusReport) -> (rows: Int, hint: Bool) {
+        if allWorktrees { return (worktrees.count, true) }
+        var rows = worktrees.count <= 5 ? worktrees.count : 4
+        let avail = enclosingScrollView?.contentSize.height ?? 0
+        guard avail > 0 else { return (rows, true) }
+        // Above the first file: the back link, the header, the table's title and heading, the gap after it, and the
+        // changes' title and first row.
+        let top: CGFloat = r.commit != nil ? 0 : needsShowingLine() ? 106 : 72
+        let fixed = (backTitle != nil ? 34 : 0) + top + 30 + 26 + 14 + 30 + 28
+        func need(_ n: Int, _ hint: Bool) -> CGFloat {
+            fixed + CGFloat(n) * Self.worktreeRowHeight + (n < worktrees.count ? 26 : 0) + (hint ? 26 : 0)
+        }
+        if need(rows, true) <= avail { return (rows, true) }
+        while rows > 2, need(rows, false) > avail { rows -= 1 }
+        return (rows, false)
+    }
+
+    static let worktreeRowHeight: CGFloat = 30
+
     func fitSize() {
         let width = enclosingScrollView?.contentSize.width ?? 0
+        // How many worktrees are listed depends on how tall the page is.
+        let tall = enclosingScrollView?.contentSize.height ?? 0
+        if worktrees.count > 1, abs(tall - builtHeight) > 1 {
+            builtHeight = tall
+            return rebuild()
+        }
         let h = (offsets.last ?? 0) + 12
         let size = NSSize(width: width, height: max(h, enclosingScrollView?.contentSize.height ?? 0))
         if size != frame.size { setFrameSize(size) }
@@ -1219,15 +1249,15 @@ final class GitStatusRowsView: NSView {
     private func height(of row: Row) -> CGFloat {
         switch row {
         case .top:
-            guard let c = report?.commit else { return showingOwnLine ? 116 : 80 }
+            guard let c = report?.commit else { return showingOwnLine ? 106 : 72 }
             return 18 + commitTitleHeight(c.subject) + 6 + 18 + 18
         case .clean: return 150
         case .section: return 30
         case .file: return 28
-        case .worktreeHeading: return 30
-        case .worktree: return 36
-        case .moreWorktrees: return 30
-        case .worktreeHint: return 34
+        case .worktreeHeading: return 26
+        case .worktree: return Self.worktreeRowHeight
+        case .moreWorktrees: return 26
+        case .worktreeHint: return 26
         case .back: return 34
         case .gap: return 14
         case .loading: return Self.lineHeight + 6
@@ -1285,11 +1315,11 @@ final class GitStatusRowsView: NSView {
                 let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: th.accent]
                 th.foreground.withAlphaComponent(th.isDark ? 0.07 : 0.1).setFill()
                 NSRect(x: Self.left + 1, y: rect.minY, width: bounds.width - Self.left * 2 - 2, height: 1).fill()
-                ((n > 0 ? "+\(n) more" : "Show fewer") as NSString).draw(at: NSPoint(x: Self.left + Self.cellPad, y: rect.minY + 7), withAttributes: attrs)
+                ((n > 0 ? "+\(n) more" : "Show fewer") as NSString).draw(at: NSPoint(x: Self.left + Self.cellPad, y: rect.minY + 5), withAttributes: attrs)
             case .worktreeHint:
                 let hint = "Every worktree of this repository, Solanum's or yours (git worktree list). Open puts it in a tab; Compare shows its changes against \(mainName)."
                 let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: th.dimText, .paragraphStyle: truncating(.byTruncatingTail)]
-                (hint as NSString).draw(in: NSRect(x: Self.left, y: rect.minY + 7, width: bounds.width - Self.left * 2, height: 16), withAttributes: attrs)
+                (hint as NSString).draw(in: NSRect(x: Self.left, y: rect.minY + 5, width: bounds.width - Self.left * 2, height: 16), withAttributes: attrs)
             case .back(let title):
                 let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: th.accent]
                 if let img = symbol("chevron.left", th.accent, 10, .semibold) {
@@ -1451,7 +1481,7 @@ final class GitStatusRowsView: NSView {
         if let c = r.commit { return drawCommitTop(c, r, rect, th) }
         topHits = []
         let right = bounds.width - Self.left
-        let line1 = rect.minY + 14
+        let line1 = rect.minY + 12
         var x = Self.left
         // The repository, as a button.
         let box = NSRect(x: x, y: line1, width: repoButtonWidth, height: 28)
@@ -1497,7 +1527,7 @@ final class GitStatusRowsView: NSView {
             drawShowing(x: sx, y: sy, maxX: right, th)
         }
         // The last commit; the size of the changes and Expand All on the right.
-        let line2 = line1 + (showingOwnLine ? 72 : 38)
+        let line2 = line1 + (showingOwnLine ? 68 : 34)
         var rx = right
         toggleAllRect = .zero
         let entries = allEntries
@@ -1602,7 +1632,7 @@ final class GitStatusRowsView: NSView {
         guard columns.count == 7 else { return }
         let attrs: [NSAttributedString.Key: Any] = [.font: Self.headingFont, .foregroundColor: th.dimText, .kern: 0.5]
         for (i, t) in ["Name", "Branch", "Folder", "vs \(mainName)", "Changes", "Who"].enumerated() {
-            (t as NSString).draw(in: NSRect(x: columns[i] + Self.cellPad, y: rect.minY + 9, width: columns[i + 1] - columns[i] - Self.cellPad, height: 15),
+            (t as NSString).draw(in: NSRect(x: columns[i] + Self.cellPad, y: rect.minY + 7, width: columns[i + 1] - columns[i] - Self.cellPad, height: 15),
                                  withAttributes: attrs.merging([.paragraphStyle: truncating(.byTruncatingTail)]) { $1 })
         }
     }
@@ -1628,7 +1658,7 @@ final class GitStatusRowsView: NSView {
             NSRect(x: inner.minX, y: rect.minY + 1, width: inner.width, height: rect.height - 1).fill()
         }
         let alpha: CGFloat = faded && !hovered ? 0.6 : 1
-        let textY = rect.minY + 10
+        let textY = rect.minY + 7
         func cell(_ i: Int) -> (x: CGFloat, w: CGFloat) { (columns[i] + Self.cellPad, max(0, columns[i + 1] - columns[i] - Self.cellPad * 2)) }
         func put(_ s: String, _ font: NSFont, _ color: NSColor, _ i: Int, mode: NSLineBreakMode = .byTruncatingTail, dy: CGFloat = 0) -> CGFloat {
             let (x, cw) = cell(i)
@@ -1654,7 +1684,8 @@ final class GitStatusRowsView: NSView {
         }
         // Branch (still named for one whose folder is gone), folder.
         _ = put(w.shownBranch + (w.locked ? " · locked" : ""), Self.tableMono, GitPalette.gold(th), 1, mode: .byTruncatingMiddle, dy: 0.5)
-        _ = put(shownFolder(w), Self.folderMono, th.dimText, 2, mode: .byTruncatingHead, dy: 1)
+        // Cut from the front by whole folders ("…/gv/repo"), never through a name or at its end.
+        _ = put(GitSidebarView.fit(shownFolder(w), Self.folderMono, cell(2).w), Self.folderMono, th.dimText, 2, mode: .byTruncatingHead, dy: 1)
         // Against the main checkout: ahead green, behind red.
         var vx = cell(3).x
         if w.isMain || w.prunable || w.ahead == nil {

@@ -26,7 +26,8 @@ struct GitChange: Equatable {
 }
 
 extension GitInfo {
-    static let statusScript = "git rev-parse --show-toplevel && git status --porcelain=v2 --branch -z"
+    /// Solanum's worktrees folder (.claude/worktrees) isn't counted: it's other checkouts, not changes.
+    static let statusScript = "git rev-parse --show-toplevel && git status --porcelain=v2 --branch -z \(GitWorktree.statusPathspec)"
 
     /// Parses `statusScript`'s output: the top-level folder on one line, then NUL-separated porcelain v2.
     init?(statusOutput out: Data) {
