@@ -1,7 +1,8 @@
 import AppKit
 
 // Git Changes opened on a folder that isn't a repository (~/Projects, say): the repositories inside it, a few folders
-// down (GitRepoScan), each with its branch, how it stands against its upstream, its changes and its last commit.
+// down (GitRepoScan), as cards in two columns (one when the page is narrow): each one's name and branch, where it is,
+// how it stands in words ("3 changed · 2 worktrees", "↑2 to push · clean") and its last commit with its subject.
 // Clicking one shows its changes on the same page, with a way back to this list.
 
 final class GitReposView: NSView {
@@ -51,8 +52,11 @@ final class GitReposView: NSView {
     }
 
     func show(_ repos: [GitRepoSummary]) {
-        // A repository's worktrees are part of it, not repositories of their own.
-        list.repos = GitRepoScan.folded(repos)
+        // A repository's worktrees are part of it, not repositories of their own. The latest committed to first.
+        list.repos = GitRepoScan.folded(repos).enumerated().sorted { a, b in
+            let (ta, tb) = (a.element.lastCommitTime ?? 0, b.element.lastCommitTime ?? 0)
+            return ta != tb ? ta > tb : a.offset < b.offset
+        }.map(\.element)
         list.fitSize()
     }
 
@@ -86,8 +90,10 @@ final class GitReposListView: NSView {
         didSet { if hovered != oldValue { needsDisplay = true } }
     }
     private static let left: CGFloat = 24
-    private static let top: CGFloat = 92
-    private static let rowHeight: CGFloat = 34
+    private static let cardHeight: CGFloat = 108
+    private static let gap: CGFloat = 10
+    private static let titleFont = NSFont.systemFont(ofSize: 16, weight: .bold)
+    private static let hintFont = NSFont.systemFont(ofSize: 11.5)
 
     init(root: String, shownRoot: String, local: Bool) {
         self.root = root
@@ -100,27 +106,44 @@ final class GitReposListView: NSView {
 
     override var isFlipped: Bool { true }
 
+    private var title: String { GitRepoScan.title(shownRoot: shownRoot) }
+    private var subtitle: String { GitRepoScan.subtitle(found: repos?.count) }
+
+    /// The subtitle sits beside the title when there's room, under it otherwise.
+    private var subtitleBeside: Bool {
+        width(title, [.font: Self.titleFont]) + 10 + width(subtitle, [.font: Self.hintFont]) <= bounds.width - Self.left * 2
+    }
+    private var cardsTop: CGFloat { subtitleBeside ? 58 : 76 }
+    /// Two columns when the page is wide enough for both to read.
+    private var columns: Int { bounds.width >= 700 ? 2 : 1 }
+    private var cardWidth: CGFloat { (bounds.width - Self.left * 2 - Self.gap * CGFloat(columns - 1)) / CGFloat(columns) }
+    private var cardRows: Int { ((repos?.count ?? 0) + columns - 1) / columns }
+    private var cardsBottom: CGFloat { cardsTop + CGFloat(cardRows) * (Self.cardHeight + Self.gap) }
+
     func fitSize() {
         let width = enclosingScrollView?.contentSize.width ?? 0
-        let h = Self.top + CGFloat(max(1, repos?.count ?? 0)) * Self.rowHeight + 40
+        if width != frame.width { setFrameSize(NSSize(width: width, height: frame.height)) }
+        let h = cardsBottom + 50
         let size = NSSize(width: width, height: max(h, enclosingScrollView?.contentSize.height ?? 0))
         if size != frame.size { setFrameSize(size) }
     }
 
-    private func rowRect(_ i: Int) -> NSRect {
-        NSRect(x: 12, y: Self.top + CGFloat(i) * Self.rowHeight, width: bounds.width - 24, height: Self.rowHeight - 2)
+    private func cardRect(_ i: Int) -> NSRect {
+        let col = i % columns, row = i / columns
+        return NSRect(x: Self.left + CGFloat(col) * (cardWidth + Self.gap), y: cardsTop + CGFloat(row) * (Self.cardHeight + Self.gap),
+                      width: cardWidth, height: Self.cardHeight)
     }
 
     private func row(at e: NSEvent) -> Int? {
         let p = convert(e.locationInWindow, from: nil)
-        guard let repos, p.y >= Self.top else { return nil }
-        let i = Int((p.y - Self.top) / Self.rowHeight)
-        return i < repos.count && rowRect(i).contains(p) ? i : nil
+        guard let repos else { return nil }
+        return repos.indices.first { cardRect($0).contains(p) }
     }
 
+    /// On a hovered card: a new tab in that repository.
     private func tabButton(_ i: Int) -> NSRect {
-        let r = rowRect(i)
-        return NSRect(x: r.maxX - 30, y: r.midY - 11, width: 22, height: 22)
+        let r = cardRect(i)
+        return NSRect(x: r.maxX - 34, y: r.maxY - 32, width: 24, height: 24)
     }
 
     // MARK: Mouse
@@ -178,101 +201,85 @@ final class GitReposListView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let th = Config.shared.theme
         let right = bounds.width - Self.left
-        // The folder, and what was found in it.
-        if let img = symbol("folder", th.accent, 15) {
-            img.draw(in: NSRect(x: Self.left, y: 20 + (22 - img.size.height) / 2, width: img.size.width, height: img.size.height))
-        }
-        let titleAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 16, weight: .semibold), .foregroundColor: th.foreground,
-                                                         .paragraphStyle: truncating(.byTruncatingHead)]
-        (shownRoot as NSString).draw(in: NSRect(x: Self.left + 26, y: 20, width: right - Self.left - 26, height: 22), withAttributes: titleAttrs)
-        let n = repos?.count ?? 0
-        let found: String
-        if repos == nil {
-            found = "Looking for repositories inside…"
-        } else if n == 0 {
-            found = "Not a repository, and there are none inside it, up to \(GitRepoScan.depth) folders down."
+        // "~/Projects isn't a repository", then what was found in it.
+        let titleAttrs: [NSAttributedString.Key: Any] = [.font: Self.titleFont, .foregroundColor: th.foreground, .paragraphStyle: truncating(.byTruncatingHead)]
+        let tw = min(width(title, titleAttrs), right - Self.left)
+        (title as NSString).draw(in: NSRect(x: Self.left, y: 18, width: tw, height: 22), withAttributes: titleAttrs)
+        let dim: [NSAttributedString.Key: Any] = [.font: Self.hintFont, .foregroundColor: th.dimText, .paragraphStyle: truncating(.byTruncatingTail)]
+        if subtitleBeside {
+            (subtitle as NSString).draw(in: NSRect(x: Self.left + tw + 10, y: 22.5, width: right - Self.left - tw - 10, height: 16), withAttributes: dim)
         } else {
-            let more = n > GitRepoScan.limit ? "the first \(GitRepoScan.limit) " : "\(n) "
-            found = "Not a repository · \(more)repositor\(n == 1 ? "y" : "ies") inside, up to \(GitRepoScan.depth) folders down"
+            (subtitle as NSString).draw(in: NSRect(x: Self.left, y: 46, width: right - Self.left, height: 16), withAttributes: dim)
         }
-        let dim: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: th.dimText, .paragraphStyle: truncating(.byTruncatingTail)]
-        (found as NSString).draw(in: NSRect(x: Self.left, y: 50, width: right - Self.left, height: 16), withAttributes: dim)
-        th.border.setFill()
-        NSRect(x: Self.left, y: Self.top - 12, width: right - Self.left, height: 1).fill()
-        for (i, r) in (repos ?? []).enumerated() where rowRect(i).intersects(dirtyRect) { drawRow(i, r, th) }
+        for (i, r) in (repos ?? []).enumerated() where cardRect(i).intersects(dirtyRect) { drawCard(i, r, th) }
+        if let repos, !repos.isEmpty {
+            let hint = "Click one to show its changes here. The page then has a ‹ back to \(shownRoot), and its name in the header becomes a switcher between these repositories."
+            let p = NSMutableParagraphStyle()
+            p.lineBreakMode = .byWordWrapping
+            (hint as NSString).draw(with: NSRect(x: Self.left, y: cardsBottom + 4, width: right - Self.left, height: 40), options: [.usesLineFragmentOrigin],
+                                    attributes: [.font: Self.hintFont, .foregroundColor: th.dimText, .paragraphStyle: p])
+        }
     }
 
-    /// The repository's place under the folder (its own name bold) and its branch on the left; against its upstream,
-    /// its changes and its last commit on the right.
-    private func drawRow(_ i: Int, _ r: GitRepoSummary, _ th: Theme) {
-        let rect = rowRect(i)
+    /// A repository's card: its name with its branch in gold on the right; where it is; how it stands, in words; its
+    /// last commit and subject.
+    private func drawCard(_ i: Int, _ r: GitRepoSummary, _ th: Theme) {
+        let rect = cardRect(i)
         let hover = hovered == i
-        if hover {
-            th.foreground.withAlphaComponent(0.07).setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+        let path = NSBezierPath(roundedRect: pixelAligned(rect).insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+        (th.isDark ? NSColor.black.withAlphaComponent(hover ? 0.3 : 0.22) : th.foreground.withAlphaComponent(hover ? 0.07 : 0.04)).setFill()
+        path.fill()
+        (hover ? th.accent.withAlphaComponent(0.6) : th.foreground.withAlphaComponent(0.1)).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+        let x = rect.minX + 14, inner = rect.width - 28
+        // The branch on the right, then the name in what's left.
+        let gold = GitPalette.gold(th)
+        let mono: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: gold,
+                                                   .paragraphStyle: truncating(.byTruncatingMiddle)]
+        let bw = min(width(r.branch, mono), inner * 0.45)
+        let bx = rect.maxX - 14 - bw
+        (r.branch as NSString).draw(in: NSRect(x: bx, y: rect.minY + 14, width: bw, height: 16), withAttributes: mono)
+        if let img = symbol(r.detached ? "circle.dotted" : "arrow.triangle.branch", GitPalette.branchMark(th), 11) {
+            img.draw(in: NSRect(x: bx - 6 - img.size.width, y: rect.minY + 21 - img.size.height / 2, width: img.size.width, height: img.size.height))
         }
-        let textY = rect.minY + 8
-        var x = Self.left + 4
-        if let img = symbol(r.linked ? "arrow.triangle.branch" : "shippingbox", th.dimText, 11) {
-            img.draw(in: NSRect(x: x + (16 - img.size.width) / 2, y: rect.midY - img.size.height / 2, width: img.size.width, height: img.size.height))
+        let nameAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14, weight: .bold), .foregroundColor: th.foreground,
+                                                        .paragraphStyle: truncating(.byTruncatingMiddle)]
+        (r.name as NSString).draw(in: NSRect(x: x, y: rect.minY + 12, width: max(30, bx - 26 - x), height: 19), withAttributes: nameAttrs)
+        // Where it is.
+        let rel = r.relativePath(from: root)
+        let place = shownRoot.hasSuffix("/") ? shownRoot + rel : shownRoot + "/" + rel
+        (place as NSString).draw(in: NSRect(x: x, y: rect.minY + 37, width: inner, height: 16),
+                                 withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular), .foregroundColor: th.dimText,
+                                                  .paragraphStyle: truncating(.byTruncatingHead)])
+        // How it stands, in words.
+        let state = NSMutableAttributedString()
+        let font = NSFont.systemFont(ofSize: 12.5)
+        for (k, part) in r.stateWords.enumerated() {
+            if k > 0 { state.append(NSAttributedString(string: " · ", attributes: [.font: font, .foregroundColor: th.dimText])) }
+            let color: NSColor
+            switch part.part {
+            case .changed: color = gold
+            case .ahead: color = GitPalette.ahead(th)
+            case .behind: color = GitPalette.behind(th)
+            case .worktrees, .clean, .detached: color = th.dimText
+            }
+            state.append(NSAttributedString(string: part.text, attributes: [.font: font, .foregroundColor: color]))
         }
-        x += 26
-        var rx = rect.maxX - 12
+        state.addAttribute(.paragraphStyle, value: truncating(.byTruncatingTail), range: NSRange(location: 0, length: state.length))
+        state.draw(in: NSRect(x: x, y: rect.minY + 59, width: inner, height: 17))
+        // Its last commit.
+        var rx = rect.maxX - 14
         if hover, let img = symbol("terminal", th.accent, 11) {
             let b = tabButton(i)
-            th.foreground.withAlphaComponent(0.06).setFill()
-            NSBezierPath(roundedRect: b, xRadius: 5, yRadius: 5).fill()
+            th.foreground.withAlphaComponent(0.08).setFill()
+            NSBezierPath(roundedRect: b, xRadius: 6, yRadius: 6).fill()
             img.draw(in: NSRect(x: b.midX - img.size.width / 2, y: b.midY - img.size.height / 2, width: img.size.width, height: img.size.height))
-            rx = b.minX - 8
+            rx = b.minX - 6
         }
-        let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: th.dimText]
-        func putRight(_ s: String, _ attrs: [NSAttributedString.Key: Any]) {
-            rx -= width(s, attrs)
-            (s as NSString).draw(at: NSPoint(x: rx, y: textY + 1), withAttributes: attrs)
-            rx -= 12
-        }
-        if let age = r.lastCommit { putRight(age, small) }
-        if let c = r.changes {
-            if c == 0 {
-                putRight("clean", small)
-            } else {
-                putRight("\(c) changed", [.font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium), .foregroundColor: GitTreeStatus.badge("M").color])
-            }
-        }
-        let pillFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        var pills: [(String, NSColor)] = []
-        if let a = r.ahead, a > 0 { pills.append(("↑ \(a)", th.accent)) }
-        if let b = r.behind, b > 0 { pills.append(("↓ \(b)", GitTreeStatus.badge("M").color)) }
-        for (s, c) in pills.reversed() {
-            let pw = width(s, [.font: pillFont]) + 14
-            rx -= pw
-            c.withAlphaComponent(0.16).setFill()
-            NSBezierPath(roundedRect: NSRect(x: rx, y: rect.midY - 9, width: pw, height: 18), xRadius: 9, yRadius: 9).fill()
-            (s as NSString).draw(at: NSPoint(x: rx + 7, y: rect.midY - 7), withAttributes: [.font: pillFont, .foregroundColor: c])
-            rx -= 6
-        }
-        if r.ahead == nil, !r.detached { putRight("no upstream", small) }
-        if r.worktrees > 0 { putRight("\(r.worktrees) worktree\(r.worktrees == 1 ? "" : "s")", small) }
-        let limit = rx - 4
-        // "Archive/old/" dim, then "legacy-api" bold.
-        let rel = r.relativePath(from: root)
-        let parent = rel.contains("/") ? String(rel[...rel.lastIndex(of: "/")!]) : ""
-        let parentAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12.5), .foregroundColor: th.dimText, .paragraphStyle: truncating(.byTruncatingHead)]
-        if !parent.isEmpty {
-            let pw = min(width(parent, parentAttrs), max(0, (limit - x) * 0.4))
-            (parent as NSString).draw(in: NSRect(x: x, y: textY, width: pw, height: 17), withAttributes: parentAttrs)
-            x += pw
-        }
-        let nameAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: th.foreground,
-                                                        .paragraphStyle: truncating(.byTruncatingMiddle)]
-        let nw = min(width(r.name, nameAttrs), max(30, limit - x))
-        (r.name as NSString).draw(in: NSRect(x: x, y: textY, width: nw, height: 17), withAttributes: nameAttrs)
-        x += nw + 8
-        if limit - x > 30 {
-            let mono: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular), .foregroundColor: th.dimText,
-                                                       .paragraphStyle: truncating(.byTruncatingMiddle)]
-            let b = r.branch
-            (b as NSString).draw(in: NSRect(x: x, y: textY + 1.5, width: min(width(b, mono), limit - x), height: 16), withAttributes: mono)
+        if let line = r.lastCommitLine {
+            (line as NSString).draw(in: NSRect(x: x, y: rect.minY + 82, width: rx - x, height: 16),
+                                    withAttributes: [.font: Self.hintFont, .foregroundColor: th.dimText, .paragraphStyle: truncating(.byTruncatingTail)])
         }
     }
 }

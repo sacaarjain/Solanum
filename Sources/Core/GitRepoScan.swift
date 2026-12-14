@@ -24,6 +24,8 @@ struct GitRepoSummary: Equatable {
     var behind: Int?
     var lastCommit: String?
     var lastCommitTime: Int?
+    /// Its last commit's subject line.
+    var lastSubject: String?
 
     var name: String {
         path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path
@@ -33,6 +35,26 @@ struct GitRepoSummary: Equatable {
     func relativePath(from root: String) -> String {
         let r = root.hasSuffix("/") ? root : root + "/"
         return path.hasPrefix(r) ? String(path.dropFirst(r.count)) : path
+    }
+
+    /// How it stands, in words, as its card on the folder's page says it: "3 changed", "2 worktrees", "↑2 to push",
+    /// "↓3 to pull", or "clean". Each with what it is, for its color.
+    enum Part: Equatable { case changed, worktrees, ahead, behind, clean, detached }
+    var stateWords: [(text: String, part: Part)] {
+        var out: [(String, Part)] = []
+        if let c = changes, c > 0 { out.append(("\(c) changed", .changed)) }
+        if worktrees > 0 { out.append(("\(worktrees) worktree\(worktrees == 1 ? "" : "s")", .worktrees)) }
+        if let a = ahead, a > 0 { out.append(("↑\(a) to push", .ahead)) }
+        if let b = behind, b > 0 { out.append(("↓\(b) to pull", .behind)) }
+        if detached { out.append(("detached", .detached)) }
+        if changes == 0 { out.append(("clean", .clean)) }
+        return out
+    }
+
+    /// "Last commit 2 hours ago · Fix the login form", or nil before its first commit.
+    var lastCommitLine: String? {
+        guard let when = lastCommit else { return nil }
+        return "Last commit \(when)" + (lastSubject.map { $0.isEmpty ? "" : " · " + $0 } ?? "")
     }
 }
 
@@ -66,7 +88,8 @@ enum GitRepoScan {
 
     /// The script, run in `root`. `home` (this Mac's, for a local scan; nil over ssh) keeps out the folders macOS guards;
     /// `skip`, more folder names never looked in (Windows passes `windowsSkipped`). Each repository found is a record: its folder relative to `root`, "L" when its .git is a file, its branch ("@"
-    /// and a commit when detached), changed files, behind and ahead of its upstream, and its last commit, as
+    /// and a commit when detached), changed files, behind and ahead of its upstream, and its last commit (when, and its
+    /// subject), as
     /// unit-separated fields ending in a record separator. `root` itself, if it's a repository, isn't listed.
     static func script(root: String, home: String?, skip: [String] = []) -> String {
         var prune = ["\\( -name '.?*' ! -name .git \\)"] + (skipped + skip).map { "-name \(quote($0))" }
@@ -91,7 +114,7 @@ enum GitRepoScan {
           printf '\\037'
           git -C "$d" rev-list --left-right --count '@{u}...HEAD' 2>/dev/null | tr -d '\\n'
           printf '\\037'
-          git -C "$d" log -1 --format='%cr%x1f%ct' 2>/dev/null | tr -d '\\n'
+          git -C "$d" log -1 --format='%cr%x1f%ct%x1f%s' 2>/dev/null | tr -d '\\n'
           printf '\\036'
         done
         """
@@ -123,6 +146,7 @@ enum GitRepoScan {
             if f.count > 6, !f[5].isEmpty {
                 s.lastCommit = f[5]
                 s.lastCommitTime = Int(f[6].trimmingCharacters(in: .whitespacesAndNewlines))
+                if f.count > 7 { s.lastSubject = f[7].trimmingCharacters(in: .newlines) }
             }
             out.append(s)
         }
@@ -140,6 +164,17 @@ enum GitRepoScan {
             r.worktrees = counts[r.path] ?? 0
             return r
         }
+    }
+
+    /// The folder's page, on top: "~/Projects isn't a repository", then what was found in it.
+    static func title(shownRoot: String) -> String { "\(shownRoot) isn't a repository" }
+
+    static func subtitle(found n: Int?) -> String {
+        guard let n else { return "Looking for repositories inside it…" }
+        let looked = "looked \(depth) levels down, skipping node_modules and build folders"
+        if n == 0 { return "No repositories inside it · " + looked }
+        let count = n > limit ? "The first \(limit) repositories" : "\(n) repositor\(n == 1 ? "y" : "ies")"
+        return "\(count) inside it · " + looked
     }
 
     /// For a folder: the repositories somewhere inside it (not counting one it is itself).

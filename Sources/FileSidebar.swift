@@ -124,18 +124,21 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     private let scroll = NSScrollView()
     private var lastScrollX: CGFloat = 0
 
-    /// Files (the tree) or Agents (the rail: projects and agents, see AgentRail): switched on the title row.
-    enum Mode: String { case files, agents }
+    /// Files (the tree), Agents (the rail: projects and agents, see AgentRail) or Git (the repository's worktrees and
+    /// branches, see GitSidebar): switched on the title row.
+    enum Mode: String { case files, agents, git }
     var mode: Mode = .files {
         didSet {
             guard mode != oldValue else { return }
             if showsModeSwitch, !Headless.active { UserDefaults.standard.set(mode.rawValue, forKey: "solanum.sidebar.mode") }
             if showsModeSwitch { onModeChanged?(mode) }
             applyMode()
-            if !switchingTab { slideIn(agents: mode == .agents) }
+            updateHeader()
+            if mode == .git { gitView.reload() }
+            if !switchingTab { slideIn(from: oldValue, to: mode) }
         }
     }
-    /// Told when Files or Agents is chosen, to keep it with the active tab (see `applyTabMode`).
+    /// Told when Files, Agents or Git is chosen, to keep it with the active tab (see `applyTabMode`).
     var onModeChanged: ((Mode) -> Void)?
     private var switchingTab = false
 
@@ -145,24 +148,27 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         switchingTab = true
         defer { switchingTab = false }
         slideGeneration += 1
-        for v in [scroll, subtitleLabel, railScroll] + buttons { v.layer?.removeAnimation(forKey: "slide") }
+        for v in [scroll, subtitleLabel, railScroll, gitScroll] + buttons { v.layer?.removeAnimation(forKey: "slide") }
         mode = m
         modeSwitch.mode = m
     }
 
-    /// Switched while on screen: Agents comes in from the right, pushing the files out to the left; Files from the left,
-    /// as if both were on one strip. Moved on their layers, so the sidebar laying itself out meanwhile (the agents'
-    /// list refreshes often) can't cut it short, as it did moving their frames.
-    private func slideIn(agents: Bool) {
+    /// Switched while on screen: the three sides are on one strip in the switch's order (Files, Agents, Git), so the one
+    /// picked comes in from the side it's on, pushing the other out. Moved on their layers, so the sidebar laying itself
+    /// out meanwhile (the agents' list refreshes often) can't cut it short, as it did moving their frames.
+    private func slideIn(from old: Mode, to new: Mode) {
         guard window != nil, showsModeSwitch, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         layoutSubtreeIfNeeded()
         let files: [NSView] = [scroll, subtitleLabel] + buttons
-        let incoming = agents ? [railScroll] : files, outgoing = agents ? files : [railScroll]
-        let shift = (agents ? 1 : -1) * bounds.width
+        func views(_ m: Mode) -> [NSView] { m == .files ? files : m == .agents ? [railScroll] : [gitScroll] }
+        let order: [Mode] = [.files, .agents, .git]
+        let forward = (order.firstIndex(of: new) ?? 0) > (order.firstIndex(of: old) ?? 0)
+        let incoming = views(new), outgoing = views(old)
+        let shift = (forward ? 1 : -1) * bounds.width
         slideGeneration += 1
         let generation = slideGeneration
         clipsToBounds = true
-        for v in files + [railScroll] {
+        for v in files + [railScroll, gitScroll] {
             v.wantsLayer = true
             v.layer?.removeAnimation(forKey: "slide")
         }
@@ -197,6 +203,12 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     private let modeSwitch = SidebarModeSwitch()
     let rail = AgentRailView()
     private let railScroll = NSScrollView()
+    let gitView = GitSidebarView()
+    private let gitScroll = NSScrollView()
+    /// The repository the Git side found (its top folder): the title row names it there.
+    private var gitTop: String?
+    /// Set while this sidebar tells others its git status changed, so it doesn't take its own word as news.
+    private var postingGitStatus = false
     private let placeholder = NSTextField(wrappingLabelWithString: "")
     static let headerHeight: CGFloat = 76
 
@@ -285,6 +297,31 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         railScroll.isHidden = true
         addSubview(railScroll)
         rail.onOpenGitChanges = { [weak self] path in self?.onOpenGitChanges?(LocalFileSystem.shared, path) }
+        gitScroll.documentView = gitView
+        gitScroll.drawsBackground = false
+        gitScroll.hasVerticalScroller = true
+        gitScroll.autohidesScrollers = true
+        gitScroll.borderType = .noBorder
+        gitScroll.isHidden = true
+        addSubview(gitScroll)
+        gitView.onOpenGitChanges = { [weak self] path in
+            guard let self else { return }
+            self.onOpenGitChanges?(self.lastFollow?.fs ?? self.fs, path)
+        }
+        gitView.onRepoChanged = { [weak self] top in
+            self?.gitTop = top
+            self?.updateHeader()
+        }
+        // A worktree added or removed (on Git Changes, say) changes the repositories found inside the folder at once,
+        // rather than at the next look in 20 seconds; a project starting or ending changes the title row's name.
+        NotificationCenter.default.addObserver(forName: .solanumGitStatusChanged, object: nil, queue: .main) { [weak self] n in
+            guard let self, !self.postingGitStatus, (n.object as AnyObject?) === self.fs as AnyObject else { return }
+            self.lastRepoScan = .distantPast
+            self.refreshRepos()
+        }
+        NotificationCenter.default.addObserver(forName: .solanumProjectsChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.updateHeader()
+        }
         rail.onNewProject = { [weak self] in Projects.newProjectHere(self?.window?.windowController as? TerminalWindowController) }
         mode = Mode(rawValue: UserDefaults.standard.string(forKey: "solanum.sidebar.mode") ?? "") ?? .files
         applyMode()
@@ -300,16 +337,17 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     override var isFlipped: Bool { true }
 
-    /// Shows the tree and its buttons, or the rail in their place.
+    /// Shows the tree and its buttons, or the rail or the Git side in their place.
     private func applyMode() {
-        let agents = mode == .agents
+        let files = mode == .files
         modeSwitch.isHidden = !showsModeSwitch
         modeSwitch.mode = mode
-        buttons.forEach { $0.isHidden = agents }
-        subtitleLabel.isHidden = agents
-        scroll.isHidden = agents
-        if agents { placeholder.isHidden = true }
-        railScroll.isHidden = !agents
+        buttons.forEach { $0.isHidden = !files }
+        subtitleLabel.isHidden = !files
+        scroll.isHidden = !files
+        if !files { placeholder.isHidden = true }
+        railScroll.isHidden = mode != .agents
+        gitScroll.isHidden = mode != .git
         needsLayout = true
     }
 
@@ -333,6 +371,9 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         railScroll.frame = NSRect(x: 0, y: 32, width: bounds.width, height: max(0, bounds.height - 32))
         rail.frame.size.width = railScroll.contentSize.width
         if mode == .agents { rail.resize() }
+        gitScroll.frame = railScroll.frame
+        gitView.frame.size.width = gitScroll.contentSize.width
+        if mode == .git { gitView.resize() }
     }
 
     func applyTheme() {
@@ -374,8 +415,10 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     /// Dev aid (DevTools hover-title): shows the hover outline without a pointer.
     func devHoverTitle() { hoverTitle = true; needsDisplay = true }
 
-    /// Around the tab's name as drawn (not the label's full width).
+    /// Around the tab's name as drawn (not the label's full width). None while the title row names the project or the
+    /// repository instead: that isn't the tab's to rename.
     private var titleBox: NSRect {
+        guard showsTabName else { return .zero }
         let w = min(titleLabel.intrinsicContentSize.width, titleLabel.frame.width)
         return NSRect(x: titleLabel.frame.minX - 6, y: titleLabel.frame.minY - 4, width: max(w, 40) + 14, height: titleLabel.frame.height + 8)
     }
@@ -414,6 +457,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     func show(fs newFS: FileSystem, directory: String?, status: String? = nil) {
         let moved = lastFollow.map { $0.fs !== newFS || $0.directory != directory } ?? true
         lastFollow = (newFS, directory, status)
+        gitView.show(fs: newFS, folder: status == nil ? directory : nil)
         guard !isPinned else {
             if moved { reveal(terminalTarget) }
             refreshMarks()
@@ -475,10 +519,24 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         updateHeader()
     }
 
+    /// The project the active tab is in, if any.
+    private var activeProject: ProjectInfo? { (window?.windowController as? TerminalWindowController)?.activeTab?.group?.project }
+
+    /// The title row names the tab (which a click renames), unless Agents shows a project or Git a repository: then it
+    /// names that.
+    private var showsTabName: Bool {
+        !(mode == .agents && activeProject != nil) && !(mode == .git && gitTop != nil)
+    }
+
     private func updateHeader() {
         // The tab's name, or else the folder its shell is in (else the folder shown).
         defer { window?.invalidateCursorRects(for: self); if hoverTitle { needsDisplay = true } }
-        if let tabName {
+        titleLabel.toolTip = showsTabName ? "Click to rename this tab" : nil
+        if mode == .agents, let p = activeProject {
+            titleLabel.stringValue = p.name
+        } else if mode == .git, let top = gitTop {
+            titleLabel.stringValue = (top as NSString).lastPathComponent
+        } else if let tabName {
             titleLabel.stringValue = tabName
         } else if let (path, home) = shellFolder {
             titleLabel.stringValue = path == home ? "~" : path == "/" ? "/" : (path as NSString).lastPathComponent
@@ -500,7 +558,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     override func mouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
-        if titleBox.contains(p) {
+        if showsTabName, titleBox.contains(p) {
             hoverTitle = false
             needsDisplay = true
             beginRename()
@@ -755,7 +813,9 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
             guard next != self.gitStatus else { return }
             let deletedBefore = Set(self.gitStatus?.deleted.keys.map { $0 } ?? [])
             self.gitStatus = next
+            self.postingGitStatus = true
             NotificationCenter.default.post(name: .solanumGitStatusChanged, object: fs)
+            self.postingGitStatus = false
             deletedBefore.union(next?.deleted.keys.map { $0 } ?? []).forEach(self.refreshFolder)
             self.refreshMarks()
         }
@@ -784,6 +844,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
             let found = Dictionary(GitRepoScan.parse(out, root: root).map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
             guard found != self.repos else { return }
             self.repos = found
+            self.gitView.showReposInside(Array(found.values))
             self.refreshMarks()
         }
     }
@@ -2214,18 +2275,21 @@ final class PassThroughLabel: NSTextField {
 }
 
 
-/// The sidebar's switch between its files and its agents, on the title row (see SlidingSwitch).
+/// The sidebar's switch between its files, its agents and its repository, on the title row (see SlidingSwitch): a
+/// segmented box with 7 pt corners, as in the mockups.
 final class SidebarModeSwitch: SlidingSwitch {
-    static let width: CGFloat = 104
+    static let width: CGFloat = 150
+    private static let modes: [FileSidebarView.Mode] = [.files, .agents, .git]
     var mode: FileSidebarView.Mode {
-        get { selected == 0 ? .files : .agents }
-        set { selected = newValue == .files ? 0 : 1 }
+        get { Self.modes[min(selected, Self.modes.count - 1)] }
+        set { selected = Self.modes.firstIndex(of: newValue) ?? 0 }
     }
     var onPick: ((FileSidebarView.Mode) -> Void)?
 
     init() {
-        super.init(titles: ["Files", "Agents"], font: .systemFont(ofSize: 11, weight: .semibold), backed: false)
-        onPickIndex = { [weak self] i in self?.onPick?(i == 0 ? .files : .agents) }
+        super.init(titles: ["Files", "Agents", "Git"], font: .systemFont(ofSize: 11.5, weight: .medium), backed: false)
+        cornerRadius = 7
+        onPickIndex = { [weak self] i in self?.onPick?(Self.modes[min(i, Self.modes.count - 1)]) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -2241,6 +2305,8 @@ class SlidingSwitch: NSView {
     let backed: Bool
     var onPickIndex: ((Int) -> Void)?
     var selected = 0 { didSet { if selected != oldValue { slide() } } }
+    /// Its corners (the thumb's are 2 pt inside them); the panes' cards' unless set.
+    var cornerRadius: CGFloat?
     /// Where the thumb is: 0 over the first word, 1 over the second.
     private var thumb: CGFloat = 0
     private var drag: (startX: CGFloat, thumbAt: CGFloat, moved: Bool)?
@@ -2289,7 +2355,7 @@ class SlidingSwitch: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let th = Config.shared.theme
-        let r = Cards.radius
+        let r = cornerRadius ?? Cards.radius
         let bg = NSBezierPath(roundedRect: bounds, xRadius: r, yRadius: r)
         if backed {
             th.background.withAlphaComponent(0.85).setFill()
