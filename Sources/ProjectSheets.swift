@@ -8,6 +8,8 @@ import AppKit
 // - New worker ("+ New worker" in the rail, New Worker… on the project chip, or anything posting solanumAddWorker with
 //   the Lead's pane): its name and task, and whether it gets a worktree of its own; started as the Lead would start
 //   it (start_workers), and the Lead is told.
+// - Clean up old worktrees (the Agents side's "N old worktrees · Clean up…"): the repository's worktrees no one's in,
+//   each with what removing it loses, and a button that removes the ticked ones.
 // - "This tab is now a project · Undo", for a few seconds after a tab becomes a project.
 
 /// What the New project sheet asked for.
@@ -109,13 +111,7 @@ private final class ProjectFormCanvas: PageCanvas {
 
     /// A checkbox with its title and, under it, a dim line.
     func checkbox(_ title: String, detail: String?, on: Bool, id: String, x: CGFloat, y: CGFloat, width: CGFloat, mono: Bool = false, toggle: @escaping () -> Void) -> CGFloat {
-        let b = NSRect(x: x, y: y + 1, width: 16, height: 16)
-        if on {
-            fill(b, th.accent, radius: 4)
-            symbol("checkmark", b, th.accent.luminance > 0.55 ? .black : .white, size: 9.5, weight: .heavy)
-        } else {
-            stroke(b, th.foreground.withAlphaComponent(0.35), radius: 4, width: 1.2)
-        }
+        checkMark(NSRect(x: x, y: y + 1, width: 16, height: 16), on: on)
         text(title, .systemFont(ofSize: 13), th.foreground, x: x + 26, y: y, width: width - 26)
         var h: CGFloat = 18
         if let detail {
@@ -124,6 +120,16 @@ private final class ProjectFormCanvas: PageCanvas {
         }
         hit(NSRect(x: x, y: y - 2, width: width, height: h + 4), id, toggle)
         return h
+    }
+
+    /// A checkbox's box alone: the accent's with a tick when on, an outline when off.
+    func checkMark(_ b: NSRect, on: Bool) {
+        if on {
+            fill(b, th.accent, radius: 4)
+            symbol("checkmark", b, th.accent.luminance > 0.55 ? .black : .white, size: 9.5, weight: .heavy)
+        } else {
+            stroke(b, th.foreground.withAlphaComponent(0.35), radius: 4, width: 1.2)
+        }
     }
 
     /// A button of its own width ending at `right`: the accent's, or bordered.
@@ -286,6 +292,14 @@ final class ProjectSheet: NSView, NSTextFieldDelegate {
     static func devCurrent(in window: NSWindow?) -> ProjectSheet? { window?.contentView?.subviews.compactMap { $0 as? ProjectSheet }.last }
     /// Dev aid: presses its primary button (Start project, Start worker).
     func devSubmit() { onSubmit?() }
+    /// Dev aid: presses what's drawn with hit id `id` (a checkbox, a button). False when there's none.
+    func devPress(_ id: String) -> Bool {
+        guard let h = canvas.hits.first(where: { $0.id == id }) else { return false }
+        h.action()
+        return true
+    }
+    /// Dev aid: the hit ids drawn on the card.
+    var devHits: [String] { canvas.hits.map(\.id) }
     /// Dev aid: types `text` into field `i`.
     func devType(_ i: Int, _ text: String) {
         guard fields.indices.contains(i) else { return }
@@ -483,6 +497,140 @@ enum ProjectSheets {
             return y + 32 + 24
         }
         sheet.show(in: lead.window)
+    }
+
+    // MARK: Clean up old worktrees
+
+    /// The Agents side's "N old worktrees · Clean up…": a row for each of the repository's worktrees no one's in, with
+    /// what removing it loses, ticked when that's nothing. Remove takes away the ticked ones (their branches stay) and
+    /// closes; one git refuses keeps the sheet open with git's words under its row. `main` is the repository's main
+    /// checkout, which the commands run in and "Open Git Changes" opens.
+    static func cleanUpWorktrees(_ old: [GitWorktree], main: String, in window: NSWindow?, openGitChanges: @escaping (String) -> Void) {
+        var rows = GitWorktree.sortedForDisplay(old, now: Int(Date().timeIntervalSince1970))
+        var ticked = Set(rows.filter(\.removedByDefault).map(\.path))
+        var errors: [String: String] = [:]
+        var running = false
+        let home = NSHomeDirectory()
+        let repoName = (main as NSString).lastPathComponent
+        let sheet = ProjectSheet(width: 640)
+
+        func remove() {
+            let chosen = rows.filter { ticked.contains($0.path) }
+            guard !running, !chosen.isEmpty else { return }
+            running = true
+            errors = [:]
+            sheet.redraw()
+            // Each one removed in turn; those whose folder is gone forgotten together, last (git prunes them all at once).
+            var steps = chosen.filter { !$0.prunable }.map { (paths: [$0.path], script: $0.cleanupScript) }
+            let gone = chosen.filter(\.prunable).map(\.path)
+            if !gone.isEmpty { steps.append((gone, GitWorktree.pruneScript)) }
+            let runner = GitRunner(dir: main, remote: nil)
+            var removed = Set<String>()
+            func step(_ i: Int) {
+                guard i < steps.count else { return finish(removed) }
+                runner.run(steps[i].script, timeout: 60) { status, _, err in
+                    if status == 0 {
+                        removed.formUnion(steps[i].paths)
+                    } else {
+                        let said = err.trimmingCharacters(in: .whitespacesAndNewlines)
+                        for p in steps[i].paths { errors[p] = said.isEmpty ? "git stopped with status \(status)." : said }
+                    }
+                    step(i + 1)
+                }
+            }
+            step(0)
+        }
+        func finish(_ removed: Set<String>) {
+            running = false
+            if !removed.isEmpty {
+                rows.removeAll { removed.contains($0.path) }
+                ticked.subtract(removed)
+                // The rail's line, Git Changes and the Git side read the worktrees again.
+                NotificationCenter.default.post(name: .solanumGitStatusChanged, object: LocalFileSystem.shared)
+            }
+            if errors.isEmpty { sheet.close() } else { sheet.redraw() }
+        }
+        sheet.onSubmit = remove
+
+        /// A folder cut to fit from the front, keeping its last folders: "…/app.worktrees/fix".
+        func fit(_ path: String, _ width: CGFloat, _ font: NSFont) -> String {
+            guard PageCanvas.textWidth(path, font) > width else { return path }
+            var parts = path.split(separator: "/").map(String.init)
+            while parts.count > 1 {
+                parts.removeFirst()
+                let s = "…/" + parts.joined(separator: "/")
+                if PageCanvas.textWidth(s, font) <= width { return s }
+            }
+            return "…/" + (parts.last ?? path)
+        }
+
+        let nameFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let mono = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        let lossFont = NSFont.systemFont(ofSize: 12, weight: .medium)
+        sheet.layoutCard = { s, c, r in
+            let th = c.th, pad: CGFloat = 26, inner = r.width - pad * 2
+            var y: CGFloat = 24
+            c.symbol("arrow.triangle.branch", NSRect(x: pad, y: y + 2, width: 16, height: 20), th.accent, size: 14, weight: .semibold)
+            c.text("Clean up old worktrees", .systemFont(ofSize: 18, weight: .bold), th.foreground, x: pad + 26, y: y, width: inner - 200)
+            c.text(repoName, ProjectFormCanvas.hintFont, th.dimText, x: pad + inner - 180, y: y + 5, width: 180, align: .right)
+            y += 36
+            y += c.hint("Worktrees of this repository no one's in: no worker has one and no tab's shell is in it.", x: pad, y: y, width: inner) + 14
+            c.line(y, from: pad, to: pad + inner, th.foreground.withAlphaComponent(th.isDark ? 0.10 : 0.12))
+            for w in rows {
+                let top = y + 10
+                let on = ticked.contains(w.path)
+                let id = "wt.\(w.solanumWorker ?? w.name)"
+                if c.hover == id { c.fill(NSRect(x: pad - 8, y: y + 2, width: inner + 16, height: 46), th.foreground.withAlphaComponent(0.04), radius: 7) }
+                c.checkMark(NSRect(x: pad, y: top + 2, width: 16, height: 16), on: on)
+                // What removing it loses, at the right: red for uncommitted changes, which go for good.
+                let loss = w.lossText
+                let lossColor: NSColor
+                switch w.loss {
+                case .uncommitted: lossColor = GitPalette.behind(th)
+                case .notMerged: lossColor = GitPalette.ahead(th)
+                case .folderGone, .locked, .unknown: lossColor = th.foreground.withAlphaComponent(0.75)
+                case .clean: lossColor = th.dimText
+                }
+                let lossW = min(220, PageCanvas.textWidth(loss, lossFont) + 2)
+                c.text(loss, lossFont, lossColor, x: pad + inner - lossW, y: top + 1, width: lossW, align: .right)
+                // Its name and branch on the first line, its folder under them.
+                let x0 = pad + 28, room = inner - 28 - lossW - 16
+                let name = w.solanumWorker ?? w.name
+                let nw = c.text(name, nameFont, th.foreground, x: x0, y: top, width: room)
+                c.text(w.shownBranch, mono, GitPalette.gold(th), x: x0 + nw + 10, y: top + 1.5, width: max(0, room - nw - 10))
+                let folder = fit(w.shownFolder(main: main, home: home), room, mono)
+                c.text(folder, mono, th.dimText, x: x0, y: top + 20, width: room)
+                y = top + 40
+                c.hit(NSRect(x: pad - 8, y: top - 8, width: inner + 16, height: 46), id) {
+                    guard !running else { return }
+                    let now = !on
+                    // Those whose folder is gone are forgotten together (git prunes them all at once): one tick for all.
+                    for o in rows where o.path == w.path || (w.prunable && o.prunable) {
+                        if now { ticked.insert(o.path) } else { ticked.remove(o.path) }
+                    }
+                    s.redraw()
+                }
+                if let e = errors[w.path] {
+                    y += c.paragraph(e, ProjectFormCanvas.hintFont, th.red, x: x0, y: y - 2, width: inner - 28, maxLines: 4) + 6
+                }
+                c.line(y, from: pad, to: pad + inner, th.foreground.withAlphaComponent(th.isDark ? 0.06 : 0.08))
+            }
+            y += 14
+            y += c.hint("Their branches stay; delete them from Git Changes if you're done with them.", x: pad, y: y, width: inner) + 20
+            // "Open Git Changes", small, at the left; Cancel and Remove at the right.
+            let n = rows.filter { ticked.contains($0.path) }.count
+            let title = running ? "Removing…" : "Remove \(n) worktree\(n == 1 ? "" : "s")"
+            let bw = c.sheetButton(title, id: "remove", right: pad + inner, y: y, primary: true, enabled: n > 0 && !running) { remove() }
+            c.sheetButton("Cancel", id: "cancel", right: pad + inner - bw - 10, y: y, primary: false) { s.close() }
+            let link = "Open Git Changes"
+            let lw = c.text(link, ProjectFormCanvas.hintFont, c.hover == "gitChanges" ? th.foreground : th.accent, x: pad, y: y + 8, width: 200)
+            c.hit(NSRect(x: pad - 2, y: y + 4, width: lw + 4, height: 22), "gitChanges") {
+                s.close()
+                openGitChanges(main)
+            }
+            return y + 32 + 24
+        }
+        sheet.show(in: window)
     }
 
     // MARK: The toast

@@ -188,6 +188,12 @@ final class AgentRailView: PageCanvas {
         for name in [Notification.Name.solanumProjectsChanged, .solanumAgentsChanged, AgentWords.factsChanged] {
             NotificationCenter.default.addObserver(self, selector: #selector(changed(_:)), name: name, object: nil)
         }
+        // A worktree removed (by the Clean up sheet, or on Git Changes): the old worktrees line looks again.
+        NotificationCenter.default.addObserver(forName: .solanumGitStatusChanged, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.worktreesRead?.at = .distantPast
+            if !self.isHiddenOrHasHiddenAncestor { self.resize() }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -351,39 +357,50 @@ final class AgentRailView: PageCanvas {
 
     /// The repository's worktrees no one's in: no worker has it, no tab's shell is in it, and it isn't the main checkout
     /// (left by a project that ended, or made by hand). Read in the background, again after a minute or a git change.
-    private var worktreesRead: (folder: String, top: String, old: [GitWorktree], at: Date)?
+    /// `main` is the repository's main checkout (the folder may be in another of its worktrees).
+    private var worktreesRead: (folder: String, main: String, old: [GitWorktree], at: Date)?
     private var readingWorktrees = false
+    /// What waits for the read going on.
+    private var afterRead: [() -> Void] = []
 
-    private func readWorktrees(_ folder: String) {
-        guard !readingWorktrees else { return }
-        if let r = worktreesRead, r.folder == folder, Date().timeIntervalSince(r.at) < 60 { return }
+    /// Reads them when the last read is a minute old (or another folder's), or now when `fresh`; `then` runs once
+    /// they're read (by the read already going, if one is).
+    private func readWorktrees(_ folder: String, fresh: Bool = false, then: (() -> Void)? = nil) {
+        if readingWorktrees {
+            if let then { afterRead.append(then) }
+            return
+        }
+        if !fresh, let r = worktreesRead, r.folder == folder, Date().timeIntervalSince(r.at) < 60 { then?(); return }
         readingWorktrees = true
-        let script = "git rev-parse --show-toplevel 2>/dev/null || exit 3\nprintf '\\034'\n( \(GitWorktree.script) )"
+        let script = "git rev-parse --show-toplevel >/dev/null 2>&1 || exit 3\n\(GitWorktree.script)"
         GitRunner(dir: folder, remote: nil).run(script, timeout: 30) { [weak self] status, out, _ in
             guard let self else { return }
             self.readingWorktrees = false
-            let parts = out.split(separator: 0x1C, omittingEmptySubsequences: false)
-            guard status == 0, parts.count >= 2 else {
+            let waiting = self.afterRead + (then.map { [$0] } ?? [])
+            self.afterRead = []
+            defer { waiting.forEach { $0() } }
+            guard status == 0 else {
                 self.worktreesRead = (folder, "", [], Date())
                 return
             }
-            let top = String(decoding: parts[0], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            let all = GitWorktree.parse(Data(parts[1]))
+            let all = GitWorktree.parse(out)
+            let main = all.first(where: \.isMain)?.path ?? ""
             let paths = all.map(\.path)
             let workers = GitWho.workers()
             let held = Set(((NSApp.delegate as? AppDelegate)?.windows ?? []).flatMap(\.allTabs).flatMap(\.panes)
                 .compactMap { $0.currentDirectory.flatMap { GitWho.holder(of: $0, in: paths) } }.map(GitWho.key))
             let old = all.filter { !$0.isMain && workers[GitWho.key($0.path)] == nil && !held.contains(GitWho.key($0.path)) }
-            let changed = self.worktreesRead.map { $0.top != top || $0.old.map(\.path) != old.map(\.path) } ?? true
-            self.worktreesRead = (folder, top, old, Date())
+            let changed = self.worktreesRead.map { $0.main != main || $0.old.map(\.path) != old.map(\.path) } ?? true
+            self.worktreesRead = (folder, main, old, Date())
             if changed { self.resize() }
         }
     }
 
-    /// "3 old worktrees · Clean up…": opens Git Changes, whose worktree table removes or prunes them. Nothing with none.
+    /// "3 old worktrees · Clean up…": opens the Clean up sheet (ProjectSheets), which lists them with what removing each
+    /// loses and removes the ones ticked. Nothing with none.
     private func oldWorktreesLine(folder: String, y y0: CGFloat, width w: CGFloat) -> CGFloat {
         if !measuring { readWorktrees(folder) }
-        guard let r = worktreesRead, r.folder == folder, !r.old.isEmpty, !r.top.isEmpty else { return y0 }
+        guard let r = worktreesRead, r.folder == folder, !r.old.isEmpty, !r.main.isEmpty else { return y0 }
         let n = r.old.count
         let lead = "\(n) old worktree\(n == 1 ? "" : "s") · ", link = "Clean up…"
         let id = "oldWorktrees"
@@ -393,9 +410,21 @@ final class AgentRailView: PageCanvas {
         text(lead, Self.lineFont, th.dimText, x: Self.innerX + 20, y: y, width: lw + 1)
         let lr = NSRect(x: Self.innerX + 20 + lw, y: y, width: kw + 2, height: 17)
         text(link, Self.lineFont, hover == id ? th.foreground : th.accent, x: lr.minX, y: lr.minY, width: lr.width)
-        let top = r.top
-        hit(NSRect(x: Self.innerX, y: y - 2, width: 20 + lw + kw + 4, height: 21), id) { [weak self] in self?.onOpenGitChanges?(top) }
+        hit(NSRect(x: Self.innerX, y: y - 2, width: 20 + lw + kw + 4, height: 21), id) { [weak self] in self?.cleanUpWorktrees(folder: folder) }
         return y + 24
+    }
+
+    /// The Clean up sheet, from a fresh look at the worktrees (the line's may be a minute old).
+    func cleanUpWorktrees(folder: String) {
+        readWorktrees(folder, fresh: true) { [weak self] in
+            guard let self, let r = self.worktreesRead, r.folder == folder, !r.old.isEmpty, !r.main.isEmpty else { return }
+            ProjectSheets.cleanUpWorktrees(r.old, main: r.main, in: self.window) { [weak self] main in self?.onOpenGitChanges?(main) }
+        }
+    }
+
+    /// Dev aid: the Clean up sheet for the active tab's folder, as its link opens it.
+    func devCleanUp() {
+        if let folder = project?.info.folder ?? activeTab?.focusedPane.currentDirectory { cleanUpWorktrees(folder: folder) }
     }
 
     private func startCard(claudeHere: Bool, y y0: CGFloat, width w: CGFloat) -> CGFloat {
