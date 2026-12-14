@@ -59,7 +59,7 @@ final class ProjectInfo {
 final class WorkerInfo {
     let name: String
     let task: String
-    let worktree: ProjectTools.Worktree?
+    var worktree: ProjectTools.Worktree?
     let started = Date()
     /// Its Claude Code session, once seen (kept after Claude Code ends, for its transcript).
     var session: String?

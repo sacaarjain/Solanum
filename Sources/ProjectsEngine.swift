@@ -131,7 +131,15 @@ extension Projects {
                 engineBusy = false
                 for (info, c) in counted where c.offset != info.usage.offset { info.usage = c }
                 for p in projects { keepBudget(p) }
-                for (p, collisions) in found { if let collisions { noteCollisions(collisions, in: p) } }
+                for (p, result) in found {
+                    // A worker moved onto another base (reset or rebased): its worktree's base follows, so its diff, line
+                    // counts, files bar and report measure its own work, not everything between the two bases.
+                    for w in projectWorkers(p) {
+                        guard let wt = w.info.worktree, let b = result.bases[w.info.name], !wt.base.hasPrefix(b), !b.hasPrefix(wt.base) else { continue }
+                        w.info.worktree = ProjectTools.Worktree(branch: wt.branch, folder: wt.folder, base: b)
+                    }
+                    if let collisions = result.collisions { noteCollisions(collisions, in: p) }
+                }
                 if !counted.isEmpty || !found.isEmpty { changed() }
             }
         }
@@ -193,13 +201,22 @@ extension Projects {
     /// (off the main thread).
     /// Nil while the Lead's folder is partway through a merge, rebase, cherry-pick or revert: what git has put in its working
     /// tree then isn't the Lead's own work, and would read as every merged file colliding.
-    static func compareChanges(workers: [(name: String, folder: String, base: String)], lead: String?) -> [ProjectCollisions.Collision]? {
+    /// Also each worker's base as it is now (where its branch meets the nearest of the repository's own branches), for the
+    /// worker to take when it's moved (reset or rebased onto another branch), so its diff, line counts and report do too.
+    static func compareChanges(workers: [(name: String, folder: String, base: String)], lead: String?) -> (collisions: [ProjectCollisions.Collision]?, bases: [String: String]) {
+        var bases: [String: String] = [:]
         if let lead {
             let busy = "g=$(git rev-parse --git-dir 2>/dev/null) || exit 1; for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do [ -e \"$g/$f\" ] && exit 0; done; exit 1"
-            if sh(busy, in: lead, timeout: 5).ok { return nil }
+            if sh(busy, in: lead, timeout: 5).ok { return (nil, bases) }
         }
-        func changes(_ script: String, in dir: String) -> [String: [ProjectCollisions.Hunk]] {
-            let parts = sh(script, in: dir, timeout: 20).out.components(separatedBy: "\u{1E}")
+        func changes(_ script: String, in dir: String, worker: String? = nil) -> [String: [ProjectCollisions.Hunk]] {
+            var out = sh(script, in: dir, timeout: 20).out
+            if let worker, let cut = out.firstIndex(of: "\u{1F}") {
+                let b = out[..<cut].trimmingCharacters(in: .whitespacesAndNewlines)
+                if b.count >= 7, b.allSatisfy(\.isHexDigit) { bases[worker] = b }
+                out = String(out[out.index(after: cut)...])
+            }
+            let parts = out.components(separatedBy: "\u{1E}")
             let new = parts.count > 1 ? parts[1].split(separator: "\n").map(String.init) : []
             return ProjectCollisions.hunks(parts[0], new: new)
         }
@@ -211,17 +228,17 @@ extension Projects {
             let base = "b=\(shellQuote(w.base)); best=$(git merge-base HEAD \"$b\" 2>/dev/null || echo \"$b\"); n=$(git rev-list --count \"$best\"..HEAD 2>/dev/null || echo 999999); "
                 + "for r in $(git for-each-ref --format='%(refname:short)' refs/heads | grep -v '^solanum/'); do m=$(git merge-base HEAD \"$r\" 2>/dev/null) || continue; "
                 + "c=$(git rev-list --count \"$m\"..HEAD 2>/dev/null) || continue; if [ \"$c\" -lt \"$n\" ]; then n=$c; best=$m; fi; done; "
-            let script = base + "git diff -U0 --no-color --no-ext-diff \"$best\" 2>/dev/null; printf '\\036'; git ls-files --others --exclude-standard"
-            let files = changes(script, in: w.folder)
+            let script = base + "printf '%s\\037' \"$best\"; git diff -U0 --no-color --no-ext-diff \"$best\" 2>/dev/null; printf '\\036'; git ls-files --others --exclude-standard"
+            let files = changes(script, in: w.folder, worker: w.name)
             if !files.isEmpty { all.append((w.name, files)) }
         }
-        guard all.count + (lead == nil ? 0 : 1) >= 2 else { return [] }
+        guard all.count + (lead == nil ? 0 : 1) >= 2 else { return ([], bases) }
         if let lead {
             let script = "cd \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\" && git diff -U0 --no-color --no-ext-diff HEAD 2>/dev/null; printf '\\036'; git ls-files --others --exclude-standard 2>/dev/null"
             let files = changes(script, in: lead)
             if !files.isEmpty { all.append((ProjectCollisions.lead, files)) }
         }
-        return ProjectCollisions.find(all)
+        return (ProjectCollisions.find(all), bases)
     }
 
     /// The collisions found, kept for the UI; each pair and file the Lead hasn't been told of, told.

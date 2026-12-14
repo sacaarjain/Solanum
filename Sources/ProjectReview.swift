@@ -134,6 +134,16 @@ enum ProjectReview {
             if let h = canvases.flatMap(\.hits).last(where: { $0.id == arg }) { h.action() } else {
                 say("review: no button \(arg) among \(canvases.flatMap(\.hits).map(\.id))")
             }
+        case "review-hittest":
+            // What a click on a button of the header would land on, through the window's own hit testing.
+            guard let host, let w = c.window, let root = w.contentView else { return say("review: not showing") }
+            let header = host.panel.header
+            header.display()
+            for h in header.hits where h.id == "next" || h.id == "prev" || h.id == "close" {
+                let p = header.convert(NSPoint(x: h.rect.midX, y: h.rect.midY), to: nil)
+                let v = root.hitTest(root.superview?.convert(p, from: nil) ?? p)
+                say("review: \(h.id) at \(Int(p.x)),\(Int(p.y)) lands on \(v.map { String(describing: type(of: $0)) } ?? "nothing")\(v === header ? " (the header)" : "")")
+            }
         case "review-esc":
             // Esc, to whatever has focus.
             guard let w = c.window, let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
@@ -361,7 +371,11 @@ final class ReviewSplit: NSSplitView {
     /// Next (1) or Prev (-1): the worker's next file, else on through the ready workers.
     func step(_ by: Int) {
         guard let name = review.worker else { return }
-        guard let to = ReviewComments.step(readyQueue, from: name, file: review.file, by: by) else { return NSSound.beep() }
+        // The ready workers, and the one showing even when it isn't ready (opened on its changes while it works), so its
+        // own files can be gone through.
+        let queue = workers.filter { $0.info.name == name || AgentWords.worker($0.info, $0.tab.focusedPane).ready }
+            .map { ($0.info.name, review.diffs[$0.info.name]?.files.count ?? (review.worker == $0.info.name ? review.files.count : 1)) }
+        guard let to = ReviewComments.step(queue, from: name, file: review.file, by: by) else { return NSSound.beep() }
         panel.composing = nil
         if to.name == name {
             review.file = to.file
