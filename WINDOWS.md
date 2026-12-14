@@ -170,7 +170,7 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   screen, every key going to it. A message Esc took back before Claude answered is greyed where it is while it's edited, and
   the next one takes its place (`editingID`, `isReplaced`).
 - **The Agents side and rings**, as on the Mac: the left sidebar's title row has a Files | Agents switch whose thumb glides
-  to the word picked (Show Agents in Sidebar in the palette). Each tab keeps its own, kept in the session (`sidebar`),
+  to the word picked (Show Agents in Sidebar in the palette), the two sides going by under it as if on one strip (`FileSidebar.side`). Each tab keeps its own, kept in the session (`sidebar`),
   and a project starting in a window whose sidebar is out shows Agents, on its Lead's and workers' tabs too. The Agents side (`AgentRail.swift`) follows the
   tab shown: a project's Lead and workers, each with its state in the Mac's words (Core's `AgentRailStatus`), lines
   changed and what it left running; then the project's other tabs. Ctrl+Tab (and the palette's Next and Previous Tab)

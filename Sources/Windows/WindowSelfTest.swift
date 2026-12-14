@@ -2413,6 +2413,14 @@ enum WindowSelfTest {
         steps.append(Step(name: "agents-ui: and Ctrl+Shift+` back", action: {
             _ = window.keyDown(0xC0, shift: true, ctrl: true, alt: false)
         }, done: { window.activePane === uiTabs[2] }))
+        var sideMoved = false
+        steps.append(Step(name: "agents-ui: Files comes in from the left, pushing the agents out", action: {
+            window.setSidebarMode(.files)
+            let sides = [0, 0.05, 0.15, 0.4].map { window.sidebarSideForTest(after: $0) }
+            sideMoved = !window.animatesSidebars || (sides[0] > 0.9 && sides[1] < sides[0] && sides[2] < sides[1] && sides[3] == 0)
+        }, done: { sideMoved && window.sidebarSideForTest(after: 0) == 0 }))
+        steps.append(Step(name: "agents-ui: and Agents from the right", action: { window.setSidebarMode(.agents) },
+                          done: { window.sidebarSideForTest(after: 0) == 1 }))
         steps.append(Step(name: "agents-ui: each tab keeps its own Files or Agents", action: {
             // The project's tabs show Agents; one outside it, picked to Files, keeps Files on coming back to it.
             if let i = window.panes.firstIndex(where: { p in !uiTabs.contains { $0 === p } }) { window.selectTab(i) }
@@ -2493,16 +2501,24 @@ enum WindowSelfTest {
             return uiTabs[0].group?.collapsed == true && window.activePane === uiTabs[0] && widths[0] > 0 && widths.dropFirst().allSatisfy { $0 == 0 }
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-collapsed.png") } ?? true)
         }))
-        steps.append(Step(name: "agents-ui: a worker gone into shows at the Lead's right", action: {
-            window.selectTab(window.panes.firstIndex { $0 === uiTabs[2] } ?? 0)
+        var cameOut = false
+        steps.append(Step(name: "agents-ui: a worker gone into shows at the Lead's right, coming out of it", action: {
+            let lead = window.panes.firstIndex { $0 === uiTabs[0] } ?? 0, worker = window.panes.firstIndex { $0 === uiTabs[2] } ?? 0
+            window.selectTab(worker)
+            // It starts from nothing, and is all there in the end.
+            let l = window.currentLayout
+            cameOut = !window.animatesSidebars || l.tab(worker).width < l.tab(lead).width / 2
         }, done: {
+            guard cameOut else { return false }
             let l = window.currentLayout
             let r = uiTabs.map { t in window.panes.firstIndex { $0 === t }.map { l.tab($0) } ?? UIRect(x: 0, y: 0, width: -1, height: 0) }
             return uiTabs[0].group?.collapsed == true && r[0].width > 0 && r[1].width == 0 && r[2].width > 0 && r[2].x >= r[0].maxX && r[3].width == 0
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-collapsed-worker.png") } ?? true)
         }))
-        steps.append(Step(name: "agents-ui: and folds back on the way to the Lead; the chip opens it out", action: {
+        steps.append(Step(name: "agents-ui: and goes back in on the way to the Lead", action: {
             window.selectTab(window.panes.firstIndex { $0 === uiTabs[0] } ?? 0)
+        }, done: { window.panes.firstIndex(where: { $0 === uiTabs[2] }).map { window.currentLayout.tab($0).width } == 0 }))
+        steps.append(Step(name: "agents-ui: the chip opens it out", action: {
             if window.panes.firstIndex(where: { $0 === uiTabs[2] }).map({ window.currentLayout.tab($0).width }) == 0,
                let first = window.panes.firstIndex(where: { $0 === uiTabs[0] }), let r = window.chipRect(first) { window.click(r) }
         }, done: {

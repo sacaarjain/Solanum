@@ -40,6 +40,8 @@ enum SidebarMode: String { case files, agents }
 enum SidebarModeSwitch {
     static let titles = ["Files", "Agents"]
     static let slideTime = 0.24
+    /// The files and the agents going by under it, as on the Mac.
+    static let contentTime = 0.3
 
     static func rect(_ l: SidebarLayout) -> UIRect {
         let w = (104 * l.scale).rounded(), t = l.title
@@ -117,10 +119,19 @@ final class FileSidebar {
         return s.from + (target - s.from) * (1 - pow(1 - p, 3))
     }
 
-    /// True while the thumb glides: drawn again.
+    /// Which side shows under the switch: 0 the files, 1 the agents, between while one pushes the other out, as if both were
+    /// on one strip: Agents comes in from the right, Files from the left.
+    func side(now: Date = Date()) -> Float {
+        let target: Float = mode == .agents ? 1 : 0
+        guard let s = modeSlide else { return target }
+        let p = Float(min(1, now.timeIntervalSince(s.start) / SidebarModeSwitch.contentTime))
+        return s.from + (target - s.from) * (1 - pow(1 - p, 4))
+    }
+
+    /// True while the thumb and the sides glide: drawn again.
     func tickSwitch() -> Bool {
         guard let s = modeSlide else { return false }
-        if Date().timeIntervalSince(s.start) >= SidebarModeSwitch.slideTime { modeSlide = nil }
+        if Date().timeIntervalSince(s.start) >= SidebarModeSwitch.contentTime { modeSlide = nil }
         return true
     }
 
@@ -207,7 +218,7 @@ final class FileSidebar {
 struct SidebarView {
     let canvas: Canvas
     let sidebar: FileSidebar
-    let layout: SidebarLayout
+    var layout: SidebarLayout
     /// The terminal's folder, whose row is picked out.
     var terminalFolder: String?
     var home: String?
@@ -235,18 +246,26 @@ struct SidebarView {
     }
 
     func draw() {
-        let a = layout.area, tree = sidebar.tree
+        let a = layout.area
         sidebar.repoBadges = []
         sol_canvas_backdrop_rect(canvas.raw, a.x, a.y, a.width, a.height, TerminalPalette.chrome)
         sol_canvas_push_clip(canvas.raw, a.x, a.y, a.width, a.height)
         defer { sol_canvas_pop_clip(canvas.raw) }
 
-        let folder = tree.root
-        let crumbs = folder.map { WindowText.crumbs($0, home: home) } ?? []
+        let crumbs = sidebar.tree.root.map { WindowText.crumbs($0, home: home) } ?? []
         drawTitle(tabName ?? crumbs.last ?? "Files")
         if showsModeSwitch { drawModeSwitch() }
         // The Agents side is drawn in the rest (AgentRail), in place of the buttons, the path and the tree.
-        if showsModeSwitch && sidebar.mode == .agents { return }
+        let side = showsModeSwitch ? sidebar.side() : 0
+        guard side < 1 else { return }
+        var files = self
+        files.layout = SidebarLayout(area: UIRect(x: a.x - (side * a.width).rounded(), y: a.y, width: a.width, height: a.height), scale: scale)
+        files.drawFiles(crumbs)
+    }
+
+    /// The files' side: its buttons, the path and the tree.
+    private func drawFiles(_ crumbs: [String]) {
+        let a = layout.area, tree = sidebar.tree, folder = tree.root
         for button in SidebarButton.allCases {
             let r = layout.button(button.rawValue)
             let on = button == .pin && sidebar.pinned != nil

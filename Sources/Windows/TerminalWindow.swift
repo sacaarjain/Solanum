@@ -586,6 +586,10 @@ final class TerminalWindow {
             let f = a.shown
             for i in panes.indices where panes[i].group === a.group && tucksAway(panes[i]) { l.tabShown[i] = f }
         }
+        // A worker coming out beside its Lead, or going back, in a project collapsed.
+        for (id, m) in tabMotions {
+            if let i = panes.firstIndex(where: { $0.id == id }) { l.tabShown[i] = m.shown }
+        }
         // Windows' shells, beside the ssh hosts button.
         l.hasShellButton = true
         // The pills' strip down the right edge, when they go there.
@@ -645,9 +649,36 @@ final class TerminalWindow {
     }
     private var groupMotion: GroupMotion?
 
+    /// A tab coming out of a collapsed group, or going back into it: how much of it shows, eased at both ends so it's seen as a
+    /// slide, as on the Mac.
+    private struct TabMotion {
+        let from: Float, to: Float
+        let start = Date()
+        static let duration: Double = 0.34
+        var progress: Float { Float(min(Date().timeIntervalSince(start) / Self.duration, 1)) }
+        var shown: Float {
+            let t = progress, e = t < 0.5 ? 4 * t * t * t : 1 - pow(2 - 2 * t, 3) / 2
+            return from + (to - from) * e
+        }
+    }
+    /// By the tabs' ids.
+    private var tabMotions: [UInt: TabMotion] = [:]
+
+    /// Tabs whose place in a collapsed project changed (`was`: those hidden before): each slides out of, or back into, the strip.
+    private func moveTucked(from was: Set<UInt>) {
+        guard animatesSidebars else { return }
+        let now = Set(hiddenTabs.map { panes[$0].id })
+        for pane in panes where was.contains(pane.id) != now.contains(pane.id) && pane.group?.collapsed == true && pane.group !== groupMotion?.group {
+            let to: Float = now.contains(pane.id) ? 0 : 1
+            tabMotions[pane.id] = TabMotion(from: tabMotions[pane.id]?.shown ?? 1 - to, to: to)
+        }
+        if !tabMotions.isEmpty { _ = SetTimer(hwnd, Self.groupTimer, 10, nil) }
+    }
+
     private func groupStep() {
-        guard let a = groupMotion, a.progress < 1 else {
-            groupMotion = nil
+        tabMotions = tabMotions.filter { $0.value.progress < 1 }
+        if let a = groupMotion, a.progress >= 1 { groupMotion = nil }
+        guard groupMotion != nil || !tabMotions.isEmpty else {
             KillTimer(hwnd, Self.groupTimer)
             settleTabScroll()
             invalidate()
@@ -1005,6 +1036,7 @@ final class TerminalWindow {
 
     private func activate(_ i: Int) {
         let previous = panes.indices.contains(activeIndex) ? panes[activeIndex] : nil
+        let tucked = Set(hiddenTabs.map { panes[$0].id })
         previous?.setFocused(false)
         // Going to the other column leaves the one before as that column's active tab.
         if let previous, previous !== panes[i], previous.column != panes[i].column, panes.contains(where: { $0 === previous }) {
@@ -1013,6 +1045,7 @@ final class TerminalWindow {
         activeIndex = i
         // Gone into, a tab brings its collapsed group open; a project's stays, the tab showing beside its Lead.
         if let g = panes[i].group, g.collapsed, ProjectBook.project(for: g) == nil { g.collapsed = false }
+        moveTucked(from: tucked)
         syncLeftSidebar()
         panes[i].setFocused(isFocused && !sidebarHasFocus && !panes[i].editorFocused)
         // A restored tab's agent or ssh session carries on once it's shown (the other column's too, while split).
@@ -2506,8 +2539,11 @@ final class TerminalWindow {
             // The left one switches between its files and its agents (the Agents side, under its title row).
             view.showsModeSwitch = sidebar === left
             view.draw()
-            if sidebar === left && left.mode == .agents {
-                agentRail.draw(on: target, area: SidebarModeSwitch.rail(SidebarLayout(area: area, scale: scale)), scale: scale, window: self, active: pane)
+            let side = sidebar === left ? left.side() : 0
+            if side > 0 {
+                var rail = SidebarModeSwitch.rail(SidebarLayout(area: area, scale: scale))
+                rail.x += ((1 - side) * area.width).rounded()
+                agentRail.draw(on: target, area: rail, scale: scale, window: self, active: pane)
             }
             sol_canvas_pop_clip(target.raw)
             sol_canvas_fill_rect(target.raw, edge, visible.y, 1, visible.height, TerminalPalette.foreground, 0.10)
@@ -2651,7 +2687,7 @@ final class TerminalWindow {
     func setSidebarMode(_ mode: SidebarMode) {
         if !left.isVisible { toggleSidebar(left) }
         guard mode != left.mode else { return }
-        left.mode = mode
+        if animatesSidebars { left.mode = mode } else { left.setMode(mode) }
         if !panes.isEmpty { saveSidebarPlace(to: leftActivePane) }
         agentRail.leave()
         _ = SetTimer(hwnd, Self.promptPanelTimer, 16, nil)
@@ -2659,6 +2695,8 @@ final class TerminalWindow {
     }
 
     var sidebarMode: SidebarMode { left.mode }
+    /// For tests: which side the left sidebar shows that many seconds from now (see `FileSidebar.side`).
+    func sidebarSideForTest(after t: Double) -> Float { left.side(now: Date().addingTimeInterval(t)) }
     var leftSidebarVisible: Bool { left.isVisible }
     /// For tests: shows the left sidebar (or hides it).
     func showLeftSidebarForTest(_ on: Bool) { if left.isVisible != on { toggleSidebar(left) } }
@@ -6549,6 +6587,7 @@ final class TerminalWindow {
     func setCollapsed(_ group: TabGroup, _ collapsed: Bool) {
         guard group.collapsed != collapsed else { return }
         group.collapsed = collapsed
+        tabMotions = [:]
         // Its tabs slide into the chip, or out of it, unless Windows has animations off.
         if animatesSidebars {
             groupMotion = GroupMotion(group: group, opening: !collapsed)
