@@ -134,8 +134,8 @@ Themes that break a rule are listed and left out. It's safe to run again.
 ### 9. Point Solanum at it
 
 In `Sources/Core/ThemeService.swift`, set `defaultURL` to the service's address and build. Until then, anyone can
-try it with `"themes-service": "https://…"` in Solanum's config file (or `SOLANUM_THEMES_SERVICE=https://…` in the
-environment). The app then:
+try it with a line `themes-service = https://…` in Solanum's config file (`~/.config/solanum/config` on the Mac, the
+same file Settings writes on Windows), or `SOLANUM_THEMES_SERVICE=https://…` in the environment. The app then:
 
 - lists themes from the service, with likes and install counts, and Report;
 - publishes from Settings › Themes › Share Theme… › Publish to Marketplace…, after signing in with GitHub;
