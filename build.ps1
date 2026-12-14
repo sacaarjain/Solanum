@@ -54,6 +54,38 @@ if ($mediaSources | Where-Object { Is-Newer $_ $mediaObject }) {
     if ($LASTEXITCODE -ne 0) { Write-Error 'media.cpp failed to compile (the errors are above).' }
 }
 
+# The Web Pages extension's web view, WebView2 (webview.cpp). Its SDK, the headers and the loader linked in statically
+# (so no DLL ships beside Solanum), comes from Microsoft's NuGet package, fetched once into build\ and checked against
+# the hash of the version pinned here. The runtime itself is Edge's, already on Windows 10 and 11.
+$webView2Version = '1.0.4191.47'
+$webView2Hash = 'F492BBF547D0DA329553B6727435B677579B1E9F91CC9E4A1AD029366D5F23D0'
+$webView2 = "$PWD\build\webview2-$webView2Version"
+if (-not (Test-Path "$webView2\build\native\include\WebView2.h")) {
+    Write-Host "> Fetching the WebView2 SDK $webView2Version..."
+    New-Item -ItemType Directory -Force -Path build | Out-Null
+    $package = "$PWD\build\webview2-$webView2Version.zip"
+    $ProgressPreference = 'SilentlyContinue'
+    Invoke-WebRequest -UseBasicParsing -OutFile $package `
+        "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$webView2Version/microsoft.web.webview2.$webView2Version.nupkg"
+    if ((Get-FileHash -Algorithm SHA256 $package).Hash -ne $webView2Hash) {
+        Remove-Item $package
+        Write-Error "The WebView2 SDK downloaded isn't the one expected (its SHA-256 differs), so it wasn't used."
+    }
+    Expand-Archive -Force $package $webView2
+    Remove-Item $package
+}
+$webView2Arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+$webView2Loader = "$webView2\build\native\$webView2Arch\WebView2LoaderStatic.lib"
+$webviewObject = "$objects\webview.obj"
+$webviewSources = 'Sources\Windows\CCanvas\webview.cpp', 'Sources\Windows\CCanvas\webview.h'
+if ($webviewSources | Where-Object { Is-Newer $_ $webviewObject }) {
+    Write-Host '> Compiling the web view...'
+    $wArgs = @('/nologo', '/MD', '/std:c++17', '/EHsc', '/c', '/D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH', '-Wno-everything', "/I$webView2\build\native\include")
+    if ($Debug) { $wArgs += '/Od', '/Zi' } else { $wArgs += '/O2' }
+    & clang-cl @wArgs "/Fo$webviewObject" 'Sources\Windows\CCanvas\webview.cpp'
+    if ($LASTEXITCODE -ne 0) { Write-Error 'webview.cpp failed to compile (the errors are above).' }
+}
+
 # The icon, and the Quantum Moon's script, symbol and font, need a resource compiler: LLVM's comes with Swift, and
 # Windows' with its SDK. Without either Solanum still works, with the generic icon and no reading on the Quantum Moon,
 # so a problem here doesn't stop the build.
@@ -88,7 +120,7 @@ $map | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 "$objects\output-fil
 if ($LASTEXITCODE -ne 0) { Write-Error 'Swift failed to compile (the errors are above).' }
 
 # Nothing to link when nothing has changed since the programs were made.
-$inputs = @($swiftObjects) + $canvasObject + $mediaObject + @(if (Test-Path $iconResource) { $iconResource })
+$inputs = @($swiftObjects) + $canvasObject + $mediaObject + $webviewObject + @(if (Test-Path $iconResource) { $iconResource })
 $newest = ($inputs | ForEach-Object { (Get-Item $_).LastWriteTime } | Measure-Object -Maximum).Maximum
 $programs = "$out\Solanum.exe", "$out\Solanum-test.exe"
 $kind = if ($Debug) { 'debug' } else { 'release' }
@@ -101,7 +133,9 @@ if ($upToDate) {
     # The linker announces the import library it makes for each program, which nothing here uses.
     # comdlg32: the Open dialog, for uploading files to an ssh host.
     # WindowsApp, propsys: PDFs and media's details (media.cpp).
-    function Link-Program { & swiftc -module-name Solanum @swiftObjects $canvasObject $mediaObject @linkIcon -lcomdlg32 -lWindowsApp -lpropsys @args 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -notmatch 'Creating library' } | Write-Host }
+    # WebView2's loader, and crypt32, shlwapi, version, ole32: the web view (webview.cpp).
+    function Link-Program { & swiftc -module-name Solanum @swiftObjects $canvasObject $mediaObject $webviewObject @linkIcon -lcomdlg32 -lWindowsApp -lpropsys `
+        -Xlinker $webView2Loader -lcrypt32 -lshlwapi -lversion -lole32 -ladvapi32 -lshell32 @args 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -notmatch 'Creating library' } | Write-Host }
     Link-Program -o "$out\Solanum-test.exe"
     if ($LASTEXITCODE -ne 0) { Write-Error 'Linking Solanum-test.exe failed.' }
     # A running Solanum.exe can't be overwritten, but it can be renamed: it carries on as Solanum.old-<time>.exe and the
