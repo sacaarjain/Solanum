@@ -30,6 +30,8 @@ struct ChatPlan: Equatable {
         /// What the Lead knows of its part, and the code it should read first (start_workers' context, read_first).
         var context = ""
         var readFirst: [ReadFirst] = []
+        /// Its own worktree (true) or the Lead's folder (false), over the plan's `worktrees`; nil, as the plan says.
+        var worktree: Bool?
     }
     struct ReadFirst: Equatable {
         let path: String
@@ -58,18 +60,23 @@ struct ChatPlan: Equatable {
             }
             return Worker(name: ProjectTools.cleanName(name) ?? name, task: w["task"] as? String ?? "", files: w["files"] as? [String] ?? [],
                           why: (w["why"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-                          context: (w["context"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), readFirst: reads)
+                          context: (w["context"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), readFirst: reads,
+                          worktree: w["worktree"] as? Bool)
         }
         keep = (input["keep"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         handoff = (input["handoff"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         worktrees = input["worktrees"] as? Bool ?? true
     }
 
+    /// Whether `w` gets a worktree of its own: its own say, else the plan's.
+    func ownWorktree(_ w: Worker) -> Bool { w.worktree ?? worktrees }
+
     /// start_workers' arguments for it.
     var startArguments: [String: Any] {
         ["worktrees": worktrees, "handoff": handoff, "workers": workers.map { w -> [String: Any] in
             var d: [String: Any] = ["name": w.name, "task": w.task]
             if !w.files.isEmpty { d["files"] = w.files }
+            if let own = w.worktree { d["worktree"] = own }
             if !w.context.isEmpty { d["context"] = w.context }
             if !w.readFirst.isEmpty {
                 d["read_first"] = w.readFirst.map { r -> [String: Any] in

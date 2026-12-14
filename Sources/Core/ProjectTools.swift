@@ -90,6 +90,17 @@ enum ProjectTools {
     static let handoffProperty: [String: Any] = ["type": "string", "description":
         "What you've learned that every worker needs, so it can start working instead of exploring: the design in brief, the key files (paths, and what's in each), decisions made, conventions, how to build and run the checks, and what they can't run. Markdown; each worker gets it in its brief. Without it, the project's last handoff is used."]
 
+    /// A worker's own say on where it works, over the plan's worktrees flag: a plan can give one piece its own branch and
+    /// let another (new files, say) work in the Lead's folder on files of its own. The Mac honours it; Windows doesn't
+    /// yet, so it isn't offered there.
+    static let worktreeProperty: [String: Any] = {
+        #if os(Windows)
+        return [:]
+        #else
+        return ["worktree": ["type": "boolean", "description": "This worker only: true, its own worktree and branch (a risky change, one easy to throw away); false, it works in your folder on its files (new files that should land with your checkout). Without it, the plan's worktrees."]]
+        #endif
+    }()
+
     static let contextProperty: [String: Any] = ["type": "string", "description":
         "What you know that this worker in particular needs, beyond the handoff: what you found about its part (where things are, how they work, what's broken and why), decisions, dead ends to skip. Write it so it can start on the change, not on finding its way."]
 
@@ -116,10 +127,10 @@ enum ProjectTools {
                             "name": ["type": "string", "description": "Short, lowercase, words joined by dashes."],
                             "task": ["type": "string", "description": "The whole task, standing on its own, as start_workers would get it."],
                             "why": ["type": "string", "description": "Why it's a worker of its own, in a few words, for the card: \"risky auth change, wants its own branch\"."],
-                            "files": ["type": "array", "items": ["type": "string"], "description": "With worktrees: false, the files it may change."],
+                            "files": ["type": "array", "items": ["type": "string"], "description": "Working in your folder (worktrees: false, or its own worktree: false), the files it may change."],
                             "context": contextProperty,
                             "read_first": readFirstProperty,
-                          ]]],
+                          ].merging(worktreeProperty) { a, _ in a }]],
               "keep": ["type": "string", "description": "What you'll do yourself, and why (or empty)."],
               "handoff": handoffProperty,
               "worktrees": ["type": "boolean", "description": "As for start_workers (default true)."]],
@@ -133,7 +144,7 @@ enum ProjectTools {
                             "files": ["type": "array", "items": ["type": "string"], "description": "For workers sharing your folder: the files it may change (paths, folders or globs like src/api/**, relative to your folder). Its edits elsewhere are refused."],
                             "context": contextProperty,
                             "read_first": readFirstProperty,
-                          ]]],
+                          ].merging(worktreeProperty) { a, _ in a }]],
               "handoff": handoffProperty,
               "setup": ["type": "string", "description": "A shell command each worker's folder runs before its Claude Code starts, with its environment set (SOLANUM_WORKER, SOLANUM_WORKER_INDEX, SOLANUM_PORT and env): to give each its own copy of what it runs, e.g. \"cp test.db test-$SOLANUM_WORKER.db\" or \"npm ci\". Without it, the project's last setup is used."],
               "env": ["type": "object", "additionalProperties": ["type": "string"], "description": "Environment variables for every worker (values may use $SOLANUM_PORT, $SOLANUM_WORKER…): e.g. {\"PORT\": \"$SOLANUM_PORT\", \"DATABASE_URL\": \"sqlite:test-$SOLANUM_WORKER.db\"}."],

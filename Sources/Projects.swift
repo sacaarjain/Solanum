@@ -291,12 +291,15 @@ enum Projects {
         case .success(let a): ask = a
         }
 
-        // Their worktrees (git, here).
+        // Their worktrees (git, here): each worker's own say (its worktree), else the plan's (worktrees).
+        let planOwn = req.args["worktrees"] as? Bool ?? true
+        var ownSay: [String: Bool] = [:]
+        for w in asked { if let n = (w["name"] as? String).flatMap(ProjectTools.cleanName), let o = w["worktree"] as? Bool { ownSay[n] = o } }
         var notes: [String] = []
         var prepared: [String: Prepared] = [:]
         var failed: [String] = []
         var checkout: ProjectWorktrees.Checkout?
-        if req.args["worktrees"] as? Bool ?? true {
+        if ask.workers.contains(where: { ownSay[$0.name] ?? planOwn }) {
             let r = sh(ProjectWorktrees.checkoutScript, in: ask.folder)
             checkout = r.ok ? ProjectWorktrees.parseCheckout(r.out) : nil
             if checkout == nil {
@@ -306,12 +309,35 @@ enum Projects {
                 checkout = nil
             }
         }
+        /// It works in the Lead's folder: no repository to make it a worktree in, or it (or the plan) said so.
+        func shares(_ name: String) -> Bool { checkout == nil || !(ownSay[name] ?? planOwn) }
+
+        // Sharing the folder: the files each such worker asked for, relative to the project's folder, clashing with no
+        // one's (before any worktree is made, so a clash starts nothing).
+        var claimed: [String: [String]] = [:]
+        if ask.workers.contains(where: { shares($0.name) }) {
+            let prefix = ask.folder == ask.root ? "" : ask.folder.hasPrefix(ask.root + "/") ? String(ask.folder.dropFirst(ask.root.count + 1)) + "/" : nil
+            for w in asked {
+                guard let name = (w["name"] as? String).flatMap(ProjectTools.cleanName), shares(name) else { continue }
+                let files = ProjectTools.files(w)
+                guard !files.isEmpty else { continue }
+                guard let prefix else {
+                    return ProjectTools.reply("Workers' files are relative to the project's folder, \(ask.root), and you're outside it now: start them from there.", error: true)
+                }
+                claimed[name] = files.map { prefix + $0 }
+            }
+            let clashes = ProjectClaims.clashes(ask.workers.compactMap { w in claimed[w.name].map { (w.name, $0) } }, existing: ask.claims)
+            if !clashes.isEmpty {
+                return ProjectTools.reply("Workers sharing a folder need files of their own, and these overlap: " + clashes.joined(separator: "; ") + ". Nothing was started.", error: true)
+            }
+        }
+
         if let c = checkout {
             var carry = ProjectWorktrees.carryOver(in: c.top)
             let included = ProjectWorktrees.parseIncluded(sh(ProjectWorktrees.includeScript, in: c.top).out)
             carry.folders += included.folders.filter { !carry.folders.contains($0) }
             carry.files += included.files.filter { !carry.files.contains($0) }
-            for w in ask.workers {
+            for w in ask.workers where !shares(w.name) {
                 let r = sh(ProjectWorktrees.addScript(top: c.top, name: w.name), in: c.top)
                 guard r.ok, let added = ProjectWorktrees.parseAdded(r.out) else {
                     let why = r.err.split(separator: "\n").first.map(String.init) ?? "git failed"
@@ -330,31 +356,12 @@ enum Projects {
             }
         }
 
-        // Sharing the folder: the files each worker asked for, relative to the project's folder, clashing with no one's.
-        var claimed: [String: [String]] = [:]
-        if checkout == nil {
-            let prefix = ask.folder == ask.root ? "" : ask.folder.hasPrefix(ask.root + "/") ? String(ask.folder.dropFirst(ask.root.count + 1)) + "/" : nil
-            for w in asked {
-                guard let name = (w["name"] as? String).flatMap(ProjectTools.cleanName) else { continue }
-                let files = ProjectTools.files(w)
-                guard !files.isEmpty else { continue }
-                guard let prefix else {
-                    return ProjectTools.reply("Workers' files are relative to the project's folder, \(ask.root), and you're outside it now: start them from there.", error: true)
-                }
-                claimed[name] = files.map { prefix + $0 }
-            }
-            let clashes = ProjectClaims.clashes(ask.workers.compactMap { w in claimed[w.name].map { (w.name, $0) } }, existing: ask.claims)
-            if !clashes.isEmpty {
-                return ProjectTools.reply("Workers sharing a folder need files of their own, and these overlap: " + clashes.joined(separator: "; ") + ". Nothing was started.", error: true)
-            }
-        }
-
         // Their tabs (main thread again).
         return onMain {
             guard let pane = allPanes.first(where: { $0.paneID == ask.pane }), let lead = pane.tab, let column = lead.owner as? TabColumn else {
                 return ProjectTools.reply("Your tab closed before the workers could start.", error: true)
             }
-            let starting = ask.workers.filter { checkout == nil || prepared[$0.name] != nil }
+            let starting = ask.workers.filter { shares($0.name) || prepared[$0.name] != nil }
             guard !starting.isEmpty else { return ProjectTools.reply((failed + notes).joined(separator: "\n"), error: true) }
             let wasProject = lead.group?.project != nil
             let project = promote(lead, pane: pane.paneID, in: column, folder: ask.folder)
@@ -401,6 +408,9 @@ enum Projects {
                     if r.memory { extras.append("your Claude Code memory shared") }
                     if !extras.isEmpty { line += " (" + extras.joined(separator: "; ") + ")" }
                     lines.append(line)
+                } else if checkout != nil {
+                    let files = claimed[w.name] ?? []
+                    lines.append("- \(w.name): in your folder, " + (files.isEmpty ? "with no files of its own" : "on " + files.joined(separator: ", ")))
                 }
             }
             column.refreshTabBar()
@@ -413,7 +423,9 @@ enum Projects {
             }
             let names = starting.map(\.name).joined(separator: ", ")
             var text: String
-            if let c = checkout {
+            if let c = checkout, starting.contains(where: { prepared[$0.name] == nil }) {
+                text = "Started \(starting.count) worker\(starting.count == 1 ? "" : "s"): those with worktrees of their own made from your commit \(c.head), the rest in your folder on their own files:\n" + lines.joined(separator: "\n")
+            } else if let c = checkout {
                 text = "Started \(starting.count) worker\(starting.count == 1 ? "" : "s") in worktrees of their own, made from your commit \(c.head):\n" + lines.joined(separator: "\n")
             } else {
                 text = "Started \(starting.count) worker\(starting.count == 1 ? "" : "s"): \(names), each in a tab beside yours, in \(FilePaths.abbreviate(ask.folder, home: NSHomeDirectory()))."

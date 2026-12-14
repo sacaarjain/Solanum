@@ -1186,6 +1186,28 @@ enum CoreSelfTest {
                   && report1.workers[1].shared && report1.workers[1].files == 4 && report1.workers[1].added == 88 && report1.workers[1].branch == nil
                   && !report1.workers[2].mergeable && report1.workers[2].merge == "commit or stash package.json first", "\(report1)")
             check("chat: a report's facts line", ChatCards.factsLine(report1.workers[0]) == "3 files · 2 commits · merges cleanly into main · 38k tokens · 6 min", ChatCards.factsLine(report1.workers[0]))
+            check("chat: a shared worker's files in its facts", ChatCards.factsLine(report1.workers[1], claims: ["Sources/Export/**"]).hasPrefix("4 files, all in Sources/Export/** · already in your checkout")
+                  && ChatCards.factsLine(report1.workers[0], claims: ["x/**"]).hasPrefix("3 files · ")
+                  && ChatCards.stillRunning(["bump-deps"]) == "bump-deps still running" && ChatCards.stillRunning(["a", "b"]) == "2 still running" && ChatCards.stillRunning([]) == nil,
+                  ChatCards.factsLine(report1.workers[1], claims: ["Sources/Export/**"]))
+            let mixed = ChatPlan(id: "p", input: ["summary": "s", "worktrees": true, "workers": [
+                ["name": "fix-login", "task": "a"], ["name": "csv-export", "task": "b", "worktree": false, "files": ["Sources/Export/**"]]]])
+            let allShared = ChatPlan(id: "q", input: ["summary": "s", "worktrees": false, "workers": [["name": "a", "task": "a"], ["name": "b", "task": "b", "worktree": true]]])
+            let startArgs = mixed.startArguments["workers"] as? [[String: Any]] ?? []
+            check("chat: a plan's workers each say where they work", mixed.ownWorktree(mixed.workers[0]) && !mixed.ownWorktree(mixed.workers[1])
+                  && !allShared.ownWorktree(allShared.workers[0]) && allShared.ownWorktree(allShared.workers[1])
+                  && ChatText.planChip(mixed.workers[0], in: mixed).text == "own worktree · solanum/fix-login"
+                  && ChatText.planChip(mixed.workers[1], in: mixed).text == "same worktree · Sources/Export/**"
+                  && ChatText.planChip(allShared.workers[0], in: allShared).text == "same worktree"
+                  && startArgs.first?["worktree"] == nil && startArgs.last?["worktree"] as? Bool == false, "\(startArgs)")
+            #if !os(Windows)
+            let perWorker = ["propose_plan", "start_workers"].map { name -> Bool in
+                let t = ProjectTools.definitions.first { $0["name"] as? String == name }
+                let props = ((t?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])?["workers"] as? [String: Any]
+                return ((props?["items"] as? [String: Any])?["properties"] as? [String: Any])?["worktree"] != nil
+            }
+            check("projects: each worker can have its own worktree or not", perWorker == [true, true], "\(perWorker)")
+            #endif
             let fullBrief = ProjectTools.brief(name: "bump-deps", task: "Bump every dependency.\nKeep majors.", project: "p", worktree: .init(branch: "solanum/bump-deps", folder: "/x", base: "abc"))
             let handed = ProjectTools.brief(name: "a", task: "Do x.", project: "p", handoff: "Key file: Sources/X.swift (the parser).")
             check("projects: the handoff goes in the brief", handed.contains("What the Lead already knows") && handed.contains("Sources/X.swift")
