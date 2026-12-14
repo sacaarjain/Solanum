@@ -6,8 +6,9 @@ import AppKit
 //   and how many may run at once. The choices reach the Lead with its introduction, and are kept (ProjectSetup) for
 //   the engine to hold workers to.
 // - New worker ("+ New worker" in the rail, New Worker… on the project chip, or anything posting solanumAddWorker with
-//   the Lead's pane): its name and task, and whether it gets a worktree of its own; started as the Lead would start
-//   it (start_workers), and the Lead is told.
+//   the Lead's pane): its name and task, the context it starts with (none, a copy of the Lead's or a worker's, words of
+//   your own, or the Lead's to decide), and whether it gets a worktree of its own; started as the Lead would start it
+//   (start_workers), and the Lead is told (or, when it's the Lead's to decide, asked to start it).
 // - Clean up old worktrees (the Agents side's "N old worktrees · Clean up…"): the repository's worktrees no one's in,
 //   each with what removing it loses, and a button that removes the ticked ones.
 // - "This tab is now a project · Undo", for a few seconds after a tab becomes a project.
@@ -300,6 +301,9 @@ final class ProjectSheet: NSView, NSTextFieldDelegate {
     }
     /// Dev aid: the hit ids drawn on the card.
     var devHits: [String] { canvas.hits.map(\.id) }
+    /// Dev aid: picks `value` in the sheet's dropdown (the New worker sheet's Copy from), as its menu would.
+    fileprivate(set) var devChoose: ((String) -> Bool)?
+    func devPick(_ value: String) -> Bool { devChoose?(value) ?? false }
     /// Dev aid: types `text` into field `i`.
     func devType(_ i: Int, _ text: String) {
         guard fields.indices.contains(i) else { return }
@@ -433,16 +437,63 @@ enum ProjectSheets {
         let nameField = sheet.field("", placeholder: suggested)
         let taskField = sheet.field("", placeholder: "What it should do, and how to check it", mono: true, lines: 4)
         let filesField = sheet.field("", placeholder: "Sources/Export/**, docs/export.md", mono: true)
+        let contextField = sheet.field("", placeholder: "What it should know: where things are, decisions made, what to skip", mono: true, lines: 4)
         var own = true
         var reports = true
         var problem: String?
         var starting = false
+        // Its context: 0 none, 1 a copy of a member's (`from`, summed up or `whole`), 2 written here, 3 the Lead's to decide.
+        var context = 0
+        let members = ["lead"] + column.tabs(in: g).compactMap { $0.worker?.name }
+        var from = "lead"
+        var whole = 0
+        // Each member's context size, for Whole conversation's cost (nil inside: no session to read it from).
+        var sizes: [String: Int?] = [:]
+        func title(_ m: String) -> String { m == "lead" ? "The Lead" : m }
+        func measure(_ m: String) {
+            guard sizes[m] == nil, case .success(let src) = Projects.contextSource(m, lead: lead) else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let n = Projects.contextSize(src)
+                DispatchQueue.main.async { sizes[m] = .some(n); sheet.redraw() }
+            }
+        }
+        sheet.devChoose = { m in
+            guard members.contains(m) else { return false }
+            from = m
+            measure(m)
+            sheet.redraw()
+            return true
+        }
+        var sent = false
         let submit = {
-            guard !starting else { return }
+            guard !starting, !sent else { return }
             let name = ProjectTools.cleanName(nameField.stringValue.isEmpty ? suggested : nameField.stringValue) ?? suggested
             let task = taskField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !task.isEmpty else { problem = "Give it a task."; return sheet.redraw() }
+            if context == 3 {
+                // The Lead's to decide: nothing starts here; the Lead is asked to start it.
+                let ended = task.last.map { ".!?".contains($0) } ?? false
+                Projects.tell(lead, "[Solanum] The user wants a new worker, \(name): \(task)\(ended ? "" : ".") Decide what context it needs (your own knowledge in context/handoff, read_first, warm: true or context_from) and start it with start_workers.")
+                sent = true
+                problem = nil
+                sheet.redraw()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { sheet.close() }
+                return
+            }
+            let written = contextField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if context == 2, written.isEmpty { problem = "Write what it should know, or pick None."; return sheet.redraw() }
             var worker: [String: Any] = ["name": name, "task": task, "worktree": own, "reports": reports]
+            switch context {
+            case 1:
+                worker["context_from"] = from
+                worker["context_depth"] = whole == 1 ? "full" : "summary"
+            case 2:
+                worker["context"] = written
+                worker["context_by"] = "user"
+                worker["warm"] = false
+            default:
+                worker["warm"] = false
+            }
             let files = filesField.stringValue.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
             if !own, !files.isEmpty { worker["files"] = files }
             var args: [String: Any] = ["workers": [worker], "worktrees": own]
@@ -457,7 +508,9 @@ enum ProjectSheets {
                     return sheet.redraw()
                 }
                 sheet.close()
-                Projects.tell(lead, "[Solanum] The user started a worker of their own, \(name), with this task: \"\(task)\". " + (reports
+                let given = context == 1 ? " It started with " + (whole == 1 ? "a fork of \(from == "lead" ? "your" : from + "'s") conversation." : "a digest of \(from == "lead" ? "your" : from + "'s") context.")
+                    : context == 2 ? " They wrote it some context of their own." : ""
+                Projects.tell(lead, "[Solanum] The user started a worker of their own, \(name), with this task: \"\(task)\".\(given) " + (reports
                     ? "It reports to you when it's done, like the others."
                     : "It's theirs: its results and questions stay in its tab, so you won't hear from it unless it tells you."))
             }
@@ -476,8 +529,75 @@ enum ProjectSheets {
             c.fieldLabel("Task", x: pad, y: y, width: inner)
             y += 22
             s.place(taskField, in: NSRect(x: pad, y: y, width: inner, height: 92), on: c)
-            y += 92 + 18
+            y += 92 + 16
+            // Its context.
+            c.fieldLabel("Context", x: pad, y: y, width: inner)
+            y += 22
+            c.segments(["None", "Copy from", "Write it", "Lead decides"], picked: context, id: "context", x: pad, y: y, width: inner) { i in
+                context = i
+                problem = nil
+                if i == 1 { measure(from) }
+                s.redraw()
+            }
+            y += 40
+            contextField.isHidden = context != 2
+            switch context {
+            case 1:
+                // Whose: a dropdown of the Lead and the workers; and how much: a summary, or the whole conversation.
+                let dw: CGFloat = 170
+                let dr = NSRect(x: pad, y: y, width: dw, height: 32)
+                c.box(dr, focused: c.hover == "from")
+                c.text(title(from), .systemFont(ofSize: 13), th.foreground, x: dr.minX + 12, y: dr.minY + 7, width: dw - 40)
+                c.symbol("chevron.down", NSRect(x: dr.maxX - 26, y: dr.minY + 8, width: 16, height: 16), th.dimText, size: 10, weight: .semibold)
+                c.hit(dr, "from") { [weak c] in
+                    guard let c else { return }
+                    let menu = NSMenu()
+                    for m in members {
+                        menu.addItem(ActionMenuItem(title(m), checked: m == from) { from = m; measure(m); s.redraw() })
+                    }
+                    ThemedDropdown.show(menu, under: c, rect: dr, minWidth: dw)
+                }
+                c.segments(["Summary", "Whole conversation"], picked: whole, id: "depth", x: pad + dw + 10, y: y, width: inner - dw - 10) { i in
+                    whole = i
+                    if i == 1 { measure(from) }
+                    s.redraw()
+                }
+                y += 40
+                let said: String
+                if whole == 0 {
+                    said = "Solanum puts a digest of its session in the brief: its task, the files it changed, its commits and its latest messages."
+                } else {
+                    switch sizes[from] {
+                    case .some(.some(let n)): said = "A fork of its Claude Code conversation: reads ~\(max(1, Int((Double(n) / 1000).rounded())))k tokens every turn."
+                    case .some(.none): said = "Its Claude Code session can't be found to fork, so it gets the summary instead."
+                    case .none: said = "A fork of its Claude Code conversation. Measuring its context…"
+                    }
+                }
+                y += c.hint(said, x: pad, y: y, width: inner) + 16
+            case 2:
+                s.place(contextField, in: NSRect(x: pad, y: y, width: inner, height: 92), on: c)
+                y += 92 + 8
+                y += c.hint("It goes in its brief, as what you know of its part.", x: pad, y: y, width: inner) + 16
+            case 3:
+                y += c.hint("Nothing starts yet: the Lead is asked to work out what it needs to know and to start it.", x: pad, y: y, width: inner) + 16
+            default:
+                y += c.hint("It starts from its task alone.", x: pad, y: y, width: inner) + 16
+            }
             let name = ProjectTools.cleanName(nameField.stringValue.isEmpty ? suggested : nameField.stringValue) ?? suggested
+            if context == 3 {
+                filesField.isHidden = true
+                if let problem {
+                    y += c.paragraph(problem, ProjectFormCanvas.hintFont, th.red, x: pad, y: y, width: inner) + 12
+                }
+                if sent {
+                    c.symbol("checkmark", NSRect(x: pad, y: y + 7, width: 16, height: 18), th.accent, size: 13, weight: .bold)
+                    c.text("Sent to the Lead", .systemFont(ofSize: 13, weight: .medium), th.foreground, x: pad + 22, y: y + 7, width: inner - 22)
+                } else {
+                    let w = c.sheetButton("Send to the Lead", id: "start", right: pad + inner, y: y, primary: true) { submit() }
+                    c.sheetButton("Cancel", id: "cancel", right: pad + inner - w - 10, y: y, primary: false) { s.close() }
+                }
+                return y + 32 + 24
+            }
             y += c.checkbox("Own worktree", detail: own ? "solanum/\(name)" : "Works in the Lead's folder, on the files below", on: own, id: "own",
                             x: pad, y: y, width: inner, mono: own) { own.toggle(); s.redraw() } + 14
             if !own {

@@ -236,6 +236,7 @@ enum Projects {
         case "post_note": return postNote(req)
         case "read_notes": return readNotes(req)
         case "project_settings": return projectSettings(req)
+        case "read_context": return readContext(req)
         case "list_agents": return onMain { caller(req) == nil ? notInSolanum : ProjectTools.reply(listAgents()) }
         default: return ProjectTools.reply("Solanum has no tool named \(req.tool).", error: true)
         }
@@ -308,6 +309,8 @@ enum Projects {
         let mode = (req.args["mode"] as? String).flatMap { ProjectTools.workerModes.contains($0) ? $0 : nil } ?? "auto"
         typealias Ask = (pane: String, folder: String, workers: [(name: String, task: String)], root: String, claims: [String: [String]],
                          session: String?, settings: [String: Any])
+        // Whose context each worker starts with (context_from), by its name: found with the app's tabs.
+        var sources: [String: ContextSource] = [:]
         let checked: Result<Ask, ProjectTools.ProjectError> = onMain {
             guard let pane = caller(req) else { return .failure(.init(notInSolanumText)) }
             guard let lead = pane.tab, let column = lead.owner as? TabColumn else { return .failure(.init("This tab can't start workers.")) }
@@ -327,6 +330,17 @@ enum Projects {
             var claims: [String: [String]] = [:]
             if let g = lead.group { for t in column.tabs(in: g) { if let w = t.worker, !w.claims.isEmpty { claims[w.name] = w.claims } } }
             let session = leadSession(pane)
+            for w in asked {
+                guard let from = (w["context_from"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !from.isEmpty,
+                      let name = (w["name"] as? String).flatMap(ProjectTools.cleanName) else { continue }
+                if let d = w["context_depth"] as? String, !ContextDigest.depths.contains(d) {
+                    return .failure(.init("\(name)'s context_depth is summary or full. Nothing was started."))
+                }
+                switch contextSource(from, lead: pane) {
+                case .success(let src): sources[name] = src
+                case .failure(let e): return .failure(.init("\(name)'s context_from: " + e.message + " Nothing was started."))
+                }
+            }
             return ProjectTools.validate(asked, existing: existing, room: ProjectTools.maxWorkers - running).map {
                 (pane.paneID, folder, $0, lead.group?.project?.folder ?? folder, claims, session, settings)
             }
@@ -406,14 +420,37 @@ enum Projects {
         // will look for it.
         var warm: [String: [String]] = [:]
         var warmNotes: [String] = []
+        // Started with another member's context (context_from): the session each forks (a worker's, or the Lead's), and
+        // whose that is when it isn't the Lead's; or the member's digest, for its brief.
+        var forkOf: [String: String] = [:]
+        var forkName: [String: String] = [:]
+        var borrowed: [String: (from: String, text: String)] = [:]
         let leadContext = ask.session.flatMap(context(of:))
         for w in ask.workers where shares(w.name) || prepared[w.name] != nil {
             let raw = asked.first { ($0["name"] as? String).flatMap(ProjectTools.cleanName) == w.name } ?? [:]
+            if let src = sources[w.name] {
+                let label = src.member.isLead ? "your" : "\(src.member.name)'s"
+                if raw["context_depth"] as? String == "full" {
+                    if let id = src.session, let copies = placeForFork(id, cwd: prepared[w.name]?.cwd ?? ask.folder) {
+                        warm[w.name] = copies
+                        forkOf[w.name] = id
+                        if !src.member.isLead { forkName[w.name] = src.member.name }
+                        if let c = context(of: id) {
+                            warmNotes.append("\(w.name) is a fork of \(label) conversation, which reads ~\(ProjectReports.tokens(c)) tokens of context every turn.")
+                        }
+                        continue
+                    }
+                    warmNotes.append("\(w.name) got a digest of \(label) context instead of a fork: " + (src.session == nil ? "its Claude Code session couldn't be found." : "its transcript couldn't be found or copied."))
+                }
+                borrowed[w.name] = (src.member.isLead ? "you" : src.member.name, contextText(src, depth: "summary"))
+                continue
+            }
             let choice = WarmStart.decide(asked: raw["warm"] as? Bool ?? ask.settings["warm"] as? Bool, session: ask.session, context: leadContext)
             if let n = choice.note, !warmNotes.contains(n) { warmNotes.append(n) }
             guard choice.warm, let id = ask.session else { continue }
             if let copies = placeForFork(id, cwd: prepared[w.name]?.cwd ?? ask.folder) {
                 warm[w.name] = copies
+                forkOf[w.name] = id
             } else {
                 warmNotes.append("\(w.name) started cold: your conversation's transcript couldn't be found or copied for it to fork.")
             }
@@ -451,7 +488,7 @@ enum Projects {
                 tab.worker?.claims = claimed[w.name] ?? []
                 tab.worker?.cwd = ready?.cwd ?? ask.folder
                 if (asked.first { ($0["name"] as? String).flatMap(ProjectTools.cleanName) == w.name }?["reports"] as? Bool) == false { tab.worker?.reports = false }
-                let fork = warm[w.name] != nil ? ask.session : nil
+                let fork = warm[w.name] != nil ? forkOf[w.name] : nil
                 if let id = fork {
                     tab.worker?.forkedFrom = id
                     tab.worker?.forkCopies = warm[w.name] ?? []
@@ -475,13 +512,15 @@ enum Projects {
                 }
                 let brief = ProjectTools.brief(name: w.name, task: w.task, project: project.name, worktree: ready?.worktree, files: claimed[w.name] ?? [], handoff: project.handoff,
                                                 index: index, setup: project.setup, context: raw["context"] as? String ?? "", excerpts: excerpts, leadTranscript: leadTranscript,
-                                                forked: fork != nil)
+                                                forked: fork != nil, forkedFrom: forkName[w.name], contextByUser: raw["context_by"] as? String == "user",
+                                                borrowed: borrowed[w.name]?.text ?? "")
                 tab.focusedPane.pendingCommand = ProjectTools.launch(agent + " " + briefArgument(brief, project: project.name, worker: w.name), name: w.name, index: index, env: project.env, setup: project.setup)
                 column.startInBackground(tab)
                 if let r = ready {
                     var line = "- \(w.name): branch \(r.worktree.branch), in \(FilePaths.abbreviate(r.cwd, home: NSHomeDirectory()))"
                     var extras: [String] = []
-                    if fork != nil { extras.append("warm: a fork of your conversation") }
+                    if fork != nil { extras.append("warm: a fork of \(forkName[w.name].map { "\($0)'s" } ?? "your") conversation") }
+                    if let b = borrowed[w.name] { extras.append("with a digest of \(b.from == "you" ? "your" : b.from + "'s") context") }
                     if !r.brought.isEmpty { extras.append("brought over " + r.brought.joined(separator: ", ")) }
                     if r.memory { extras.append("your Claude Code memory shared") }
                     if !extras.isEmpty { line += " (" + extras.joined(separator: "; ") + ")" }
@@ -508,8 +547,12 @@ enum Projects {
                 text = "Started \(ProjectTools.plural(starting.count, "worker")) in \(one ? "a worktree of its own" : "worktrees of their own"), made from your commit \(c.head):\n" + lines.joined(separator: "\n")
             } else {
                 text = "Started \(ProjectTools.plural(starting.count, "worker")): \(names), \(one ? "in a tab" : "each in a tab") beside yours, in \(FilePaths.abbreviate(ask.folder, home: NSHomeDirectory()))."
-                let forks = starting.filter { warm[$0.name] != nil }.map(\.name)
+                let forks = starting.filter { warm[$0.name] != nil && forkName[$0.name] == nil }.map(\.name)
                 if !forks.isEmpty { text += " Warm (forks of your conversation): " + forks.joined(separator: ", ") + "." }
+                for w in starting {
+                    if let f = forkName[w.name] { text += " \(w.name) is a fork of \(f)'s conversation." }
+                    if let b = borrowed[w.name] { text += " \(w.name) starts with a digest of \(b.from == "you" ? "your" : b.from + "'s") context." }
+                }
             }
             for n in failed + notes + warmNotes { text += "\n" + n }
             let they = one ? "It" : "They"
@@ -518,7 +561,7 @@ enum Projects {
             if !project.checks.isEmpty { text += " Checks (\(project.checks)) run in each worker's folder when it reports; its report says how they went." }
             if project.budgetTokens > 0 { text += " The workers' budget: \(ProjectReports.tokens(project.budgetTokens)) tokens." }
             text += " Carry on with your own part; their reports come to you (wait_for waits for one)."
-            if project.handoff.isEmpty, warm.count < starting.count { text += " (No handoff given: a worker started cold begins from its task alone, and explores what it needs.)" }
+            if project.handoff.isEmpty, warm.count + borrowed.count < starting.count { text += " (No handoff given: a worker started cold begins from its task alone, and explores what it needs.)" }
             if checkout != nil { text += " When one is done, look at its branch and merge it." }
             return ProjectTools.reply(text)
         }
