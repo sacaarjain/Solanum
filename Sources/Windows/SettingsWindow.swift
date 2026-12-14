@@ -1912,7 +1912,7 @@ final class SettingsWindow {
                         wide("/select,\"\(custom.path)\"").withUnsafeBufferPointer { ShellExecuteW(nil, nil, exe.baseAddress, $0.baseAddress, nil, 1) }
                     }
                 })
-                items.append(MenuItem(title: "Share Theme…") { [weak self] in self?.shareTheme(spec) })
+                items.append(MenuItem(title: "Share Theme…") { [weak self] in self?.shareTheme(spec, at: (x, y)) })
                 items.append(.separator)
                 items.append(MenuItem(title: "Delete Theme") { ThemeFiles.delete(spec.name) })
             } else {
@@ -2155,14 +2155,96 @@ final class SettingsWindow {
     /// A theme of yours on its way to the marketplace.
     private var sharing = false
 
-    /// Proposes one of your own themes to the marketplace (see ThemeShare), after asking: it's public.
-    private func shareTheme(_ spec: ThemeSpec) {
+    /// Share Theme…, as on the Mac: a theme file, a link (for a theme without pictures), or the marketplace (see
+    /// ThemeMarketShare), from a menu where it was asked for.
+    private func shareTheme(_ spec: ThemeSpec, at point: (x: Float, y: Float)? = nil) {
         guard !sharing else { return }
         guard let file = AppSettings.shared.customThemeFiles[spec.name] else {
             return ask(DialogModel(title: "Pick one of your own themes to share",
                                    message: "\u{201C}\(spec.name)\u{201D} comes with Solanum. Make one with New Theme, or import one, then switch to it and share it from here.",
                                    primary: "OK", cancel: "Close") {})
         }
+        let contents: ThemePack.Contents
+        do { contents = try ThemeMarketShare.prepare(spec, file: file, author: ThemeMarketShare.storedSession()?.login ?? "") } catch {
+            return ask(DialogModel(title: "\u{201C}\(spec.name)\u{201D} can't be shared as it is", message: (error as? ThemePack.Problem)?.message ?? "\(error)",
+                                   primary: "OK", cancel: "Close") {})
+        }
+        let linkable = contents.pictures.isEmpty
+        var items = [
+            MenuItem(title: "Save Theme File\u{2026}", detail: "to send to anyone") { [weak self] in
+                guard let self, let path = ThemeMarketShare.saveFile(contents, owner: self.hwnd) else { return }
+                self.ask(DialogModel(title: "Theme file saved", message: "Opened in Solanum, on Windows or the Mac, \u{201C}\(URL(fileURLWithPath: path).lastPathComponent)\u{201D} installs the theme"
+                                        + (linkable ? "." : ", pictures and all."), primary: "Show in Folder", cancel: "Close") {
+                    _ = wide("explorer.exe").withUnsafeBufferPointer { exe in
+                        wide("/select,\"\(path)\"").withUnsafeBufferPointer { ShellExecuteW(nil, nil, exe.baseAddress, $0.baseAddress, nil, 1) }
+                    }
+                })
+            },
+            MenuItem(title: "Copy Link", isEnabled: linkable, detail: linkable ? "carries the theme itself" : "not with a picture: share the file") { [weak self] in
+                guard (try? ThemeMarketShare.copyLink(contents)) != nil else { return }
+                self?.ask(DialogModel(title: "Link copied", message: "Paste it anywhere. Clicked, it opens Solanum and offers to install \u{201C}\(spec.name)\u{201D}.",
+                                      primary: "OK", cancel: "Close") {})
+            },
+        ]
+        if ThemeService.enabled {
+            items.append(MenuItem(title: "Publish to Marketplace\u{2026}", detail: "after review") { [weak self] in self?.publishTheme(contents, name: spec.name) })
+        } else {
+            items.append(MenuItem(title: "Propose on GitHub\u{2026}") { [weak self] in self?.proposeTheme(spec, file: file) })
+        }
+        let at = point ?? linkRect("Share Theme\u{2026}").map { (x: $0.x, y: $0.y + $0.height) } ?? (x: Float(width) / 2, y: Float(height) / 2)
+        menu = MenuModel(items: items, anchorX: at.x, anchorY: at.y, above: at.y > Float(height) / 2, width: MenuView.width(for: items, canvas: canvas, scale: scale),
+                         window: UIRect(x: 0, y: 0, width: Float(width), height: Float(height)), scale: scale)
+        invalidate()
+    }
+
+    /// Publish to Marketplace…: signed in with GitHub first if need be (a code to type on github.com), then sent for review.
+    private func publishTheme(_ contents: ThemePack.Contents, name: String) {
+        let send = { [weak self] (session: String, login: String) in
+            guard let self else { return }
+            var c = contents
+            if (c.json["author"] as? String ?? "").isEmpty, !login.isEmpty { c.json["author"] = login }
+            self.dialog = nil
+            self.sharing = true
+            self.invalidate()
+            startThread {
+                let r = ThemeMarketShare.publish(c, session: session)
+                TerminalWindow.onAnyWindowThread { [weak self] in
+                    self?.sharing = false
+                    self?.ask(DialogModel(title: r.ok ? "\u{201C}\(name)\u{201D} sent for review" : "Couldn't publish it", message: r.message, primary: "OK", cancel: "Close") {})
+                }
+            }
+        }
+        if let s = ThemeMarketShare.storedSession() { return send(s.token, s.login) }
+        sharing = true
+        invalidate()
+        ThemeMarketShare.signIn(code: { [weak self] code in
+            self?.sharing = false
+            self?.showSignInCode(code)
+        }, wanted: { [weak self] in self?.dialog?.title == Self.signInTitle }, done: { [weak self] r in
+            self?.sharing = false
+            switch r {
+            case .success(let s): send(s.token, s.login)
+            case .failure(let p): self?.ask(DialogModel(title: "Couldn't sign in", message: p.message, primary: "OK", cancel: "Close") {})
+            }
+        })
+    }
+
+    private static let signInTitle = "Sign in with GitHub"
+
+    /// The code to type on GitHub, up while Solanum waits for it (Cancel stops waiting).
+    private func showSignInCode(_ code: ThemeService.DeviceCode) {
+        ask(DialogModel(title: Self.signInTitle,
+                        message: "Enter this code at \(code.verificationURL.replacingOccurrences(of: "https://", with: "")) to let Solanum publish themes as you:\n\n"
+                            + "\(code.userCode)\n\nSolanum waits here until you have. The themes service only learns your GitHub name.",
+                        primary: "Copy Code & Open GitHub", cancel: "Cancel") { [weak self] in
+            FieldClipboard.set(code.userCode)
+            ThemeMarketShare.open(code.verificationURL)
+            self?.showSignInCode(code)
+        })
+    }
+
+    /// Without a themes service: proposed to the GitHub repository as a pull request (see ThemeShare), after asking, as it's public.
+    private func proposeTheme(_ spec: ThemeSpec, file: URL) {
         ask(DialogModel(title: "Share \u{201C}\(spec.name)\u{201D}?",
                         message: "Its colors and pictures go to github.com/\(ThemeMarketplace.repository) as a public pull request from your GitHub account. "
                             + "Once it's merged, anyone can install it. Share only pictures you may share.",
