@@ -207,7 +207,13 @@ final class TerminalView: NSView, TerminalDelegate {
     var agentsPill: AgentsPillController? { (window?.windowController as? TerminalWindowController)?.agentsPillIfMade }
     /// The agent here finished, or stopped to ask something, while you weren't looking: what the agents pill says of it
     /// until you come to this tab (or it starts working again).
-    var agentNote: AgentsRunning.Note? { didSet { AgentsRunning.shared.setNeedsRefresh() } }
+    var agentNote: AgentsRunning.Note? {
+        didSet {
+            AgentsRunning.shared.setNeedsRefresh()
+            // Its tab's dot rings while there's news, as the edge strip's does.
+            if (agentNote == nil) != (oldValue == nil) { (tab?.owner as? TabColumn)?.tabBar.needsDisplay = true }
+        }
+    }
     /// Claude Code's session here, looked up again every few seconds (/clear starts a new one), and the process it was
     /// looked up for.
     private var claudeSession: (pid: pid_t, id: String?, at: Date)?

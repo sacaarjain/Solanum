@@ -4211,6 +4211,14 @@ final class TabBarView: NSView, NSTextFieldDelegate {
 
         if let agent = tab.agent {
             agent.draw(at: r.minX + pad, midY: r.midY, shown: tab.shownStatus)
+            // Unseen news (it finished or asked while you were elsewhere): a ring around its dot, as on the edge strip.
+            if tab.panes.contains(where: { $0.agentNote != nil }) {
+                let d: CGFloat = 6, x = r.minX + pad + AgentInfo.markSide + 3
+                (tab.shownStatus ?? agent.status).color.withAlphaComponent(0.45).setStroke()
+                let ring = NSBezierPath(ovalIn: NSRect(x: x, y: r.midY - d / 2, width: d, height: d).insetBy(dx: -2.5, dy: -2.5))
+                ring.lineWidth = 1.5
+                ring.stroke()
+            }
         } else if bell {
             let config = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold).applying(.init(paletteColors: [th.yellow]))
             if let img = NSImage(systemSymbolName: "bell.fill", accessibilityDescription: "Bell")?.withSymbolConfiguration(config) {
