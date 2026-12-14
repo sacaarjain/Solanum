@@ -566,6 +566,12 @@ final class ChatController {
     }
 
     /// A picture taken off (from its thumbnail): its "[Image #N]" goes from the text too.
+    /// How tall the chat draws a picture: as the terminal in this pane does (eight of its rows), no taller than the
+    /// tallest of them, so the two views match.
+    func pictureHeight(tallest: CGFloat) -> CGFloat {
+        CGFloat(ImageTokens.thumbnailHeight(cell: Double(pane?.fonts.cellH ?? 17), tallest: Double(tallest)))
+    }
+
     func removeImage(at i: Int) {
         guard images.indices.contains(i) else { return }
         let path = images[i]
@@ -893,6 +899,10 @@ final class ChatView: NSView, NSTextViewDelegate {
     let bar = ChatInputBar()
     let header = ChatHeader()
     let attachments = ChatAttachments()
+    /// The pictures' strip scrolls sideways when they don't all fit.
+    let attachScroll = NSScrollView()
+    /// How many pictures it had at the last layout: one added scrolls it to the end, to show it.
+    private var attachCount = 0
     let preview = ChatImagePreview()
     let suggestions = ChatSuggestions()
     /// Esc closed the list for the word starting here; it stays closed until another word.
@@ -959,8 +969,24 @@ final class ChatView: NSView, NSTextViewDelegate {
             self?.canvas.scrolled()
         }
         attachments.chat = self
-        attachments.isHidden = true
-        addSubview(attachments)
+        attachScroll.documentView = attachments
+        attachScroll.drawsBackground = false
+        attachScroll.hasHorizontalScroller = true
+        attachScroll.hasVerticalScroller = false
+        attachScroll.autohidesScrollers = true
+        attachScroll.scrollerStyle = .overlay
+        attachScroll.horizontalScrollElasticity = .allowed
+        attachScroll.verticalScrollElasticity = .none
+        attachScroll.borderType = .noBorder
+        attachScroll.clipsToBounds = true
+        attachScroll.isHidden = true
+        // Scrolled: the preview stays over its picture.
+        attachScroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: attachScroll.contentView, queue: .main) { [weak self] _ in
+            guard let self, !self.preview.isHidden else { return }
+            self.placePreview()
+        }
+        addSubview(attachScroll)
         preview.chat = self
         preview.isHidden = true
         addSubview(preview)
@@ -971,6 +997,13 @@ final class ChatView: NSView, NSTextViewDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// The preview of a picture in the box's strip, over its thumbnail (as far as the strip shows it).
+    func placePreview() {
+        let strip = attachScroll.frame
+        let thumb = preview.index.flatMap { attachments.thumbRect($0) }.map { convert($0, from: attachments) }
+        preview.place(above: strip, thumb: thumb, in: bounds)
+    }
 
     func applyTheme() {
         let th = Config.shared.theme
@@ -997,13 +1030,28 @@ final class ChatView: NSView, NSTextViewDelegate {
         let x = ((bounds.width - w) / 2).rounded()
         let ih = inputHeight
         let barH: CGFloat = 40
-        // Pictures going with the message, in a strip at the top of the box (pushing the conversation up).
-        let stripH: CGFloat = (controller?.images.isEmpty ?? true) ? 0 : ChatAttachments.height
+        // Pictures going with the message, in a strip at the top of the box (pushing the conversation up), one row that
+        // scrolls sideways when they don't fit.
+        let count = controller?.images.count ?? 0
+        let stripH: CGFloat = count == 0 ? 0 : attachments.pictureHeight + 12
         let box = NSRect(x: x, y: bounds.height - ih - barH - stripH - pad, width: w, height: ih + barH + stripH)
-        attachments.isHidden = stripH == 0
-        attachments.frame = NSRect(x: box.minX + 8, y: box.minY + 6, width: box.width - 16, height: max(0, stripH - 6))
+        attachScroll.isHidden = stripH == 0
+        attachScroll.frame = NSRect(x: box.minX + 8, y: box.minY + 6, width: box.width - 16, height: max(0, stripH - 6))
+        let visibleW = attachScroll.contentSize.width
+        attachments.frame = NSRect(x: 0, y: 0, width: max(visibleW, attachments.contentWidth), height: max(0, stripH - 6))
+        let clip = attachScroll.contentView
+        let most = max(0, attachments.frame.width - visibleW)
+        if count > attachCount, count > 0 {
+            // One added: scrolled to the end, where it is.
+            clip.scroll(to: NSPoint(x: most, y: 0))
+        } else if clip.bounds.minX > most {
+            // One removed: still within the row.
+            clip.scroll(to: NSPoint(x: most, y: 0))
+        }
+        attachScroll.reflectScrolledClipView(clip)
+        attachCount = count
         inputScroll.frame = NSRect(x: box.minX + 8, y: box.minY + stripH, width: box.width - 16, height: ih)
-        preview.place(above: attachments.frame, in: bounds)
+        placePreview()
         let sh = suggestions.screenMenu.map { suggestions.menuHeight($0) } ?? (suggestions.loading != nil ? 40 : CGFloat(min(suggestions.items.count, ChatSuggestions.maxRows)) * ChatSuggestions.rowH + 10)
         suggestions.frame = NSRect(x: box.minX, y: box.minY - sh - 6, width: min(box.width, suggestions.screenMenu == nil ? 620 : 680), height: sh)
         bar.frame = NSRect(x: box.minX + 6, y: box.maxY - barH, width: box.width - 12, height: barH - 4)
@@ -1024,7 +1072,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     override func draw(_ dirtyRect: NSRect) {
         let th = Config.shared.theme
         // The box to type in.
-        let top = attachments.isHidden ? inputScroll.frame.minY : attachments.frame.minY - 6
+        let top = attachScroll.isHidden ? inputScroll.frame.minY : attachScroll.frame.minY - 6
         let box = NSRect(x: inputScroll.frame.minX - 8, y: top, width: inputScroll.frame.width + 16, height: bar.frame.maxY + 4 - top)
         let path = NSBezierPath(roundedRect: box, xRadius: 14, yRadius: 14)
         (th.isDark ? NSColor.black.withAlphaComponent(0.28) : th.foreground.withAlphaComponent(0.04)).setFill()
@@ -2050,7 +2098,7 @@ final class ChatCanvas: PageCanvas {
         let lift = measuring ? 0 : max(0, (enclosingScrollView?.contentSize.height ?? bounds.height) - measured)
         var y: CGFloat = contentTop + lift
         messageRects = []
-        if !measuring { runs = []; runKinds = []; layouts = [:]; copyRects = []; drawnFinds = [] }
+        if !measuring { runs = []; runKinds = []; layouts = [:]; copyRects = []; drawnFinds = []; strips = [] }
         if items.isEmpty && question == nil && busy == nil {
             y += paragraph("Claude Code is running in this pane. Type below to talk to it; Terminal, at the top right, shows its screen.",
                            Self.smallFont, th.dimText, x: x0, y: y, width: w) + 16
@@ -2132,50 +2180,113 @@ final class ChatCanvas: PageCanvas {
         return h
     }
 
-    /// A message of yours: its text in a bubble at the right, its pictures in rows under it (each previewed by a
-    /// click when it's been sent); solid, or greyed and dashed while it's on its way (the same size either way, so it
-    /// doesn't move when it turns solid). Where it was drawn.
+    /// A message of yours: its text in a bubble at the right, its pictures in a row under it (each previewed by a
+    /// click when it's been sent), as tall as the terminal draws them and each its own shape, the row scrolling sideways
+    /// when they don't all fit; solid, or greyed and dashed while it's on its way (the same size either way, so it
+    /// doesn't move when it turns solid). Where it was drawn, its pictures too.
     private func messageBubble(_ t: String, pictures pics: [NSImage], data: [Data], id: String?, x: CGFloat, y: CGFloat, width w: CGFloat, solid: CGFloat) -> NSRect {
         let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground.withAlphaComponent(0.5 + 0.5 * solid))
-        let thumbH: CGFloat = 84, gap: CGFloat = 6
-        let sizes = pics.map { NSSize(width: min(220, max(40, thumbH * $0.size.width / max(1, $0.size.height))), height: thumbH) }
-        let picsW = sizes.isEmpty ? 0 : sizes.reduce(0) { $0 + $1.width } + gap * CGFloat(sizes.count - 1)
         let longest = t.split(separator: "\n").map { PageCanvas.textWidth(String($0), Self.bodyFont) }.max() ?? 0
-        let tw = min(w * 0.72 - 28, max(longest + 2, picsW))
+        let tw = min(w * 0.72 - 28, longest + 2)
         let h = attributedHeight(a, width: tw)
-        let rows = picsW > tw ? Int(ceil(picsW / tw)) : (pics.isEmpty ? 0 : 1)
-        let picsH = rows == 0 ? 0 : CGFloat(rows) * (thumbH + gap) + 4
-        let r = NSRect(x: x + w - tw - 28, y: y, width: tw + 28, height: h + 20 + picsH)
-        bubble(r, solid: solid)
-        drawAttributed(a, x: r.minX + 14, y: r.minY + 10, width: tw)
-        var px = r.minX + 14, py = r.minY + 10 + h + 8
-        for (n, (img, size)) in zip(pics, sizes).enumerated() {
-            if px > r.minX + 14, px + size.width > r.minX + 14 + tw { px = r.minX + 14; py += thumbH + gap }
-            let tr = NSRect(x: px, y: py, width: min(size.width, tw), height: size.height)
+        var r = NSRect(x: x + w - tw - 28, y: y, width: tw + 28, height: h + 20)
+        let hasText = !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasText {
+            bubble(r, solid: solid)
+            drawAttributed(a, x: r.minX + 14, y: r.minY + 10, width: tw)
+        } else {
+            r = NSRect(x: x + w, y: y, width: 0, height: 0)
+        }
+        guard !pics.isEmpty else { return r }
+        // The pictures' row, at the right like the bubble, as wide as they need up to most of the width.
+        let ph = chat?.controller?.pictureHeight(tallest: pics.map(\.size.height).max() ?? 0) ?? 130
+        let laid = ImageTokens.row(pics.map { (Double($0.size.width), Double($0.size.height)) }, height: Double(ph), gap: 6)
+        let shownW = min(CGFloat(laid.width), w - Self.indent)
+        let strip = NSRect(x: x + w - shownW, y: hasText ? r.maxY + 6 : y, width: shownW, height: ph)
+        let key = id ?? "pending." + t
+        let overflow = CGFloat(laid.width) - shownW
+        let offset = CGFloat(ImageTokens.clampScroll(Double(stripOffsets[key] ?? 0), content: laid.width, visible: Double(shownW)))
+        if !measuring {
+            stripOffsets[key] = offset == 0 ? nil : offset
+            strips.append((strip, key, overflow))
+        }
+        if visible(strip.insetBy(dx: -2, dy: -2)) {
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: strip.insetBy(dx: 0, dy: -1)).addClip()
+        }
+        for (n, (img, place)) in zip(pics, laid.xs).enumerated() {
+            let tr = NSRect(x: strip.minX + CGFloat(place.x) - offset, y: strip.minY, width: CGFloat(place.width), height: ph)
+            let seen = tr.intersection(strip)
+            guard !seen.isEmpty else { continue }
             let hid = id.map { "pic.\($0).\(n)" }
-            if visible(tr) {
+            if visible(seen) {
                 NSGraphicsContext.saveGraphicsState()
-                NSBezierPath(roundedRect: tr, xRadius: 6, yRadius: 6).addClip()
-                // Filled, keeping its shape (cut at the sides when it's wider than its tile).
-                let k = max(tr.width / img.size.width, tr.height / img.size.height)
+                NSBezierPath(roundedRect: tr, xRadius: 8, yRadius: 8).addClip()
+                // Filled, keeping its shape (cut at the sides only past the row's limits).
+                let k = max(tr.width / max(1, img.size.width), tr.height / max(1, img.size.height))
                 let dw = img.size.width * k, dh = img.size.height * k
                 img.draw(in: NSRect(x: tr.midX - dw / 2, y: tr.midY - dh / 2, width: dw, height: dh), from: .zero, operation: .sourceOver,
                          fraction: 0.5 + 0.5 * solid, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
                 NSGraphicsContext.restoreGraphicsState()
-                let edge = NSBezierPath(roundedRect: tr.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+                let edge = NSBezierPath(roundedRect: tr.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
                 th.foreground.withAlphaComponent(hid != nil && hover == hid ? 0.5 : 0.15).setStroke()
                 edge.stroke()
             }
             if let id, let hid {
                 let d = data.indices.contains(n) ? data[n] : nil
-                hit(tr, hid) { [weak self] in
+                hit(seen, hid) { [weak self] in
                     guard let self, let chat = self.chat else { return }
-                    chat.preview.showSent(img, data: d, name: "\(id)-\(n)", near: chat.convert(tr, from: self))
+                    chat.preview.showSent(img, data: d, name: "\(id)-\(n)", near: chat.convert(seen, from: self))
                 }
             }
-            px += tr.width + gap
         }
-        return r
+        if visible(strip.insetBy(dx: -2, dy: -2)) {
+            // While it scrolls: a thin bar along its foot, where the row's shown part is.
+            if overflow > 0, let at = stripScrolledAt[key], Date().timeIntervalSince(at) < 0.9 {
+                let knob = max(24, shownW * shownW / CGFloat(laid.width))
+                let kx = strip.minX + (shownW - knob) * offset / overflow
+                fill(NSRect(x: kx + 2, y: strip.maxY - 8, width: knob - 4, height: 5), NSColor.black.withAlphaComponent(th.isDark ? 0.55 : 0.4), radius: 2.5)
+                stroke(NSRect(x: kx + 2, y: strip.maxY - 8, width: knob - 4, height: 5), NSColor.white.withAlphaComponent(0.35), radius: 2.5)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        return r.union(strip)
+    }
+
+    /// How far each message's row of pictures is scrolled sideways (by its item id), and when it last moved (its bar
+    /// shows a moment after).
+    private var stripOffsets: [String: CGFloat] = [:]
+    private var stripScrolledAt: [String: Date] = [:]
+    /// The rows of pictures drawn, each with its key and how much of it is out of sight.
+    private var strips: [(rect: NSRect, key: String, overflow: CGFloat)] = []
+
+    /// A sideways scroll (a trackpad, or Shift with a mouse's wheel) over a row of pictures that doesn't all fit moves
+    /// the row; anything else scrolls the conversation.
+    override func scrollWheel(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        var dx = e.scrollingDeltaX, dy = e.scrollingDeltaY
+        if e.modifierFlags.contains(.shift), dx == 0 { dx = dy; dy = 0 }
+        guard abs(dx) > abs(dy), let s = strips.last(where: { $0.rect.contains(p) && $0.overflow > 0 }) else { return super.scrollWheel(with: e) }
+        scrollStrip(s.key, by: e.hasPreciseScrollingDeltas ? -dx : -dx * 12)
+    }
+
+    /// A row of pictures moved sideways by `dx` (within its ends), its bar shown, then faded.
+    func scrollStrip(_ key: String, by dx: CGFloat) {
+        guard let s = strips.last(where: { $0.key == key }) else { return }
+        stripOffsets[key] = max(0, min(s.overflow, (stripOffsets[key] ?? 0) + dx))
+        stripScrolledAt[key] = Date()
+        setNeedsDisplay(s.rect.insetBy(dx: -4, dy: -4))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, let at = self.stripScrolledAt[key], Date().timeIntervalSince(at) >= 0.9 else { return }
+            self.stripScrolledAt[key] = nil
+            self.setNeedsDisplay(s.rect.insetBy(dx: -4, dy: -4))
+        }
+        refreshPointer()
+    }
+
+    /// Dev aid (chat-strip): every row of pictures scrolled to its start or its end.
+    func devScrollStrips(toEnd: Bool) {
+        for s in strips { scrollStrip(s.key, by: toEnd ? s.overflow + 1 : -(s.overflow + 1)) }
     }
 
     /// One on its way: greyed where it'll be (with its pictures), and under it what's happening, when it's anything
@@ -3582,15 +3693,16 @@ final class ChatImagePreview: PageCanvas {
         needsDisplay = true
     }
 
-    /// Over the strip, by the thumbnail.
-    func place(above strip: NSRect, in bounds: NSRect) {
+    /// Over the strip, by the thumbnail (`thumb`, in the chat's coordinates, as far as the strip shows it).
+    func place(above strip: NSRect, thumb: NSRect?, in bounds: NSRect) {
         if sent != nil { return }
-        guard let i = index, let img = image, img.size.width > 0, img.size.height > 0 else { isHidden = true; return }
+        guard index != nil, let img = image, img.size.width > 0, img.size.height > 0 else { isHidden = true; return }
         let s = img.size
         let scale = min(420 / s.width, 300 / s.height, 2)
         let iw = (s.width * scale).rounded(), ih = (s.height * scale).rounded()
         let w = max(iw, 240) + 16, h = ih + 16 + 40
-        let thumbX = strip.minX + 4 + CGFloat(i) * (ChatAttachments.height - 6 + 8)
+        let shown = thumb.map { $0.intersection(strip) } ?? .null
+        let thumbX = shown.isNull || shown.isEmpty ? (thumb.map { $0.minX < strip.minX ? strip.minX : strip.maxX - w } ?? strip.minX) : shown.minX
         frame = NSRect(x: max(8, min(thumbX, bounds.width - w - 8)), y: max(8, strip.minY - 6 - h - 8), width: w, height: h)
         isHidden = false
     }
@@ -3632,27 +3744,52 @@ final class ChatImagePreview: PageCanvas {
     }
 }
 
-/// The pictures going with the next message, at the top of the box: thumbnails, each with × on hover.
+/// The pictures going with the next message, at the top of the box: one row of thumbnails, each its picture's shape
+/// and as tall as the terminal draws them, with ✕ on hover to take it out. It's the document of a scroll view that
+/// scrolls sideways when they don't all fit.
 final class ChatAttachments: PageCanvas {
     weak var chat: ChatView?
-    static let height: CGFloat = 78
+    private static let gap: CGFloat = 8
 
-    override func tip(for id: String) -> String? { id.hasPrefix("image.") ? "Preview" : nil }
+    override func tip(for id: String) -> String? { id.hasPrefix("image.") ? "Preview" : id.hasPrefix("remove.") ? "Remove" : nil }
+
+    private var paths: [String] { chat?.controller?.images ?? [] }
+
+    /// How tall the pictures are drawn: as the terminal draws them.
+    var pictureHeight: CGFloat {
+        let tallest = paths.compactMap { ChatInputBar.thumbnail($0)?.size.height }.max() ?? 0
+        return chat?.controller?.pictureHeight(tallest: tallest > 0 ? tallest : .infinity) ?? 130
+    }
+
+    /// Each picture's place in the row.
+    private var rects: [NSRect] {
+        let h = pictureHeight
+        let sizes = paths.map { p -> (width: Double, height: Double) in
+            let s = ChatInputBar.thumbnail(p)?.size ?? .zero
+            return (Double(s.width), Double(s.height))
+        }
+        return ImageTokens.row(sizes, height: Double(h), gap: Double(Self.gap), start: 4).xs.map { NSRect(x: CGFloat($0.x), y: 3, width: CGFloat($0.width), height: h) }
+    }
+
+    /// The whole row's width.
+    var contentWidth: CGFloat { (rects.last?.maxX ?? 0) + 4 }
+
+    func thumbRect(_ i: Int) -> NSRect? {
+        let r = rects
+        return r.indices.contains(i) ? r[i] : nil
+    }
 
     override func render() -> CGFloat {
         guard let c = chat?.controller else { return bounds.height }
-        var x: CGFloat = 4
-        let side = bounds.height - 6
-        for (i, path) in c.images.enumerated() {
-            let r = NSRect(x: x, y: 3, width: side, height: side)
+        for (i, (path, r)) in zip(c.images, rects).enumerated() {
             if let img = ChatInputBar.thumbnail(path) {
                 if visible(r) {
-                    // Filling the square, cropped to it.
+                    // The picture, its shape kept (cut at the sides only past the row's limits).
                     NSGraphicsContext.saveGraphicsState()
                     NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).addClip()
                     let s = img.size, k = max(r.width / max(1, s.width), r.height / max(1, s.height))
                     img.draw(in: NSRect(x: r.midX - s.width * k / 2, y: r.midY - s.height * k / 2, width: s.width * k, height: s.height * k),
-                             from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                             from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
                     NSGraphicsContext.restoreGraphicsState()
                 }
             } else {
@@ -3661,10 +3798,22 @@ final class ChatAttachments: PageCanvas {
                 symbol("exclamationmark.triangle", r, th.ansi[3], size: 16)
             }
             stroke(r, th.foreground.withAlphaComponent(0.2), radius: 8)
-            let id = "image.\(i)"
+            let id = "image.\(i)", remove = "remove.\(i)"
             if chat?.preview.index == i { stroke(r, th.accent, radius: 8, width: 2) }
             hit(r, id) { [weak self] in self?.chat?.preview.toggle(i) }
-            x += side + 8
+            if hover == id || hover == remove {
+                // ✕ at its top right corner, to take it out.
+                let x = NSRect(x: r.maxX - 24, y: r.minY + 4, width: 20, height: 20)
+                fill(x, NSColor.black.withAlphaComponent(hover == remove ? 0.8 : 0.6), radius: 10)
+                stroke(x, NSColor.white.withAlphaComponent(0.35), radius: 10)
+                symbol("xmark", x, .white, size: 8.5, weight: .bold)
+                hit(x, remove) { [weak self] in
+                    guard let self, let c = self.chat?.controller else { return }
+                    if self.chat?.preview.index == i { self.chat?.preview.toggle(i) }
+                    self.hover = nil
+                    c.removeImage(at: i)
+                }
+            }
         }
         return bounds.height
     }

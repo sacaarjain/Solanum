@@ -333,10 +333,9 @@ extension TerminalView {
                              minHeight: CGFloat) -> [(CGRect, Int, ClaudeImages.Found)] {
         guard !images.isEmpty, area.width > 20 else { return [] }
         let gap: CGFloat = 6
-        let shapes = images.map { item -> (aspect: CGFloat, natural: CGFloat) in
+        let shapes = images.map { item -> (size: CGSize, natural: CGFloat) in
             let s = item.found.image.size
-            guard s.width > 0, s.height > 0 else { return (1.5, area.height) }
-            return (min(max(s.width / s.height, 0.75), 2.5), s.height)
+            return (s, s.width > 0 && s.height > 0 ? s.height : area.height)
         }
         let tallest = shapes.map { max($0.natural, minHeight) }.max() ?? area.height
         /// Rows of (index, size) at height `h`.
@@ -345,7 +344,7 @@ extension TerminalView {
             var x: CGFloat = 0
             let ih = min(h, tallest)
             for (i, shape) in shapes.enumerated() {
-                let size = CGSize(width: (ih * shape.aspect).rounded(), height: ih)
+                let size = CGSize(width: ImageTokens.thumbnailWidth(shape.size.width, shape.size.height, at: ih), height: ih)
                 if x > 0, x + size.width > area.width { out.append([]); x = 0 }
                 out[out.count - 1].append((i, size))
                 x += size.width + gap
