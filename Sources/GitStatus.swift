@@ -17,7 +17,7 @@ struct GitTreeStatus: Equatable {
     var deleted: [String: [String]] = [:]
 
     /// The folder's path inside its repository on the first line, then the changes, repository-relative.
-    static let script = "p=$(git rev-parse --show-prefix) || exit 1; printf '%s\\n' \"$p\"; git status --porcelain=v2 -z"
+    static let script = "p=$(git rev-parse --show-prefix) || exit 1; printf '%s\\n' \"$p\"; git status --porcelain=v2 -z \(GitWorktree.statusPathspec)"
 
     /// Paths are relative to the repository root, so `root`'s place in it (the first line) maps them onto
     /// `root`, whatever symlinks led there. Changes outside `root` are left out.

@@ -72,6 +72,11 @@ struct GitWorktree: Equatable {
         return now - t > 7 * 24 * 3600
     }
 
+    /// What `git status` looks at in the Git views: the whole checkout, less the folder Solanum's (and Claude Code's)
+    /// worktrees go in, `.claude/worktrees` (another checkout, not a change; Projects tells git to ignore it, but one
+    /// made by hand isn't).
+    static let statusPathspec = "-- ':/' ':(top,exclude).claude/worktrees'"
+
     /// In the order the Git views list them: the main checkout, then Solanum's workers', then the rest by their last
     /// commit (latest first), then forgotten ones, and those whose folder is gone last. Ties keep git's order.
     static func sortedForDisplay(_ list: [GitWorktree], now: Int) -> [GitWorktree] {
@@ -105,7 +110,7 @@ struct GitWorktree: Equatable {
       printf '%s\\037' "$p"
       [ -n "$base" ] && git -C "$p" rev-list --left-right --count "$base...HEAD" 2>/dev/null | tr -d '\\n'
       printf '\\037'
-      git -C "$p" status --porcelain 2>/dev/null | wc -l | tr -d ' \\n'
+      git -C "$p" status --porcelain \(statusPathspec) 2>/dev/null | wc -l | tr -d ' \\n'
       printf '\\037'
       git -C "$p" log -1 --format='%cr%x1f%ct' 2>/dev/null | tr -d '\\n'
       printf '\\037'
