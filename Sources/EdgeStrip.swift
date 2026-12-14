@@ -7,6 +7,8 @@ import AppKit
 // how many files and, sideways under it, the lines added and removed. Clicking the dots opens the agents' list, as the
 // pill did, and clicking the bar opens the files-changed panel, each just left of the strip. News (an agent finishing
 // in another tab) shows as the pill said it, one line beside that agent's dot, for a few seconds.
+// At the bottom, under a line, the installed extensions' icons, each opening its page; everything above that line
+// scrolls when it's taller than the room.
 
 final class EdgeStripView: PageCanvas {
     /// The strip's own width (it also takes the gap at the terminals' right).
@@ -34,10 +36,15 @@ final class EdgeStripView: PageCanvas {
         usesCursorRects = true
         card.isHidden = true
         card.body.addSubview(summary)
-
+        // An extension installed or taken out: its icon comes or goes at the bottom.
+        extensionsObserver = NotificationCenter.default.addObserver(forName: .solanumExtensionsChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.needsDisplay = true
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
+    deinit { extensionsObserver.map(NotificationCenter.default.removeObserver) }
+    private var extensionsObserver: NSObjectProtocol?
 
     private var windowController: TerminalWindowController? { window?.windowController as? TerminalWindowController }
     /// The pane whose files-changed bar shows: the window's focused terminal.
@@ -95,6 +102,7 @@ final class EdgeStripView: PageCanvas {
     }
 
     override func tip(for id: String) -> String? {
+        if id.hasPrefix("ext."), let ext = Extensions.find(String(id.dropFirst(4))) { return ext.name }
         guard id == "fold" else { return nil }
         return Self.allOpen ? "Fold each project into one" : "Show each project's Lead and workers"
     }
@@ -221,10 +229,159 @@ final class EdgeStripView: PageCanvas {
         }
     }
 
+    // MARK: The extensions and the scrolling
+
+    /// An extension's icon, the square it's lit in when pointed at, and the room between two.
+    private static let extIcon: CGFloat = 12
+    private static let extCell: CGFloat = 16
+    private static let extGap: CGFloat = 4
+    /// How far the scrolling part has scrolled down, and how tall it was when last drawn.
+    private var scroll: CGFloat = 0
+    private var contentH: CGFloat = 0
+    /// The scrolling part's room: from the strip's top to just above the extensions' line (all of it with none).
+    private var room: NSRect = .zero
+    /// When it was last scrolled: the thin bar at the right shows for a moment after, then fades.
+    private var lastScroll: Date?
+    private var scrollBarTimer: Timer?
+    private static let scrollBarShown: TimeInterval = 0.8, scrollBarFade: TimeInterval = 0.3
+    /// How far the agents run into the edge they're cut off at, fading out.
+    private static let edgeFade: CGFloat = 12
+
+    private var installed: [SolanumExtension] { Extensions.catalog.filter { Extensions.isInstalled($0.id) } }
+    private var maxScroll: CGFloat { max(0, contentH - room.height) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // Everything is drawn every pass: what's drawn above the extensions is placed as if unscrolled, and moved up
+        // with the scroll, so a part's place on screen isn't where it's drawn.
+        super.draw(.infinite)
+    }
+
+    override func scrollWheel(with e: NSEvent) {
+        guard maxScroll > 0 else { return super.scrollWheel(with: e) }
+        let dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * Self.step
+        scroll(to: scroll - dy)
+        // What's under the pointer now.
+        pointerMoved(to: e.locationInWindow)
+    }
+
+    /// Scrolls the part above the extensions to `y` (kept within what there is), showing the thin bar for a moment.
+    private func scroll(to y: CGFloat) {
+        let v = min(max(0, y), maxScroll).rounded()
+        lastScroll = Date()
+        if scrollBarTimer == nil {
+            scrollBarTimer = Timer.scheduledTimer(withTimeInterval: 1 / 30, repeats: true) { [weak self] timer in
+                guard let self, let last = self.lastScroll else { return timer.invalidate() }
+                self.needsDisplay = true
+                if Date().timeIntervalSince(last) > Self.scrollBarShown + Self.scrollBarFade {
+                    self.lastScroll = nil
+                    self.scrollBarTimer = nil
+                    timer.invalidate()
+                }
+            }
+        }
+        scroll = v
+        display()
+    }
+
+    /// How strongly the thin bar shows (1 just after a scroll, fading to 0).
+    private var scrollBarAlpha: CGFloat {
+        guard let last = lastScroll else { return 0 }
+        let t = Date().timeIntervalSince(last)
+        return t < Self.scrollBarShown ? 1 : CGFloat(max(0, 1 - (t - Self.scrollBarShown) / Self.scrollBarFade))
+    }
+
+    /// A spot in the scrolling part: placed where it's drawn, moved up with the scroll and cut at its room's edges.
+    private func scrolledHit(_ rect: NSRect, _ id: String, _ action: @escaping () -> Void) {
+        let shown = rect.offsetBy(dx: 0, dy: -scroll).intersection(room)
+        guard !shown.isEmpty else { return }
+        hit(shown, id, action)
+    }
+
     override func render() -> CGFloat {
         let r = bounds
         // The strip's own column, centered in its width (which takes in the gap beside the terminals).
         let cx = (r.minX + Self.width / 2 + 3).rounded()
+        // The installed extensions' icons, pinned at the bottom, the first nearest it, with a line over the topmost: a
+        // click opens its page above the tab's terminal.
+        let exts = installed
+        var roomEnd = r.height
+        if !exts.isEmpty {
+            var y = r.height - 8 - Self.extCell
+            for ext in exts {
+                let cell = NSRect(x: cx - Self.extCell / 2, y: y, width: Self.extCell, height: Self.extCell)
+                let id = "ext.\(ext.id)"
+                if !measuring {
+                    if hover == id { fill(cell.insetBy(dx: -1, dy: -1), th.foreground.withAlphaComponent(isPressed(id) ? 0.2 : 0.12), radius: 5) }
+                    let icon = NSRect(x: cell.midX - Self.extIcon / 2, y: cell.midY - Self.extIcon / 2, width: Self.extIcon, height: Self.extIcon)
+                    NSGraphicsContext.saveGraphicsState()
+                    ext.drawIcon(icon)
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+                hit(NSRect(x: 0, y: cell.minY - Self.extGap / 2, width: r.width, height: cell.height + Self.extGap), id) { [weak self] in
+                    Extensions.showPage(ext.id, in: self?.windowController?.activeTab)
+                }
+                y -= Self.extCell + Self.extGap
+            }
+            let line = y + Self.extCell + Self.extGap - 7
+            fill(NSRect(x: cx - 5, y: line, width: 10, height: 1), th.dimText.withAlphaComponent(0.45))
+            roomEnd = line - 3
+        }
+        room = NSRect(x: 0, y: 0, width: r.width, height: max(0, roomEnd))
+        scroll = min(max(0, scroll), maxScroll)
+        // Everything above them, cut off at the line, scrolled; its edges fading where there's more past them.
+        let ctx = measuring ? nil : NSGraphicsContext.current?.cgContext
+        if let ctx {
+            ctx.saveGState()
+            ctx.clip(to: room)
+            ctx.beginTransparencyLayer(in: room, auxiliaryInfo: nil)
+            ctx.translateBy(x: 0, y: -scroll)
+        }
+        let end = renderScrolled(r, cx: cx)
+        if let ctx {
+            ctx.translateBy(x: 0, y: scroll)
+            fadeEdges(ctx, top: scroll > 0, bottom: end - scroll > room.height)
+            ctx.endTransparencyLayer()
+            ctx.restoreGState()
+        }
+        if !measuring {
+            contentH = end
+            // It got shorter (projects folding, an agent gone): no farther down than there is.
+            if scroll > maxScroll { DispatchQueue.main.async { [weak self] in self?.needsDisplay = true } }
+            let a = scrollBarAlpha
+            if a > 0, maxScroll > 0 {
+                let h = max(16, room.height * room.height / contentH)
+                let y = (room.height - h) * min(1, scroll / maxScroll)
+                fill(NSRect(x: r.maxX - 2.5, y: y + 1, width: 2, height: h - 2), th.dimText.withAlphaComponent(0.7 * a), radius: 1)
+            }
+        }
+        return r.height
+    }
+
+    /// Fades the scrolling part out toward its room's top and bottom edges, where more of it is cut off.
+    private func fadeEdges(_ ctx: CGContext, top: Bool, bottom: Bool) {
+        guard top || bottom,
+              let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(), colors: [CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 0)] as CFArray,
+                                 locations: [0, 1]) else { return }
+        ctx.saveGState()
+        ctx.setBlendMode(.destinationOut)
+        if top {
+            ctx.saveGState()
+            ctx.clip(to: NSRect(x: room.minX, y: room.minY, width: room.width, height: Self.edgeFade))
+            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: room.minY), end: CGPoint(x: 0, y: room.minY + Self.edgeFade), options: [])
+            ctx.restoreGState()
+        }
+        if bottom {
+            ctx.saveGState()
+            ctx.clip(to: NSRect(x: room.minX, y: room.maxY - Self.edgeFade, width: room.width, height: Self.edgeFade))
+            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: room.maxY), end: CGPoint(x: 0, y: room.maxY - Self.edgeFade), options: [])
+            ctx.restoreGState()
+        }
+        ctx.restoreGState()
+    }
+
+    /// The part that scrolls, drawn as if unscrolled: the agents' mark, their dots, the fold handle and the files' bar;
+    /// where it ends.
+    private func renderScrolled(_ r: NSRect, cx: CGFloat) -> CGFloat {
         let list = dots
         var y: CGFloat = 8
         // The agents' mark over the dots, whichever agents they are: the sparkles, in the theme's accent.
@@ -232,20 +389,18 @@ final class EdgeStripView: PageCanvas {
             if !measuring { symbol("sparkles", NSRect(x: cx - 7, y: y, width: 14, height: 14), th.accent, size: 10, weight: .semibold) }
             y += 20
         }
-        // The dots stop short of the files' bar (and its mark), leaving a line for how many more there are.
+        // Every dot, however many: past the room, the strip scrolls.
         let shownTally = tally
-        let bottom = r.height - (shownTally == nil ? 100 : 170)
         let here = pane.map(ObjectIdentifier.init)
         var barY: CGFloat?
-        var drawn = 0, anyFold = false
-        runs: for (k, run) in runs(list).enumerated() {
+        var anyFold = false
+        for (k, run) in runs(list).enumerated() {
             if k > 0 { y += Self.runGap }
             let top = y
             var end = y
             // Opening out or folding: the spots after the Lead's slide from it (and fade in), or back into it.
             let open = run.fold != nil ? Self.openness() : 1
             for (i, s) in run.spots.enumerated() {
-                guard y + Self.dot <= bottom - Self.arrowH else { break runs }
                 let at = i == 0 ? y : top + (y - top) * open
                 let d = NSRect(x: cx - Self.dot / 2, y: at, width: Self.dot, height: Self.dot)
                 if !measuring {
@@ -254,7 +409,6 @@ final class EdgeStripView: PageCanvas {
                     if i > 0, open < 1 { NSGraphicsContext.current?.cgContext.setAlpha(1) }
                 }
                 if let here, s.panes.contains(here) { barY = at }
-                drawn += s.count
                 end = d.maxY
                 y = (i == 0 ? d.maxY : top + (y - top) + Self.dot) + Self.spotGap
             }
@@ -263,11 +417,6 @@ final class EdgeStripView: PageCanvas {
                 fill(NSRect(x: cx + Self.dot / 2 + 3, y: top, width: 2, height: end - top), g.color.color.withAlphaComponent(0.9), radius: 1)
             }
             if run.fold != nil { anyFold = true }
-        }
-        if drawn < list.count {
-            // The rest, as a count.
-            _ = text("+\(list.count - drawn)", Self.countFont, th.dimText, x: 0, y: y - 3, width: Self.width + 2, align: .center)
-            y += Self.step
         }
         // One handle under all the dots when a project is folded into one: a chevron in the accent, pointing down to open
         // every project out to its Lead and workers, up to fold them back. It morphs as they move: down, flat, then up.
@@ -299,9 +448,9 @@ final class EdgeStripView: PageCanvas {
         // The dots, together: a click opens the agents' list (as the pill did), to pick one there; the handle under them
         // folds the projects or opens them out.
         if !list.isEmpty {
-            hit(NSRect(x: 0, y: 0, width: r.width, height: dotsEnd - Self.spotGap / 2), "agents") { [weak self] in self?.openList() }
+            scrolledHit(NSRect(x: 0, y: 0, width: r.width, height: dotsEnd - Self.spotGap / 2), "agents") { [weak self] in self?.openList() }
         }
-        if let handle { hit(handle, "fold") { [weak self] in self?.toggleFold() } }
+        if let handle { scrolledHit(handle, "fold") { [weak self] in self?.toggleFold() } }
         if let t = shownTally {
             if !list.isEmpty {
                 fill(NSRect(x: cx - 3, y: y + 2, width: 6, height: 1), th.dimText.withAlphaComponent(0.5))
@@ -343,10 +492,10 @@ final class EdgeStripView: PageCanvas {
             }
             let runLength = ceil(plus.size().width + minus.size().width)
             let spot = NSRect(x: 0, y: bar.minY - 24, width: r.width, height: top + runLength + 4 - (bar.minY - 24))
-            hit(spot, "files", t.open)
+            scrolledHit(spot, "files", t.open)
             y = spot.maxY
         }
-        return r.height
+        return y + 8
     }
 
     /// The ink of `s` as drawn on one line: x from where it starts, y up from its baseline.
@@ -536,7 +685,14 @@ final class EdgeStripView: PageCanvas {
 
     /// Dev aid: what it shows, and whether the card's up.
     var devState: String {
-        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(dots.count) [\(devSpots)] files=\(tally.map { "\($0.files) +\($0.added) -\($0.removed)\($0.project ? " (project)" : "")" } ?? "0") card=\(!card.isHidden) notes=\(notices.filter { !$0.card.isHidden }.count) announcing=\(AgentsRunning.shared.announcing != nil) hover=\(hover ?? "-")"
+        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(dots.count) [\(devSpots)] files=\(tally.map { "\($0.files) +\($0.added) -\($0.removed)\($0.project ? " (project)" : "")" } ?? "0") card=\(!card.isHidden) notes=\(notices.filter { !$0.card.isHidden }.count) announcing=\(AgentsRunning.shared.announcing != nil) hover=\(hover ?? "-") scroll=\(Int(scroll))/\(Int(maxScroll)) room=\(Int(room.height)) content=\(Int(contentH)) exts=[\(installed.map(\.id).joined(separator: " "))] scrollbar=\(String(format: "%.2f", scrollBarAlpha))"
+    }
+
+    /// Dev aid (edge-scroll): scrolls the part above the extensions by `arg` points (down when positive), or to its
+    /// "top" or "bottom".
+    func devScroll(_ arg: String) {
+        display()
+        scroll(to: arg == "top" ? 0 : arg == "bottom" ? maxScroll : scroll + (Double(arg).map { CGFloat($0) } ?? 0))
     }
 }
 
