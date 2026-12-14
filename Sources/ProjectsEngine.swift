@@ -205,7 +205,13 @@ extension Projects {
         }
         var all: [(who: String, files: [String: [ProjectCollisions.Hunk]])] = []
         for w in workers where FileManager.default.fileExists(atPath: w.folder) {
-            let script = "git diff -U0 --no-color --no-ext-diff \(shellQuote(w.base)) 2>/dev/null; printf '\\036'; git ls-files --others --exclude-standard"
+            // Its own work: from where its branch meets the nearest of the repository's own branches (its start, unless it
+            // was reset or rebased onto another, like main), so a worker moved onto another base isn't taken to have
+            // changed everything between the two.
+            let base = "b=\(shellQuote(w.base)); best=$(git merge-base HEAD \"$b\" 2>/dev/null || echo \"$b\"); n=$(git rev-list --count \"$best\"..HEAD 2>/dev/null || echo 999999); "
+                + "for r in $(git for-each-ref --format='%(refname:short)' refs/heads | grep -v '^solanum/'); do m=$(git merge-base HEAD \"$r\" 2>/dev/null) || continue; "
+                + "c=$(git rev-list --count \"$m\"..HEAD 2>/dev/null) || continue; if [ \"$c\" -lt \"$n\" ]; then n=$c; best=$m; fi; done; "
+            let script = base + "git diff -U0 --no-color --no-ext-diff \"$best\" 2>/dev/null; printf '\\036'; git ls-files --others --exclude-standard"
             let files = changes(script, in: w.folder)
             if !files.isEmpty { all.append((w.name, files)) }
         }
@@ -222,9 +228,19 @@ extension Projects {
     static func noteCollisions(_ found: [ProjectCollisions.Collision], in p: ProjectInfo) {
         // Only workers still in the project (one merged or closed while this was being read is gone).
         let here = Set(projectWorkers(p).map(\.info.name) + [ProjectCollisions.lead])
-        let found = found.filter { here.contains($0.a) && here.contains($0.b) }
-        p.collisions = found
+        var found = found.filter { here.contains($0.a) && here.contains($0.b) }
         var told = false
+        // A pair overlapping in that many files isn't two workers' work meeting (one's branch moved, or the Lead's checkout
+        // is mid-way through something): one line about it, not a warning for each file.
+        let pairs = Dictionary(grouping: found) { "\($0.a)\u{0}\($0.b)" }
+        for (key, list) in pairs where list.count > 40 {
+            found.removeAll { "\($0.a)\u{0}\($0.b)" == key }
+            guard p.collisionsTold.insert("bulk:" + key).inserted, let c = list.first else { continue }
+            let who = c.b == ProjectCollisions.lead ? "\(c.a) and your checkout" : "\(c.a) and \(c.b)"
+            p.pending.append("[Solanum] \(who) seem to overlap in \(list.count) files, too many to be their own work meeting (a branch reset or rebased onto another, or a checkout partway through a merge); left out of the collision warnings.")
+            told = true
+        }
+        p.collisions = found
         for c in found where p.collisionsTold.insert(c.key).inserted {
             // Told it overlaps, there's no need to say again that they're apart.
             if c.lines == nil, p.collisionsTold.contains(ProjectCollisions.Collision(a: c.a, b: c.b, file: c.file, lines: 1...1).key) { continue }
