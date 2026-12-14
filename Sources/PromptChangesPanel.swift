@@ -679,14 +679,14 @@ final class PromptChangesController {
         if Config.shared.pillsOnEdge { pillCard.frame = NSRect(x: bounds.width - 16, y: top + inset, width: 14, height: 40) }
         pill.frame = pillCard.bounds
         // The workers' work is wider: a worker's name, branch and buttons on one line, and its diffs.
-        let most: CGFloat = reviewing ? 720 : 560, share: CGFloat = reviewing ? 0.6 : 0.5
+        let most: CGFloat = reviewing ? 580 : 560, share: CGFloat = reviewing ? 0.5 : 0.5
         let w = min(most, max(320, bounds.width * share), bounds.width - inset - right)
         let h = max(120, min(panel.contentHeight, bounds.height - top - inset * 2))
         let shown = NSRect(x: bounds.width - w - right, y: top + inset, width: w, height: h)
         targetFrame = shown
         // From the edge strip: just left of it in the window, over whatever pane is there (an editor's, too).
         if let strip = edgeStrip {
-            let ew = min(most, max(320, strip.frame.minX * (reviewing ? 0.5 : 0.4)))
+            let ew = min(most, max(320, strip.frame.minX * 0.4))
             let eh = max(120, min(panel.contentHeight, strip.frame.height - 12))
             targetFrame = NSRect(x: strip.frame.minX - ew - 6, y: strip.frame.minY + 6, width: ew, height: eh)
         }
