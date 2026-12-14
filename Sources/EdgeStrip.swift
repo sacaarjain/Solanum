@@ -43,12 +43,47 @@ final class EdgeStripView: PageCanvas {
     /// The pane whose files-changed bar shows: the window's focused terminal.
     private var pane: TerminalView? { windowController?.activeTab?.focusedPane }
     private var entries: [AgentsRunning.Entry] { Config.shared.showAgentsPill ? AgentsRunning.shared.entries : [] }
-    /// The dots: every agent, each worker on its own, in the pill's order (a project's together).
-    private var dots: [AgentsRunning.Entry] { Config.shared.showAgentsPill ? AgentsRunning.shared.all : [] }
+    /// The dots: every agent, each worker on its own, a project's (or group's) together, in tab order across the windows:
+    /// going to another tab doesn't move them, only the bar at their left.
+    private var dots: [AgentsRunning.Entry] { Config.shared.showAgentsPill ? AgentsRunning.shared.inTabOrder : [] }
     /// The focused pane's changes, when it has some to show.
     private var changes: PromptChangesController? {
         guard Config.shared.showFilesChangedPill, let pc = pane?.promptChanges, pc.active, !pc.tracker.files.isEmpty else { return nil }
         return pc
+    }
+
+    /// What the files' bar adds up: how many files and lines changed, and what a click on it opens.
+    private struct Tally {
+        let files: Int
+        let added: Int
+        let removed: Int
+        /// The project's workers' work, not the pane's latest prompt.
+        let project: Bool
+        let open: () -> Void
+    }
+
+    /// The bar's: on a project's Lead, its workers' work not yet merged, added up (each one's branch against where it
+    /// started, uncommitted work too, or a shared folder's worker's own files, as the rail counts them), a click opening
+    /// the review; else (or with none) what the focused pane's latest prompt changed, a click opening its panel.
+    private var tally: Tally? {
+        guard Config.shared.showFilesChangedPill, let pane else { return nil }
+        if let g = pane.tab?.group, let p = g.project, p.leadPane == pane.paneID {
+            let work = ((NSApp.delegate as? AppDelegate)?.windows ?? []).flatMap(\.allTabs).filter { $0.group === g }.compactMap(\.worker?.live)
+            let files = work.map(\.files).reduce(0, +), added = work.map(\.added).reduce(0, +), removed = work.map(\.removed).reduce(0, +)
+            if files > 0 || added + removed > 0 {
+                return Tally(files: max(files, 1), added: added, removed: removed, project: true) { [weak self, weak pane] in
+                    self?.hideSummary()
+                    guard let pane else { return }
+                    NotificationCenter.default.post(name: Notification.Name("solanumReviewProject"), object: pane)
+                }
+            }
+        }
+        guard let pc = changes else { return nil }
+        let files = pc.tracker.files
+        return Tally(files: files.count, added: files.map(\.added).reduce(0, +), removed: files.map(\.removed).reduce(0, +), project: false) { [weak self, weak pc] in
+            self?.hideSummary()
+            pc?.expand()
+        }
     }
 
     /// What it shows changed (agents, news, the focused pane's changes): redraw, and the card with it.
@@ -59,7 +94,104 @@ final class EdgeStripView: PageCanvas {
         showNote()
     }
 
-    override func tip(for id: String) -> String? { nil }
+    override func tip(for id: String) -> String? {
+        guard id.hasPrefix("fold."), let i = Int(id.dropFirst(5)), i < foldKeys.count else { return nil }
+        return Self.expanded.contains(foldKeys[i]) ? "Fold this project into one" : "Show the Lead and each worker"
+    }
+
+    // MARK: The agents
+
+    /// One agent's dot on the strip, or a folded project's, standing for its Lead and workers.
+    private struct Spot {
+        let entry: AgentsRunning.Entry
+        /// The panes it stands for: the bar at the left marks it when the window's focused pane is one of them.
+        let panes: [ObjectIdentifier]
+        /// How many agents it stands for (a folded project's Lead and workers).
+        let count: Int
+    }
+
+    /// A run of spots sharing a project (or group), with the line in its chip's color beside them; a project's has its
+    /// arrow under them, which folds it into one (pointing down) or opens it out (pointing up).
+    private struct Run {
+        let group: TabGroup?
+        let spots: [Spot]
+        let fold: (key: String, open: Bool)?
+    }
+
+    /// The projects opened out on the strip (by their Lead's pane), for as long as Solanum runs; the rest are folded.
+    private static var expanded = Set<String>()
+    /// The projects with an arrow on the strip as last drawn, top to bottom: arrow i's spot is "fold.i".
+    private var foldKeys: [String] = []
+
+    private func runs(_ list: [AgentsRunning.Entry]) -> [Run] {
+        AgentsPill.runs(list).map { run in
+            let one = { (e: AgentsRunning.Entry) in Spot(entry: e, panes: e.pane.map { [ObjectIdentifier($0)] } ?? [], count: 1) }
+            // A project with workers: one spot, its Lead's in the project's state, unless opened out.
+            let folded = AgentsRunning.foldProjects(run.entries)
+            guard let p = run.group?.project, folded.count < run.entries.count else {
+                return Run(group: run.group, spots: run.entries.map(one), fold: nil)
+            }
+            let open = Self.expanded.contains(p.leadPane)
+            guard !open else { return Run(group: run.group, spots: run.entries.map(one), fold: (p.leadPane, true)) }
+            let kept = Set(folded.compactMap { $0.pane.map(ObjectIdentifier.init) })
+            let under = run.entries.compactMap { $0.pane.map(ObjectIdentifier.init) }.filter { !kept.contains($0) }
+            let spots = folded.map { e -> Spot in
+                guard e.pane?.paneID == p.leadPane, let lead = e.pane else { return one(e) }
+                return Spot(entry: e, panes: [ObjectIdentifier(lead)] + under, count: 1 + under.count)
+            }
+            return Run(group: run.group, spots: spots, fold: (p.leadPane, false))
+        }
+    }
+
+    /// The room between two dots, and the extra between runs.
+    private static let spotGap: CGFloat = step - dot
+    private static let runGap: CGFloat = 5
+    /// The arrow under a project's dots: its room (with the gap over it).
+    private static let arrowH: CGFloat = 11
+
+    /// Where the bar marking this tab's agent is (its top), and where it's gliding from.
+    private var barAt: CGFloat?
+    private var barMove: (from: CGFloat, start: Date)?
+    private var barTimer: Timer?
+    private static let barTime: TimeInterval = 0.2
+
+    /// The bar's top now: on its spot, or on its way there.
+    private var barNow: CGFloat? {
+        guard let to = barAt else { return nil }
+        guard let m = barMove else { return to }
+        let t = min(1, Date().timeIntervalSince(m.start) / Self.barTime)
+        if t >= 1 { return to }
+        let eased = 1 - pow(1 - t, 3)
+        return m.from + (to - m.from) * CGFloat(eased)
+    }
+
+    /// The bar goes to `y` (nil: no spot here is this tab's), gliding there from where it was, unless Reduce Motion is on.
+    private func moveBar(to y: CGFloat?) {
+        guard y != barAt else { return }
+        let from = barNow
+        barAt = y
+        guard let from, y != nil, window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            barMove = nil
+            return
+        }
+        barMove = (from, Date())
+        guard barTimer == nil else { return }
+        barTimer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] timer in
+            guard let self, let m = self.barMove else { return timer.invalidate() }
+            self.needsDisplay = true
+            if Date().timeIntervalSince(m.start) >= Self.barTime {
+                self.barMove = nil
+                self.barTimer = nil
+                timer.invalidate()
+            }
+        }
+    }
+
+    /// The mark over the dots: the agents' kind when they're all one, nil (the sparkles) when they're mixed.
+    static func headerKind(_ kinds: [AgentKind]) -> AgentKind? {
+        guard let first = kinds.first, kinds.allSatisfy({ $0 == first }) else { return nil }
+        return first
+    }
 
     override func render() -> CGFloat {
         let r = bounds
@@ -67,41 +199,74 @@ final class EdgeStripView: PageCanvas {
         let cx = (r.minX + Self.width / 2 + 3).rounded()
         let list = dots
         var y: CGFloat = 8
-        // The agents pill's mark over the dots, as the pill has it.
+        // The agents' mark over the dots: their kind's when they're all one kind (Claude's ✳, Antigravity's ✦, …), else
+        // the agents pill's sparkles.
         if !list.isEmpty {
-            if !measuring { AgentKind.claude.drawMark(in: NSRect(x: cx - 6.5, y: y, width: 13, height: 13)) }
+            if !measuring {
+                if let kind = Self.headerKind(list.map(\.info.kind)) {
+                    kind.drawMark(in: NSRect(x: cx - 6.5, y: y, width: 13, height: 13))
+                } else {
+                    symbol("sparkles", NSRect(x: cx - 7, y: y, width: 14, height: 14), th.accent, size: 10, weight: .semibold)
+                }
+            }
             y += 20
         }
-        // Room for the dots above the files' bar (and its mark).
-        let room = max(0, Int((r.height - y - (changes == nil ? 100 : 170)) / Self.step))
-        let shown = list.count > room ? max(0, room - 1) : list.count
-        // As in the pill: a project's (or group's) dots together, a short line in its chip's color beside them.
-        for (k, run) in AgentsPill.runs(Array(list.prefix(shown))).enumerated() {
-            if k > 0 { y += 5 }
+        // The dots stop short of the files' bar (and its mark), leaving a line for how many more there are.
+        let shownTally = tally
+        let bottom = r.height - (shownTally == nil ? 100 : 170)
+        let here = pane.map(ObjectIdentifier.init)
+        var barY: CGFloat?
+        var drawn = 0, folds: [(NSRect, String)] = []
+        runs: for (k, run) in runs(list).enumerated() {
+            if k > 0 { y += Self.runGap }
             let top = y
-            for e in run.entries {
+            var end = y
+            for (i, s) in run.spots.enumerated() {
+                let last = i == run.spots.count - 1
+                guard y + Self.dot + (last && run.fold != nil ? Self.arrowH : 0) <= bottom else { break runs }
                 let d = NSRect(x: cx - Self.dot / 2, y: y, width: Self.dot, height: Self.dot)
-                if !measuring {
-                    drawDot(e, in: d)
-                    // This tab's agent: a short tick at its left.
-                    if e.pane != nil, e.pane === pane { fill(NSRect(x: d.minX - 5, y: d.minY, width: 2, height: d.height), th.accent, radius: 1) }
-                }
-                y += Self.step
+                if !measuring { drawDot(s.entry, in: d) }
+                if let here, s.panes.contains(here) { barY = y }
+                drawn += s.count
+                end = d.maxY
+                y = d.maxY + Self.spotGap
             }
             if let g = run.group {
-                fill(NSRect(x: cx + Self.dot / 2 + 3, y: top, width: 2, height: y - top - (Self.step - Self.dot)), g.color.color.withAlphaComponent(0.9), radius: 1)
+                fill(NSRect(x: cx + Self.dot / 2 + 3, y: top, width: 2, height: end - top), g.color.color.withAlphaComponent(0.9), radius: 1)
+            }
+            if let f = run.fold {
+                // The project's arrow: down to open it out, up to fold it back.
+                let a = NSRect(x: cx - 5, y: end + 4, width: 10, height: 7)
+                if !measuring {
+                    symbol(f.open ? "chevron.up" : "chevron.down", a, hover == "fold.\(folds.count)" ? th.foreground : th.dimText, size: 8, weight: .bold)
+                }
+                folds.append((NSRect(x: 0, y: a.minY - 3, width: r.width, height: a.height + 6), f.key))
+                y = a.maxY + Self.spotGap
             }
         }
-        if shown < list.count {
+        if drawn < list.count {
             // The rest, as a count.
-            _ = text("+\(list.count - shown)", Self.countFont, th.dimText, x: 0, y: y - 3, width: Self.width + 2, align: .center)
+            _ = text("+\(list.count - drawn)", Self.countFont, th.dimText, x: 0, y: y - 3, width: Self.width + 2, align: .center)
             y += Self.step
         }
-        // The dots, together: a click opens the agents' list (as the pill did), to pick one there.
-        if !list.isEmpty {
-            hit(NSRect(x: 0, y: 0, width: r.width, height: y - (Self.step - Self.dot) / 2), "agents") { [weak self] in self?.openList() }
+        // This tab's agent: a short bar at its left, gliding to another as you go from tab to tab.
+        if !measuring {
+            moveBar(to: barY)
+            if let b = barNow { fill(NSRect(x: cx - Self.dot / 2 - 5, y: b, width: 2, height: Self.dot), th.accent, radius: 1) }
         }
-        if let pc = changes {
+        // The dots, together: a click opens the agents' list (as the pill did), to pick one there; a project's arrow
+        // folds it or opens it out.
+        if !list.isEmpty {
+            hit(NSRect(x: 0, y: 0, width: r.width, height: y - Self.spotGap / 2), "agents") { [weak self] in self?.openList() }
+        }
+        if !measuring { foldKeys = folds.map(\.1) }
+        for (i, (rect, key)) in folds.enumerated() {
+            hit(rect, "fold.\(i)") {
+                if !Self.expanded.insert(key).inserted { Self.expanded.remove(key) }
+                for wc in (NSApp.delegate as? AppDelegate)?.windows ?? [] { wc.rootView.edgeStrip.needsDisplay = true }
+            }
+        }
+        if let t = shownTally {
             if !list.isEmpty {
                 fill(NSRect(x: cx - 3, y: y + 2, width: 6, height: 1), th.dimText.withAlphaComponent(0.5))
                 y += 11
@@ -109,8 +274,7 @@ final class EdgeStripView: PageCanvas {
             // The files-changed pill's mark over the bar, as the pill had it.
             if !measuring { symbol("doc.text.magnifyingglass", NSRect(x: cx - 7, y: y, width: 14, height: 14), th.accent, size: 10, weight: .semibold) }
             y += 20
-            let files = pc.tracker.files
-            let added = CGFloat(files.map(\.added).reduce(0, +)), removed = CGFloat(files.map(\.removed).reduce(0, +))
+            let added = CGFloat(t.added), removed = CGFloat(t.removed)
             let bar = NSRect(x: cx - 1.5, y: y, width: 3, height: 38)
             if !measuring {
                 let total = added + removed
@@ -121,7 +285,7 @@ final class EdgeStripView: PageCanvas {
                 fill(NSRect(x: bar.minX, y: bar.minY + greenH, width: bar.width, height: bar.height - greenH), th.red)
                 NSGraphicsContext.restoreGraphicsState()
             }
-            let n = "\(files.count)"
+            let n = "\(t.files)"
             // Centered by its ink (a "1" sits right of its advance's middle), as the sideways numbers under it are.
             let tw = PageCanvas.textWidth(n, Self.countFont)
             _ = text(n, Self.countFont, th.foreground, x: cx - Self.ink(NSAttributedString(string: n, attributes: [.font: Self.countFont])).midX, y: bar.maxY + 4, width: tw + 2)
@@ -143,10 +307,7 @@ final class EdgeStripView: PageCanvas {
             }
             let runLength = ceil(plus.size().width + minus.size().width)
             let spot = NSRect(x: 0, y: bar.minY - 24, width: r.width, height: top + runLength + 4 - (bar.minY - 24))
-            hit(spot, "files") { [weak self, weak pc] in
-                self?.hideSummary()
-                pc?.expand()
-            }
+            hit(spot, "files", t.open)
             y = spot.maxY
         }
         return r.height
@@ -325,9 +486,21 @@ final class EdgeStripView: PageCanvas {
         if isHidden || panelOpen { for n in notices { n.card.isHidden = true } }
     }
 
+    /// Dev aid: the spots in order, each a tab's name (a folded project's "name+N"), the one with the bar marked "*"
+    /// and each project's arrow "v" (folded) or "^" (open).
+    private var devSpots: String {
+        let here = pane.map(ObjectIdentifier.init)
+        return runs(dots).map { run in
+            run.spots.map { s in
+                (s.count > 1 ? "\(s.entry.pane?.tab?.group?.project?.name ?? s.entry.title)+\(s.count - 1)" : s.entry.title)
+                    + (here.map { s.panes.contains($0) } == true ? "*" : "")
+            }.joined(separator: " ") + (run.fold.map { $0.open ? " ^" : " v" } ?? "")
+        }.joined(separator: " | ") + " bar=\(barAt.map { "\(Int($0))" } ?? "-")" + (barMove != nil ? " gliding(at \(barNow.map { "\(Int($0))" } ?? "-"))" : "")
+    }
+
     /// Dev aid: what it shows, and whether the card's up.
     var devState: String {
-        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(dots.count) files=\(changes?.tracker.files.count ?? 0) card=\(!card.isHidden) notes=\(notices.filter { !$0.card.isHidden }.count) announcing=\(AgentsRunning.shared.announcing != nil) hover=\(hover ?? "-")"
+        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(dots.count) [\(devSpots)] files=\(tally.map { "\($0.files) +\($0.added) -\($0.removed)\($0.project ? " (project)" : "")" } ?? "0") card=\(!card.isHidden) notes=\(notices.filter { !$0.card.isHidden }.count) announcing=\(AgentsRunning.shared.announcing != nil) hover=\(hover ?? "-")"
     }
 }
 

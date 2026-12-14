@@ -1684,9 +1684,9 @@ final class TerminalView: NSView, TerminalDelegate {
     }
 
     /// Dev aid (DevTools pretend-claude): as if Claude Code were running here, for drawing what's drawn only then.
-    func devPretendClaude(_ status: AgentStatus = .waiting) {
+    func devPretendClaude(_ status: AgentStatus = .waiting, kind: AgentKind = .claude) {
         devPretendingClaude = true
-        agent = AgentInfo(kind: .claude, status: status)
+        agent = AgentInfo(kind: kind, status: status)
         needsDisplay = true
         // Its header and Chat | Terminal switch, as for Claude Code running.
         updateChat()

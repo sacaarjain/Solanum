@@ -325,6 +325,39 @@ enum SelfTest {
                       h([.working, .done, .done, .done], [nil, .command("npm test", since: Date()), .workers(["a"]), nil]) == "3 working · 1 done"
                       && h([.done], [.workers([])]) == "1 agent working",
                       h([.working, .done, .done, .done], [nil, .command("npm test", since: Date()), .workers(["a"]), nil]))
+                // The edge strip's dots: in tab order, a project's (or group's) together where its first tab is, whichever
+                // tab you're on; its mark the agents' kind when they're all one, else the sparkles (nil).
+                check("edge strip: tab order, groups together", AgentsRunning.tabOrder(["p", nil, "p", "g", nil, "g"]) == [0, 2, 1, 3, 5, 4]
+                      && AgentsRunning.tabOrder([nil, "p", nil]) == [0, 1, 2], "\(AgentsRunning.tabOrder(["p", nil, "p", "g", nil, "g"]))")
+                check("edge strip: the mark is the agents' kind, or the sparkles when mixed",
+                      EdgeStripView.headerKind([.claude, .claude]) == .claude && EdgeStripView.headerKind([.codex]) == .codex
+                      && EdgeStripView.headerKind([.claude, .antigravity]) == nil && EdgeStripView.headerKind([]) == nil)
+            }
+            do {
+                // A prompt sent before Solanum was watching (after a restart) is measured with git from the commit checked
+                // out when it was sent: what's committed since and what's uncommitted, however it was changed.
+                var scan = PromptChanges.Scan()
+                PromptChanges.scan(Data(#"{"type":"user","promptId":"p1","timestamp":"2026-12-14T18:45:57.000Z","message":{"content":"[From the Lead] go"}}"#.utf8 + [10]), into: &scan)
+                check("prompt changes: a prompt's time from the transcript", scan.latest?.time == Date(timeIntervalSince1970: 1_797_273_957), "\(String(describing: scan.latest?.time))")
+                let dir = NSTemporaryDirectory() + "solanum-history-" + UUID().uuidString
+                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(atPath: dir) }
+                let me = ["-c", "user.name=t", "-c", "user.email=t@t"]
+                let old = ["GIT_AUTHOR_DATE": "1700000000 +0000", "GIT_COMMITTER_DATE": "1700000000 +0000"]
+                _ = LocalGit.runNow(dir, ["init", "-q"])
+                try? "one\ntwo\nthree\n".write(toFile: dir + "/x.txt", atomically: true, encoding: .utf8)
+                _ = LocalGit.runNow(dir, ["add", "-A"])
+                _ = LocalGit.runNow(dir, me + ["commit", "-qm", "base"], env: old)
+                try? "1\n2\n".write(toFile: dir + "/y.txt", atomically: true, encoding: .utf8)
+                _ = LocalGit.runNow(dir, ["add", "-A"])
+                _ = LocalGit.runNow(dir, me + ["commit", "-qm", "after"])
+                try? "one\n".write(toFile: dir + "/x.txt", atomically: true, encoding: .utf8)
+                let from = PromptChangesTracker.snapshot(dir, before: Date(timeIntervalSince1970: 1_700_000_100), else: nil)
+                let files = from.flatMap { f in PromptChangesTracker.snapshot(dir).flatMap { PromptChangesTracker.changes(dir, f, $0) } } ?? []
+                check("prompt changes: from the commit checked out when it was sent", files.map { "\($0.path) +\($0.added) -\($0.removed)" }.sorted() == ["x.txt +0 -2", "y.txt +2 -0"],
+                      "\(files)")
+                check("prompt changes: none before the first commit, unless a base is given",
+                      PromptChangesTracker.snapshot(dir, before: Date(timeIntervalSince1970: 1_000_000_000), else: nil) == nil)
             }
             do {
                 // Background tasks: the command in Claude Code's wrapper shell, quoting and all; other processes aren't.
@@ -1210,9 +1243,11 @@ enum SnapshotHelper {
                 case "pane-up": pane.send("\u{1b}[A")
                 case "pretend-claude": pane.devPretendClaude()
                 case let a where a.hasPrefix("pretend-claude:"):
-                    // pretend-claude:<working|waiting|done>
-                    let s = a.dropFirst(15)
-                    pane.devPretendClaude(s == "working" ? .working : s == "done" ? .done : .waiting)
+                    // pretend-claude:<working|waiting|done>[:<agent, as its command: codex, agy, …>]
+                    let f = a.dropFirst(15).split(separator: ":").map(String.init)
+                    let s = f.first ?? ""
+                    let kind = f.count > 1 ? AgentKind.detect(name: f[1], path: f[1], args: [f[1]]) ?? .other(f[1]) : .claude
+                    pane.devPretendClaude(s == "working" ? .working : s == "done" ? .done : .waiting, kind: kind)
                 case let a where a.hasPrefix("left-click:"):
                     // left-click:<fx>:<fy> — a click at that spot (fractions of the window).
                     let f = a.dropFirst(11).split(separator: ":").compactMap { Double($0) }

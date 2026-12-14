@@ -96,6 +96,8 @@ final class WorkerInfo {
         var commits = 0
         var uncommitted = 0
         var activity: String?
+        /// The files its lines changed are in (the edge strip's bar on the Lead counts them).
+        var files = 0
     }
 
     init(name: String, task: String, worktree: ProjectTools.Worktree? = nil) {
@@ -780,12 +782,12 @@ enum Projects {
                     var f = ProjectReports.Facts(name: info.name)
                     ProjectReports.parseFacts(sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 10).out, into: &f)
                     let n = ProjectReports.lineCounts(f.shortstat)
-                    (live.added, live.removed, live.commits, live.uncommitted) = (n.added, n.removed, f.commits, f.uncommitted)
+                    (live.added, live.removed, live.commits, live.uncommitted, live.files) = (n.added, n.removed, f.commits, f.uncommitted, n.files)
                 } else if let dir = shared, !info.claims.isEmpty {
                     // Sharing the folder: what's changed in its own files.
                     let paths = info.claims.map { shellQuote(":(glob)" + $0) }.joined(separator: " ")
                     let n = ProjectReports.lineCounts(sh("git diff --shortstat HEAD -- \(paths) 2>/dev/null", in: dir, timeout: 10).out)
-                    (live.added, live.removed) = (n.added, n.removed)
+                    (live.added, live.removed, live.files) = (n.added, n.removed, n.files)
                 }
                 if let id = session, let path = ClaudeSessions.transcript(id), let data = ClaudeTranscript.tail(of: path, bytes: 1 << 20) {
                     live.activity = ClaudeTranscript.activity(data).lastTool
