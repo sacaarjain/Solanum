@@ -12,7 +12,7 @@ import WebKit
 // <name>: are you on the network it's on?" with Retry. Files: the page's file inputs open a file picker, files dragged
 // onto it go to the page as in a browser, and downloads are saved to Downloads with a note to reveal them.
 
-final class WebPagesView: NSView, ExtensionPage, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     private let bar = WebBar()
     private let notice = WebNotice()
     private lazy var noticeScroll = CanvasScroll(notice)
@@ -52,6 +52,9 @@ final class WebPagesView: NSView, ExtensionPage, WKNavigationDelegate, WKUIDeleg
     var store: WebSiteStore { .shared }
     var currentSite: WebSite? { store.site(current) }
     var web: WKWebView? { current.flatMap { webs[$0] } }
+
+    /// The tab says the site's name ("PiDrop"), not "Web".
+    var tabTitle: String? { currentSite?.name }
 
     var subtitle: String {
         guard let s = currentSite else { return store.sites.isEmpty ? "Web Pages · add a site" : "Web Pages" }
@@ -179,6 +182,23 @@ final class WebPagesView: NSView, ExtensionPage, WKNavigationDelegate, WKUIDeleg
         // Checked with the server, not shown from the cache alone, so its certificate is looked at again each time.
         w.load(URLRequest(url: url, cachePolicy: .reloadRevalidatingCacheData))
         refresh()
+    }
+
+    /// An address typed in the bar: gone to in this site's page. Without a scheme it's https://, or http:// for an
+    /// address on your own network; plain http:// stays for local addresses only (WebSites.validate says why not).
+    func go(to typed: String) {
+        guard let id = current, let w = web else { return }
+        var t = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        if !t.contains("://") {
+            let host = String(t.split(whereSeparator: { "/:?#".contains($0) }).first ?? "")
+            t = (WebSites.isLocal(host: host.lowercased()) ? "http://" : "https://") + t
+        }
+        switch WebSites.validate(t) {
+        case .success(let url): load(url, in: w, site: id)
+        case .failure(let p): toast.show(.failed(t, p.message))
+        }
+        window?.makeFirstResponder(w)
     }
 
     func reload() {
@@ -564,9 +584,13 @@ final class WebPagesView: NSView, ExtensionPage, WKNavigationDelegate, WKUIDeleg
 
 // MARK: The bar
 
-final class WebBar: PageCanvas, DropdownAnchor {
+final class WebBar: PageCanvas, DropdownAnchor, NSTextFieldDelegate {
     static let height: CGFloat = 78
     weak var page: WebPagesView?
+    /// The address being edited: a field over where it's drawn (a click on the address), Return going there.
+    private let addressField = NSTextField()
+    private var addressRect = NSRect.zero
+    private var editingAddress = false
     var dropdownWanted: Bool { true }
     var dropdownOpen = false { didSet { needsDisplay = true } }
     private var chips: [(id: String, rect: NSRect)] = []
@@ -643,7 +667,8 @@ final class WebBar: PageCanvas, DropdownAnchor {
             let r = NSRect(x: bx, y: y, width: 28, height: 28)
             if enabled && hover == id { fill(r, th.foreground.withAlphaComponent(isPressed(id) ? 0.14 : 0.08), radius: PageCanvas.radius) }
             let on = id == "pin" && page.currentSite?.pinned == true
-            symbol(sym, r, on ? th.accent : enabled ? th.foreground.withAlphaComponent(0.85) : th.dimText.withAlphaComponent(0.4), size: 11.5, weight: .semibold)
+            // The pin's glyph sits higher in its box than the arrows': nudged down to line up with them.
+            symbol(sym, id == "pin" ? r.offsetBy(dx: 0, dy: 1.5) : r, on ? th.accent : enabled ? th.foreground.withAlphaComponent(0.85) : th.dimText.withAlphaComponent(0.4), size: 11.5, weight: .semibold)
             if enabled { hit(r, id, act) }
             bx += 30
         }
@@ -653,7 +678,12 @@ final class WebBar: PageCanvas, DropdownAnchor {
             let secure = shown.scheme?.lowercased() == "https"
             symbol(secure ? "lock" : "lock.open", NSRect(x: ax, y: y, width: 12, height: 28), th.dimText, size: 10, weight: .medium)
             let mono = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
-            text(shown.absoluteString, mono, th.dimText, x: ax + 18, y: y + 7, width: max(0, w - ax - 18 - pad - 40))
+            addressRect = NSRect(x: ax + 14, y: y + 2, width: max(0, w - ax - 14 - pad - 36), height: 24)
+            if !editingAddress {
+                if hover == "address" { fill(addressRect, th.foreground.withAlphaComponent(0.06), radius: 6) }
+                text(shown.absoluteString, mono, th.dimText, x: ax + 18, y: y + 7, width: max(0, w - ax - 18 - pad - 40))
+                hit(addressRect, "address") { [weak self] in self?.beginEditingAddress() }
+            }
             let open = NSRect(x: w - pad - 28, y: y, width: 28, height: 28)
             if hover == "browser" { fill(open, th.foreground.withAlphaComponent(isPressed("browser") ? 0.14 : 0.08), radius: PageCanvas.radius) }
             symbol("safari", open, th.foreground.withAlphaComponent(0.75), size: 12, weight: .regular)
@@ -666,6 +696,47 @@ final class WebBar: PageCanvas, DropdownAnchor {
         return Self.height
     }
 
+    /// The address as a field to type in, all of it selected.
+    func beginEditingAddress() {
+        guard let page, let shown = page.shownAddress else { return }
+        if addressField.superview == nil {
+            addressField.isBordered = false
+            addressField.drawsBackground = true
+            addressField.focusRingType = .none
+            addressField.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+            addressField.delegate = self
+            addressField.wantsLayer = true
+            addressField.layer?.cornerRadius = 6
+            addSubview(addressField)
+        }
+        addressField.textColor = th.foreground
+        addressField.backgroundColor = th.background.blended(withFraction: 0.1, of: th.foreground) ?? th.background
+        addressField.stringValue = shown.absoluteString
+        addressField.frame = NSRect(x: addressRect.minX, y: addressRect.minY + 4, width: addressRect.width, height: addressRect.height - 6)
+        addressField.isHidden = false
+        editingAddress = true
+        needsDisplay = true
+        window?.makeFirstResponder(addressField)
+        addressField.currentEditor()?.selectAll(nil)
+    }
+
+    private func endEditingAddress(go: Bool) {
+        guard editingAddress else { return }
+        editingAddress = false
+        let typed = addressField.stringValue
+        addressField.isHidden = true
+        needsDisplay = true
+        if go { page?.go(to: typed) } else if let w = page?.web { window?.makeFirstResponder(w) }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        if sel == #selector(NSResponder.insertNewline(_:)) { endEditingAddress(go: true); return true }
+        if sel == #selector(NSResponder.cancelOperation(_:)) { endEditingAddress(go: false); return true }
+        return false
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) { endEditingAddress(go: false) }
+
     override func tip(for id: String) -> String? {
         switch id {
         case "back": return "Back"
@@ -674,6 +745,7 @@ final class WebBar: PageCanvas, DropdownAnchor {
         case "pin": return page?.currentSite?.pinned == true ? "Remove Extension Shortcut" : "Save as Extension Shortcut"
         case "browser": return "Open in Browser"
         case "add": return "Save a site by name and address"
+        case "address": return "Click to type an address"
         default:
             if id.hasPrefix("chip."), let s = page?.store.site(String(id.dropFirst(5))) { return s.url + " · right-click for more" }
             return nil
@@ -920,6 +992,11 @@ final class WebSiteSheet: NSView {
         let top: CGFloat = { if case .add = kind { return 98 }; return 82 }()
         name.frame = NSRect(x: c.minX + 28, y: c.minY + top, width: c.width - 56, height: 30)
         address.frame = NSRect(x: c.minX + 28, y: c.minY + top + 64, width: c.width - 56, height: 30)
+        // The text being typed stays centred in its box: the editor AppKit puts in a field keeps the place it was
+        // given when typing began, before the sheet had laid itself out.
+        for f in [name, address] {
+            if let ed = f.currentEditor(), let cell = f.cell { ed.frame = cell.titleRect(forBounds: f.bounds) }
+        }
     }
 
     func appear() {

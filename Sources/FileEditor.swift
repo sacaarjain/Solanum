@@ -23,7 +23,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         case .graph: return "Git Graph"
         case .preview: return "Preview " + (path as NSString).lastPathComponent
         case .extensions: return "Extensions"
-        case .extensionPage(let id): return Extensions.find(id)?.pageTitle ?? id
+        case .extensionPage(let id): return (pageView as? ExtensionPageTitled)?.tabTitle ?? Extensions.find(id)?.pageTitle ?? id
         }
     }
     var onClose: (() -> Void)?
@@ -1260,6 +1260,8 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         page.onSubtitleChanged = { [weak self, weak page] in
             guard let self, let page else { return }
             self.header.subtitle = page.subtitle
+            // A page naming what it shows (the site open) renames its sub-tab and tab with it.
+            if page is ExtensionPageTitled { self.onPathChanged?() }
         }
         header.subtitle = page.subtitle
         message.isHidden = true
@@ -2352,6 +2354,12 @@ final class FileEditorView: NSView, NSTextViewDelegate {
 
 /// What an editor shows: a file to edit, a file's uncommitted changes (Diff.swift), a repository's history
 /// (GitGraph.swift), or a Markdown file rendered (Markdown.swift).
+/// An extension's page that names what it's showing (Web Pages: the site open), for its sub-tab and its tab to say in
+/// place of the extension's own page title.
+protocol ExtensionPageTitled: AnyObject {
+    var tabTitle: String? { get }
+}
+
 enum EditorMode: Equatable { case file, diff, stagedDiff, graph, status, preview
     /// One commit's files (GitStatusView.swift), and one of its files side by side.
     case commit(String), commitDiff(String)
