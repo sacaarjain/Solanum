@@ -395,7 +395,8 @@ final class EdgeStripView: PageCanvas {
         var barY: CGFloat?
         var anyFold = false
         for (k, run) in runs(list).enumerated() {
-            if k > 0 { y += Self.runGap }
+            // Apart while the projects are open; folded, their dots sit evenly, one under another.
+            if k > 0 { y += Self.runGap * Self.openness() }
             let top = y
             var end = y
             // Opening out or folding: the spots after the Lead's slide from it (and fade in), or back into it.
@@ -423,7 +424,7 @@ final class EdgeStripView: PageCanvas {
         var handle: NSRect?
         let dotsEnd = y
         if anyFold {
-            let a = NSRect(x: cx - 5.5, y: y - Self.spotGap + 6, width: 11, height: 6)
+            let a = NSRect(x: cx - 4, y: y - Self.spotGap + 6, width: 8, height: 4)
             if !measuring {
                 let flip = 1 - 2 * Self.openness()      // 1 pointing down, 0 flat, -1 pointing up
                 let half = a.height / 2 * flip
@@ -431,7 +432,7 @@ final class EdgeStripView: PageCanvas {
                 path.move(to: NSPoint(x: a.minX, y: a.midY - half))
                 path.line(to: NSPoint(x: a.midX, y: a.midY + half))
                 path.line(to: NSPoint(x: a.maxX, y: a.midY - half))
-                path.lineWidth = 2.2
+                path.lineWidth = 1.5
                 path.lineCapStyle = .round
                 path.lineJoinStyle = .round
                 th.accent.withAlphaComponent(hover == "fold" ? 1 : 0.85).setStroke()
