@@ -1334,6 +1334,9 @@ final class FileEditorView: NSView, NSTextViewDelegate {
                 if hash == nil { view.onRefresh = { [weak self] in self?.load() } }
                 view.onOpen = { [weak self] path, mode in self?.onOpenOther?(path, mode) }
                 view.onShowWorktree = { [weak self] dir in self?.showWorktree(dir) }
+                // The header's repository button: another repository beside it, shown here (the way back stays).
+                view.onShowRepo = { [weak self] dir in self?.showWorktree(dir) }
+                view.repoParent = self.reposParent
                 if let parent = self.reposParent {
                     view.back = ("All repositories in \(FilePaths.abbreviate(parent, home: self.fs.home))", { [weak self] in self?.showRepoList(parent) })
                 }

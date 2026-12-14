@@ -80,6 +80,21 @@ enum GitAction {
 /// Above the list of changes: the message, Commit and Commit & Push, and Pull and Push for the branch.
 final class GitCommitBox: NSView, NSTextViewDelegate {
     static let height: CGFloat = 126
+    static let compactHeight: CGFloat = 52
+    /// One line, the message box with Pull and Push beside it, until a message is being written (or one is there):
+    /// then the box grows and the commit buttons come up.
+    private(set) var compact = true {
+        didSet {
+            guard compact != oldValue else { return }
+            [commit, commitPush].forEach { $0.isHidden = compact }
+            needsLayout = true
+            needsDisplay = true
+            onHeightChange?()
+        }
+    }
+    var preferredHeight: CGFloat { compact ? Self.compactHeight : Self.height }
+    /// It grew or went back to one line.
+    var onHeightChange: (() -> Void)?
     private let scroll = NSScrollView()
     let text = CommitMessageView()
     private let commit = BarButton("Commit", filled: true)
@@ -106,6 +121,11 @@ final class GitCommitBox: NSView, NSTextViewDelegate {
         text.autoresizingMask = [.width]
         text.textContainer?.widthTracksTextView = true
         text.onCommitKey = { [weak self] in self?.onCommit?(false) }
+        text.onFocus = { [weak self] focused in
+            guard let self else { return }
+            self.compact = !focused && self.message.isEmpty
+            self.needsDisplay = true
+        }
         scroll.documentView = text
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -119,6 +139,7 @@ final class GitCommitBox: NSView, NSTextViewDelegate {
         status.font = .systemFont(ofSize: 11.5)
         status.lineBreakMode = .byTruncatingTail
         [commit, commitPush, pull, push, status].forEach(addSubview)
+        [commit, commitPush].forEach { $0.isHidden = true }
         applyTheme()
     }
 
@@ -158,6 +179,21 @@ final class GitCommitBox: NSView, NSTextViewDelegate {
     override func layout() {
         super.layout()
         let left: CGFloat = 24, right = bounds.width - 24
+        if compact {
+            var rx = right
+            for b in [push, pull] {
+                rx -= b.preferredWidth
+                b.frame = NSRect(x: rx, y: 12, width: b.preferredWidth, height: 28)
+                rx -= 8
+            }
+            // What's running, beside them, when something is.
+            let sw = status.stringValue.isEmpty ? 0 : min(200, ceil(status.intrinsicContentSize.width) + 4)
+            status.frame = NSRect(x: rx - sw, y: 18, width: sw, height: 16)
+            rx -= sw > 0 ? sw + 8 : 0
+            scroll.frame = NSRect(x: left, y: 11, width: max(60, rx - left - 4), height: 30)
+            text.frame.size.width = scroll.contentSize.width
+            return
+        }
         scroll.frame = NSRect(x: left, y: 12, width: right - left, height: 62)
         var x = left
         let y: CGFloat = 84, h: CGFloat = 28
@@ -183,12 +219,14 @@ final class GitCommitBox: NSView, NSTextViewDelegate {
         (text.window?.firstResponder === text ? th.accent.withAlphaComponent(0.7) : th.border).setStroke()
         box.lineWidth = 1
         box.stroke()
+        // It sits at the bottom of the page: a line over it.
         th.border.setFill()
-        NSRect(x: 24, y: bounds.height - 1, width: bounds.width - 48, height: 1).fill()
+        NSRect(x: 24, y: 0, width: bounds.width - 48, height: 1).fill()
     }
 
-    func textDidBeginEditing(_ notification: Notification) { needsDisplay = true }
+    func textDidBeginEditing(_ notification: Notification) { compact = false; needsDisplay = true }
     func textDidEndEditing(_ notification: Notification) { needsDisplay = true }
+    func textDidChange(_ notification: Notification) { if !message.isEmpty { compact = false } }
 
     var devState: String { "\(commit.title)\(commit.isEnabled ? "" : " (off)") · \(push.title)\(push.isEnabled ? "" : " (off)") · \(pull.title)\(pull.isEnabled ? "" : " (off)") · \(status.stringValue)" }
     func devPress(_ title: String) { [commit, commitPush, pull, push].first { $0.title == title && $0.isEnabled }?.onPress?() }
@@ -198,6 +236,20 @@ final class GitCommitBox: NSView, NSTextViewDelegate {
 final class CommitMessageView: NSTextView {
     var placeholder: NSAttributedString?
     var onCommitKey: (() -> Void)?
+    /// It took the focus (true) or let it go.
+    var onFocus: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocus?(true) }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { onFocus?(false) }
+        return ok
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)

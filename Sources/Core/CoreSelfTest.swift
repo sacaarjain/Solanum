@@ -848,10 +848,44 @@ enum CoreSelfTest {
             let oldGit = GitWorktree.parse(Data("worktree /r/app\nHEAD aaa\nbranch refs/heads/main\n\nworktree /r/b\nHEAD bbb\nbranch refs/heads/b\nlocked\n\n\u{1d}".utf8))
             check("worktrees: an older git's lines", oldGit.map(\.path) == ["/r/app", "/r/b"] && oldGit[1].locked && oldGit[1].branch == "b", String(describing: oldGit))
             check("worktrees: where a new one goes", GitWorktree.suggestedPath(repository: "/r/app/", branch: "solanum/fix") == "/r/app.worktrees/solanum-fix")
+            // Each worktree's lines since it parted from the main one's commit; a worker's worktree; where each one is.
+            let wtLines = "/r/app\u{1f}0\t0\u{1f}3\u{1f}now\u{1f}1700000000\u{1f} 2 files changed, 5 insertions(+)\u{1e}"
+                + "/r/app/.claude/worktrees/fix-login\u{1f}0\t2\u{1f}0\u{1f}now\u{1f}1700000000\u{1f} 3 files changed, 42 insertions(+), 7 deletions(-)\u{1e}"
+                + "/r/app.worktrees/b\u{1f}0\t0\u{1f}0\u{1f}now\u{1f}1700000000\u{1f}\u{1e}"
+            let wtLinesList = "worktree /r/app\0HEAD a\0branch refs/heads/main\0\0worktree /r/app/.claude/worktrees/fix-login\0HEAD b\0branch refs/heads/solanum/fix-login\0\0"
+                + "worktree /r/app.worktrees/b\0HEAD c\0branch refs/heads/b\0\0worktree /home/me/metal\0HEAD d\0branch refs/heads/metal\0\0"
+            let lined = GitWorktree.parse(Data((wtLinesList + "\u{1d}" + wtLines).utf8))
+            check("worktrees: lines of work against the main one", lined.count == 4 && lined[0].added == 5 && lined[0].removed == 0 && lined[1].added == 42
+                  && lined[1].removed == 7 && lined[2].added == 0 && lined[2].removed == 0 && lined[3].added == nil, String(describing: lined.map { ($0.added, $0.removed) }))
+            check("worktrees: shortstat read", GitWorktree.parseShortstat(" 1 file changed, 1 deletion(-)")! == (0, 1)
+                  && GitWorktree.parseShortstat("fatal: bad revision") == nil && GitWorktree.parseShortstat("")! == (0, 0))
+            check("worktrees: a Solanum worker's", lined[1].solanumWorker == "fix-login" && lined[0].solanumWorker == nil && lined[2].solanumWorker == nil
+                  && GitWorktree(path: "C:\\r\\app\\.claude\\worktrees\\x").solanumWorker == "x")
+            check("worktrees: where each one is, as the table says", lined[0].shownFolder(main: "/r/app", home: "/r") == "~/app"
+                  && lined[1].shownFolder(main: "/r/app/", home: nil) == ".claude/worktrees/fix-login"
+                  && lined[2].shownFolder(main: "/r/app", home: nil) == "…/app.worktrees/b" && lined[3].shownFolder(main: "/r/app", home: "/home/me") == "~/metal",
+                  [lined[0].shownFolder(main: "/r/app", home: "/r"), lined[1].shownFolder(main: "/r/app/", home: nil), lined[2].shownFolder(main: "/r/app", home: nil)].joined(separator: " "))
+            var sortable = lined
+            sortable[2].lastCommitTime = 1700000500
+            sortable[3].lastCommitTime = 1600000000
+            sortable[3].changes = 0
+            sortable.append(GitWorktree(path: "/r/gone", prunable: true))
+            check("worktrees: in the order they're listed", GitWorktree.sortedForDisplay(sortable.reversed(), now: 1700000600).map(\.name) == ["app", "fix-login", "b", "metal", "gone"],
+                  GitWorktree.sortedForDisplay(sortable.reversed(), now: 1700000600).map(\.name).joined(separator: " "))
+            // Local branches: the one checked out, against their upstreams (one gone, one with none).
+            let branches = GitLocalBranch.parse(Data(("*\u{1f}main\u{1f}origin/main\u{1f}[ahead 2, behind 1]\u{1f}1700000000\n"
+                + " \u{1f}solanum/fix\u{1f}\u{1f}\u{1f}1690000000\n \u{1f}old\u{1f}origin/old\u{1f}[gone]\u{1f}1600000000\n \u{1f}rel\u{1f}origin/rel\u{1f}\u{1f}1500000000\n").utf8))
+            check("branches: listed with their upstreams", branches.map(\.name) == ["main", "solanum/fix", "old", "rel"] && branches[0].isHead && !branches[1].isHead
+                  && branches[0].ahead == 2 && branches[0].behind == 1 && branches[1].upstream == nil && branches[1].ahead == nil && branches[2].ahead == nil
+                  && branches[3].ahead == 0 && branches[3].behind == 0 && branches[3].lastCommitTime == 1500000000, String(describing: branches))
             // Repositories inside a folder: a dirty one ahead of its upstream, a detached one, a worktree; the folder itself isn't listed.
-            let repoOut = "./b/api\u{1f}\u{1f}develop\u{1f}3\u{1f}1\t2\u{1f}2 days ago\u{1f}1700000000\u{1e}./a\u{1f}\u{1f}@abc1234\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}"
+            let repoOut = "./b/api\u{1f}\u{1f}develop\u{1f}3\u{1f}1\t2\u{1f}2 days ago\u{1f}1700000000\u{1f}Retry slide conversion\u{1e}./a\u{1f}\u{1f}@abc1234\u{1f}0\u{1f}\u{1f}\u{1f}\u{1e}"
                 + "./a-feature\u{1f}L\u{1f}feature\u{1f}0\u{1f}0\t0\u{1f}now\u{1f}1700000001\u{1e}"
             let inRepos = GitRepoScan.parse(Data(repoOut.utf8), root: "/p/")
+            check("repositories inside: in words, with the last commit's subject", inRepos[2].stateWords.map(\.text) == ["3 changed", "↑2 to push", "↓1 to pull"]
+                  && inRepos[2].lastCommitLine == "Last commit 2 days ago · Retry slide conversion" && inRepos[0].lastCommitLine == nil
+                  && inRepos[1].stateWords.map(\.text) == ["clean"] && GitRepoScan.title(shownRoot: "~/Projects") == "~/Projects isn't a repository"
+                  && GitRepoScan.subtitle(found: 5).hasPrefix("5 repositories inside it · looked 3 levels down"), String(describing: inRepos.map(\.stateWords)))
             check("repositories inside: parsed", inRepos.map(\.path) == ["/p/a", "/p/a-feature", "/p/b/api"] && inRepos[0].detached && inRepos[0].branch == "abc1234"
                   && inRepos[0].ahead == nil && inRepos[1].linked && inRepos[2].changes == 3 && inRepos[2].behind == 1 && inRepos[2].ahead == 2
                   && inRepos[2].relativePath(from: "/p") == "b/api" && GitRepoScan.inside("/p/b", inRepos) == 1, String(describing: inRepos))
