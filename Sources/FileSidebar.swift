@@ -301,6 +301,11 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         railScroll.autohidesScrollers = true
         railScroll.borderType = .noBorder
         railScroll.isHidden = true
+        // The rail's buttons sit at the bottom of what shows: drawn again as it scrolls, so none is left behind.
+        railScroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: railScroll.contentView, queue: .main) { [weak self] _ in
+            self?.rail.needsDisplay = true
+        }
         addSubview(railScroll)
         rail.onOpenGitChanges = { [weak self] path in self?.onOpenGitChanges?(LocalFileSystem.shared, path) }
         gitScroll.documentView = gitView

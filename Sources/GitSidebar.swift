@@ -132,6 +132,11 @@ final class GitSidebarView: PageCanvas {
             guard let self, (n.object as AnyObject?) === self.fs as AnyObject, self.isShowing else { return }
             self.reload()
         })
+        // The worktree Git Changes shows in this window, marked as picked.
+        observers.append(center.addObserver(forName: Notification.Name("solanumGitShowing"), object: nil, queue: .main) { [weak self] n in
+            guard let self, (n.object as AnyObject?) === self.window, self.isShowing else { return }
+            self.resize()
+        })
         for name in [Notification.Name.solanumProjectsChanged, .solanumAgentsChanged] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 guard let self, self.isShowing else { return }
@@ -231,6 +236,8 @@ final class GitSidebarView: PageCanvas {
 
     /// The tab this sidebar's window shows, and the worktree its shell is in.
     private var activeTab: TabSession? { (window?.windowController as? TerminalWindowController)?.activeTab }
+    /// The worktree the active tab's Git Changes page shows; nil when it shows none (its own checkout is marked then).
+    private var shownPath: String? { activeTab?.editor?.statusRoot }
 
     override func render() -> CGFloat {
         let pad: CGFloat = 12, w = bounds.width
@@ -261,9 +268,10 @@ final class GitSidebarView: PageCanvas {
 
         y = section("WORKTREES", y: y, pad: pad)
         let list = worktrees.isEmpty ? [GitWorktree(path: top, branch: head, isMain: true)] : worktrees
+        let picked = shownPath.flatMap { s in paths.contains(s) ? s : nil } ?? here
         for wt in list {
             y = worktreeRow(wt, main: mainPath, worker: workers[GitWho.key(wt.path)], lead: leads.contains(wt.path), here: here == wt.path,
-                            now: now, y: y, pad: pad, width: w)
+                            picked: picked == wt.path, now: now, y: y, pad: pad, width: w)
         }
         if !branches.isEmpty {
             y += 4
@@ -301,12 +309,12 @@ final class GitSidebarView: PageCanvas {
 
     /// A worktree: its branch with how it stands on the right, then where it is and who's in it. The one this tab is in
     /// is lit; one left for a week with nothing changed, or whose folder is gone, is faded.
-    private func worktreeRow(_ wt: GitWorktree, main: String, worker: GitWho.Worker?, lead: Bool, here: Bool, now: Int,
+    private func worktreeRow(_ wt: GitWorktree, main: String, worker: GitWho.Worker?, lead: Bool, here: Bool, picked: Bool, now: Int,
                              y y0: CGFloat, pad: CGFloat, width w: CGFloat) -> CGFloat {
         let id = "wt.\(wt.path)"
         let r = NSRect(x: pad - 4, y: y0, width: w - pad * 2 + 8, height: 46)
         let stale = wt.prunable || wt.isStale(now: now)
-        if here {
+        if picked {
             fill(r, th.foreground.withAlphaComponent(th.isDark ? 0.10 : 0.08), radius: PageCanvas.radius)
         } else if hover == id {
             fill(r, th.foreground.withAlphaComponent(0.06), radius: PageCanvas.radius)

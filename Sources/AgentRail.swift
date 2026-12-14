@@ -466,7 +466,10 @@ final class AgentRailView: PageCanvas {
     /// any worker is.
     private func footer(_ p: Project, ready: [(TerminalView, WorkerInfo)], y y0: CGFloat, width w: CGFloat) -> CGFloat {
         let h: CGFloat = 30, x: CGFloat = 10
-        let visibleBottom = enclosingScrollView.map { $0.contentView.bounds.maxY } ?? bounds.height
+        // The visible area's bottom, but not past the rail's own (a swipe beyond the end bounces the view, and the button
+        // following it there left a copy behind).
+        let clip = enclosingScrollView?.contentView.bounds
+        let visibleBottom = clip.map { min($0.maxY, max(bounds.height, $0.height)) } ?? bounds.height
         let y = max(y0 + 16, visibleBottom - h - 10)
         let lead = p.info.leadPane
         let addWorker = {

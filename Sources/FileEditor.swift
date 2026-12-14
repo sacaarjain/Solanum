@@ -1350,7 +1350,11 @@ final class FileEditorView: NSView, NSTextViewDelegate {
                 self.layoutSubtreeIfNeeded()
             }
             view.show(report)
-            if hash == nil { self.loadWorktrees(git, view) }
+            if hash == nil {
+                self.loadWorktrees(git, view)
+                // The Git side of the sidebar marks the worktree shown here.
+                NotificationCenter.default.post(name: Notification.Name("solanumGitShowing"), object: self.window)
+            }
             self.header.subtitle = self.location
             self.message.isHidden = true
             self.scroll.isHidden = true
@@ -1453,6 +1457,8 @@ final class FileEditorView: NSView, NSTextViewDelegate {
     }
 
     var devStatusView: GitStatusView? { statusView }
+    /// The worktree this Git Changes page shows (nil for any other page), for the Git side of the sidebar to mark.
+    var statusRoot: String? { mode == .status ? statusView?.root : nil }
     var devGraphView: GitGraphView? { graphView }
 
     /// The file as a spreadsheet: read off the main thread, shown as a grid (refreshed when it changes on disk).

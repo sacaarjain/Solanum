@@ -1466,11 +1466,11 @@ final class GitStatusRowsView: NSView {
         return segmentsWidth(c.map(\.title)) + width("Showing:", [.font: Self.hintFont]) + 10
     }
 
-    /// Whether Showing: goes on a line of its own, under the repository and branch (they'd crowd it otherwise).
+    /// Whether Showing: goes on a line of its own, under the repository and branch.
+    /// Always, when there's a choice: beside a short branch and under a long one, it jumped about between worktrees.
     private func needsShowingLine() -> Bool {
         guard let r = report, r.commit == nil, showingWidth > 0 else { return false }
-        let used = repoButtonWidth + 12 + 18 + width(r.branch, [.font: Self.branchFont]) + 10 + width(upstreamText(r), [.font: Self.upstreamFont]) + 24
-        return used + showingWidth > bounds.width - Self.left * 2
+        return true
     }
 
     /// The header: the repository's button (to switch to another beside it), the branch and how it stands against its
