@@ -1,4 +1,5 @@
 module CCanvas {
     header "canvas.h"
+    header "webview.h"
     export *
 }

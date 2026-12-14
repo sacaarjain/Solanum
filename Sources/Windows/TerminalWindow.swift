@@ -1214,6 +1214,8 @@ final class TerminalWindow {
         }
         if let menu { MenuView(canvas: canvas, menu: menu).draw() }
         if let dialog { DialogView(canvas: canvas, dialog: dialog, width: Float(clientWidth), height: Float(clientHeight), scale: scale).draw() }
+        // Web pages are windows of their own over the window: each goes where its page was drawn, or hides.
+        if !part { placeWebPages(visible: visiblePanes, overlaid: menu != nil || palette != nil || dialog != nil) }
         _ = sol_canvas_end(canvas.raw)
         paints += 1
         lastDrawn = Date()
@@ -3347,9 +3349,10 @@ final class TerminalWindow {
 
     /// The Extensions page in a sub-tab of its own (Ctrl+Shift+X), as on the Mac.
     /// The status bar's Extensions button, as the Mac's: the installed extensions, each opening in a new tab, and Add More
-    /// (the marketplace). None can be installed on Windows yet, so it says so above Add More.
+    /// (the marketplace). With none installed, it says so above Add More.
     private func extensionsClicked(_ r: UIRect) {
-        var items: [MenuItem] = [.header("No extensions yet")]
+        let installed = installedExtensionItems()
+        var items: [MenuItem] = installed.isEmpty ? [.header("No extensions yet")] : installed
         items += [.separator, MenuItem(title: "Add More\u{2026}", icon: 0xE719, shortcut: "Ctrl+Shift+X", run: { [weak self] in self?.showExtensions() })]
         openMenu(items, x: r.x, y: r.y - 4 * scale, above: true, minWidth: 240 * scale)
     }
@@ -3366,7 +3369,31 @@ final class TerminalWindow {
         if focusEditor(key, in: pane) { return }
         let panel = ExtensionsPanel()
         panel.invalidate = { [weak self] in self?.invalidate() }
+        panel.open = { [weak self] id in self?.showExtension(id) }
+        panel.uninstalled = { [weak self] id in self?.closeExtensionPages(id) }
         openEditor(EditorItem(key: key, title: "Extensions", glyph: 0xEA86, panel: panel), in: pane)
+    }
+
+    /// The Web Pages extension's page (WebPagesPanel.swift) above a tab's terminal, showing `site` (else the one shown
+    /// last). Its wiring is in WebPagesExtension.swift.
+    func showWebPages(site: String? = nil, in target: TerminalPane? = nil, focus: Bool = true) {
+        let pane = target ?? activePane, ext = WindowsExtensions.webPages
+        guard WindowsExtensions.isInstalled(ext.id) else { return showExtensions() }
+        if let open = pane.editors.first(where: { $0.key == ext.id })?.panel as? WebPagesPanel {
+            if focus { _ = focusEditor(ext.id, in: pane) }
+            if let site { open.show(site) }
+            return
+        }
+        let panel = WebPagesPanel(parent: hwnd, site: site)
+        wireWebPages(panel)
+        openEditor(EditorItem(key: ext.id, title: ext.pageTitle, glyph: ext.glyph, panel: panel), in: pane, focus: focus)
+    }
+    func invalidateForWebPages() { invalidate() }
+    func showMenuForWebPages(_ items: [MenuItem], x: Float, y: Float) { openMenu(items, x: x, y: y, above: false) }
+    func askForWebPages(placeholder: String, text: String, live: @escaping (String) -> [PaletteItem]) {
+        palette = PaletteModel(query: text, placeholder: placeholder, icon: 0xE774, emptyMessage: placeholder, live: live)
+        activePane.setFocused(false)
+        invalidate()
     }
 
     func showGitGraph() {
@@ -3492,9 +3519,9 @@ final class TerminalWindow {
             // pages, aren't kept).
             var pages: [SavedSession.Page] = [], active: Int?
             for (i, item) in pane.editors.enumerated() {
-                if item.key == "extensions" {
+                if item.key == "extensions" || item.key == WindowsExtensions.webPages.id {
                     if i == pane.activeEditor { active = pages.count }
-                    pages.append(SavedSession.Page(path: "", page: "extensions"))
+                    pages.append(SavedSession.Page(path: "", page: item.key))
                     continue
                 }
                 let parts = item.key.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
@@ -3556,8 +3583,12 @@ final class TerminalWindow {
             let pane = activePane
             let pages = tab.pages ?? tab.file.map { [SavedSession.Page(path: $0, preview: nil)] } ?? []
             var shown: Int?
-            for (i, page) in pages.enumerated() where page.page == "extensions" || FileManager.default.fileExists(atPath: page.path) {
+            for (i, page) in pages.enumerated() where page.page == "extensions" || page.page == WindowsExtensions.webPages.id
+                || FileManager.default.fileExists(atPath: page.path) {
                 if page.page == "extensions" { showExtensions() }
+                else if page.page == WindowsExtensions.webPages.id {
+                    if WindowsExtensions.isInstalled(page.page ?? "") { showWebPages(in: pane, focus: false) } else { continue }
+                }
                 else if page.preview == true { showPreview(page.path, in: pane) } else { showFile(page.path, in: pane, focus: false) }
                 if i == tab.activePage { shown = pane.editors.count - 1 }
             }
@@ -6663,6 +6694,7 @@ final class TerminalWindow {
             item.searchOnly = true
             items.append(item)
         }
+        items += webPagesPaletteItems()
         return items
     }
 

@@ -1,0 +1,580 @@
+import CCanvas
+import Foundation
+import WinSDK
+
+/// The Web Pages extension's page, in a sub-tab above a tab's terminal as the Mac's is: a bar of the saved sites (one
+/// chip each, the one shown picked out) and "Add Site…"; under it back, forward and reload and the address, dim; and the
+/// site itself, in a WebView2 page (WebPagesView) placed over the rest. A site that can't be reached, a certificate
+/// that isn't trusted, plain http to a public address and a missing WebView2 runtime each get a page of their own
+/// drawn here instead.
+final class WebPagesPanel: ColumnPanel {
+    var invalidate: () -> Void = {}
+    /// The window's menus, a question asked in the palette, and a question with buttons.
+    var showMenu: (_ items: [MenuItem], _ x: Float, _ y: Float) -> Void = { _, _, _ in }
+    var askText: (_ placeholder: String, _ text: String, _ live: @escaping (String) -> [PaletteItem]) -> Void = { _, _, _ in }
+    var ask: (DialogModel) -> Void = { _ in }
+    var copy: (String) -> Void = { _ in }
+    var openInBrowser: (String) -> Void = { _ in }
+    /// The page was clicked and has the keyboard: its tab should be the one with it.
+    var tookKeyboard: () -> Void = {}
+    /// One of Solanum's shortcuts pressed in the page: true if the window took it.
+    var shortcut: (_ key: Int32, _ shift: Bool, _ ctrl: Bool, _ alt: Bool) -> Bool = { _, _, _, _ in false }
+
+    enum State: Equatable {
+        /// No site to show (none saved yet).
+        case empty
+        /// The site is loading or loaded: the web page shows.
+        case page
+        case unreachable
+        /// Its certificate isn't trusted: its fingerprint, for the host and port it's for.
+        case untrusted(fingerprint: String, host: String, port: Int)
+        /// Not loaded, for this reason (plain http to a public address, an address that isn't one).
+        case refused(String)
+        case noRuntime
+        /// WebView2 couldn't start (an HRESULT).
+        case failed(Int32)
+    }
+
+    /// The window the page is a child window of.
+    private let parent: HWND
+    private(set) var siteID: String?
+    private(set) var state: State = .empty
+    private var web: WebPagesView?
+    /// Where the page goes, from the last frame drawn; and that frame (see `placeAll`).
+    private(set) var webArea: UIRect?
+    private var drawnFrame = -1
+    private(set) var webShown = false
+    /// The page has the keyboard.
+    private(set) var hasKeyboard = false
+    /// An untrusted certificate met while loading, which the load failing shows as the trust page.
+    private var refusedCertificate: (fingerprint: String, host: String, port: Int)?
+    /// The address being loaded, for Retry and after trusting.
+    private var loadingURL: String?
+    /// A download started since the last page was asked for: that navigation ends in a download, not a page.
+    private var downloadSinceStart = false
+    /// A download's note at the end of the address row: "Saved report.pdf to Downloads", which shows it in Explorer.
+    private(set) var note: (text: String, path: String?)?
+    private(set) var lastDownload: String?
+    /// The buttons drawn last frame, by what they do, and the one under the pointer.
+    private var parts: [(id: String, rect: UIRect)] = []
+    private var hovered: String?
+
+    /// For tests: where the WebView2 profile goes (else %LOCALAPPDATA%\Solanum\WebView2).
+    nonisolated(unsafe) static var userDataOverride: String?
+    nonisolated(unsafe) private static var frame = 0
+    nonisolated(unsafe) private static var all: [Weak] = []
+    private struct Weak { weak var panel: WebPagesPanel? }
+
+    init(parent: HWND, site: String?) {
+        self.parent = parent
+        siteID = site
+        Self.all = Self.all.filter { $0.panel != nil } + [Weak(panel: self)]
+    }
+
+    deinit { web?.close() }
+
+    /// Every page redraws after the sites change (in any page, or from the palette).
+    static func sitesChanged() {
+        for case let panel? in all.map(\.panel) {
+            if let id = panel.siteID, WebPagesStore.site(id) == nil { panel.siteID = nil; panel.show(nil) }
+            panel.invalidate()
+        }
+    }
+
+    var site: WebSite? { WebPagesStore.site(siteID) }
+    var title: String { web?.title ?? "" }
+    var address: String { web?.url ?? "" }
+    var isReady: Bool { web?.isReady ?? false }
+
+    // MARK: Showing a site
+
+    /// Shows a site (by id), or with nil the one shown last, else the first.
+    func show(_ id: String?) {
+        let wanted = WebPagesStore.site(id) ?? WebPagesStore.site(siteID) ?? WebPagesStore.site(WebPagesStore.lastSite) ?? WebPagesStore.sites.first
+        guard let wanted else {
+            siteID = nil
+            state = .empty
+            invalidate()
+            return
+        }
+        // Where the site was left, unless it's another site's page.
+        if let id = siteID, id != wanted.id, let at = web?.url, !at.isEmpty { WebPagesStore.lastURL[id] = at }
+        let switching = siteID != wanted.id
+        siteID = wanted.id
+        WebPagesStore.lastSite = wanted.id
+        load(WebPagesStore.lastURL[wanted.id] ?? wanted.url, forget: switching)
+    }
+
+    private func load(_ url: String, forget: Bool = false) {
+        guard site != nil else { return }
+        note = nil
+        switch WebSites.validate(url) {
+        case .failure(let problem):
+            state = .refused(problem.message)
+            invalidate()
+            return
+        case .success:
+            break
+        }
+        guard WebPagesView.runtimeVersion != nil else {
+            state = .noRuntime
+            invalidate()
+            return
+        }
+        if web == nil { makeWeb() }
+        if let failure = web?.failure {
+            state = .failed(failure)
+            invalidate()
+            return
+        }
+        refusedCertificate = nil
+        loadingURL = url
+        state = .page
+        web?.navigate(url, forget: forget)
+        invalidate()
+    }
+
+    private func makeWeb() {
+        let folder = Self.userDataOverride ?? ((ProcessInfo.processInfo.environment["LOCALAPPDATA"] ?? NSTemporaryDirectory()) + "\\Solanum\\WebView2")
+        let web = WebPagesView(parent: parent, userData: folder)
+        self.web = web
+        web.onReady = { [weak self, weak web] in
+            guard let self, let web else { return }
+            if let failure = web.failure { self.state = failure == Self.fileNotFound ? .noRuntime : .failed(failure) }
+            self.invalidate()
+        }
+        web.onStarting = { [weak self] url in self?.starting(url) ?? true }
+        web.onFinished = { [weak self] ok, error in self?.finished(ok, error) }
+        web.onChanged = { [weak self] in self?.invalidate() }
+        web.onCertificate = { [weak self] url, der in self?.certificate(url, der) ?? false }
+        web.onSaveAs = { name in
+            let folder = FileOps.downloadsFolder
+            let chosen = WebSites.downloadName(name) { FileManager.default.fileExists(atPath: WindowsPath.join(folder, $0)) }
+            return WindowsPath.join(folder, chosen)
+        }
+        web.onDownload = { [weak self] path, state in self?.downloaded(path, state) }
+        web.onKey = { [weak self] key, shift, ctrl, alt in
+            guard let self, Self.isSolanumShortcut(key, shift: shift, ctrl: ctrl, alt: alt) else { return false }
+            return self.shortcut(key, shift, ctrl, alt)
+        }
+        web.onFocused = { [weak self] in
+            self?.hasKeyboard = true
+            self?.tookKeyboard()
+        }
+        web.onCaptured = { [weak self] hr in self?.captured?(hr) }
+    }
+
+    /// HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND): what WebView2 says when its runtime isn't installed.
+    private static let fileNotFound = Int32(bitPattern: 0x8007_0002)
+
+    /// Keys Solanum keeps while the page has the keyboard: Ctrl+Shift with anything (the palette, Extensions, ...),
+    /// Ctrl+Tab, Ctrl+T, Ctrl+W, Ctrl+1 to 9 and Ctrl+Page Up/Down. The rest are the page's (Ctrl+C, Ctrl+F, ...).
+    static func isSolanumShortcut(_ key: Int32, shift: Bool, ctrl: Bool, alt: Bool) -> Bool {
+        guard ctrl, !alt else { return false }
+        if shift { return ![Win.VK_SHIFT, Win.VK_CONTROL].contains(key) }
+        return [Win.VK_TAB, 0x54, 0x57, 0x21, 0x22].contains(key) || (0x31...0x39).contains(key)
+    }
+
+    /// Plain http goes only to this computer and the local network; other addresses (about:blank, data:) load.
+    private func starting(_ url: String) -> Bool {
+        guard let u = URL(string: url), let scheme = u.scheme?.lowercased() else { return true }
+        if scheme == "http" && !WebSites.allowsInsecure(u) {
+            state = .refused("\(WebSites.host(of: u) ?? url) uses plain http, which Solanum allows only to this computer and your local network. Use its https:// address.")
+            invalidate()
+            return false
+        }
+        if scheme == "http" || scheme == "https" {
+            refusedCertificate = nil
+            downloadSinceStart = false
+            loadingURL = url
+            if case .refused = state { state = .page }
+        }
+        return true
+    }
+
+    private func finished(_ ok: Bool, _ error: Int32) {
+        if ok {
+            state = .page
+            if let id = siteID, let at = web?.url, !at.isEmpty { WebPagesStore.lastURL[id] = at }
+        } else if downloadSinceStart {
+            // A link to a file: it downloads, and the page it was on stays.
+            downloadSinceStart = false
+            if let at = web?.url, !at.isEmpty { loadingURL = at }
+        } else if let c = refusedCertificate {
+            state = .untrusted(fingerprint: c.fingerprint, host: c.host, port: c.port)
+        } else if case .refused = state {
+            // Stopped here (plain http to a public address): its page stays.
+        } else if error == 14 {
+            // Stopped (Esc, or another page asked for): nothing to say.
+        } else {
+            state = .unreachable
+        }
+        invalidate()
+    }
+
+    /// An untrusted certificate: accepted only when this site has pinned exactly it, for that host and port.
+    private func certificate(_ url: String, _ der: [UInt8]) -> Bool {
+        let fingerprint = WebSites.fingerprint(der)
+        guard let u = URL(string: url), let host = WebSites.host(of: u) else { return false }
+        let port = WebSites.port(of: u)
+        if site?.trusts(fingerprint, host: host, port: port) == true { return true }
+        refusedCertificate = (fingerprint, host, port)
+        return false
+    }
+
+    /// Trusts the certificate the trust page shows, for this site at that host and port, and loads it again.
+    func trustCertificate() {
+        guard case .untrusted(let fingerprint, let host, let port) = state, let id = siteID else { return }
+        WebPagesStore.update { sites in
+            if let i = sites.firstIndex(where: { $0.id == id }) { sites[i].trust(fingerprint, host: host, port: port) }
+        }
+        retry()
+    }
+
+    func retry() {
+        guard let site else { return show(nil) }
+        load(loadingURL ?? WebPagesStore.lastURL[site.id] ?? site.url)
+    }
+
+    private func downloaded(_ path: String, _ state: Int32) {
+        let name = WindowsPath.name(path)
+        switch state {
+        case Int32(SOL_WEB_DOWNLOAD_STARTED):
+            downloadSinceStart = true
+            note = ("Saving \(name)\u{2026}", nil)
+        case Int32(SOL_WEB_DOWNLOAD_DONE):
+            note = ("Saved \(name) to Downloads", path)
+            lastDownload = path
+        default: note = ("Couldn't save \(name)", nil)
+        }
+        invalidate()
+    }
+
+    // MARK: Placing the page
+
+    /// After each whole frame a window draws: every Web Pages page in it shows where its page was drawn, if it was
+    /// (its sub-tab showing, in a tab that's showing), with nothing of the window's over it (a menu, the palette, a
+    /// question); else it's hidden. `keyboard`: which page should have the keyboard.
+    static func placeAll(in panes: [TerminalPane], overlaid: Bool, keyboard: (TerminalPane) -> Bool) {
+        for pane in panes {
+            for item in pane.editors {
+                guard let panel = item.panel as? WebPagesPanel else { continue }
+                let drawn = panel.drawnFrame == frame
+                panel.place(shown: drawn && !overlaid, keyboard: drawn && keyboard(pane) && pane.panel === panel)
+            }
+        }
+        frame += 1
+    }
+
+    private func place(shown wanted: Bool, keyboard: Bool) {
+        let shown = wanted && state == .page && webArea != nil
+        if let web, let r = webArea, shown { web.place(r) }
+        if shown != webShown {
+            webShown = shown
+            web?.show(shown)
+        }
+        if keyboard && shown && !hasKeyboard && GetForegroundWindow() == parent {
+            web?.focus()
+        } else if hasKeyboard && !(keyboard && shown) {
+            // Back to the window, which has the keyboard everywhere else.
+            hasKeyboard = false
+            SetFocus(parent)
+        }
+    }
+
+    // MARK: Drawing
+
+    private func layout(_ a: UIRect, _ s: Float) -> (bar: UIRect, nav: UIRect, web: UIRect) {
+        let barH = (40 * s).rounded(), navH = (30 * s).rounded()
+        let bar = UIRect(x: a.x, y: a.y, width: a.width, height: barH)
+        let nav = UIRect(x: a.x, y: bar.maxY, width: a.width, height: navH)
+        let top = nav.maxY + 1
+        return (bar, nav, UIRect(x: a.x, y: top, width: a.width, height: max(a.maxY - top, 0)))
+    }
+
+    func draw(on canvas: Canvas, in a: UIRect, scale s: Float) {
+        let p = PanelPaint(canvas: canvas, scale: s)
+        p.backdrop(a, TerminalPalette.page)
+        sol_canvas_push_clip(canvas.raw, a.x, a.y, a.width, a.height)
+        defer { sol_canvas_pop_clip(canvas.raw) }
+        drawnFrame = Self.frame
+        parts = []
+        let (bar, nav, webRect) = layout(a, s)
+        webArea = webRect
+
+        // The sites, a chip each, then Add Site.
+        var x = bar.x + 12 * s
+        let chipH = (26 * s).rounded(), chipY = (bar.y + (bar.height - chipH) / 2).rounded()
+        for site in WebPagesStore.sites {
+            let selected = site.id == siteID
+            let w = min(p.width(site.name, pixels: 12.5, semibold: selected) + 24 * s, 220 * s)
+            let r = UIRect(x: x, y: chipY, width: w, height: chipH)
+            guard r.maxX < bar.maxX - 110 * s || x == bar.x + 12 * s else { break }
+            let id = "site:" + site.id
+            if selected { p.fill(r, TerminalPalette.accent, 0.20, radius: 13) }
+            else { p.fill(r, TerminalPalette.foreground, hovered == id ? 0.12 : 0.06, radius: 13) }
+            p.label(site.name, UIRect(x: r.x + 12 * s, y: r.y, width: r.width - 24 * s, height: r.height), pixels: 12.5, semibold: selected,
+                    color: selected ? TerminalPalette.accent : nil)
+            parts.append((id, r))
+            x = r.maxX + 6 * s
+        }
+        let addTitle = "Add Site\u{2026}"
+        let add = UIRect(x: x, y: chipY, width: p.width(addTitle, pixels: 12.5) + 40 * s, height: chipH)
+        if hovered == "add" { p.fill(add, TerminalPalette.foreground, 0.10, radius: 13) }
+        p.icon(0xE710, UIRect(x: add.x + 6 * s, y: add.y, width: 20 * s, height: add.height), pixels: 11, alpha: 0.7)
+        p.label(addTitle, UIRect(x: add.x + 26 * s, y: add.y, width: add.width - 30 * s, height: add.height), pixels: 12.5, alpha: 0.75)
+        parts.append(("add", add))
+
+        // Back, forward, reload, the address dim, and a download's note at the end.
+        let b = (24 * s).rounded(), by = (nav.y + (nav.height - b) / 2).rounded()
+        var bx = nav.x + 10 * s
+        let canBack = web?.canGoBack ?? false, canForward = web?.canGoForward ?? false
+        for (id, glyph, enabled) in [("back", UInt16(0xE72B), canBack), ("forward", UInt16(0xE72A), canForward), ("reload", UInt16(0xE72C), site != nil)] {
+            let r = UIRect(x: bx, y: by, width: b, height: b)
+            p.button(glyph, r, hovered: enabled && hovered == id, alpha: enabled ? 0.75 : 0.25)
+            if enabled { parts.append((id, r)) }
+            bx = r.maxX + 2 * s
+        }
+        var right = nav.maxX - 12 * s
+        if let note {
+            let w = min(p.width(note.text, pixels: 12) + 8 * s, nav.width / 2)
+            let r = UIRect(x: right - w, y: nav.y, width: w, height: nav.height)
+            let clickable = note.path != nil
+            p.label(note.text, UIRect(x: r.x + 4 * s, y: r.y, width: r.width - 4 * s, height: r.height), pixels: 12,
+                    color: clickable ? TerminalPalette.accent : nil, alpha: clickable ? (hovered == "note" ? 1 : 0.85) : 0.6)
+            if clickable { parts.append(("note", r)) }
+            right = r.x - 10 * s
+        }
+        let shownAddress = state == .page ? (address.isEmpty ? (loadingURL ?? site?.url ?? "") : address) : (loadingURL ?? site?.url ?? "")
+        p.label(shownAddress, UIRect(x: bx + 8 * s, y: nav.y, width: max(right - bx - 8 * s, 0), height: nav.height), pixels: 12, alpha: 0.45)
+        p.fill(UIRect(x: a.x, y: nav.maxY, width: a.width, height: 1), TerminalPalette.foreground, 0.08)
+
+        if state != .page { drawMessage(p, canvas: canvas, in: webRect, scale: s) }
+    }
+
+    /// What shows where the page would: why it isn't there, and what to do.
+    private func drawMessage(_ p: PanelPaint, canvas: Canvas, in r: UIRect, scale s: Float) {
+        let name = site?.name ?? "the site"
+        var title = "", text = "", glyph: UInt16 = 0xE774
+        var buttons: [(id: String, title: String, primary: Bool)] = []
+        var mono: String?
+        switch state {
+        case .page: return
+        case .empty:
+            title = "No sites yet"
+            text = "Add a site by its name and address, and it opens here, above your terminal."
+            buttons = [("add", "Add Site\u{2026}", true)]
+        case .unreachable:
+            glyph = 0xE871
+            title = "Can't reach \(name)"
+            text = "Are you on the network it's on? \(loadingURL ?? site?.url ?? "") didn't answer."
+            buttons = [("retry", "Retry", true)]
+        case .untrusted(let fingerprint, let host, let port):
+            glyph = 0xE7BA
+            title = "This site's certificate isn't trusted"
+            text = "\(WebSites.origin(host: host, port: port)) sent a certificate Windows doesn't trust, such as one it made for itself. "
+                + "If it's yours, compare its SHA-256 fingerprint with the server's before trusting it. Trusting it is for \(name) only, "
+                + "and only while the server keeps this certificate."
+            mono = WebSites.displayFingerprint(fingerprint)
+            buttons = [("trust", "Trust This Certificate for \(name)", true), ("retry", "Try Again", false)]
+        case .refused(let message):
+            glyph = 0xE72E
+            title = "\(name) wasn't opened"
+            text = message
+            buttons = [("edit", "Change Address\u{2026}", false)]
+        case .noRuntime:
+            glyph = 0xE7BA
+            title = "Web Pages needs Microsoft Edge WebView2"
+            text = "Sites open in WebView2, the part of Microsoft Edge that shows web pages in apps. It comes with Windows 11 and most of "
+                + "Windows 10, but isn't on this PC. Install the Evergreen Runtime, then try again."
+            buttons = [("install", "Get WebView2", true), ("retry", "Try Again", false)]
+        case .failed(let hr):
+            glyph = 0xE7BA
+            title = "The page couldn't start"
+            text = "WebView2 said 0x\(String(UInt32(bitPattern: hr), radix: 16, uppercase: true))."
+            buttons = [("retry", "Try Again", true)]
+        }
+        let width = min(r.width - 48 * s, 520 * s)
+        let x = r.x + (r.width - width) / 2
+        var y = r.y + max(min(r.height * 0.18, 80 * s), 24 * s)
+        p.icon(glyph, UIRect(x: x, y: y, width: 28 * s, height: 28 * s), pixels: 22, alpha: 0.6)
+        y += 40 * s
+        p.label(title, UIRect(x: x, y: y, width: width, height: 26 * s), pixels: 17, semibold: true)
+        y += 32 * s
+        let units = Array(text.utf16)
+        y += sol_canvas_paragraph(canvas.raw, x, y, width, units, Int32(units.count), 12.5 * s, 0, TerminalPalette.foreground, 0.65, 0) + 14 * s
+        if let mono {
+            p.fill(UIRect(x: x, y: y, width: width, height: 44 * s), TerminalPalette.foreground, 0.05, radius: 6)
+            let u = Array(("SHA-256  " + mono).utf16)
+            _ = sol_canvas_paragraph(canvas.raw, x + 10 * s, y + 6 * s, width - 20 * s, u, Int32(u.count), 11 * s, 0, TerminalPalette.foreground, 0.8, 0)
+            y += 56 * s
+        }
+        var bx = x
+        for button in buttons {
+            let w = p.width(button.title, pixels: 12, semibold: true) + 28 * s
+            let rect = UIRect(x: bx, y: y, width: w, height: (30 * s).rounded())
+            p.textButton(button.title, rect, hovered: hovered == "msg:" + button.id, primary: button.primary)
+            parts.append(("msg:" + button.id, rect))
+            bx = rect.maxX + 8 * s
+        }
+    }
+
+    // MARK: Mouse and keys
+
+    func mouse(_ message: UINT, x: Float, y: Float, in area: UIRect, scale: Float) -> Bool {
+        let under = parts.last { $0.rect.contains(x, y) }?.id
+        if under != hovered {
+            hovered = under
+            invalidate()
+        }
+        if message == Win.WM_RBUTTONUP {
+            if let id = under, id.hasPrefix("site:") { siteMenu(String(id.dropFirst(5)), x: x, y: y) }
+            else if y < area.y + 40 * scale { showMenu([MenuItem(title: "Add Site\u{2026}", icon: 0xE710) { [weak self] in self?.addSite() }], x, y) }
+            return true
+        }
+        guard message == Win.WM_LBUTTONUP, let id = under else { return message != Win.WM_MOUSEMOVE }
+        press(id)
+        return true
+    }
+
+    func mouseLeft() {
+        if hovered != nil { hovered = nil; invalidate() }
+    }
+
+    /// What a button does, by its id (the tests press them too).
+    func press(_ id: String) {
+        switch id {
+        case "add", "msg:add": addSite()
+        case "back": web?.back()
+        case "forward": web?.forward()
+        case "reload", "msg:retry":
+            if state == .page && id == "reload" && web?.isReady == true { web?.reload() } else { retry() }
+        case "note": if let path = note?.path { FileOps.onReveal(path) }
+        case "msg:trust": trustCertificate()
+        case "msg:edit": if let id = siteID { editAddress(id) }
+        case "msg:install": openInBrowser("https://developer.microsoft.com/microsoft-edge/webview2/")
+        default:
+            if id.hasPrefix("site:") { show(String(id.dropFirst(5))) }
+        }
+        invalidate()
+    }
+
+    func scroll(lines: Int, x: Float, y: Float, in area: UIRect, scale: Float) {}
+
+    func key(_ key: Int32, shift: Bool, ctrl: Bool) -> Bool {
+        // F5 and Ctrl+R reload, as in a browser; Enter and Tab go into the page.
+        if key == 0x74 || (ctrl && key == 0x52) { press("reload"); return true }
+        if (key == Win.VK_RETURN || key == Win.VK_TAB) && !ctrl && webShown { web?.focus(); return true }
+        return false
+    }
+
+    func typed(_ text: String) {}
+
+    /// Opened, or Refresh: the site (the last one shown, else the first) loads, or loads again.
+    func reload() {
+        if siteID != nil, state == .page, web?.isReady == true { web?.reload() } else { show(siteID) }
+    }
+
+    // MARK: Sites
+
+    /// Asks for a name, then an address, in the palette; the site is saved and shown.
+    func addSite() {
+        askText("Name for the site (such as Files at home)", "") { [weak self] typed in
+            let name = typed.trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { return [] }
+            switch WebSites.checkName(name, among: WebPagesStore.sites) {
+            case .failure(let problem): return [PaletteItem(title: problem.message, isHeader: true)]
+            case .success(let name):
+                return [PaletteItem(title: "Next: \(name)'s Address", category: "http:// or https://", shortcut: "Enter") { [weak self] in self?.askAddress(name: name) }]
+            }
+        }
+    }
+
+    private func askAddress(name: String, editing id: String? = nil, current: String = "") {
+        askText("Address of \(name), starting http:// or https://", current) { [weak self] typed in
+            let text = typed.trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty else { return [] }
+            switch WebSites.validate(text) {
+            case .failure(let problem): return [PaletteItem(title: problem.message, isHeader: true)]
+            case .success(let url):
+                let title = id == nil ? "Add \(name)" : "Change \(name)'s Address"
+                return [PaletteItem(title: title, category: url.absoluteString, shortcut: "Enter") { [weak self] in
+                    self?.saveSite(name: name, url: url.absoluteString, editing: id)
+                }]
+            }
+        }
+    }
+
+    private func saveSite(name: String, url: String, editing id: String?) {
+        if let id {
+            WebPagesStore.update { sites in
+                if let i = sites.firstIndex(where: { $0.id == id }) { sites[i].url = url }
+            }
+            WebPagesStore.lastURL[id] = nil
+            siteID = id
+            show(id)
+        } else {
+            let site = WebSite(name: name, url: url)
+            WebPagesStore.update { $0.append(site) }
+            show(site.id)
+        }
+    }
+
+    private func editAddress(_ id: String) {
+        guard let site = WebPagesStore.site(id) else { return }
+        askAddress(name: site.name, editing: id, current: site.url)
+    }
+
+    private func siteMenu(_ id: String, x: Float, y: Float) {
+        guard let site = WebPagesStore.site(id) else { return }
+        showMenu([
+            MenuItem(title: "Rename\u{2026}") { [weak self] in self?.rename(id) },
+            MenuItem(title: "Change Address\u{2026}") { [weak self] in self?.editAddress(id) },
+            MenuItem(title: "Copy Address") { [weak self] in self?.copy(WebPagesStore.lastURL[id] ?? site.url) },
+            MenuItem(title: "Open in Browser") { [weak self] in self?.openInBrowser(WebPagesStore.lastURL[id] ?? site.url) },
+            .separator,
+            MenuItem(title: "Remove\u{2026}") { [weak self] in self?.remove(id) },
+        ], x, y)
+    }
+
+    private func rename(_ id: String) {
+        guard let site = WebPagesStore.site(id) else { return }
+        askText("New name for \(site.name)", site.name) { typed in
+            let name = typed.trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { return [] }
+            switch WebSites.checkName(name, among: WebPagesStore.sites, except: id) {
+            case .failure(let problem): return [PaletteItem(title: problem.message, isHeader: true)]
+            case .success(let name):
+                return [PaletteItem(title: "Rename to \(name)", shortcut: "Enter") {
+                    WebPagesStore.update { sites in
+                        if let i = sites.firstIndex(where: { $0.id == id }) { sites[i].name = name }
+                    }
+                }]
+            }
+        }
+    }
+
+    private func remove(_ id: String) {
+        guard let site = WebPagesStore.site(id) else { return }
+        ask(DialogModel(title: "Remove \(site.name)?", message: "It goes from your sites, with any certificate you trusted for it. The site itself isn't changed.",
+                        primary: "Remove") {
+            WebPagesStore.lastURL[id] = nil
+            if WebPagesStore.lastSite == id { WebPagesStore.lastSite = nil }
+            WebPagesStore.update { $0.removeAll { $0.id == id } }
+        })
+    }
+
+    // MARK: For tests
+
+    /// Saves what the page shows as a PNG; `done` with 0, or why not.
+    var captured: ((Int32) -> Void)?
+    func capture(to path: String, done: @escaping (Int32) -> Void) {
+        captured = done
+        web?.capture(to: path)
+    }
+
+    /// As if the server sent this certificate (its DER bytes) for `url`: true if it would be accepted.
+    func certificateForTest(_ url: String, der: [UInt8]) -> Bool { certificate(url, der) }
+    func finishedForTest(ok: Bool, error: Int32) { finished(ok, error) }
+    func navigateForTest(_ url: String) { web?.navigate(url) }
+}
