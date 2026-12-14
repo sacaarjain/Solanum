@@ -437,7 +437,7 @@ final class MissionControlView: NSSplitView {
 
     /// The card views, one for each worker and for each of the project's other tabs, and the New worker button.
     private func syncCardViews() {
-        var models: [MissionCardView.Kind] = cards.map { .worker($0) }
+        var models: [MissionCardView.Kind] = [.header] + cards.map { .worker($0) }
         for t in groupTabs where t.worker == nil { models.append(.tab(t)) }
         models.append(.newWorker)
         var views: [MissionCardView] = []
@@ -755,6 +755,8 @@ struct WorkerCard {
 /// One card in Mission Control's column: a worker, one of the project's other tabs, or New worker.
 final class MissionCardView: PageCanvas {
     enum Kind {
+        /// "Mission Control" with its shortcut and a ✕ that turns it off, over the cards.
+        case header
         case worker(WorkerCard)
         case tab(TabSession)
         case newWorker
@@ -768,6 +770,19 @@ final class MissionCardView: PageCanvas {
 
     override func render() -> CGFloat {
         switch kind {
+        case .header:
+            let h: CGFloat = 30
+            text("Mission Control", .systemFont(ofSize: 12.5, weight: .semibold), th.foreground, x: Self.pad, y: (h - 16) / 2, width: width - 80)
+            let tw = PageCanvas.textWidth("Mission Control", .systemFont(ofSize: 12.5, weight: .semibold))
+            text("⌃⌘M", .systemFont(ofSize: 11.5), th.dimText, x: Self.pad + tw + 8, y: (h - 15) / 2, width: 50)
+            let x = NSRect(x: width - 30, y: (h - 22) / 2, width: 22, height: 22)
+            if hover == "close" { fill(x, th.foreground.withAlphaComponent(isPressed("close") ? 0.14 : 0.08), radius: 6) }
+            symbol("xmark", x, hover == "close" ? th.foreground : th.dimText, size: 10, weight: .semibold)
+            hit(x, "close") { [weak self] in
+                guard let tab = self?.host?.tab else { return }
+                MissionControl.set(tab, on: false)
+            }
+            return h
         case .worker(let c): return renderWorker(c)
         case .tab(let t): return renderTab(t)
         case .newWorker:
