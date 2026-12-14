@@ -2402,7 +2402,7 @@ enum WindowSelfTest {
             uiTabs[1].agentForTest = AgentInfo(kind: .claude, status: .waiting)
         }, done: {
             window.redrawNowForTest()
-            return uiStatus("lead") == "w1 needs you" && uiStatus("worker.w1") == "Needs you · in its tab"
+            return uiStatus("lead") == "w1 needs you" && uiStatus("worker.w1") == "Asking · in its tab"
         }))
         steps.append(Step(name: "agents-ui: clicking a worker goes to its tab", action: {
             if let r = window.agentRail.testRect("worker.w2") { window.click(r) }
@@ -2543,7 +2543,7 @@ enum WindowSelfTest {
             window.agentsPill.expanded && !window.agentsPill.isAnimating
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-folded.png") } ?? true)
         }))
-        steps.append(Step(name: "agents-ui: the pill counts one waiting on workers apart", action: {
+        steps.append(Step(name: "agents-ui: the pill counts one waiting on workers as working", action: {
             _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
             uiTabs[1].agentForTest = AgentInfo(kind: .claude, status: .done)
             AgentsRunning.shared.setTasksForTest([], for: uiTabs[2])
@@ -2551,7 +2551,7 @@ enum WindowSelfTest {
         }, done: {
             AgentsRunning.shared.refresh()
             let mine = AgentsRunning.shared.entries.filter { e in uiTabs.contains { $0 === e.pane } }
-            return mine.count == 1 && AgentsRunning.label(mine) == "1 agent waiting on workers"
+            return mine.count == 1 && AgentsRunning.label(mine) == "1 agent working"
         }))
         steps.append(Step(name: "agents-ui: and its tabs close", action: {
             _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
