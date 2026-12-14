@@ -2,8 +2,9 @@ import AppKit
 import WebKit
 
 // The Web Pages extension's page: a bar of the saved sites (a chip each, "+ Add site…", and a site's right-click
-// Rename / Remove / Copy Address / Open in Browser), then back / forward / reload and the address, and under them the
-// site itself in a WKWebView, one per site so each keeps its place while you switch.
+// Rename / Remove / Copy Address / Open in Browser / Save as Extension Shortcut), then back / forward / reload / the
+// shortcut's pin and the address, and under them the site itself in a WKWebView, one per site so each keeps its place
+// while you switch.
 //
 // The rules (Core/WebSites.swift): plain http only to the local network, else a page saying so; an https certificate
 // the system doesn't trust only when the user trusted that exact certificate (its SHA-256) for this site, else a page
@@ -287,14 +288,24 @@ final class WebPagesView: NSView, ExtensionPage, WKNavigationDelegate, WKUIDeleg
             .header(site.name),
             .item("Rename…", symbol: "pencil") { [weak self] in self?.showRename(site) },
             .item("Copy Address", symbol: "doc.on.doc") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(site.url, forType: .string)
+                AgentChats.clipboard.clearContents()
+                AgentChats.clipboard.setString(site.url, forType: .string)
             },
             .item("Open in Browser", symbol: "safari") { [weak self] in self?.openInBrowser(site.id == self?.current ? self?.web?.url ?? site.address : site.address) },
+            site.pinned
+                ? .item("Remove Extension Shortcut", symbol: "pin.slash") { [weak self] in self?.setPinned(site.id, false) }
+                : .item("Save as Extension Shortcut", symbol: "pin") { [weak self] in self?.setPinned(site.id, true) },
             .separator,
             .item("Remove…", symbol: "trash") { [weak self] in self?.confirmRemove(site) },
         ]
         ThemedDropdown.show(items, under: bar, rect: rect, minWidth: 200, searchable: false)
+    }
+
+    /// Saves the site as an extension shortcut (its icon at the edge strip's bottom, beside the extensions'), or takes it
+    /// away; its favicon is fetched from its page now if it's loaded, else when it next is.
+    func setPinned(_ id: String, _ pinned: Bool) {
+        WebShortcuts.setPinned(id, pinned)
+        if pinned, let site = store.site(id), let w = webs[id] { WebShortcuts.fetchIfNeeded(site, from: w) }
     }
 
     func openInBrowser(_ url: URL?) {
@@ -353,6 +364,7 @@ final class WebPagesView: NSView, ExtensionPage, WKNavigationDelegate, WKUIDeleg
         guard let id = siteId(of: w) else { return }
         if let url = w.url { store.lastURL[id] = url }
         bar.needsDisplay = true
+        if let site = store.site(id), problems[id] == nil { WebShortcuts.fetchIfNeeded(site, from: w) }
         if Headless.active { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.refreshHeadlessShot() } }
     }
 
@@ -512,7 +524,7 @@ final class WebPagesView: NSView, ExtensionPage, WKNavigationDelegate, WKUIDeleg
     // MARK: Dev
 
     var devState: String {
-        let sites = store.sites.map { "\($0.name)=\($0.url)\($0.pins.isEmpty ? "" : " pins=\($0.pins)")" }
+        let sites = store.sites.map { "\($0.name)=\($0.url)\($0.pins.isEmpty ? "" : " pins=\($0.pins)")\($0.pinned ? " pinned" : "")" }
         var s = "web: sites [\(sites.joined(separator: ", "))] current=\(currentSite?.name ?? "-")"
         if let w = web { s += " url=\(w.url?.absoluteString ?? "-") title=\(w.title ?? "-") loading=\(w.isLoading) back=\(w.canGoBack)" }
         switch current.flatMap({ problems[$0] }) {
@@ -623,10 +635,15 @@ final class WebBar: PageCanvas, DropdownAnchor {
             ("back", "chevron.left", (web?.canGoBack ?? false) || (problem && web?.url != nil), { [weak page] in page?.goBack() }),
             ("forward", "chevron.right", web?.canGoForward ?? false, { [weak page] in page?.goForward() }),
             ("reload", web?.isLoading == true ? "xmark" : "arrow.clockwise", web != nil, { [weak page] in page?.reload() }),
+            ("pin", page.currentSite?.pinned == true ? "pin.fill" : "pin", page.currentSite != nil, { [weak page] in
+                guard let page, let s = page.currentSite else { return }
+                page.setPinned(s.id, !s.pinned)
+            }),
         ] as [(String, String, Bool, () -> Void)] {
             let r = NSRect(x: bx, y: y, width: 28, height: 28)
             if enabled && hover == id { fill(r, th.foreground.withAlphaComponent(isPressed(id) ? 0.14 : 0.08), radius: PageCanvas.radius) }
-            symbol(sym, r, enabled ? th.foreground.withAlphaComponent(0.85) : th.dimText.withAlphaComponent(0.4), size: 11.5, weight: .semibold)
+            let on = id == "pin" && page.currentSite?.pinned == true
+            symbol(sym, r, on ? th.accent : enabled ? th.foreground.withAlphaComponent(0.85) : th.dimText.withAlphaComponent(0.4), size: 11.5, weight: .semibold)
             if enabled { hit(r, id, act) }
             bx += 30
         }
@@ -654,6 +671,7 @@ final class WebBar: PageCanvas, DropdownAnchor {
         case "back": return "Back"
         case "forward": return "Forward"
         case "reload": return page?.web?.isLoading == true ? "Stop" : "Reload"
+        case "pin": return page?.currentSite?.pinned == true ? "Remove Extension Shortcut" : "Save as Extension Shortcut"
         case "browser": return "Open in Browser"
         case "add": return "Save a site by name and address"
         default:

@@ -16,12 +16,16 @@ struct WebSite: Codable, Equatable {
     /// Certificates the user trusted, by "host:port" (`WebSites.origin`), each the SHA-256 of the server's own
     /// certificate as 64 lowercase hex digits.
     var pins: [String: String]
+    /// Saved as an extension shortcut: its own icon beside the installed extensions' (the Mac's edge strip), opening the
+    /// page straight on it. Sites saved before there were shortcuts read as not pinned.
+    var pinned: Bool
 
-    init(id: String = UUID().uuidString, name: String, url: String, pins: [String: String] = [:]) {
+    init(id: String = UUID().uuidString, name: String, url: String, pins: [String: String] = [:], pinned: Bool = false) {
         self.id = id
         self.name = name
         self.url = url
         self.pins = pins
+        self.pinned = pinned
     }
 
     init(from decoder: Decoder) throws {
@@ -30,6 +34,7 @@ struct WebSite: Codable, Equatable {
         name = try c.decode(String.self, forKey: .name)
         url = try c.decode(String.self, forKey: .url)
         pins = (try? c.decode([String: String].self, forKey: .pins)) ?? [:]
+        pinned = (try? c.decode(Bool.self, forKey: .pinned)) ?? false
     }
 
     var address: URL? { URL(string: url) }

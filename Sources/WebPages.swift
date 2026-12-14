@@ -8,6 +8,8 @@ import WebKit
 
 extension Notification.Name {
     static let solanumWebSitesChanged = Notification.Name("SolanumWebSitesChanged")
+    /// A pinned site's icon was fetched: its shortcut is drawn again.
+    static let solanumWebShortcutIconChanged = Notification.Name("SolanumWebShortcutIconChanged")
 }
 
 enum WebPagesExtension {
@@ -70,6 +72,8 @@ enum WebPagesExtension {
     @discardableResult
     static func open(siteId: String?, in tab: TabSession? = nil, focus: Bool = true) -> WebPagesView? {
         if !Extensions.isInstalled(id) { Extensions.install(id) }
+        // A page made now starts on this site, rather than on the one last shown and then moving.
+        if let siteId, WebSiteStore.shared.site(siteId) != nil { WebSiteStore.shared.lastSite = siteId }
         guard let page = Extensions.showPage(id, in: tab, focus: focus)?.pageView as? WebPagesView else { return nil }
         if let siteId { page.select(siteId) }
         return page
@@ -83,6 +87,115 @@ enum WebPagesExtension {
         }
         out.append(CommandPalette.Item(title: "Web: Add Site…", path: "Web Pages", shortcut: "") { open(siteId: nil)?.showAddSheet() })
         return out
+    }
+}
+
+// MARK: Extension shortcuts
+
+/// Sites saved as extension shortcuts: each has an icon of its own with the installed extensions' (the edge strip's),
+/// its favicon, fetched once through its page and kept in the extension's config folder, or with none, its name's first
+/// letter on a square in the theme's accent.
+enum WebShortcuts {
+    /// `<config folder>/extensions/web-pages/icons`: `<site id>.icon` holds the favicon as the site served it, and
+    /// `<site id>.none` says the site has none (so it isn't asked again).
+    static var iconsDir: URL { WebSites.file(in: Config.shared.dir).deletingLastPathComponent().appendingPathComponent("icons") }
+    private static func iconFile(_ id: String) -> URL { iconsDir.appendingPathComponent(WebSiteStore.dataIdentifier(id).uuidString + ".icon") }
+    private static func noneFile(_ id: String) -> URL { iconsDir.appendingPathComponent(WebSiteStore.dataIdentifier(id).uuidString + ".none") }
+
+    /// The pinned sites, in the user's order.
+    static var pinned: [WebSite] { WebSiteStore.shared.sites.filter(\.pinned) }
+
+    /// The favicons read so far, by site id (nil: it has none, or none yet).
+    private static var images: [String: NSImage?] = [:]
+    private static var fetching: Set<String> = []
+
+    static func image(for id: String) -> NSImage? {
+        if let known = images[id] { return known }
+        let img = NSImage(contentsOf: iconFile(id)).flatMap { $0.isValid && $0.size.width > 0 ? $0 : nil }
+        images[id] = img
+        return img
+    }
+
+    /// Whether it's been looked for: found, or found to be missing.
+    static func fetched(_ id: String) -> Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: iconFile(id).path) || fm.fileExists(atPath: noneFile(id).path)
+    }
+
+    /// A site's shortcut icon in `r`: its favicon, else its first letter on the accent.
+    static func draw(_ site: WebSite, in r: NSRect, theme th: Theme) {
+        if let img = image(for: site.id) {
+            NSGraphicsContext.current?.imageInterpolation = .high
+            img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            return
+        }
+        let accent = th.accent.usingColorSpace(.sRGB) ?? th.accent
+        accent.setFill()
+        NSBezierPath(roundedRect: r, xRadius: r.width * 0.24, yRadius: r.width * 0.24).fill()
+        let lum = 0.299 * accent.redComponent + 0.587 * accent.greenComponent + 0.114 * accent.blueComponent
+        let letter = site.name.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? "?"
+        let font = NSFont.systemFont(ofSize: r.height * 0.68, weight: .bold)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: lum > 0.62 ? NSColor.black.withAlphaComponent(0.8) : NSColor.white]
+        let size = (letter as NSString).size(withAttributes: attrs)
+        (letter as NSString).draw(at: NSPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2), withAttributes: attrs)
+    }
+
+    /// Looks for the site's favicon in its loaded page (its `<link rel=icon>`, else /favicon.ico), fetched by the page
+    /// itself so it comes over the same connection the page trusts, and keeps the first one that's a picture. Once per
+    /// site: after that the file (or its absence) stands.
+    static func fetchIfNeeded(_ site: WebSite, from web: WKWebView) {
+        guard site.pinned, !fetched(site.id), !fetching.contains(site.id), web.url != nil, !web.isLoading else { return }
+        fetching.insert(site.id)
+        let js = """
+        const links = [...document.querySelectorAll('link[rel~="icon" i], link[rel="shortcut icon" i], link[rel="apple-touch-icon" i]')]
+          .filter(l => l.href).sort((a, b) => (a.rel.toLowerCase().includes('apple') ? 1 : 0) - (b.rel.toLowerCase().includes('apple') ? 1 : 0));
+        const urls = [...links.map(l => l.href), new URL('/favicon.ico', location.href).href];
+        const out = [];
+        for (const u of [...new Set(urls)].slice(0, 4)) {
+          try {
+            const r = await fetch(u, { credentials: 'include' });
+            if (!r.ok) continue;
+            const b = new Uint8Array(await r.arrayBuffer());
+            if (!b.length || b.length > 1048576) continue;
+            let s = '';
+            for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));
+            out.push(btoa(s));
+          } catch (e) {}
+        }
+        return out;
+        """
+        web.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { result in
+            fetching.remove(site.id)
+            guard case .success(let value) = result else { return }
+            let found = ((value as? [Any]) ?? []).compactMap { ($0 as? String).flatMap { Data(base64Encoded: $0) } }
+                .first { NSImage(data: $0).map { $0.isValid && $0.size.width > 0 } == true }
+            try? FileManager.default.createDirectory(at: iconsDir, withIntermediateDirectories: true)
+            if let found { try? found.write(to: iconFile(site.id), options: .atomic) } else { try? Data().write(to: noneFile(site.id)) }
+            images[site.id] = nil
+            if Headless.active { FileHandle.standardError.write("web: shortcut icon for \(site.name): \(found.map { "\($0.count) bytes" } ?? "none")\n".data(using: .utf8)!) }
+            NotificationCenter.default.post(name: .solanumWebShortcutIconChanged, object: nil)
+        }
+    }
+
+    /// Saves a site as a shortcut, or takes it away.
+    static func setPinned(_ id: String, _ pinned: Bool) {
+        guard var site = WebSiteStore.shared.site(id), site.pinned != pinned else { return }
+        site.pinned = pinned
+        WebSiteStore.shared.update(site)
+    }
+
+    /// A removed site's icon goes with it.
+    static func forget(_ id: String) {
+        try? FileManager.default.removeItem(at: iconFile(id))
+        try? FileManager.default.removeItem(at: noneFile(id))
+        images[id] = nil
+    }
+
+    /// Opens the site's page: in a new tab beside the window's active one (in its folder), or, `here`, in the active tab.
+    static func open(_ siteId: String, in wc: TerminalWindowController?, here: Bool) {
+        guard let wc else { return }
+        let tab = here ? wc.activeTab : wc.openTabBeside()
+        WebPagesExtension.open(siteId: siteId, in: tab)
     }
 }
 
@@ -115,6 +228,7 @@ final class WebSiteStore {
         sites.removeAll { $0.id == id }
         lastURL[id] = nil
         if lastSite == id { lastSite = nil }
+        WebShortcuts.forget(id)
         save()
         // Its cookies and cache go too, once its web views have (the pages drop them on the notice `save` posts).
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Self.forgetData(of: id) }

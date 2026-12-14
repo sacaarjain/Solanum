@@ -1404,6 +1404,13 @@ enum CoreSelfTest {
         let saved = WebSites.decode(WebSites.encode([site, other]))
         check("web: sites saved and read back", saved == [site, other] && WebSites.decode(Data(#"{"sites":[{"name":"A","url":"http://a.local/"}]}"#.utf8)).first?.pins == [:]
               && WebSites.decode(Data("not json".utf8)).isEmpty, String(describing: saved))
+        var pinnedSite = other
+        pinnedSite.pinned = true
+        let older = WebSites.decode(Data(#"{"sites":[{"id":"9","name":"Old","url":"http://a.local/","pins":{}}]}"#.utf8))
+        check("web: a site's shortcut is saved, and older sites read as not pinned",
+              WebSites.decode(WebSites.encode([pinnedSite, site])).map(\.pinned) == [true, false]
+              && older.count == 1 && older.first?.pinned == false && !WebSite(name: "N", url: "https://n.local/").pinned,
+              String(describing: older))
         check("web: the sites file", WebSites.file(in: URL(fileURLWithPath: "/c")).path == "/c/extensions/web-pages/sites.json")
         let names: (String) -> Result<String, WebSiteProblem> = { WebSites.checkName($0, among: [site, other]) }
         check("web: names", (try? names("  Printer ").get()) == "Printer" && (try? names("router").get()) == nil && (try? names(" ").get()) == nil

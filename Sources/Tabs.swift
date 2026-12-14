@@ -2745,6 +2745,27 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
         return Extensions.showPage(id, in: tab) != nil
     }
 
+    /// A new tab just right of the active one (in its group, or after a project's tabs), shown: in the active tab's
+    /// folder, or on its ssh host, logged in again as ⌃⌘T does. The edge strip's extensions open their pages in it.
+    @discardableResult
+    func openTabBeside() -> TabSession {
+        let col = focused
+        guard let active = col.activeTab, let i = col.tabs.firstIndex(where: { $0 === active }) else { return col.newTabOnSameHost() }
+        var at = i + 1, group = active.group
+        // A project's tabs are its Lead and workers: a page's tab goes after them, outside the project.
+        if let g = group, g.project != nil {
+            group = nil
+            at = (col.tabs.lastIndex { $0.group === g } ?? i) + 1
+        }
+        let login = active.focusedPane.sameHostCommand
+        let tab = col.insertTab(cwd: login == nil ? col.currentLocalFolder : nil, at: at, group: group)
+        if let login {
+            tab.focusedPane.pendingCommand = login.command
+            if login.switchesUser { tab.focusedPane.expectUserSwitch() }
+        }
+        return tab
+    }
+
     // MARK: Reopening closed tabs
 
     private struct ClosedTab {

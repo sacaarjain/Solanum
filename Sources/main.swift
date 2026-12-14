@@ -22,4 +22,5 @@ let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(Headless.active ? .accessory : .regular)
 Headless.install()
+CursorDebug.install()
 app.run()

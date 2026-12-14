@@ -112,10 +112,14 @@ enum Extensions {
     // MARK: Opening pages
 
     /// The marketplace, above the focused tab's terminal.
-    static func showMarketplace(in wc: TerminalWindowController?, themes: Bool = false) {
+    /// `showing`: the extension it opens on (Show in Extensions, from the edge strip).
+    static func showMarketplace(in wc: TerminalWindowController?, themes: Bool = false, showing ext: String? = nil) {
         guard let tab = wc?.activeTab else { return NSSound.beep() }
         MarketplaceCanvas.showThemes = themes
+        MarketplaceCanvas.showExtension = ext
         tab.openFile(LocalFileSystem.shared, NSHomeDirectory(), mode: .extensions)
+        // Already open: it turns to that extension.
+        if ext != nil { tab.editors.first { $0.mode == .extensions }?.pageView?.applyTheme() }
     }
 
     /// An installed extension's page, above `tab`'s terminal (the focused tab's, without one).
@@ -981,6 +985,8 @@ final class MarketplaceCanvas: PageCanvas {
     private var selected = Extensions.catalog.first?.id ?? ""
     /// Extensions, or the themes people share (ThemeMarket.swift).
     static var showThemes = false
+    /// An extension to show, the next time the page draws.
+    static var showExtension: String?
     private var themesShown = MarketplaceCanvas.showThemes
     private var themesLoaded = false
     private var mcp: [String: ClaudeMCP.Status] = [:]
@@ -1045,6 +1051,11 @@ final class MarketplaceCanvas: PageCanvas {
         // Title, and the switch between extensions and themes.
         if MarketplaceCanvas.showThemes != themesShown, MarketplaceCanvas.showThemes { themesShown = true }
         MarketplaceCanvas.showThemes = false
+        if let ext = MarketplaceCanvas.showExtension, Extensions.find(ext) != nil {
+            selected = ext
+            themesShown = false
+            MarketplaceCanvas.showExtension = nil
+        }
         text(themesShown ? "Themes" : "Extensions", .systemFont(ofSize: 22, weight: .bold), th.foreground, x: pad, y: y, width: w - pad * 2 - 220)
         var sx = w - pad
         for (title, themes) in [("Themes", true), ("Extensions", false)] {

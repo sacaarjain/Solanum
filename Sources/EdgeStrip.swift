@@ -7,8 +7,9 @@ import AppKit
 // how many files and, sideways under it, the lines added and removed. Clicking the dots opens the agents' list, as the
 // pill did, and clicking the bar opens the files-changed panel, each just left of the strip. News (an agent finishing
 // in another tab) shows as the pill said it, one line beside that agent's dot, for a few seconds.
-// At the bottom, under a line, the installed extensions' icons, each opening its page; everything above that line
-// scrolls when it's taller than the room.
+// At the bottom, under a line, the installed extensions' icons and the sites saved as extension shortcuts (Web Pages),
+// each opening its page in a new tab beside the active one (⌘-click: in the active tab), with a right-click menu;
+// everything above that line scrolls when it's taller than the room.
 
 final class EdgeStripView: PageCanvas {
     /// The strip's own width (it also takes the gap at the terminals' right).
@@ -36,15 +37,16 @@ final class EdgeStripView: PageCanvas {
         usesCursorRects = true
         card.isHidden = true
         card.body.addSubview(summary)
-        // An extension installed or taken out: its icon comes or goes at the bottom.
-        extensionsObserver = NotificationCenter.default.addObserver(forName: .solanumExtensionsChanged, object: nil, queue: .main) { [weak self] _ in
-            self?.needsDisplay = true
+        // An extension installed or taken out, or a site pinned or its favicon fetched: its icon comes, goes or changes
+        // at the bottom.
+        observers = [.solanumExtensionsChanged, .solanumWebSitesChanged, .solanumWebShortcutIconChanged].map {
+            NotificationCenter.default.addObserver(forName: $0, object: nil, queue: .main) { [weak self] _ in self?.needsDisplay = true }
         }
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    deinit { extensionsObserver.map(NotificationCenter.default.removeObserver) }
-    private var extensionsObserver: NSObjectProtocol?
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+    private var observers: [NSObjectProtocol] = []
 
     private var windowController: TerminalWindowController? { window?.windowController as? TerminalWindowController }
     /// The pane whose files-changed bar shows: the window's focused terminal.
@@ -102,7 +104,7 @@ final class EdgeStripView: PageCanvas {
     }
 
     override func tip(for id: String) -> String? {
-        if id.hasPrefix("ext."), let ext = Extensions.find(String(id.dropFirst(4))) { return ext.name }
+        if let t = tiles.first(where: { $0.id == id }) { return "\(t.name), ⌘-click to open here" }
         guard id == "fold" else { return nil }
         return Self.allOpen ? "Fold each project into one" : "Show each project's Lead and workers"
     }
@@ -248,6 +250,76 @@ final class EdgeStripView: PageCanvas {
     private static let edgeFade: CGFloat = 12
 
     private var installed: [SolanumExtension] { Extensions.catalog.filter { Extensions.isInstalled($0.id) } }
+
+    /// An icon in the block at the bottom: an installed extension's ("ext.<id>"), or a site saved as an extension
+    /// shortcut ("site.<id>", while Web Pages is installed).
+    private struct Tile {
+        let id: String
+        let name: String
+        let draw: (NSRect) -> Void
+    }
+
+    /// The extensions first (the first nearest the bottom), then the pinned sites above them, in the sites' order.
+    private var tiles: [Tile] {
+        var out = installed.map { ext in Tile(id: "ext.\(ext.id)", name: ext.name, draw: ext.drawIcon) }
+        if Extensions.isInstalled(WebPagesExtension.id) {
+            let theme = th
+            out += WebShortcuts.pinned.map { site in Tile(id: "site.\(site.id)", name: site.name) { WebShortcuts.draw(site, in: $0, theme: theme) } }
+        }
+        return out
+    }
+
+    /// The modifier keys of the click being handled (⌘: open in the active tab).
+    private var clickFlags: NSEvent.ModifierFlags = []
+
+    override func mouseUp(with e: NSEvent) {
+        clickFlags = e.modifierFlags
+        defer { clickFlags = [] }
+        super.mouseUp(with: e)
+    }
+
+    /// Opens an icon's page: in a new tab beside the active one, in its folder (focused), or `here`, in the active tab.
+    private func open(_ id: String, here: Bool) {
+        guard let wc = windowController else { return }
+        if id.hasPrefix("site.") { return WebShortcuts.open(String(id.dropFirst(5)), in: wc, here: here) }
+        guard id.hasPrefix("ext.") else { return }
+        let ext = String(id.dropFirst(4))
+        Extensions.showPage(ext, in: here ? wc.activeTab : wc.openTabBeside())
+    }
+
+    override func rightMouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        guard let h = hits.last(where: { $0.rect.contains(p) }), showMenu(h.id) else { return super.rightMouseDown(with: e) }
+    }
+
+    /// An icon's right-click menu, beside it: open in a new tab or here, then Remove Extension Shortcut and Copy Address
+    /// for a site, or Show in Extensions for an extension. False when `id` isn't an icon of the block.
+    @discardableResult
+    private func showMenu(_ id: String) -> Bool {
+        guard let t = tiles.first(where: { $0.id == id }), let h = hits.last(where: { $0.id == id }) else { return false }
+        var items: [DropdownItem] = [
+            .header(t.name),
+            .item("Open in New Tab", symbol: "plus.square.on.square") { [weak self] in self?.open(id, here: false) },
+            .item("Open Here", symbol: "rectangle.portrait.and.arrow.right", detail: "⌘-click") { [weak self] in self?.open(id, here: true) },
+            .separator,
+        ]
+        if id.hasPrefix("site."), let site = WebSiteStore.shared.site(String(id.dropFirst(5))) {
+            items += [
+                .item("Remove Extension Shortcut", symbol: "pin.slash") { WebShortcuts.setPinned(site.id, false) },
+                .item("Copy Address", symbol: "doc.on.doc") {
+                    AgentChats.clipboard.clearContents()
+                    AgentChats.clipboard.setString(site.url, forType: .string)
+                },
+            ]
+        } else {
+            let ext = String(id.dropFirst(4))
+            items.append(.item("Show in Extensions", symbol: "puzzlepiece.extension") { [weak self] in
+                Extensions.showMarketplace(in: self?.windowController, showing: ext)
+            })
+        }
+        ThemedDropdown.show(items, under: self, rect: h.rect, minWidth: 220, searchable: false)
+        return true
+    }
     private var maxScroll: CGFloat { max(0, contentH - room.height) }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -303,22 +375,23 @@ final class EdgeStripView: PageCanvas {
         let cx = (r.minX + Self.width / 2 + 3).rounded()
         // The installed extensions' icons, pinned at the bottom, the first nearest it, with a line over the topmost: a
         // click opens its page above the tab's terminal.
-        let exts = installed
+        let exts = tiles
         var roomEnd = r.height
         if !exts.isEmpty {
             var y = r.height - 8 - Self.extCell
             for ext in exts {
                 let cell = NSRect(x: cx - Self.extCell / 2, y: y, width: Self.extCell, height: Self.extCell)
-                let id = "ext.\(ext.id)"
+                let id = ext.id
                 if !measuring {
                     if hover == id { fill(cell.insetBy(dx: -1, dy: -1), th.foreground.withAlphaComponent(isPressed(id) ? 0.2 : 0.12), radius: 5) }
                     let icon = NSRect(x: cell.midX - Self.extIcon / 2, y: cell.midY - Self.extIcon / 2, width: Self.extIcon, height: Self.extIcon)
                     NSGraphicsContext.saveGraphicsState()
-                    ext.drawIcon(icon)
+                    ext.draw(icon)
                     NSGraphicsContext.restoreGraphicsState()
                 }
                 hit(NSRect(x: 0, y: cell.minY - Self.extGap / 2, width: r.width, height: cell.height + Self.extGap), id) { [weak self] in
-                    Extensions.showPage(ext.id, in: self?.windowController?.activeTab)
+                    guard let self else { return }
+                    self.open(id, here: self.clickFlags.contains(.command))
                 }
                 y -= Self.extCell + Self.extGap
             }
@@ -686,7 +759,27 @@ final class EdgeStripView: PageCanvas {
 
     /// Dev aid: what it shows, and whether the card's up.
     var devState: String {
-        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(dots.count) [\(devSpots)] files=\(tally.map { "\($0.files) +\($0.added) -\($0.removed)\($0.project ? " (project)" : "")" } ?? "0") card=\(!card.isHidden) notes=\(notices.filter { !$0.card.isHidden }.count) announcing=\(AgentsRunning.shared.announcing != nil) hover=\(hover ?? "-") scroll=\(Int(scroll))/\(Int(maxScroll)) room=\(Int(room.height)) content=\(Int(contentH)) exts=[\(installed.map(\.id).joined(separator: " "))] scrollbar=\(String(format: "%.2f", scrollBarAlpha))"
+        "edge: shown=\(!isHidden) frame=\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height)) dots=\(dots.count) [\(devSpots)] files=\(tally.map { "\($0.files) +\($0.added) -\($0.removed)\($0.project ? " (project)" : "")" } ?? "0") card=\(!card.isHidden) notes=\(notices.filter { !$0.card.isHidden }.count) announcing=\(AgentsRunning.shared.announcing != nil) hover=\(hover ?? "-") scroll=\(Int(scroll))/\(Int(maxScroll)) room=\(Int(room.height)) content=\(Int(contentH)) exts=[\(tiles.map { $0.id.hasPrefix("site.") ? "site:" + $0.name : String($0.id.dropFirst(4)) }.joined(separator: " "))] scrollbar=\(String(format: "%.2f", scrollBarAlpha))"
+    }
+
+    /// Dev aid: a spot's id as dev actions name it: a site's shortcut as "site:<name>".
+    func devID(_ arg: String) -> String {
+        guard arg.hasPrefix("site:") else { return arg }
+        let name = String(arg.dropFirst(5))
+        return WebSiteStore.shared.sites.first { $0.name == name }.map { "site.\($0.id)" } ?? arg
+    }
+
+    /// Dev aid (edge-press, edge-press-cmd): presses a spot, as a click (with ⌘ held) would.
+    func devPress(_ arg: String, command: Bool) -> Bool {
+        clickFlags = command ? [.command] : []
+        defer { clickFlags = [] }
+        return devPress(devID(arg))
+    }
+
+    /// Dev aid (edge-menu): an icon's right-click menu.
+    func devMenu(_ arg: String) -> Bool {
+        display()
+        return showMenu(devID(arg))
     }
 
     /// Dev aid (edge-scroll): scrolls the part above the extensions by `arg` points (down when positive), or to its
