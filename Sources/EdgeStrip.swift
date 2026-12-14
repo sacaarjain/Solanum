@@ -284,7 +284,11 @@ final class EdgeStripView: PageCanvas {
         if id.hasPrefix("site.") { return WebShortcuts.open(String(id.dropFirst(5)), in: wc, here: here) }
         guard id.hasPrefix("ext.") else { return }
         let ext = String(id.dropFirst(4))
-        Extensions.showPage(ext, in: here ? wc.activeTab : wc.openTabBeside())
+        if here { Extensions.showPage(ext, in: wc.activeTab); return }
+        // A tab of its own: the page alone, its terminal closed until asked for.
+        let tab = wc.openTabBeside()
+        Extensions.showPage(ext, in: tab)
+        tab.hideTerminal()
     }
 
     override func rightMouseDown(with e: NSEvent) {

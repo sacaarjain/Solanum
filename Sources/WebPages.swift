@@ -196,6 +196,8 @@ enum WebShortcuts {
         guard let wc else { return }
         let tab = here ? wc.activeTab : wc.openTabBeside()
         WebPagesExtension.open(siteId: siteId, in: tab)
+        // A tab of its own: the page alone, its terminal closed until asked for.
+        if !here { tab?.hideTerminal() }
     }
 }
 

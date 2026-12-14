@@ -637,6 +637,14 @@ final class TabSession: NSObject {
         owner?.tabDidUpdate(self)
     }
 
+    /// Its pages only, the terminal tucked away (a tab opened for an extension's page); Show Terminal brings it back.
+    func hideTerminal() {
+        guard showsTerminal, !editors.isEmpty else { return }
+        showsTerminal = false
+        arrange()
+        owner?.tabDidUpdate(self)
+    }
+
     /// Makes this a file tab: no terminal, just `ed`.
     func showFileOnly(_ ed: FileEditorView) {
         showsTerminal = false
