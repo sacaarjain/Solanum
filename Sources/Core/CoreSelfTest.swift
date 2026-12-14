@@ -1353,7 +1353,7 @@ enum CoreSelfTest {
             promptChanges(results)
             markdownDocs(results)
             gitPages(results)
-            missionControl(results)
+            projectReview(results)
             themeSharing(results)
             snippetsAndPaste(results)
             spreadsheets(results)

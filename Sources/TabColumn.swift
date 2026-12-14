@@ -109,8 +109,8 @@ final class TabColumn: NSObject, TabOwner {
         tabBar.needsDisplay = true
         // The agents pill goes on the terminal now showing.
         AgentsRunning.shared.setNeedsRefresh()
-        // A project's Lead with Mission Control on shows it around its tab (MissionControl.swift).
-        MissionControl.arrange(self)
+        // A project's Lead with a worker's diff open shows it over its tab (ProjectReview.swift).
+        ProjectReview.arrange(self)
     }
 
     func closeTab(at index: Int) {
@@ -459,7 +459,6 @@ final class TabColumn: NSObject, TabOwner {
         // The pinned folder: on this Mac, or on an ssh host, waiting (with the tab's files there) for a connection to
         // it; once the tab's logged in there, the pin moves to that session (see `repinAfterReconnect`).
         t.sidebarMode = ts.sidebar.flatMap(FileSidebarView.Mode.init(rawValue:))
-        if ts.missionControl == true { MissionControl.restore(t) }
         if let pin = ts.pinnedFolder {
             if let host = ts.pinnedHost {
                 let key = host + "\n" + (ts.pinnedSSH ?? "")
