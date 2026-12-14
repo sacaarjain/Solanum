@@ -901,6 +901,8 @@ final class StatusBarView: NSView {
     var onThemeMenu: ((NSRect) -> Void)?
     /// The Extensions button, left of the theme name: lists the installed extensions (and the marketplace).
     var onExtensions: ((NSRect) -> Void)?
+    /// Off while the edge strip is up: its own Extensions button, at its foot, takes this one's place.
+    var showsExtensionsButton = true { didSet { if showsExtensionsButton != oldValue { needsDisplay = true } } }
     /// The right sidebar's toggle, at the far right while the window is split.
     var showsRightSidebarToggle = false { didSet { needsDisplay = true } }
     var rightSidebarVisible = false { didSet { needsDisplay = true } }
@@ -1189,10 +1191,12 @@ final class StatusBarView: NSView {
                            text: name, textAttrs: attrs, maxTextWidth: 200,
                            iconSpace: !showIcon || planet != nil || flower || picture != nil || QuantumMoon.active ? iw : nil)
             themeRect = CGRect(x: start, y: centerY - (bounds.height - 6) / 2, width: w, height: bounds.height - 6)
-            // Extensions, just left of it.
-            let ext = start - 2 - 22
-            _ = drawButton(.extensions, at: ext, icon: "puzzlepiece.extension", color: hoverButton == .extensions ? th.accent : dimIcon)
-            themeRect = themeRect.union(CGRect(x: ext, y: themeRect.minY, width: 22, height: themeRect.height))
+            // Extensions, just left of it (unless the edge strip has it).
+            if showsExtensionsButton {
+                let ext = start - 2 - 22
+                _ = drawButton(.extensions, at: ext, icon: "puzzlepiece.extension", color: hoverButton == .extensions ? th.accent : dimIcon)
+                themeRect = themeRect.union(CGRect(x: ext, y: themeRect.minY, width: 22, height: themeRect.height))
+            }
             if let planet { drawPlanet(planet, x: start + 6) }
             if flower { drawFlowerOutline(x: start + 6) }
             let s = Self.planetSide
@@ -2067,6 +2071,7 @@ final class WindowRootView: NSView {
         // The edge strip, when the pills go there: the terminals give it its width, and it sits in the gap at their right.
         let edge = !columns.isEmpty && Config.shared.pillsOnEdge && (Config.shared.showAgentsPill || Config.shared.showFilesChangedPill)
         edgeStrip.isHidden = !edge
+        statusBar.showsExtensionsButton = !edge
         if edge {
             columnArea.size.width -= EdgeStripView.width
             if edgeStrip.superview !== self {

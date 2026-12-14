@@ -5,7 +5,8 @@ import AppKit
 // and its own MCP server, which installing registers with Claude Code (`claude mcp add --scope user`), so Claude in
 // any tab gets its tools. The servers are built into Solanum itself: `Solanum --mcp <name>` (SleeperMCP.swift).
 //
-// Installed extensions are kept in ~/.config/solanum/extensions.json; an extension's own data under
+// Installed extensions are kept in ~/.config/solanum/extensions.json ("installed", and "pinned": those whose icons the
+// edge strip shows); an extension's own data under
 // ~/.config/solanum/extensions/<id>/.
 
 extension Notification.Name {
@@ -58,12 +59,14 @@ enum Extensions {
     private static var file: URL { Config.shared.dir.appendingPathComponent("extensions.json") }
     private static var loaded = false
     private static var _installed: [String] = []
+    private static var _pinned: [String] = []
 
     static var installed: [String] {
         if !loaded {
             loaded = true
             if let data = try? Data(contentsOf: file), let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 _installed = (j["installed"] as? [String] ?? []).filter { find($0) != nil }
+                _pinned = pinnedSet(installed: _installed, stored: j["pinned"] as? [String])
             }
         }
         return _installed
@@ -71,8 +74,33 @@ enum Extensions {
 
     static func isInstalled(_ id: String) -> Bool { installed.contains(id) }
 
+    // MARK: Pinned to the edge strip
+
+    /// The installed extensions whose icons the edge strip shows, in the order they were installed.
+    static var pinned: [String] {
+        _ = installed
+        return _pinned
+    }
+
+    static func isPinned(_ id: String) -> Bool { pinned.contains(id) }
+
+    /// Which installed extensions are pinned, from what extensions.json says: with no "pinned" list (written before
+    /// pinning was a choice) every installed one is, so nothing leaves the strip; otherwise those on the list that are
+    /// still installed, in the installed order.
+    static func pinnedSet(installed: [String], stored: [String]?) -> [String] {
+        guard let stored else { return installed }
+        return installed.filter(stored.contains)
+    }
+
+    /// Pins `id` to the edge strip, or takes it off (it stays installed, and still listed by the strip's Extensions button).
+    static func setPinned(_ id: String, _ on: Bool) {
+        guard isInstalled(id), on != isPinned(id) else { return }
+        _pinned = on ? installed.filter { $0 == id || _pinned.contains($0) } : _pinned.filter { $0 != id }
+        save()
+    }
+
     private static func save() {
-        let j: [String: Any] = ["installed": _installed]
+        let j: [String: Any] = ["installed": _installed, "pinned": _pinned]
         if let data = try? JSONSerialization.data(withJSONObject: j, options: [.prettyPrinted, .sortedKeys]) {
             try? FileManager.default.createDirectory(at: Config.shared.dir, withIntermediateDirectories: true)
             try? data.write(to: file, options: .atomic)
@@ -83,7 +111,8 @@ enum Extensions {
     /// Turns it on and registers its MCP server with Claude Code; `done` gets the registration's outcome.
     static func install(_ id: String, done: ((ClaudeMCP.Outcome) -> Void)? = nil) {
         guard let ext = find(id) else { return }
-        if !installed.contains(id) { _installed.append(id); save() }
+        // Newly installed: pinned to the edge strip too.
+        if !installed.contains(id) { _installed.append(id); _pinned.append(id); save() }
         guard let server = ext.mcpServer else { done?(.ok); return }
         ClaudeMCP.register(server) { outcome in
             NotificationCenter.default.post(name: .solanumExtensionsChanged, object: nil)
@@ -96,6 +125,7 @@ enum Extensions {
         guard let ext = find(id) else { return }
         _ = installed
         _installed.removeAll { $0 == id }
+        _pinned.removeAll { $0 == id }
         save()
         for wc in NSApp.windows.compactMap({ $0.windowController as? TerminalWindowController }) {
             for tab in wc.allTabs {
@@ -1137,18 +1167,37 @@ final class MarketplaceCanvas: PageCanvas {
         let icon = NSRect(x: x + 12, y: y + 14, width: 46, height: 46)
         if visible(icon) { ext.drawIcon(icon) }
         let tx = icon.maxX + 12, tw = r.maxX - tx - 12
-        text(ext.name, .systemFont(ofSize: 13, weight: .semibold), th.foreground, x: tx, y: y + 12, width: tw - 70)
+        let installed = Extensions.isInstalled(ext.id)
+        // Room at the right for Install, or for the pin and Installed.
+        text(ext.name, .systemFont(ofSize: 13, weight: .semibold), th.foreground, x: tx, y: y + 12, width: tw - (installed ? 100 : 70))
         text("\(ext.publisher) · v\(ext.version)", .systemFont(ofSize: 11), th.dimText, x: tx, y: y + 30, width: tw)
         text(ext.summary, .systemFont(ofSize: 11.5), th.foreground.withAlphaComponent(0.8), x: tx, y: y + 48, width: tw)
-        let installed = Extensions.isInstalled(ext.id)
         if busy.contains(ext.id) {
             text("Working…", .systemFont(ofSize: 11, weight: .medium), th.dimText, x: r.maxX - 90, y: y + 12, width: 78, align: .right)
         } else if !installed {
             button("Install", id: "install." + ext.id, x: r.maxX - 10, y: y + 9, height: 22, style: .primary, rightAligned: true) { [weak self] in self?.install(ext) }
         } else {
-            pill("Installed", x: r.maxX - 10, y: y + 11, color: th.green, rightAligned: true)
+            let pw = pill("Installed", x: r.maxX - 10, y: y + 11, color: th.green, rightAligned: true)
+            pinToggle(ext, right: r.maxX - 10 - pw - 6, y: y + 8)
         }
         return y + h
+    }
+
+    /// An installed extension's pin, just left of its Installed mark (`right` its right edge): filled in the accent
+    /// while its icon is on the edge strip, a click pinning or unpinning it.
+    private func pinToggle(_ ext: SolanumExtension, right: CGFloat, y: CGFloat) {
+        let id = "pin." + ext.id, pinned = Extensions.isPinned(ext.id)
+        let r = NSRect(x: right - 24, y: y, width: 24, height: 24)
+        if pinned || hover == id {
+            fill(r, (pinned ? th.accent : th.foreground).withAlphaComponent(isPressed(id) ? 0.28 : hover == id ? 0.2 : 0.14), radius: 6)
+        }
+        symbol(pinned ? "pin.fill" : "pin", r, pinned ? th.accent : th.dimText, size: 11, weight: .semibold)
+        hit(r, id) { Extensions.setPinned(ext.id, !pinned) }
+    }
+
+    override func tip(for id: String) -> String? {
+        guard id.hasPrefix("pin.") else { return nil }
+        return Extensions.isPinned(String(id.dropFirst(4))) ? "Unpin from Edge Strip" : "Pin to Edge Strip"
     }
 
     private func detail(_ ext: SolanumExtension, x: CGFloat, y y0: CGFloat, width: CGFloat) -> CGFloat {
@@ -1174,6 +1223,9 @@ final class MarketplaceCanvas: PageCanvas {
                 while let cur = v, !(cur is EditorAreaView) { v = cur.superview }
                 Extensions.showPage(ext.id, in: (v as? EditorAreaView)?.tab)
             } + 8
+            let pinned = Extensions.isPinned(ext.id)
+            bx += button(pinned ? "Unpin from Edge Strip" : "Pin to Edge Strip", id: "pin2." + ext.id, x: bx, y: by,
+                         symbol: pinned ? "pin.slash" : "pin") { Extensions.setPinned(ext.id, !pinned) } + 8
             bx += button("Uninstall", id: "uninstall." + ext.id, x: bx, y: by, style: .danger) { [weak self] in self?.uninstall(ext) } + 8
         } else {
             bx += button("Install", id: "install2." + ext.id, x: bx, y: by, symbol: "arrow.down.circle", style: .primary) { [weak self] in self?.install(ext) } + 8
