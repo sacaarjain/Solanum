@@ -126,7 +126,7 @@ final class ChatLog {
     /// Everything from item `i` on taken out (a branch of the conversation left behind).
     private func truncate(at i: Int) {
         guard items.indices.contains(i) else { return }
-        for item in items[i...] { userParent[item.id] = nil; images[item.id] = nil; withdrawn.remove(item.id) }
+        for item in items[i...] { userParent[item.id] = nil; images[item.id] = nil; summaries[item.id] = nil; withdrawn.remove(item.id) }
         items.removeSubrange(i...)
         toolAt = toolAt.filter { $0.value.0 < i }
     }
@@ -135,6 +135,9 @@ final class ChatLog {
     private(set) var withdrawn = Set<String>()
     /// The pictures sent with your messages (by item id), as their files' bytes (PNG, JPEG…), in order.
     private(set) var images: [String: [Data]] = [:]
+    /// What Claude Code kept of the conversation when it compacted it, by the "Conversation compacted" notice's id: the
+    /// summary it carries on with, sent as a message of yours but not one (the chat shows it as a card that opens).
+    private(set) var summaries: [String: String] = [:]
     /// Messages you've sent while Claude works that it hasn't taken yet (Claude Code's queue, oldest first).
     private(set) var queued: [String] = []
 
@@ -166,6 +169,7 @@ final class ChatLog {
         switch r["type"] as? String {
         case "user":
             guard let message = r["message"] as? [String: Any] else { return false }
+            if r["isCompactSummary"] as? Bool == true { return compacted(Self.promptText(message["content"]) ?? "", id: id) }
             // A turn of its own: Claude Code sends all it had queued when one ends, so nothing's left waiting.
             if let s = message["content"] as? String {
                 guard prompt(s, id: id, meta: r["isMeta"] as? Bool == true) else { return false }
@@ -254,6 +258,31 @@ final class ChatLog {
         default:
             return false
         }
+    }
+
+    /// The summary a compacted conversation goes on from: on the notice just before it (or one of its own), not a message.
+    private func compacted(_ text: String, id: String) -> Bool {
+        let summary = Self.compactSummary(text)
+        guard !summary.isEmpty else { return false }
+        if let last = items.last, case .notice("Conversation compacted") = last.kind, summaries[last.id] == nil {
+            summaries[last.id] = summary
+        } else {
+            items.append(ChatItem(id: id, kind: .notice("Conversation compacted")))
+            summaries[id] = summary
+        }
+        return true
+    }
+
+    /// A compaction's summary without what's for Claude alone: the opening line, reminders, and the closing instructions.
+    static func compactSummary(_ text: String) -> String {
+        var t = text.replacingOccurrences(of: #"<system-reminder>[\s\S]*?</system-reminder>"#, with: "", options: .regularExpression)
+        if let r = t.range(of: "Summary:") { t = String(t[r.upperBound...]) }
+        else if let r = t.range(of: "The summary below covers the earlier portion of the conversation.") { t = String(t[r.upperBound...]) }
+        for tail in ["\nIf you need specific details from before compaction", "\nPlease continue the conversation from where we left off",
+                     "\nContinue the conversation from where it left off"] {
+            if let r = t.range(of: tail) { t = String(t[..<r.lowerBound]) }
+        }
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Claude Code's queue: a message added ("enqueue", with its text), taken ("remove", "dequeue"), or anything else

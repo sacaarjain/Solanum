@@ -24,6 +24,8 @@ extension ChatController {
             return "\(sentPictures[item.id]?.count ?? 0)|\(solidness(item.id))" + (item.id == editingID ? "|\(resending ?? "")|\(input.isEmpty)" : "")
         case .started:
             return liveWorkers.sorted().joined() + (startedState[item.id] ?? "") + (arming ?? "")
+        case .notice:
+            return summaries[item.id] == nil ? "" : "\(openCalls.contains("compact." + item.id))|\(summaries[item.id]!.count)"
         default:
             return ""
         }
@@ -247,6 +249,7 @@ extension ChatController {
         case .started(let names):
             return started(names, id: item.id, b: b, x: indent, width: w - indent)
         case .notice(let t):
+            if let summary = summaries[item.id] { return compacted(summary, id: item.id, b: b, width: w) }
             let tw = b.p.width(t, pixels: ChatLook.small * s)
             b.text(t, x: (w - tw) / 2, y: 0, width: tw + 2, pixels: ChatLook.small * s, color: ChatLook.dim)
             return 18 * s
@@ -332,6 +335,32 @@ extension ChatController {
         let lw = min(w, b.p.width(label, pixels: 12 * s) + 2)
         b.text(label, x: r.maxX - lw, y: r.maxY + 3 * s, width: lw, pixels: 12 * s, color: ChatLook.dim)
         return r.maxY + 20 * s
+    }
+
+    /// Where Claude Code compacted the conversation, as on the Mac: a line across with a pill in it that opens what it kept
+    /// (its summary, which Claude goes on from), rather than that summary shown as a message of yours.
+    private func compacted(_ summary: String, id itemID: String, b: ChatBuilder, width w: Float) -> Float {
+        let s = b.s, id = "compact." + itemID, open = openCalls.contains(id)
+        let label = "Conversation compacted", hint = open ? "Hide summary" : "Show summary"
+        let lw = b.p.width(label, pixels: ChatLook.small * s), hw = b.p.width(hint, pixels: ChatLook.small * s)
+        let pw = 30 * s + lw + 14 * s + hw + 22 * s
+        let pill = UIRect(x: ((w - pw) / 2).rounded(), y: 0, width: pw, height: 24 * s)
+        b.fill(UIRect(x: 0, y: pill.midY - 0.5 * s, width: max(0, pill.x - 10 * s), height: s), ChatLook.fg, 0.1)
+        b.fill(UIRect(x: pill.maxX + 10 * s, y: pill.midY - 0.5 * s, width: max(0, w - pill.maxX - 10 * s), height: s), ChatLook.fg, 0.1)
+        b.fill(pill, ChatLook.fg, 0.05, radius: 12 * s, hover: id, hoverAlpha: 0.09)
+        b.stroke(pill, ChatLook.fg, 0.1, radius: 12 * s)
+        b.icon(0xE895, UIRect(x: pill.x + 10 * s, y: pill.y, width: 14 * s, height: pill.height), pixels: 9.5 * s, color: ChatLook.dim)
+        let ty = pill.y + (pill.height - 15 * s) / 2
+        b.text(label, x: pill.x + 30 * s, y: ty, width: lw + 2, pixels: ChatLook.small * s, color: ChatLook.dim)
+        b.text(hint, x: pill.x + 44 * s + lw, y: ty, width: hw + 2, pixels: ChatLook.small * s, color: TerminalPalette.accent)
+        b.icon(open ? 0xE70D : 0xE76C, UIRect(x: pill.maxX - 18 * s, y: pill.y, width: 10 * s, height: pill.height), pixels: 8 * s, color: ChatLook.dim)
+        b.hit(id, pill)
+        guard open else { return pill.maxY + 8 * s }
+        let top = pill.maxY + 10 * s, mark = b.mark
+        b.text("What Claude kept of the conversation before it", x: 18 * s, y: top + 12 * s, width: w - 36 * s, pixels: ChatLook.body * s, flags: 1)
+        let h = b.markdown(summary, x: 18 * s, y: top + 40 * s, width: w - 36 * s)
+        b.insert(b.plainCard(UIRect(x: 0, y: top, width: w, height: 40 * s + h + 14 * s)), at: mark)
+        return top + 40 * s + h + 22 * s
     }
 
     /// A message from Solanum or the Lead that isn't a report: its badge or title, and the text, in a card.

@@ -158,7 +158,7 @@ final class ChatController {
                     next += UInt64(data.count)
                 }
             }
-            let items = log.items, version = log.version, queued = log.queued, sent = log.images, withdrawn = log.withdrawn
+            let items = log.items, version = log.version, queued = log.queued, sent = log.images, withdrawn = log.withdrawn, summaries = log.summaries
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.reading = false
@@ -172,6 +172,7 @@ final class ChatController {
                 }
                 if Set(sent.keys) != Set(self.view.canvas.sentImages.keys) { self.view.canvas.sentImages = sent }
                 self.view.canvas.logWithdrawn = withdrawn
+                if summaries != self.view.canvas.summaries { self.view.canvas.summaries = summaries }
                 self.view.setItems(items, version: version)
                 self.view.setQueued(queued)
             }
@@ -1507,6 +1508,8 @@ final class ChatCanvas: PageCanvas {
     }
     /// The pictures sent with your messages (by item id), from the transcript; drawn in their bubbles.
     var sentImages: [String: [Data]] = [:] { didSet { needsDisplay = true } }
+    /// What Claude Code kept when it compacted the conversation, by its notice's id (ChatLog.summaries).
+    var summaries: [String: String] = [:] { didSet { needsDisplay = true } }
     private var decodedImages: [String: [NSImage]] = [:]
 
     /// A message's pictures as files (in the temporary folder), each with the number its "[Image #N]" has in `text`.
@@ -2292,6 +2295,7 @@ final class ChatCanvas: PageCanvas {
         case .started(let names):
             return drawStarted(names, id: item.id, x: x + Self.indent, y: y, width: cardWidth(w))
         case .notice(let t):
+            if let summary = summaries[item.id] { return drawCompacted(summary, id: item.id, x: x, y: y, width: w) }
             text(t, Self.smallFont, th.dimText, x: x, y: y, width: w, align: .center)
             return y + 18
         case .output(let t):
@@ -2317,6 +2321,43 @@ final class ChatCanvas: PageCanvas {
         let h = MarkdownLite.draw(t, in: self, x: x + Self.indent, y: y, width: w - Self.indent, measuring: measuring)
         messageRects.append((NSRect(x: x, y: y, width: w, height: h), t))
         return y + h
+    }
+
+    /// Where Claude Code compacted the conversation: a line across, with a pill in it that opens what it kept (its summary,
+    /// which Claude goes on from), rather than that summary shown as a message of yours.
+    private func drawCompacted(_ summary: String, id itemID: String, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
+        let id = "compact." + itemID
+        let open = openCalls.contains(id)
+        let label = "Conversation compacted"
+        let hint = open ? "Hide summary" : "Show summary"
+        let lw = PageCanvas.textWidth(label, Self.smallFont), hw = PageCanvas.textWidth(hint, Self.smallFont)
+        let pw = 30 + lw + 14 + hw + 22
+        let pill = NSRect(x: (x + (w - pw) / 2).rounded(), y: y0, width: pw, height: 24)
+        if !measuring {
+            th.foreground.withAlphaComponent(0.1).setFill()
+            NSRect(x: x, y: pill.midY - 0.5, width: max(0, pill.minX - 10 - x), height: 1).fill()
+            NSRect(x: pill.maxX + 10, y: pill.midY - 0.5, width: max(0, x + w - pill.maxX - 10), height: 1).fill()
+        }
+        fill(pill, th.foreground.withAlphaComponent(hover == id ? 0.09 : 0.05), radius: 12)
+        stroke(pill, th.foreground.withAlphaComponent(0.1), radius: 12)
+        symbol("arrow.triangle.2.circlepath", NSRect(x: pill.minX + 10, y: pill.minY, width: 14, height: 24), th.dimText, size: 9.5, weight: .semibold)
+        text(label, Self.smallFont, th.dimText, x: pill.minX + 30, y: pill.minY + 4.5, width: lw + 1)
+        text(hint, Self.smallFont, hover == id ? th.foreground : th.accent, x: pill.minX + 44 + lw, y: pill.minY + 4.5, width: hw + 1)
+        symbol(open ? "chevron.down" : "chevron.right", NSRect(x: pill.maxX - 18, y: pill.minY, width: 10, height: 24), th.dimText, size: 8, weight: .semibold)
+        hit(pill, id) { [weak self] in
+            guard let self else { return }
+            if self.openCalls.contains(id) { self.openCalls.remove(id) } else { self.openCalls.insert(id) }
+            self.resize(stickToBottom: false)
+        }
+        guard open else { return pill.maxY + 8 }
+        let inner = w - 36
+        let bodyH = MarkdownLite.draw(summary, in: self, x: x + 18, y: 0, width: inner, measuring: true)
+        let r = NSRect(x: x, y: pill.maxY + 10, width: w, height: 38 + bodyH + 12)
+        plainCard(r)
+        text("What Claude kept of the conversation before it", Self.boldFont, th.foreground, x: x + 18, y: r.minY + 12, width: inner)
+        _ = MarkdownLite.draw(summary, in: self, x: x + 18, y: r.minY + 38, width: inner, measuring: measuring)
+        messageRects.append((r, summary))
+        return r.maxY + 8
     }
 
     /// A message from Solanum or the Lead that isn't a report: its badge or title, and the text.
@@ -2468,6 +2509,7 @@ final class ChatCanvas: PageCanvas {
     func devOpenAll() {
         for item in items { if case .tools(let calls) = item.kind { openGroups.insert(item.id); calls.forEach { openCalls.insert($0.id) } } }
         for item in items { if case .solanum = item.kind { (0..<8).forEach { openCalls.insert("notice.\(item.id).\($0)") } } }
+        for item in items where summaries[item.id] != nil { openCalls.insert("compact." + item.id) }
         resize(stickToBottom: false)
     }
 

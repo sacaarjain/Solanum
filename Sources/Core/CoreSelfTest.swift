@@ -1060,6 +1060,15 @@ enum CoreSelfTest {
             check("chat: a queued message taken mid-turn", queueLog.queued == ["also this"] && queueLog.items.map(\.kind) == [.user("wym failure?")],
                   "\(queueLog.queued) \(queueLog.items.map(\.kind))")
             queueLog.feed(Data((#"{"type":"user","uuid":"u","message":{"content":"also this"}}"# + "\n" + q("enqueue", "later") + q("dequeue", nil)).utf8))
+            // A compacted conversation: the summary Claude Code goes on from isn't a message of yours, but what the
+            // "Conversation compacted" notice opens, without the opening line, reminders or closing instructions.
+            let compactLog = ChatLog()
+            compactLog.feed(Data((#"{"type":"user","uuid":"u0","message":{"content":"hello"}}"# + "\n"
+                + #"{"type":"system","subtype":"compact_boundary","uuid":"cb","content":"Conversation compacted"}"# + "\n"
+                + #"{"type":"user","uuid":"cs","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"message":{"role":"user","content":"This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n<system-reminder>\nnotes\n</system-reminder>\nSummary:\n1. Primary Request: fix the chat.\n\nIf you need specific details from before compaction, read the transcript."}}"# + "\n").utf8))
+            check("chat: a compaction's summary opens from its notice, not a message of yours",
+                  compactLog.items.map(\.kind) == [.user("hello"), .notice("Conversation compacted")] && compactLog.summaries["cb"] == "1. Primary Request: fix the chat.",
+                  "\(compactLog.items.map(\.kind)) \(compactLog.summaries)")
             // Reports picked up by project_status: on their own, as ones pasted in are.
             let statusLog = ChatLog()
             let picked = ProjectReports.message(["docs finished its turn (6 min).\nAll done."])

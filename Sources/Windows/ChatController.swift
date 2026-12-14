@@ -80,6 +80,8 @@ final class ChatController {
     /// Your messages taken back to edit (Esc before Claude answered), here and by Claude Code (in its transcript).
     var takenBack = Set<String>()
     var withdrawn = Set<String>()
+    /// What Claude Code kept when it compacted the conversation, by its notice's id (ChatLog.summaries).
+    var summaries: [String: String] = [:]
     /// What's been sent in place of one taken back, until it's in the transcript.
     var resending: String?
     /// Sent messages turning from their greyed copy into themselves: when each began.
@@ -324,7 +326,7 @@ final class ChatController {
                     next += UInt64(data.count)
                 }
             }
-            let items = log.items, version = log.version, m = log.model, queued = log.queued, withdrawn = log.withdrawn
+            let items = log.items, version = log.version, m = log.model, queued = log.queued, withdrawn = log.withdrawn, summaries = log.summaries
             let sent = ChatSentPictures.save(log.images, known: saved)
             guard let host = self?.pane?.host else { self?.reading = false; return }
             host.runOnWindowThreadPublic {
@@ -340,6 +342,7 @@ final class ChatController {
                 self.sentPictures = sent
                 if queued != self.queued { self.pulled = false }
                 self.withdrawn = withdrawn
+                self.summaries = summaries
                 self.queued = queued
                 self.setItems(items, version: version)
             }
@@ -360,6 +363,7 @@ final class ChatController {
         sentPictures = ChatSentPictures.save(log.images, known: [:])
         queued = log.queued
         withdrawn = log.withdrawn
+        summaries = log.summaries
         setItems(log.items, version: log.version)
     }
 
@@ -867,6 +871,7 @@ final class ChatController {
         else if id == "bottom" { scroll(by: -scrollTarget) }
         else if let g = after("group.") { if openGroups.contains(g) { openGroups.remove(g) } else { openGroups.insert(g) } }
         else if let c = after("call.") { if openCalls.contains(c) { openCalls.remove(c) } else { openCalls.insert(c) } }
+        else if id.hasPrefix("compact.") { if openCalls.contains(id) { openCalls.remove(id) } else { openCalls.insert(id) } }
         else if id.hasPrefix("notice.") { if openCalls.contains(id) { openCalls.remove(id) } else { openCalls.insert(id) } }
         else if let c = after("all.") { fullResults.insert(c) }
         else if let t = after("fold.") { collapsedTurns.remove(t) }
