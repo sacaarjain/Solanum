@@ -5,8 +5,9 @@ import AppKit
 // shows the project: its Lead (☆) and what it's doing or waiting on, each worker (✳) with what it has changed (or how
 // long it's been going), what it's doing in the same words the chip's menu and the agents list use (AgentWords), and
 // its branch or the files it keeps to; what each left running; and the project's other tabs. "+ New worker" and, once
-// any worker is ready, "Review N ready" sit at the foot. Any other tab offers to start a project there, and lists the
-// agents running elsewhere. A click goes to that tab; a worker's right-click menu shows its changes or stops it.
+// any worker is ready, "Review N ready" sit at the foot. Any other tab offers to start a project there, under its own
+// agent if one runs in it; agents in other tabs are the pill's and the edge strip's to list. A click goes to that tab;
+// a worker's right-click menu shows its changes or stops it.
 
 extension Notification.Name {
     /// The agents running changed (AgentsRunning's refresh found something new).
@@ -162,7 +163,6 @@ final class AgentRailView: PageCanvas {
     private static let cardTitleFont = NSFont.systemFont(ofSize: 13.5, weight: .bold)
     private static let cardFont = NSFont.systemFont(ofSize: 12.5)
     private static let hintFont = NSFont.systemFont(ofSize: 11.5)
-    private static let groupFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
 
     /// Rows: their rounded fill from `rowX`, their marks from `innerX`; a row's dot, name and state after its mark.
     private static let rowX: CGFloat = 6, innerX: CGFloat = 16
@@ -224,7 +224,7 @@ final class AgentRailView: PageCanvas {
 
     override func tip(for id: String) -> String? {
         if id.hasPrefix("worker.") { return "Go to this worker's tab (right-click for its changes)" }
-        if id.hasPrefix("lead.") || id.hasPrefix("agent.") || id.hasPrefix("tab.") || id.hasPrefix("opener.") || id.hasPrefix("elsewhere.") { return "Go to this tab" }
+        if id.hasPrefix("lead.") || id.hasPrefix("agent.") || id.hasPrefix("tab.") || id.hasPrefix("opener.") { return "Go to this tab" }
         if id.hasPrefix("opened.") { return "Go to this tab, which its agent opened (right-click to close it)" }
         if id == "new" { return "Start Claude Code here as a project's Lead, able to start workers" }
         if id == "addWorker" { return "Start a worker of your own in this project" }
@@ -301,8 +301,9 @@ final class AgentRailView: PageCanvas {
             if !tab.panes.contains(where: { AgentWords.running($0) != nil }) { return y + 8 }
         }
         let here = (tab?.panes ?? []).filter { AgentWords.running($0) != nil }
-        y = section("THIS TAB", y: y)
-        if let tab {
+        // Its own agent, when one runs here; agents in other tabs are the pill's and the edge strip's to list.
+        if let tab, !here.isEmpty {
+            y = section("THIS TAB", y: y)
             for pane in here {
                 guard let a = AgentWords.running(pane), let said = AgentWords.said(for: pane) else { continue }
                 let id = "agent.\(pane.paneID)"
@@ -312,18 +313,13 @@ final class AgentRailView: PageCanvas {
                 y = openedRows(pane, y: y, width: w)
             }
         }
-        if tab?.focusedPane.remote == nil, tab?.worker == nil { y = startCard(claudeHere: !here.isEmpty, y: y + 2, width: w) }
+        // Straight under the folder line when its agent isn't above it, with a little more room.
+        if tab?.focusedPane.remote == nil, tab?.worker == nil { y = startCard(claudeHere: !here.isEmpty, y: y + (here.isEmpty ? 10 : 2), width: w) }
         // Tabs opened from here by an agent that's since ended.
         let orphans = (tab?.panes ?? []).filter { AgentWords.running($0) == nil }.flatMap { Projects.opened(by: $0) }
         if !orphans.isEmpty {
             y = section("TABS OPENED FROM HERE", y: y)
             for t in orphans { y = openedRow(t, y: y, width: w, indent: 0) }
-        }
-        // Every other agent in Solanum, each going to its tab.
-        let elsewhere = AgentsRunning.shared.entries.filter { e in e.pane.map { p in !(tab?.panes.contains { $0 === p } ?? false) } ?? false }
-        if !elsewhere.isEmpty {
-            y = section("RUNNING ELSEWHERE", y: y)
-            for e in elsewhere { y = elsewhereRow(e, y: y, width: w) }
         }
         return y + 8
     }
@@ -402,24 +398,6 @@ final class AgentRailView: PageCanvas {
         }
         text(title, font, fg, x: r.minX + 6, y: r.minY + (r.height - 16) / 2, width: r.width - 12, align: .center)
         hit(r, id, action)
-    }
-
-    /// An agent in another tab: its mark, dot and name, its group's chip on the right, and what it's doing.
-    private func elsewhereRow(_ e: AgentsRunning.Entry, y y0: CGFloat, width w: CGFloat) -> CGFloat {
-        guard let pane = e.pane else { return y0 }
-        let id = "elsewhere.\(pane.paneID)"
-        targets[id] = .pane(pane)
-        var chipW: CGFloat = 0
-        if let g = e.group, !g.name.isEmpty {
-            chipW = min(PageCanvas.textWidth(g.name, Self.groupFont) + 12, (w - Self.nameX) / 2)
-            let chip = NSRect(x: w - Self.innerX - chipW, y: y0 + 9, width: chipW, height: 17)
-            fill(chip, g.color.withAlphaComponent(0.9), radius: 5)
-            text(g.name, Self.groupFont, g.color.luminance > 0.6 ? NSColor(white: 0.1, alpha: 1) : .white, x: chip.minX + 6, y: chip.minY + 1.5, width: chipW - 12)
-            chipW += 8
-        }
-        let name = e.pane?.tab?.group?.project.map { $0.name } ?? e.title
-        return row(id: id, name: name, right: nil, rightWidth: chipW, status: e.label, dot: e.color, mark: .agent(e.info.kind), entry: e,
-                   tasks: [], y: y0, width: w)
     }
 
     private func project(_ p: Project, y y0: CGFloat, width w: CGFloat) -> CGFloat {
@@ -622,10 +600,10 @@ final class AgentRailView: PageCanvas {
     /// What it has written so far ("52k"), from its transcript (the engine's usage), beside its chip.
     private func tokens(of w: WorkerInfo) -> String? { Projects.usage(of: w).map { ProjectReports.tokens($0.output) } }
 
-    /// A row: its mark, dot and name, what's on the right (its branch, lines changed, how long, or a chip), its state under
+    /// A row: its mark, dot and name, what's on the right (lines changed, or how long), its state under
     /// the name, a worker's branch or files, then what it left running. The y after it.
-    private func row(id: String, name: String, right: [(String, NSColor)]?, rightWidth: CGFloat = 0, status: String, dot: NSColor,
-                     mark: Mark?, entry: AgentsRunning.Entry? = nil, worker: WorkerInfo? = nil, branch: String? = nil, tasks: [AgentTask],
+    private func row(id: String, name: String, right: [(String, NSColor)]?, status: String, dot: NSColor,
+                     mark: Mark?, worker: WorkerInfo? = nil, branch: String? = nil, tasks: [AgentTask],
                      y y0: CGFloat, width w: CGFloat, current: Bool = false) -> CGFloat {
         // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
         let lines = TaskLines.group(tasks.map { ($0.shown, $0.started) }).map { $0.shown() }
@@ -643,9 +621,9 @@ final class AgentRailView: PageCanvas {
             }
         }
         let dotRect = NSRect(x: Self.dotX, y: mid - 3.5, width: 7, height: 7)
-        if let entry, !measuring, visible(dotRect) { entry.drawDot(in: dotRect) } else { fill(dotRect, dot, radius: 3.5) }
+        fill(dotRect, dot, radius: 3.5)
         lastDot = mid - 3.5
-        var rightW = rightWidth
+        var rightW: CGFloat = 0
         // The right column is for short things (+42 −7, 38s): one that would take more than ~40% of the row is left out
         // rather than run over the name.
         if let right, right.reduce(0, { $0 + PageCanvas.textWidth($1.0, Self.monoFont) }) <= (w - Self.innerX - Self.nameX) * 0.4 {
