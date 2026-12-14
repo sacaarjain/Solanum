@@ -28,6 +28,11 @@ struct DropdownItem {
     /// The menu item it was made from, for the menu's delegate to hear it's highlighted (the send menu marks the tab
     /// the text would go to).
     var menuItem: NSMenuItem?
+    /// What ⌘-click or ⌘↩ does instead (open in the active tab rather than a new one).
+    var commandAction: (() -> Void)?
+    /// What a right-click on the row does, leaving the dropdown open (pinning an extension to the edge strip); the
+    /// dropdown's rows are made again after it, when it has a `source`.
+    var secondaryAction: (() -> Void)?
 
     static func item(_ title: String, checked: Bool = false, symbol: String? = nil, detail: String? = nil, color: NSColor? = nil,
                      option: (() -> Void)? = nil, optionDetail: String? = nil, _ action: @escaping () -> Void) -> DropdownItem {
@@ -73,8 +78,14 @@ final class ThemedDropdown: NSView, NSTextFieldDelegate, WindowOverlay {
     private let scroll = NSScrollView()
     private let list = DropdownListView()
     private let field = NSTextField()
-    private let all: [DropdownItem]
+    private var all: [DropdownItem]
     private let searchable: Bool
+    /// Makes the rows again after a row's right-click (its `secondaryAction`) changed what they show.
+    private var source: (() -> [DropdownItem])?
+    /// A link along the panel's foot, whatever the filter leaves ("Browse extensions…").
+    private var footer: DropdownFooter?
+    /// Opened beside its button, to its left, the panel's bottom level with the button's (from the edge strip).
+    private var leftOfAnchor = false
     private weak var previous: NSResponder?
     /// The button it opened from: a click there only closes it (rather than closing and opening it again).
     private weak var anchor: NSView?
@@ -95,14 +106,18 @@ final class ThemedDropdown: NSView, NSTextFieldDelegate, WindowOverlay {
     static let rowHeight: CGFloat = 26
     private static let fieldHeight: CGFloat = 34
     private static let maxHeight: CGFloat = 420
+    private static let footerHeight: CGFloat = 32
 
     /// Opens under `anchor` (its left edge, or right-aligned when it'd run off the window), or over it when there's
     /// more room there. `rect`: the button within `anchor`, when it's drawn inside a bigger view (the status bar).
     /// `placeholder`: what the filter field says while empty. `searchable`: false for a short menu of actions, with no
     /// filter field (↑ / ↓ and ↩ still work).
     /// `prefix` and `extra`: see their properties.
+    /// `leftOf`: beside the button, to its left, instead of under it. `footer`: a link along the panel's foot (its title
+    /// and what a click does, after closing). `source`: makes the rows again after a right-click on one.
     static func show(_ items: [DropdownItem], under anchor: NSView, rect: NSRect? = nil, minWidth: CGFloat = 200, placeholder: String = "Filter",
-                     searchable: Bool = true, prefix: String? = nil, extra: ((String) -> [DropdownItem])? = nil) {
+                     searchable: Bool = true, prefix: String? = nil, extra: ((String) -> [DropdownItem])? = nil,
+                     leftOf: Bool = false, footer: (title: String, action: () -> Void)? = nil, source: (() -> [DropdownItem])? = nil) {
         if let a = anchor as? DropdownAnchor, !a.dropdownWanted { return }
         devLastItems = items
         // A view in the window, not a menu with its own event loop, so headless runs show it too (and print it).
@@ -117,6 +132,18 @@ final class ThemedDropdown: NSView, NSTextFieldDelegate, WindowOverlay {
         d.autoresizingMask = [.width, .height]
         d.prefix = prefix
         d.extra = extra
+        d.source = source
+        d.leftOfAnchor = leftOf
+        if let footer {
+            let f = DropdownFooter()
+            f.title = footer.title
+            f.onClick = { [weak d] in
+                d?.dismiss()
+                footer.action()
+            }
+            d.footer = f
+            d.panel.addSubview(f)
+        }
         content.addSubview(d)
         d.anchor = anchor
         d.anchorRect = rect ?? anchor.bounds
@@ -224,7 +251,8 @@ final class ThemedDropdown: NSView, NSTextFieldDelegate, WindowOverlay {
         panel.addSubview(scroll)
         list.textX = items.contains { $0.kind == .item && ($0.image != nil || $0.symbol != nil || $0.color != nil || $0.checked) } ? 34 : 14
         list.items = items
-        list.onPick = { [weak self] i, option in self?.pick(i, option: option) }
+        list.onPick = { [weak self] i, flags in self?.pick(i, flags: flags) }
+        list.onSecondary = { [weak self] i in self?.secondary(i) }
         if searchable {
             let cell = CenteredTextFieldCell(textCell: "")
             cell.horizontalInset = 26
@@ -265,21 +293,69 @@ final class ThemedDropdown: NSView, NSTextFieldDelegate, WindowOverlay {
             let d = [item.detail, item.optionDetail].compactMap { $0 }.map { ($0 as NSString).size(withAttributes: [.font: small]).width + 8 }.max()
             return t + (d ?? 0)
         }.max() ?? 0
-        let w = min(max(minWidth, a.width, ceil(widest) + list.textX + 22), bounds.width - 16)
+        let w = min(max(minWidth, leftOfAnchor ? 0 : a.width, ceil(widest) + list.textX + 22), bounds.width - 16)
         let listH = list.contentHeight
         let top = searchable ? Self.fieldHeight + 6 : 6
-        let roomBelow = bounds.height - a.maxY - 12, roomAbove = a.minY - 12
-        above = roomBelow < min(top + listH + 6, Self.maxHeight) && roomAbove > roomBelow
-        anchorEdge = above ? a.minY - 4 : a.maxY + 4
-        tallest = min(Self.maxHeight * (above ? 1.6 : 1), max(above ? roomAbove : roomBelow, 120))
-        let h = min(top + listH + 6, tallest)
         var x = a.minX
-        if x + w > bounds.width - 8 { x = max(8, a.maxX - w) }
+        if leftOfAnchor {
+            // Beside the button, growing up from its foot (and keeping that edge as the filter shrinks it).
+            above = true
+            anchorEdge = min(a.maxY, bounds.height - 8)
+            tallest = min(Self.maxHeight * 1.6, max(anchorEdge - 12, 120))
+            x = max(8, a.minX - 6 - w)
+        } else {
+            let roomBelow = bounds.height - a.maxY - 12, roomAbove = a.minY - 12
+            above = roomBelow < min(top + listH + 6 + bottomRoom, Self.maxHeight) && roomAbove > roomBelow
+            anchorEdge = above ? a.minY - 4 : a.maxY + 4
+            tallest = min(Self.maxHeight * (above ? 1.6 : 1), max(above ? roomAbove : roomBelow, 120))
+            if x + w > bounds.width - 8 { x = max(8, a.maxX - w) }
+        }
+        let h = min(top + listH + 6 + bottomRoom, tallest)
         panel.frame = NSRect(x: x, y: above ? anchorEdge - h : anchorEdge, width: w, height: h)
         if searchable { field.frame = NSRect(x: 8, y: 8, width: w - 16, height: Self.fieldHeight - 8) }
-        scroll.frame = NSRect(x: 0, y: top, width: w, height: h - top - 6)
+        layOutBelowField(top: top)
         list.frame = NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: listH)
         scrollToHighlighted()
+    }
+
+    /// The footer's room at the panel's foot (none without one).
+    private var bottomRoom: CGFloat { footer == nil ? 0 : Self.footerHeight }
+
+    /// The list under the field (or the top), and the footer under the list.
+    private func layOutBelowField(top: CGFloat) {
+        let h = panel.frame.height, w = panel.frame.width
+        scroll.frame = NSRect(x: 0, y: top, width: w, height: h - top - 6 - bottomRoom)
+        footer?.frame = NSRect(x: 0, y: h - bottomRoom, width: w, height: bottomRoom)
+    }
+
+    /// `flags`: the keys held: ⌥ for the item's other action, ⌘ for its command action, when it has them.
+    private func pick(_ i: Int, flags: NSEvent.ModifierFlags) {
+        let item = list.items.indices.contains(i) ? list.items[i] : nil
+        if flags.contains(.command), let run = item?.commandAction, item?.kind == .item {
+            dismiss()
+            return run()
+        }
+        pick(i, option: flags.contains(.option))
+    }
+
+    /// A right-click on row `i`: its secondary action, the dropdown staying open with its rows made again.
+    private func secondary(_ i: Int) {
+        guard list.items.indices.contains(i), list.items[i].kind == .item, let run = list.items[i].secondaryAction else { return }
+        let title = list.items[i].title
+        run()
+        guard let source else { return }
+        all = source()
+        refilter()
+        // The same row stays highlighted.
+        if let j = list.items.firstIndex(where: { $0.kind == .item && $0.title == title }) { list.highlighted = j }
+    }
+
+    /// Dev aid: right-clicks the open dropdown's row called `title`.
+    static func devSecondary(_ title: String) {
+        guard let d = current, let i = d.list.items.firstIndex(where: { $0.kind == .item && $0.title == title }) else { return }
+        d.secondary(i)
+        let rows = d.list.items.filter { $0.kind == .item }.map { $0.title + ($0.detail.map { " (\($0))" } ?? "") }
+        FileHandle.standardError.write("dropdown rows: \(rows)\n".data(using: .utf8)!)
     }
 
     /// `option`: ⌥ was held, for the item's other action when it has one.
@@ -347,7 +423,7 @@ final class ThemedDropdown: NSView, NSTextFieldDelegate, WindowOverlay {
         switch e.keyCode {
         case 125: move(1)
         case 126: move(-1)
-        case 36, 76: if let i = list.highlighted { pick(i, option: e.modifierFlags.contains(.option)) }
+        case 36, 76: if let i = list.highlighted { pick(i, flags: e.modifierFlags) }
         case 53: dismiss()
         default:
             // Typing while the field doesn't have the keyboard (after a click on the panel, say) still goes there.
@@ -359,17 +435,21 @@ final class ThemedDropdown: NSView, NSTextFieldDelegate, WindowOverlay {
         }
     }
 
-    func controlTextDidChange(_ obj: Notification) {
+    func controlTextDidChange(_ obj: Notification) { refilter() }
+
+    /// The rows the field's text leaves, the panel fitted to them.
+    private func refilter() {
         // What's left, and what's highlighted, are Core's (Dropdown.shown), shared with Windows: the prefix ("ssh ")
         // alone shows every host with nothing picked; past it, the matches, then what's typed made into rows.
-        let shown = Dropdown.shown(all, typed: field.stringValue, prefix: prefix, made: extra?(field.stringValue) ?? [], separator: .separator)
+        let typed = searchable ? field.stringValue : ""
+        let shown = Dropdown.shown(all, typed: typed, prefix: prefix, made: extra?(typed) ?? [], separator: .separator)
         list.items = shown.rows
         list.highlighted = shown.highlight
         list.frame.size.height = list.contentHeight
-        let top = Self.fieldHeight + 6
-        panel.frame.size.height = min(top + list.contentHeight + 6, tallest)
+        let top = searchable ? Self.fieldHeight + 6 : 6
+        panel.frame.size.height = min(top + list.contentHeight + 6 + bottomRoom, tallest)
         if above { panel.frame.origin.y = anchorEdge - panel.frame.height }
-        scroll.frame.size.height = panel.frame.height - top - 6
+        layOutBelowField(top: top)
         list.frame.size.width = scroll.contentSize.width
         scrollToHighlighted()
         coverChanged()
@@ -379,7 +459,7 @@ final class ThemedDropdown: NSView, NSTextFieldDelegate, WindowOverlay {
         switch selector {
         case #selector(NSResponder.moveDown(_:)): move(1)
         case #selector(NSResponder.moveUp(_:)): move(-1)
-        case #selector(NSResponder.insertNewline(_:)): if let i = list.highlighted { pick(i, option: optionHeld) }
+        case #selector(NSResponder.insertNewline(_:)): if let i = list.highlighted { pick(i, flags: NSApp.currentEvent?.modifierFlags ?? []) }
         case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): if let i = list.highlighted { pick(i, option: true) }
         case #selector(NSResponder.cancelOperation(_:)): dismiss()
         default: return false
@@ -468,6 +548,38 @@ final class DropdownTint: NSView {
     }
 }
 
+/// A link along the dropdown's foot, under a line: its title in the accent, underlined while pointed at.
+final class DropdownFooter: NSView {
+    var title = "" { didSet { needsDisplay = true } }
+    var onClick: (() -> Void)?
+    private var hot = false { didSet { if hot != oldValue { needsDisplay = true } } }
+
+    override var isFlipped: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with e: NSEvent) { hot = true }
+    override func mouseExited(with e: NSEvent) { hot = false }
+    override func cursorUpdate(with e: NSEvent) { NSCursor.pointingHand.set() }
+    override func mouseDown(with e: NSEvent) {}
+    override func mouseUp(with e: NSEvent) {
+        if bounds.contains(convert(e.locationInWindow, from: nil)) { onClick?() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let th = Config.shared.theme
+        th.border.setFill()
+        NSRect(x: 6, y: 0, width: bounds.width - 12, height: 1).fill()
+        var attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: th.accent]
+        if hot { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        (title as NSString).draw(in: NSRect(x: 14, y: (bounds.height - 16) / 2 + 1, width: bounds.width - 28, height: 16), withAttributes: attrs)
+    }
+}
+
 final class DropdownListView: NSView {
     var items: [DropdownItem] = [] { didSet { needsDisplay = true } }
     var highlighted: Int? {
@@ -481,8 +593,10 @@ final class DropdownListView: NSView {
     var onHighlight: ((DropdownItem?) -> Void)?
     /// ⌥ is down: rows with an `optionDetail` say it instead of their detail.
     var optionHeld = false { didSet { if optionHeld != oldValue { needsDisplay = true } } }
-    /// The row, and whether ⌥ was held.
-    var onPick: ((Int, Bool) -> Void)?
+    /// The row, and the keys held.
+    var onPick: ((Int, NSEvent.ModifierFlags) -> Void)?
+    /// A right-click on the row.
+    var onSecondary: ((Int) -> Void)?
     private static let separatorHeight: CGFloat = 11
     private static let headerHeight: CGFloat = 24
     /// Where titles start: past the icon / check column when any row has one, else just inside the highlight.
@@ -529,7 +643,13 @@ final class DropdownListView: NSView {
     override func mouseDown(with e: NSEvent) {}
 
     override func mouseUp(with e: NSEvent) {
-        if let r = row(at: convert(e.locationInWindow, from: nil)) { onPick?(r, e.modifierFlags.contains(.option)) }
+        if let r = row(at: convert(e.locationInWindow, from: nil)) { onPick?(r, e.modifierFlags) }
+    }
+
+    override func rightMouseDown(with e: NSEvent) {
+        guard let r = row(at: convert(e.locationInWindow, from: nil)) else { return }
+        highlighted = r
+        onSecondary?(r)
     }
 
     override func draw(_ dirtyRect: NSRect) {

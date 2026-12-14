@@ -7,9 +7,10 @@ import AppKit
 // how many files and, sideways under it, the lines added and removed. Clicking the dots opens the agents' list, as the
 // pill did, and clicking the bar opens the files-changed panel, each just left of the strip. News (an agent finishing
 // in another tab) shows as the pill said it, one line beside that agent's dot, for a few seconds.
-// At the bottom, under a line, the installed extensions' icons and the sites saved as extension shortcuts (Web Pages),
-// each opening its page in a new tab beside the active one (⌘-click: in the active tab), with a right-click menu;
-// everything above that line scrolls when it's taller than the room.
+// At the bottom, under a line, the icons of the extensions pinned to the strip and the sites saved as extension shortcuts
+// (Web Pages), each opening its page in a new tab beside the active one (⌘-click: in the active tab), with a right-click
+// menu; under them all, the Extensions button, listing every installed extension in a popover beside the strip.
+// Everything above that line scrolls when it's taller than the room.
 
 final class EdgeStripView: PageCanvas {
     /// The strip's own width (it also takes the gap at the terminals' right).
@@ -104,6 +105,7 @@ final class EdgeStripView: PageCanvas {
 
     override func tip(for id: String) -> String? {
         if let t = tiles.first(where: { $0.id == id }) { return "\(t.name), ⌘-click to open here" }
+        if id == Self.extensionsButton { return "Extensions" }
         guard id == "fold" else { return nil }
         return Self.allOpen ? "Fold each project into one" : "Show each project's Lead and workers"
     }
@@ -248,9 +250,14 @@ final class EdgeStripView: PageCanvas {
     /// How far the agents run into the edge they're cut off at, fading out.
     private static let edgeFade: CGFloat = 12
 
-    private var installed: [SolanumExtension] { Extensions.catalog.filter { Extensions.isInstalled($0.id) } }
+    /// The installed extensions pinned to the strip, in the catalog's order.
+    private var pinned: [SolanumExtension] { Extensions.catalog.filter { Extensions.isPinned($0.id) } }
 
-    /// An icon in the block at the bottom: an installed extension's ("ext.<id>"), or a site saved as an extension
+    /// The Extensions button's spot, under the icons, and its square (which its popover opens beside).
+    private static let extensionsButton = "extensions"
+    private var extensionsButtonRect: NSRect = .zero
+
+    /// An icon in the block at the bottom: a pinned extension's ("ext.<id>"), or a site saved as an extension
     /// shortcut ("site.<id>", while Web Pages is installed).
     private struct Tile {
         let id: String
@@ -258,9 +265,9 @@ final class EdgeStripView: PageCanvas {
         let draw: (NSRect) -> Void
     }
 
-    /// The extensions first (the first nearest the bottom), then the pinned sites above them, in the sites' order.
+    /// The pinned extensions first (the first nearest the bottom), then the pinned sites above them, in the sites' order.
     private var tiles: [Tile] {
-        var out = installed.map { ext in Tile(id: "ext.\(ext.id)", name: ext.name, draw: ext.drawIcon) }
+        var out = pinned.map { ext in Tile(id: "ext.\(ext.id)", name: ext.name, draw: ext.drawIcon) }
         if Extensions.isInstalled(WebPagesExtension.id) {
             let theme = th
             out += WebShortcuts.pinned.map { site in Tile(id: "site.\(site.id)", name: site.name) { WebShortcuts.draw(site, in: $0, theme: theme) } }
@@ -296,7 +303,8 @@ final class EdgeStripView: PageCanvas {
     }
 
     /// An icon's right-click menu, beside it: open in a new tab or here, then Remove Extension Shortcut and Copy Address
-    /// for a site, or Show in Extensions for an extension. False when `id` isn't an icon of the block.
+    /// for a site, or Unpin from Edge Strip and Show in Extensions for an extension. False when `id` isn't an icon of
+    /// the block.
     @discardableResult
     private func showMenu(_ id: String) -> Bool {
         guard let t = tiles.first(where: { $0.id == id }), let h = hits.last(where: { $0.id == id }) else { return false }
@@ -316,12 +324,55 @@ final class EdgeStripView: PageCanvas {
             ]
         } else {
             let ext = String(id.dropFirst(4))
-            items.append(.item("Show in Extensions", symbol: "puzzlepiece.extension") { [weak self] in
-                Extensions.showMarketplace(in: self?.windowController, showing: ext)
-            })
+            items += [
+                .item("Unpin from Edge Strip", symbol: "pin.slash") { Extensions.setPinned(ext, false) },
+                .item("Show in Extensions", symbol: "puzzlepiece.extension") { [weak self] in
+                    Extensions.showMarketplace(in: self?.windowController, showing: ext)
+                },
+            ]
         }
         ThemedDropdown.show(items, under: self, rect: h.rect, minWidth: 220, searchable: false)
         return true
+    }
+
+    /// The Extensions button's popover, beside the strip, level with the button's foot: every installed extension, pinned
+    /// or not, and the sites pinned as shortcuts, each with its icon. Typing filters them (↩ opens the first); a click
+    /// opens one as its icon on the strip does (⌘-click: here), a right-click pins or unpins it; Browse extensions… at
+    /// the foot opens the Extensions page.
+    private func showExtensions() {
+        guard hits.contains(where: { $0.id == Self.extensionsButton }) else { return }
+        // A site unpinned here stays listed until the popover closes, to pin it back.
+        let sites = Extensions.isInstalled(WebPagesExtension.id) ? WebShortcuts.pinned.map(\.id) : []
+        let theme = th
+        let rows = { () -> [DropdownItem] in
+            func icon(_ draw: @escaping (NSRect) -> Void) -> NSImage {
+                NSImage(size: NSSize(width: 16, height: 16), flipped: true) { r in draw(r); return true }
+            }
+            let exts = Extensions.catalog.filter { Extensions.isInstalled($0.id) }
+            let shown = WebSiteStore.shared.sites.filter { sites.contains($0.id) }
+            guard !exts.isEmpty || !shown.isEmpty else { return [.header("No extensions installed")] }
+            var out: [DropdownItem] = shown.isEmpty ? [] : [.header("Extensions")]
+            for ext in exts {
+                let id = "ext.\(ext.id)", pinned = Extensions.isPinned(ext.id)
+                var row = DropdownItem.item(ext.name, detail: pinned ? "pinned" : nil) { [weak self] in self?.open(id, here: false) }
+                row.commandAction = { [weak self] in self?.open(id, here: true) }
+                row.secondaryAction = { Extensions.setPinned(ext.id, !pinned) }
+                row.image = icon(ext.drawIcon)
+                out.append(row)
+            }
+            if !shown.isEmpty { out.append(.header("Site shortcuts")) }
+            for site in shown {
+                let id = "site.\(site.id)"
+                var row = DropdownItem.item(site.name, detail: site.pinned ? "pinned" : nil) { [weak self] in self?.open(id, here: false) }
+                row.commandAction = { [weak self] in self?.open(id, here: true) }
+                row.secondaryAction = { WebShortcuts.setPinned(site.id, !site.pinned) }
+                row.image = icon { WebShortcuts.draw(site, in: $0, theme: theme) }
+                out.append(row)
+            }
+            return out
+        }
+        ThemedDropdown.show(rows(), under: self, rect: extensionsButtonRect, minWidth: 250, placeholder: "Search extensions", leftOf: true,
+                            footer: ("Browse extensions…", { [weak self] in Extensions.showMarketplace(in: self?.windowController) }), source: rows)
     }
     private var maxScroll: CGFloat { max(0, contentH - room.height) }
 
@@ -376,12 +427,21 @@ final class EdgeStripView: PageCanvas {
         let r = bounds
         // The strip's own column, centered in its width (which takes in the gap beside the terminals).
         let cx = (r.minX + Self.width / 2 + 3).rounded()
-        // The installed extensions' icons, pinned at the bottom, the first nearest it, with a line over the topmost: a
-        // click opens its page above the tab's terminal.
+        // At the very bottom, the Extensions button; over it the pinned extensions' icons, the first nearest it, with a
+        // line over the topmost: a click on one opens its page above the tab's terminal.
         let exts = tiles
         var roomEnd = r.height
-        if !exts.isEmpty {
+        do {
             var y = r.height - 8 - Self.extCell
+            let button = NSRect(x: cx - Self.extCell / 2, y: y, width: Self.extCell, height: Self.extCell)
+            let id = Self.extensionsButton
+            extensionsButtonRect = button
+            if !measuring {
+                if hover == id { fill(button.insetBy(dx: -1, dy: -1), th.foreground.withAlphaComponent(isPressed(id) ? 0.2 : 0.12), radius: 5) }
+                symbol("puzzlepiece.extension", button, hover == id ? th.accent : th.dimText, size: 10, weight: .semibold)
+            }
+            hit(NSRect(x: 0, y: button.minY - Self.extGap / 2, width: r.width, height: button.height + Self.extGap + 4), id) { [weak self] in self?.showExtensions() }
+            y -= Self.extCell + Self.extGap
             for ext in exts {
                 let cell = NSRect(x: cx - Self.extCell / 2, y: y, width: Self.extCell, height: Self.extCell)
                 let id = ext.id
