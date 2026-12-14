@@ -4,7 +4,8 @@ import WinSDK
 
 /// The Extensions page (Ctrl+Shift+X, or the puzzle piece left of the theme name), in a sub-tab of its own as on the Mac:
 /// what's installed, and the marketplace (nothing's offered on Windows yet); and Themes, the themes people share, as on
-/// the Mac (Core/ThemeMarketplace.swift): each a card in its own colors, installed into the themes folder with a click.
+/// the Mac: from the themes service (Core/ThemeService.swift) with likes, install counts and Report, or, until one is set
+/// up, from the GitHub repository (Core/ThemeMarketplace.swift); each a card in its own colors, installed with a click.
 final class ExtensionsPanel: ColumnPanel {
     var invalidate: () -> Void = {}
     /// Runs work on the window's thread (downloads finish on their own).
@@ -19,6 +20,10 @@ final class ExtensionsPanel: ColumnPanel {
     /// Where things to click were drawn this frame.
     private var spots: [(UIRect, () -> Void)] = []
     private var scrollY: Float = 0
+    /// The theme whose card asks what's wrong with it (its flag pressed).
+    private var reporting: String?
+    /// Signing in to like a theme: the code to type on GitHub, shown above the cards while Solanum waits.
+    private var signInCode: String?
 
     func draw(on canvas: Canvas, in a: UIRect, scale s: Float) {
         let p = PanelPaint(canvas: canvas, scale: s)
@@ -75,6 +80,18 @@ final class ExtensionsPanel: ColumnPanel {
     private func fetch(force: Bool) {
         guard force || load == .idle || load == .failed else { return }
         load = .loading
+        if ThemeService.enabled, let r = ThemeService.list(session: ThemeMarketShare.storedSession()?.token) {
+            startThread { [weak self] in
+                let (data, status) = ThemeMarketShare.send(r, timeout: 20)
+                self?.post {
+                    guard let self else { return }
+                    if status == 401 { ThemeMarketShare.forgetSession() }
+                    if status == 200, let data { self.entries = ThemeService.parseList(data); self.load = .loaded } else { self.load = .failed }
+                    self.invalidate()
+                }
+            }
+            return
+        }
         startThread { [weak self] in
             let file = NSTemporaryDirectory() + "solanum-themes-index-\(UUID().uuidString).json"
             let ok = wide(ThemeMarketplace.indexURL).withUnsafeBufferPointer { u in wide(file).withUnsafeBufferPointer { sol_download_file(u.baseAddress, $0.baseAddress) } } == 0
@@ -102,6 +119,7 @@ final class ExtensionsPanel: ColumnPanel {
         busy.insert(e.id)
         failedOne[e.id] = nil
         invalidate()
+        if e.fromService { return installFromService(e, into: dir, apply: apply) }
         startThread { [weak self] in
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             var problem: String?
@@ -133,6 +151,90 @@ final class ExtensionsPanel: ColumnPanel {
         }
     }
 
+    /// Its theme file from the service (which counts the install), checked as any theme file is, installed under its id.
+    private func installFromService(_ e: ThemeMarketplace.Entry, into dir: URL, apply: Bool) {
+        guard let r = ThemeService.download(e.id) else { return }
+        startThread { [weak self] in
+            let (data, status) = ThemeMarketShare.send(r, timeout: 60)
+            var result: Result<String, ThemePack.Problem>
+            do {
+                guard status == 200, let data else { throw ThemePack.Problem(ThemeService.message(data, status: status)) }
+                result = ThemeMarketShare.install(try ThemePack.read(data), into: dir, apply: false, reload: false, marketplace: e.id)
+            } catch {
+                result = .failure(error as? ThemePack.Problem ?? ThemePack.Problem("Couldn't install it."))
+            }
+            self?.post {
+                guard let self else { return }
+                self.busy.remove(e.id)
+                AppSettings.shared.reloadThemes()
+                switch result {
+                case .success(let name):
+                    if let i = self.entries.firstIndex(where: { $0.id == e.id }) { self.entries[i].installs += 1 }
+                    if apply { AppSettings.shared.set("theme", name) }
+                case .failure(let p): self.failedOne[e.id] = p.message
+                }
+                self.invalidate()
+            }
+        }
+    }
+
+    /// Likes it (or not), signing in with GitHub first if need be: the code goes on the clipboard, GitHub's page opens,
+    /// and the code shows above the cards until it's entered.
+    private func toggleLike(_ e: ThemeMarketplace.Entry) {
+        guard let session = ThemeMarketShare.storedSession()?.token else {
+            guard signInCode == nil else { return }
+            signInCode = ""
+            invalidate()
+            ThemeMarketShare.signIn(code: { [weak self] code in
+                self?.signInCode = code.userCode
+                FieldClipboard.set(code.userCode)
+                ThemeMarketShare.open(code.verificationURL)
+                self?.invalidate()
+            }, wanted: { [weak self] in self?.signInCode != nil }, done: { [weak self] r in
+                guard let self else { return }
+                self.signInCode = nil
+                switch r {
+                case .success: self.fetch(force: true)
+                case .failure(let p): self.failedOne[e.id] = p.message
+                }
+                self.invalidate()
+            })
+            return
+        }
+        guard let i = entries.firstIndex(where: { $0.id == e.id }), let r = ThemeService.like(e.id, on: !e.liked, session: session) else { return }
+        let was = entries[i]
+        entries[i].liked.toggle()
+        entries[i].likes = max(0, was.likes + (was.liked ? -1 : 1))
+        invalidate()
+        startThread { [weak self] in
+            let (data, status) = ThemeMarketShare.send(r)
+            self?.post {
+                guard let self, let k = self.entries.firstIndex(where: { $0.id == e.id }) else { return }
+                if status == 200, let j = data.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) {
+                    self.entries[k].likes = j["likes"] as? Int ?? self.entries[k].likes
+                } else {
+                    if status == 401 { ThemeMarketShare.forgetSession() }
+                    self.entries[k].liked = was.liked
+                    self.entries[k].likes = was.likes
+                    self.failedOne[e.id] = ThemeService.message(data, status: status)
+                }
+                self.invalidate()
+            }
+        }
+    }
+
+    private func report(_ e: ThemeMarketplace.Entry, _ reason: String) {
+        reporting = nil
+        guard let r = ThemeService.report(e.id, reason: reason, session: ThemeMarketShare.storedSession()?.token) else { return }
+        startThread { [weak self] in
+            let (data, status) = ThemeMarketShare.send(r)
+            self?.post {
+                self?.failedOne[e.id] = status == 200 ? "Thanks. Someone will look at it." : ThemeService.message(data, status: status)
+                self?.invalidate()
+            }
+        }
+    }
+
     private func remove(_ e: ThemeMarketplace.Entry) {
         guard let dir = ThemeFiles.folder else { return }
         let name = installed()[e.id]
@@ -146,6 +248,13 @@ final class ExtensionsPanel: ColumnPanel {
         var y = y0
         let about = Array("Themes people have shared. Install one and it's with your others, on Windows and on the Mac alike. To share one of yours, switch to it and use Share Theme… in Settings › Appearance.".utf16)
         y += sol_canvas_paragraph(canvas.raw, x, y, min(w, 720 * s), about, Int32(about.count), 12.5 * s, 0, TerminalPalette.foreground, 0.55, 0) + 20 * s
+        if let code = signInCode {
+            let text = code.isEmpty ? "Asking GitHub for a sign-in code\u{2026}"
+                : "Sign in with GitHub: enter \(code) on the page that opened (it's on the clipboard). Solanum waits until you have."
+            p.label(text, UIRect(x: x, y: y, width: min(w, 720 * s) - 90 * s, height: 20 * s), semibold: true)
+            button(p, "Cancel", x: x + min(w, 720 * s) - 80 * s, y: y - 3 * s, primary: false, s: s) { [weak self] in self?.signInCode = nil }
+            y += 34 * s
+        }
         switch load {
         case .idle, .loading:
             if load == .idle { fetch(force: false) }
@@ -187,12 +296,41 @@ final class ExtensionsPanel: ColumnPanel {
             if let accent = e.accent.flatMap(ThemeMarketplace.rgb) {
                 sol_canvas_fill_rounded(canvas.raw, pv.maxX - 24 * s, pv.y + 9 * s, 13 * s, 13 * s, 6.5 * s, accent, 1)
             }
-            p.label(e.name, UIRect(x: r.x + 12 * s, y: pv.maxY + 8 * s, width: r.width - 24 * s, height: 18 * s), pixels: 13.5, semibold: true)
-            let by = e.author.isEmpty ? "" : "by " + e.author
-            p.label(by + (e.image != nil ? (by.isEmpty ? "" : " · ") + "with a picture" : ""), UIRect(x: r.x + 12 * s, y: pv.maxY + 27 * s, width: r.width - 24 * s, height: 16 * s),
-                    pixels: 11, alpha: 0.55)
+            // From the service: a heart with its likes (yours filled) beside the name, which likes it or not.
+            var nameW = r.width - 24 * s
+            if e.fromService {
+                let likes = "\(e.likes)", lw = p.width(likes, pixels: 11.5, semibold: true) + 30 * s
+                let lr = UIRect(x: r.maxX - 12 * s - lw, y: pv.maxY + 6 * s, width: lw, height: 22 * s)
+                let red = c(1)
+                p.icon(e.liked ? 0xEB52 : 0xEB51, UIRect(x: lr.x + 4 * s, y: lr.y, width: 16 * s, height: lr.height), pixels: 11.5, color: e.liked ? red : nil, alpha: e.liked ? 1 : 0.55)
+                p.label(likes, UIRect(x: lr.x + 22 * s, y: lr.y, width: lw - 22 * s, height: lr.height), pixels: 11.5, semibold: true, color: e.liked ? red : nil, alpha: e.liked ? 1 : 0.55)
+                spots.append((lr, { [weak self] in self?.toggleLike(e) }))
+                nameW -= lw + 6 * s
+            }
+            p.label(e.name, UIRect(x: r.x + 12 * s, y: pv.maxY + 8 * s, width: nameW, height: 18 * s), pixels: 13.5, semibold: true)
+            let installs = e.fromService ? (e.installs == 1 ? "1 install" : "\(e.installs) installs") : ""
+            p.label([e.author.isEmpty ? "" : "by " + e.author, installs, e.image != nil ? "with a picture" : ""].filter { !$0.isEmpty }.joined(separator: " · "),
+                    UIRect(x: r.x + 12 * s, y: pv.maxY + 27 * s, width: r.width - 24 * s, height: 16 * s), pixels: 11, alpha: 0.55)
             // Its buttons, or what's happening.
             let btnY = r.maxY - 34 * s
+            if reporting == e.id {
+                // What's wrong with it, for the reviewers.
+                var rx = r.x + 12 * s
+                for (title, reason) in [("Offensive", "It's offensive"), ("Copied", "It copies someone else's work"), ("Broken", "It's broken or empty")] {
+                    rx += button(p, title, x: rx, y: btnY, primary: false, s: s) { [weak self] in self?.report(e, reason) } + 6 * s
+                }
+                // Not after all.
+                let cancel = UIRect(x: r.maxX - 12 * s - 26 * s, y: btnY, width: 26 * s, height: 26 * s)
+                p.icon(0xE711, cancel, pixels: 12, alpha: 0.55)
+                spots.append((cancel, { [weak self] in self?.reporting = nil }))
+                p.label("What's wrong with it?", UIRect(x: r.x + 12 * s, y: btnY - 18 * s, width: r.width - 24 * s, height: 16 * s), pixels: 11, alpha: 0.7)
+                continue
+            }
+            if e.fromService, !busy.contains(e.id) {
+                let fr = UIRect(x: r.maxX - 12 * s - 26 * s, y: btnY, width: 26 * s, height: 26 * s)
+                p.icon(0xE7C1, fr, pixels: 12, alpha: 0.55)
+                spots.append((fr, { [weak self] in self?.reporting = e.id }))
+            }
             if busy.contains(e.id) {
                 p.label("Downloading…", UIRect(x: r.x + 12 * s, y: btnY, width: 200 * s, height: 26 * s), alpha: 0.55)
             } else if let name = have[e.id] {
@@ -202,7 +340,7 @@ final class ExtensionsPanel: ColumnPanel {
                     button(p, "Apply", x: r.x + 12 * s, y: btnY, primary: true, s: s) { AppSettings.shared.set("theme", name) }
                 }
                 let rw = p.width("Remove", pixels: 12, semibold: true) + 24 * s
-                button(p, "Remove", x: r.maxX - 12 * s - rw, y: btnY, primary: false, s: s) { [weak self] in self?.remove(e) }
+                button(p, "Remove", x: r.maxX - 12 * s - rw - (e.fromService ? 32 * s : 0), y: btnY, primary: false, s: s) { [weak self] in self?.remove(e) }
             } else {
                 let w1 = button(p, "Install & Apply", x: r.x + 12 * s, y: btnY, primary: true, s: s) { [weak self] in self?.install(e, apply: true) }
                 button(p, "Install", x: r.x + 20 * s + w1, y: btnY, primary: false, s: s) { [weak self] in self?.install(e, apply: false) }

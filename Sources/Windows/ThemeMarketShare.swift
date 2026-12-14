@@ -182,12 +182,15 @@ enum ThemeMarketShare {
 
     /// Writes it into `dir` (replacing your theme of the same name), then (unless `reload` is off, for tests) reads the
     /// themes again and, with `apply`, switches to it. Its name there, or why it couldn't.
-    static func install(_ c: ThemePack.Contents, into dir: URL, apply: Bool, reload: Bool = true) -> Result<String, ThemePack.Problem> {
+    /// A marketplace theme (`marketplace`, its id) goes under its id, as ThemeMarketplace.installNames names its files.
+    static func install(_ c: ThemePack.Contents, into dir: URL, apply: Bool, reload: Bool = true, marketplace: String? = nil) -> Result<String, ThemePack.Problem> {
         let settings = AppSettings.shared
         var c = c
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let base: String
-        if let old = settings.customThemeFiles.first(where: { $0.key.caseInsensitiveCompare(c.name) == .orderedSame }) {
+        if let id = marketplace {
+            base = id
+        } else if let old = settings.customThemeFiles.first(where: { $0.key.caseInsensitiveCompare(c.name) == .orderedSame }) {
             base = old.value.deletingPathExtension().lastPathComponent
             c.json["name"] = old.key
         } else {
@@ -199,7 +202,7 @@ enum ThemeMarketShare {
             base = b
         }
         do {
-            for f in ThemePack.installFiles(c, base: base) { try f.data.write(to: dir.appendingPathComponent(f.name)) }
+            for f in ThemePack.installFiles(c, base: base, marketplace: marketplace) { try f.data.write(to: dir.appendingPathComponent(f.name)) }
         } catch {
             return .failure(.init("Couldn't write it to the themes folder: \(error.localizedDescription)"))
         }
