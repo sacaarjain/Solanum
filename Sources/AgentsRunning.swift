@@ -905,7 +905,8 @@ final class AgentsListCanvas: PageCanvas {
         if !e.tasks.isEmpty, e.hold == nil { status += " · \(e.tasks.count) task\(e.tasks.count == 1 ? "" : "s") running" }
         if p === controller?.host { status += " · here" } else if several { status += " · window \(e.window)" }
         let sf = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        let sw = PageCanvas.textWidth(status, sf)
+        // At most half the row: a long activity ("Bash: …") is cut short rather than run back over the chip and name.
+        let sw = min(PageCanvas.textWidth(status, sf), (r.maxX - 12 - nameX) * 0.5)
         let nf = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
         let nameEnd = r.maxX - 12 - sw - 10
         var x = nameX
