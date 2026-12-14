@@ -61,8 +61,13 @@ final class WebPagesTestServer {
         while true {
             let client = accept(s, nil, nil)
             if client == SOCKET.max { return }
-            answer(client)
-            closesocket(client)
+            // Each on its own: a browser opens connections ahead of need and may leave one idle, which mustn't hold up
+            // the next request.
+            let thread = Thread { [weak self] in
+                self?.answer(client)
+                closesocket(client)
+            }
+            thread.start()
         }
     }
 
