@@ -266,11 +266,11 @@ final class ChatController {
         guard let pane, pane.terminal.bracketedPaste else { return false }
         pane.updateAgent()
         sentAsAnswer = false
-        if pane.agent?.status == .waiting {
-            // What's typed answers the question when it can: an option by its number or words, or your own words where
-            // it takes them ("Type something else", "tell Claude what to do differently").
-            if let q = ChatLog.question((0..<pane.terminal.rows).map { pane.terminal.screen[$0].text() }),
-               let picked = ProjectTools.pick(text, from: q.options.map { ($0.key, $0.label) }) {
+        view.refreshQuestion(pane)
+        if let q = view.canvas.question, !q.options.isEmpty {
+            // What's typed answers Claude's question when it can: an option by its number or words, or your own words
+            // where it takes them ("Type something else", "tell Claude what to do differently").
+            if let picked = ProjectTools.pick(text, from: q.options.map { ($0.key, $0.label) }) {
                 sentAsAnswer = true
                 answer(q.options[picked.index].key)
                 if let words = picked.typeIn {
@@ -283,6 +283,8 @@ final class ChatController {
                 refreshSoon()
                 return true
             }
+        }
+        if pane.agent?.status == .waiting {
             // A menu with nothing to type into (/model): it's closed, and this goes as a message.
             closeQuestion { [weak self] in _ = self?.send(text) }
             return true
@@ -301,6 +303,7 @@ final class ChatController {
     /// arrow keys to it and Return.
     func answer(_ key: String) {
         guard let pane else { return }
+        view.canvas.answered(key)
         let parts = key.split(separator: ":")
         guard parts.count == 3, parts[0] == "nav", let from = Int(parts[1]), let to = Int(parts[2]) else { return pane.send(key) }
         let arrow = to > from ? "\u{1b}[B" : "\u{1b}[A"
@@ -368,11 +371,15 @@ final class ChatController {
         refreshSoon()
     }
 
+    /// The "/" command just sent from the chat, while what it opened is up: a menu then is its, over the box (a
+    /// question of Claude's still comes as a card).
+    var menuCommand: String?
+
     /// Just after a command: Claude Code's screen looked at often, so a menu it opens shows at once (for a few seconds).
     func watchForMenu(_ tries: Int = 0, command: String? = nil) {
         guard let pane else { return }
         let s = view.suggestions
-        if let command, tries == 0 { s.loading = command; s.isHidden = false; view.needsLayout = true }
+        if let command, tries == 0 { s.loading = command; s.isHidden = false; view.needsLayout = true; menuCommand = command }
         view.refreshQuestion(pane)
         // Opened, or it printed something and nothing opened, or long enough: the box goes over to it, or away.
         let printed = view.canvas.items.last.map { if case .output = $0.kind { return true } else { return false } } ?? false
@@ -1203,18 +1210,25 @@ final class ChatView: NSView, NSTextViewDelegate {
     /// The question on the terminal, if Claude Code's asking one, and what it's doing.
     func refreshQuestion(_ pane: TerminalView) {
         let status = pane.agent?.status
-        var question: ChatCanvas.Question?
-        if status == .waiting {
+        var question: ChatAsk.Question?
+        // A menu Claude Code shows (/model, /mcp, /agents…) opened from the box: over the box, to pick from.
+        var onScreen: ChatLog.ScreenMenu?
+        if status != .working {
             // The whole screen: on a fresh one Claude Code draws near the top, not the foot.
             let rows = (0..<pane.terminal.rows).map { pane.terminal.screen[$0].text() }
-            if let q = ChatLog.question(rows) {
-                question = .init(text: q.text, options: q.options.map { ($0.key, $0.label) })
-            } else {
-                // No menu to read: what's on screen above the cursor, so it's clear what it's waiting for.
-                let t = pane.terminal
-                let near = (max(0, t.cursorY - 8)...min(t.rows - 1, t.cursorY + 2)).map { t.screen[$0].text().trimmingCharacters(in: .whitespaces) }
-                    .filter { !$0.isEmpty && !$0.allSatisfy { "─│╭╮╰╯ ".contains($0) } }
-                question = .init(text: Array(near.suffix(6)), options: [])
+            // A "/" command sent from here opens what follows it, until Claude Code's prompt is back.
+            if controller?.menuCommand != nil, ChatLog.hasPrompt(rows), !(suggestions.loading != nil) { controller?.menuCommand = nil }
+            switch ChatAsk.read(rows, waiting: status == .waiting, fromCommand: controller?.menuCommand != nil) {
+            case .question(let q)?: question = q
+            case .menu(let m)?: onScreen = m
+            case nil:
+                if status == .waiting {
+                    // No menu to read: what's on screen above the cursor, so it's clear what it's waiting for.
+                    let t = pane.terminal
+                    let near = (max(0, t.cursorY - 8)...min(t.rows - 1, t.cursorY + 2)).map { t.screen[$0].text().trimmingCharacters(in: .whitespaces) }
+                        .filter { !$0.isEmpty && !$0.allSatisfy { "─│╭╮╰╯ ".contains($0) } }
+                    question = ChatAsk.Question(kind: .other, title: "", options: [], text: Array(near.suffix(6)))
+                }
             }
         }
         var busy: String?
@@ -1232,12 +1246,6 @@ final class ChatView: NSView, NSTextViewDelegate {
             if let l = lingering, Date().timeIntervalSince(l) < 20 { busy = was } else { lingering = nil }
         } else if busy != nil {
             lingering = nil
-        }
-        // A menu Claude Code shows (/mcp, /agents…), in the box above the one to type in, to pick from.
-        var onScreen: ChatLog.ScreenMenu?
-        if status != .working, status != .waiting {
-            let t = pane.terminal
-            onScreen = ChatLog.screenMenu((0..<t.rows).map { t.screen[$0].text() })
         }
         if onScreen != suggestions.screenMenu {
             suggestions.screenMenu = onScreen
@@ -1408,6 +1416,12 @@ final class ChatInputView: NSTextView {
             default: break
             }
         }
+        // Claude's question in the conversation: its option's number, typed in an empty box, answers it.
+        if mods.intersection([.shift, .command, .option, .control]).isEmpty, string.isEmpty, let c = chat?.controller,
+           let key = e.charactersIgnoringModifiers, key.count == 1, Int(key) != nil,
+           chat?.canvas.question?.options.contains(where: { $0.key == key }) == true, chat?.canvas.answering == nil {
+            return c.answer(key)
+        }
         if mods.intersection([.shift, .command, .option, .control]).isEmpty, chat?.suggestionKey(e) == true { return }
         if e.keyCode == 126 || e.keyCode == 125, mods.intersection([.shift, .command, .option, .control]).isEmpty,
            chat?.historyKey(up: e.keyCode == 126) == true { return }
@@ -1562,12 +1576,32 @@ final class ChatCanvas: PageCanvas {
     private var seen = Set<String>()
     private var animation: Timer?
     private static let entrance: TimeInterval = 0.32
-    struct Question: Equatable {
-        let text: [String]
-        let options: [(String, String)]
-        static func == (a: Question, b: Question) -> Bool { a.text == b.text && a.options.map(\.0) == b.options.map(\.0) && a.options.map(\.1) == b.options.map(\.1) }
+    /// Claude Code's question on its screen, as a card at the end of the conversation.
+    var question: ChatAsk.Question? { didSet { if let a = answering, a.question != question { answering = nil } } }
+    /// The question on screen just answered from the chat, and the answer: shown on its card until it goes.
+    private(set) var answering: (question: ChatAsk.Question, answer: String, settled: UUID)?
+    /// Questions answered from the chat, each settled into a line after what came before it (by item id).
+    struct Settled {
+        let id = UUID()
+        let answer: String
+        let about: String
+        let after: String?
     }
-    var question: Question?
+    private(set) var settled: [Settled] = []
+
+    /// An option of the question on screen picked (a button, its number, words typed): its card shows the answer, and
+    /// once it's gone a line stays where it was asked.
+    func answered(_ key: String) {
+        guard let q = question, let o = q.options.first(where: { $0.key == key }) else { return }
+        let picked = q.kind == .permission ? ChatCards.shortLabel(o.label) : o.label
+        let who = chat?.controller?.paneIsWorker ?? "Claude"
+        var about = q.kind == .permission ? q.action.map { "\(who) wanted to \($0)" } ?? q.title : q.title.isEmpty ? "\(who) asked" : q.title
+        if let code = q.code.first, q.kind == .permission { about += ": " + code }
+        let line = Settled(answer: picked, about: about, after: items.last?.id)
+        settled.append(line)
+        answering = (q, picked, line.id)
+        resize(stickToBottom: isNearBottom)
+    }
     var busy: String? { didSet { if busy == nil { spinnerView.isHidden = true } } }
     /// Turning by the busy line while there is one.
     private let spinnerView = ChatSpinner()
@@ -1998,7 +2032,7 @@ final class ChatCanvas: PageCanvas {
         if id.hasPrefix("pic.") { return "Preview" }
         if id.hasPrefix("notice.") { return "What Solanum told Claude about the tab" }
         if id.hasPrefix("call.") { return "Show what it returned" }
-        if id.hasPrefix("answer.") { return question?.options.first { "answer." + $0.0 == id }?.1 }
+        if id.hasPrefix("answer.") { return question?.options.first { "answer." + $0.key == id }?.label }
         if id.hasPrefix("undo.") { return "Stop these workers (you're asked what to do with any work they've done)" }
         if id.hasPrefix("thread.") { return "Go to the worker's tab" }
         return nil
@@ -2065,6 +2099,7 @@ final class ChatCanvas: PageCanvas {
             bottom = y
             y += 14
             previous = item.kind
+            for s in settled where s.after == item.id && s.id != answering?.settled { y = drawSettled(s, x: x0 + Self.indent, y: y - 4, width: cardWidth(w)) + 10 }
         }
         runKind = .other
         endTurn()
@@ -2077,6 +2112,9 @@ final class ChatCanvas: PageCanvas {
             y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w) } + 14
         }
         runKind = .other
+        for s in settled where s.id != answering?.settled && (s.after == nil || !items.contains(where: { $0.id == s.after })) {
+            y = drawSettled(s, x: x0 + Self.indent, y: y, width: cardWidth(w)) + 10
+        }
         if let q = question { y = drawQuestion(q, x: x0 + Self.indent, y: y, width: cardWidth(w)) + 14 }
         if let b = busy {
             spinner(x: x0, y: y)
@@ -2799,24 +2837,44 @@ final class ChatCanvas: PageCanvas {
         }, card: { [weak self] r in self?.tintedCard(r, AgentStatus.done.color) }, x: x, width: w)
     }
 
-    /// A question Claude Code is asking on its screen. A permission ("Bash command") is its action, the command in a
-    /// box, and its options in a row in a few words; another menu, its text and an option a row; no menu, what's on
-    /// screen and Answer in the Terminal.
-    private func drawQuestion(_ q: Question, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
+    /// A question Claude Code is asking on its screen, as a card at the end of the conversation. A permission prompt
+    /// says what Claude wants to do ("Claude wants to run a command"), the command or file in a code box, and its options
+    /// as buttons in a row ("Allow once" the main one); Claude's own question (AskUserQuestion) is its words, then each
+    /// option with what it means; another menu, its text and an option a row; no menu, what's on screen and Answer in
+    /// the Terminal. Once answered, it shows the answer in place of its options until Claude Code moves on.
+    private func drawQuestion(_ q: ChatAsk.Question, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
         let c = chat?.controller
         let inner = w - 40
-        let perm = q.options.isEmpty ? nil : ChatCards.permission(q.text)
         let who = c?.paneIsWorker ?? "Claude"
+        let answer = answering.flatMap { $0.question == q ? $0.answer : nil }
         return twice(y0, { draw, top in
             var y = top + 16
-            let title = perm.map { "\(who) wants to \($0.action)" } ?? (q.options.isEmpty ? "Claude Code is waiting for you in the terminal" : "\(who) is asking")
-            if draw {
-                dot(AgentStatus.waiting.color, x: x + 20, midY: y + 9.5)
-                text(title, Self.boldFont, th.foreground, x: x + 34, y: y, width: inner - 14)
+            // What it's about: a permission's sentence, the question's own words, or "Claude is asking".
+            let title: String
+            if q.kind == .permission, let action = q.action { title = "\(who) wants to \(action)" }
+            else if !q.title.isEmpty { title = q.title }
+            else { title = q.options.isEmpty ? "Claude Code is waiting for you in the terminal" : "\(who) is asking" }
+            if q.kind == .choice {
+                // AskUserQuestion: who's asking, and its header chip.
+                if draw {
+                    dot(AgentStatus.waiting.color, x: x + 20, midY: y + 9)
+                    let lw = text("\(who) asks", Self.smallFont, th.dimText, x: x + 34, y: y + 1, width: inner - 14)
+                    if !q.header.isEmpty { badge(q.header, color: AgentStatus.waiting.color, x: x + 34 + lw + 10, y: y - 1, maxWidth: inner - lw - 30) }
+                }
+                y += 28
+                let a = NSAttributedString(string: title, attributes: [.font: Self.boldFont, .foregroundColor: th.foreground])
+                y += (draw ? drawAttributed(a, x: x + 20, y: y, width: inner) : attributedHeight(a, width: inner)) + 12
+            } else {
+                let a = NSAttributedString(string: title, attributes: [.font: Self.boldFont, .foregroundColor: th.foreground])
+                let th0 = attributedHeight(a, width: inner - 14)
+                if draw {
+                    dot(AgentStatus.waiting.color, x: x + 20, midY: y + 9.5)
+                    drawAttributed(a, x: x + 34, y: y, width: inner - 14)
+                }
+                y += max(20, th0) + 10
             }
-            y += 30
-            if let perm {
-                let code = MarkdownLite.wrappedMono(perm.code.joined(separator: "\n"), font: .monospacedSystemFont(ofSize: 13, weight: .regular), color: th.foreground)
+            if !q.code.isEmpty {
+                let code = MarkdownLite.wrappedMono(q.code.joined(separator: "\n"), font: .monospacedSystemFont(ofSize: 13, weight: .regular), color: th.foreground)
                 let ch = attributedHeight(code, width: inner - 28)
                 let box = NSRect(x: x + 20, y: y, width: inner, height: ch + 22)
                 if draw {
@@ -2824,56 +2882,80 @@ final class ChatCanvas: PageCanvas {
                     drawAttributed(code, x: box.minX + 14, y: box.minY + 11, width: inner - 28)
                 }
                 y = box.maxY + 12
-                if !perm.context.isEmpty {
-                    let a = NSAttributedString(string: perm.context, attributes: [.font: Self.smallFont, .foregroundColor: th.dimText])
-                    y += (draw ? drawAttributed(a, x: x + 20, y: y, width: inner) : attributedHeight(a, width: inner)) + 12
-                }
-                // Its options in a row (onto another when they don't fit), the first the main one.
-                let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-                var bx = x + 20
-                for (i, (key, label)) in q.options.enumerated() {
-                    let short = ChatCards.shortLabel(label)
-                    let bw = PageCanvas.textWidth(short, font) + 24
-                    if bx + bw > x + w - 20, bx > x + 20 {
-                        bx = x + 20
-                        y += 36
-                    }
-                    if draw { button(short, id: "answer." + key, x: bx, y: y, height: 30, style: i == 0 ? .primary : .secondary) { c?.answer(key) } }
-                    bx += bw + 8
-                }
-                y += 40
-            } else {
-                for l in q.text {
+            }
+            if !q.context.isEmpty {
+                let a = NSAttributedString(string: q.context, attributes: [.font: Self.smallFont, .foregroundColor: th.dimText])
+                y += (draw ? drawAttributed(a, x: x + 20, y: y, width: inner) : attributedHeight(a, width: inner)) + 12
+            }
+            if q.kind == .other, q.title.isEmpty || q.options.isEmpty {
+                // Read no other way: what's on screen above it.
+                for l in q.text where l != q.title {
                     if l.isEmpty { y += 8; continue }
                     let a = MarkdownLite.wrappedMono(l, font: Self.monoFont, color: th.foreground.withAlphaComponent(0.85))
                     y += (draw ? drawAttributed(a, x: x + 20, y: y, width: inner) : attributedHeight(a, width: inner)) + 2
                 }
                 y += 8
-                for (key, label) in q.options {
-                    let id = "answer." + key
-                    let br = NSRect(x: x + 20, y: y, width: inner, height: 30)
+            }
+            if let answer {
+                // Answered: what was picked, in place of the options, until Claude Code moves on.
+                if draw {
+                    let bw = badge(answer, symbol: "checkmark", color: th.accent, x: x + 20, y: y + 2, maxWidth: inner)
+                    text("Sent to Claude Code", Self.smallFont, th.dimText, x: x + 20 + bw + 10, y: y + 4, width: inner - bw - 10)
+                }
+                return y + 24 + 16 - top
+            }
+            if q.options.isEmpty {
+                // Nothing to press here: the way to answer, as a button.
+                if draw {
+                    button("Answer in the Terminal", id: "terminal", x: x + 20, y: y, height: 30, symbol: "terminal", style: .primary) { c?.showTerminal() }
+                }
+                return y + 30 + 16 - top
+            }
+            if q.kind == .permission {
+                // Its options in a row (onto another when they don't fit), the first the main one.
+                let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+                var bx = x + 20
+                for (i, o) in q.options.enumerated() {
+                    let short = ChatCards.shortLabel(o.label)
+                    let bw = PageCanvas.textWidth(short, font) + 24
+                    if bx + bw > x + w - 20, bx > x + 20 {
+                        bx = x + 20
+                        y += 36
+                    }
+                    if draw { button(short, id: "answer." + o.key, x: bx, y: y, height: 30, style: i == 0 ? .primary : .secondary) { c?.answer(o.key) } }
+                    bx += bw + 8
+                }
+                y += 42
+            } else {
+                // An option a row: its number, its words, and under them what it means.
+                for o in q.options {
+                    let id = "answer." + o.key
+                    let shown = o.key.hasPrefix("nav:") ? "" : o.key
+                    let lx: CGFloat = shown.isEmpty ? 12 : 34
+                    let detail = o.detail.isEmpty ? nil : NSAttributedString(string: o.detail, attributes: [.font: Self.smallFont, .foregroundColor: th.dimText])
+                    let dh = detail.map { attributedHeight($0, width: inner - lx - 12) + 2 } ?? 0
+                    let br = NSRect(x: x + 20, y: y, width: inner, height: 32 + dh)
                     if draw {
                         fill(br, th.foreground.withAlphaComponent(hover == id ? 0.14 : 0.07), radius: 7)
                         stroke(br, th.foreground.withAlphaComponent(0.1), radius: 7)
-                        let shown = key.hasPrefix("nav:") ? "" : key
-                        if !shown.isEmpty { text(shown, Self.monoFont, th.dimText, x: br.minX + 10, y: br.minY + 7, width: 16) }
-                        text(label, Self.bodyFont, th.foreground, x: br.minX + (shown.isEmpty ? 12 : 30), y: br.minY + 6, width: br.width - 40)
-                        hit(br, id) { c?.answer(key) }
+                        if !shown.isEmpty {
+                            let nr = NSRect(x: br.minX + 8, y: br.minY + 7, width: 18, height: 18)
+                            fill(nr, th.foreground.withAlphaComponent(0.08), radius: 5)
+                            text(shown, Self.badgeFont, th.dimText, x: nr.minX, y: nr.minY + 1.5, width: nr.width, align: .center)
+                        }
+                        text(o.label, q.kind == .choice ? Self.boldFont.withSize(13.5) : Self.bodyFont, th.foreground, x: br.minX + lx, y: br.minY + 7, width: br.width - lx - 12)
+                        if let detail { drawAttributed(detail, x: br.minX + lx, y: br.minY + 27, width: inner - lx - 12) }
+                        hit(br, id) { c?.answer(o.key) }
                     }
-                    y += 34
+                    y += br.height + 6
                 }
-                if q.options.isEmpty {
-                    // Nothing to press here: the way to answer, as a button.
-                    if draw {
-                        button("Answer in the Terminal", id: "terminal", x: x + 20, y: y, height: 30, symbol: "terminal", style: .primary) { c?.showTerminal() }
-                    }
-                    return y + 30 + 16 - top
-                }
-                y += 4
+                y += 6
             }
-            // Words of your own go in where the question takes them (typed in the box below and sent).
-            let ownWords = ProjectTools.pick("\u{1}", from: q.options.map { ($0.0, $0.1) })?.typeIn != nil
-            let lead = ownWords ? "Or type your own answer below, or " : "Or "
+            // The other ways to answer: a number, words of your own where it takes them, the terminal.
+            let numbers = q.options.allSatisfy { Int($0.key) != nil } && q.options.count > 1 ? "Press 1–\(q.options.count), " : ""
+            let words = q.takesWords ? "type your own answer below, " : ""
+            var lead = numbers + words + "or "
+            lead = lead.prefix(1).uppercased() + lead.dropFirst()
             let link = "answer in the terminal"
             if draw {
                 let lw = PageCanvas.textWidth(lead, Self.smallFont)
@@ -2884,6 +2966,16 @@ final class ChatCanvas: PageCanvas {
             }
             return y + 14 + 12 - top
         }, card: { [weak self] r in self?.tintedCard(r, AgentStatus.waiting.color) }, x: x, width: w)
+    }
+
+    /// A question answered from the chat, settled into a line where it was asked: what was picked, and what about.
+    private func drawSettled(_ s: Settled, x: CGFloat, y: CGFloat, width w: CGFloat) -> CGFloat {
+        let r = NSRect(x: x, y: y, width: w, height: 24)
+        guard !measuring, visible(r) else { return r.maxY }
+        symbol("checkmark.circle.fill", NSRect(x: x, y: y + 2, width: 16, height: 20), AgentStatus.waiting.color.withAlphaComponent(0.8), size: 12)
+        let aw = text(s.answer, NSFont.systemFont(ofSize: 12.5, weight: .semibold), th.foreground.withAlphaComponent(0.85), x: x + 20, y: y + 4, width: w - 20)
+        text("· " + s.about, Self.smallFont, th.dimText, x: x + 26 + aw, y: y + 4, width: w - aw - 26)
+        return r.maxY
     }
 
     // MARK: Text
