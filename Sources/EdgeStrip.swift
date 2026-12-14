@@ -95,8 +95,8 @@ final class EdgeStripView: PageCanvas {
     }
 
     override func tip(for id: String) -> String? {
-        guard id.hasPrefix("fold."), let i = Int(id.dropFirst(5)), i < foldKeys.count else { return nil }
-        return Self.expanded.contains(foldKeys[i]) ? "Fold this project into one" : "Show the Lead and each worker"
+        guard id == "fold" else { return nil }
+        return Self.allOpen ? "Fold each project into one" : "Show each project's Lead and workers"
     }
 
     // MARK: The agents
@@ -110,18 +110,14 @@ final class EdgeStripView: PageCanvas {
         let count: Int
     }
 
-    /// A run of spots sharing a project (or group), with the line in its chip's color beside them; a project's has its
-    /// arrow under them, which folds it into one (pointing down) or opens it out (pointing up).
+    /// A run of spots sharing a project (or group), with the line in its chip's color beside them; a project's folds into
+    /// its Lead's dot unless the handle under all the dots has opened them out.
     private struct Run {
         let group: TabGroup?
         let spots: [Spot]
         let fold: (key: String, open: Bool)?
     }
 
-    /// The projects opened out on the strip (by their Lead's pane), for as long as Solanum runs; the rest are folded.
-    private static var expanded = Set<String>()
-    /// The projects with an arrow on the strip as last drawn, top to bottom: arrow i's spot is "fold.i".
-    private var foldKeys: [String] = []
 
     private func runs(_ list: [AgentsRunning.Entry]) -> [Run] {
         AgentsPill.runs(list).map { run in
@@ -131,7 +127,7 @@ final class EdgeStripView: PageCanvas {
             guard let p = run.group?.project, folded.count < run.entries.count else {
                 return Run(group: run.group, spots: run.entries.map(one), fold: nil)
             }
-            let open = Self.expanded.contains(p.leadPane)
+            let open = Self.allOpen || Self.folding.map { !$0.opening } == true
             guard !open else { return Run(group: run.group, spots: run.entries.map(one), fold: (p.leadPane, true)) }
             let kept = Set(folded.compactMap { $0.pane.map(ObjectIdentifier.init) })
             let under = run.entries.compactMap { $0.pane.map(ObjectIdentifier.init) }.filter { !kept.contains($0) }
@@ -187,10 +183,42 @@ final class EdgeStripView: PageCanvas {
         }
     }
 
-    /// The mark over the dots: the agents' kind when they're all one, nil (the sparkles) when they're mixed.
-    static func headerKind(_ kinds: [AgentKind]) -> AgentKind? {
-        guard let first = kinds.first, kinds.allSatisfy({ $0 == first }) else { return nil }
-        return first
+    /// The projects opening out or folding, all together: their workers' dots slide down from their Leads' (or back up).
+    private static var folding: (opening: Bool, start: Date)?
+    /// Every project opened out (the handle under the dots), for as long as Solanum runs.
+    private static var allOpen = false
+    private static let foldTime: TimeInterval = 0.24
+    private var foldTimer: Timer?
+
+    /// How far open the projects are drawn (1 open, 0 folded), easing while they move.
+    private static func openness() -> CGFloat {
+        guard let f = folding else { return allOpen ? 1 : 0 }
+        let t = min(1, Date().timeIntervalSince(f.start) / foldTime)
+        let eased = CGFloat(1 - pow(1 - t, 3))
+        return f.opening ? eased : 1 - eased
+    }
+
+    /// Opens every project out or folds them all, the dots sliding (at once with Reduce Motion), on every window's strip.
+    private func toggleFold() {
+        let opening = !Self.allOpen
+        Self.allOpen = opening
+        let strips = ((NSApp.delegate as? AppDelegate)?.windows ?? []).map(\.rootView.edgeStrip)
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            Self.folding = nil
+            strips.forEach { $0.needsDisplay = true }
+            return
+        }
+        Self.folding = (opening, Date())
+        foldTimer?.invalidate()
+        foldTimer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] timer in
+            strips.forEach { $0.needsDisplay = true }
+            guard let f = Self.folding, Date().timeIntervalSince(f.start) < Self.foldTime else {
+                Self.folding = nil
+                strips.forEach { $0.needsDisplay = true }
+                self?.foldTimer = nil
+                return timer.invalidate()
+            }
+        }
     }
 
     override func render() -> CGFloat {
@@ -199,16 +227,9 @@ final class EdgeStripView: PageCanvas {
         let cx = (r.minX + Self.width / 2 + 3).rounded()
         let list = dots
         var y: CGFloat = 8
-        // The agents' mark over the dots: their kind's when they're all one kind (Claude's ✳, Antigravity's ✦, …), else
-        // the agents pill's sparkles.
+        // The agents' mark over the dots, whichever agents they are: the sparkles, in the theme's accent.
         if !list.isEmpty {
-            if !measuring {
-                if let kind = Self.headerKind(list.map(\.info.kind)) {
-                    kind.drawMark(in: NSRect(x: cx - 6.5, y: y, width: 13, height: 13))
-                } else {
-                    symbol("sparkles", NSRect(x: cx - 7, y: y, width: 14, height: 14), th.accent, size: 10, weight: .semibold)
-                }
-            }
+            if !measuring { symbol("sparkles", NSRect(x: cx - 7, y: y, width: 14, height: 14), th.accent, size: 10, weight: .semibold) }
             y += 20
         }
         // The dots stop short of the files' bar (and its mark), leaving a line for how many more there are.
@@ -216,56 +237,62 @@ final class EdgeStripView: PageCanvas {
         let bottom = r.height - (shownTally == nil ? 100 : 170)
         let here = pane.map(ObjectIdentifier.init)
         var barY: CGFloat?
-        var drawn = 0, folds: [(NSRect, String)] = []
+        var drawn = 0, anyFold = false
         runs: for (k, run) in runs(list).enumerated() {
             if k > 0 { y += Self.runGap }
             let top = y
             var end = y
+            // Opening out or folding: the spots after the Lead's slide from it (and fade in), or back into it.
+            let open = run.fold != nil ? Self.openness() : 1
             for (i, s) in run.spots.enumerated() {
-                let last = i == run.spots.count - 1
-                guard y + Self.dot + (last && run.fold != nil ? Self.arrowH : 0) <= bottom else { break runs }
-                let d = NSRect(x: cx - Self.dot / 2, y: y, width: Self.dot, height: Self.dot)
-                if !measuring { drawDot(s.entry, in: d) }
-                if let here, s.panes.contains(here) { barY = y }
+                guard y + Self.dot <= bottom - Self.arrowH else { break runs }
+                let at = i == 0 ? y : top + (y - top) * open
+                let d = NSRect(x: cx - Self.dot / 2, y: at, width: Self.dot, height: Self.dot)
+                if !measuring {
+                    if i > 0, open < 1 { NSGraphicsContext.current?.cgContext.setAlpha(open) }
+                    drawDot(s.entry, in: d)
+                    if i > 0, open < 1 { NSGraphicsContext.current?.cgContext.setAlpha(1) }
+                }
+                if let here, s.panes.contains(here) { barY = at }
                 drawn += s.count
                 end = d.maxY
-                y = d.maxY + Self.spotGap
+                y = (i == 0 ? d.maxY : top + (y - top) + Self.dot) + Self.spotGap
             }
+            if run.fold != nil, run.spots.count > 1 { y = end + Self.spotGap }
             if let g = run.group {
                 fill(NSRect(x: cx + Self.dot / 2 + 3, y: top, width: 2, height: end - top), g.color.color.withAlphaComponent(0.9), radius: 1)
             }
-            if let f = run.fold {
-                // The project's arrow: down to open it out, up to fold it back.
-                let a = NSRect(x: cx - 5, y: end + 4, width: 10, height: 7)
-                if !measuring {
-                    symbol(f.open ? "chevron.up" : "chevron.down", a, hover == "fold.\(folds.count)" ? th.foreground : th.dimText, size: 8, weight: .bold)
-                }
-                folds.append((NSRect(x: 0, y: a.minY - 3, width: r.width, height: a.height + 6), f.key))
-                y = a.maxY + Self.spotGap
-            }
+            if run.fold != nil { anyFold = true }
         }
         if drawn < list.count {
             // The rest, as a count.
             _ = text("+\(list.count - drawn)", Self.countFont, th.dimText, x: 0, y: y - 3, width: Self.width + 2, align: .center)
             y += Self.step
         }
+        // One handle under all the dots, a short line in the accent, when a project is folded into one dot: a click opens
+        // every project out to its Lead and workers, or folds them all back.
+        var handle: NSRect?
+        let dotsEnd = y
+        if anyFold {
+            let a = NSRect(x: cx - 6, y: y + 1, width: 12, height: 7)
+            if !measuring {
+                fill(NSRect(x: a.minX, y: a.midY - 1.25, width: a.width, height: 2.5),
+                     th.accent.withAlphaComponent(hover == "fold" ? 1 : Self.allOpen ? 0.55 : 0.85), radius: 1.25)
+            }
+            handle = NSRect(x: 0, y: a.minY - 4, width: r.width, height: a.height + 8)
+            y = a.maxY + Self.spotGap
+        }
         // This tab's agent: a short bar at its left, gliding to another as you go from tab to tab.
         if !measuring {
             moveBar(to: barY)
             if let b = barNow { fill(NSRect(x: cx - Self.dot / 2 - 5, y: b, width: 2, height: Self.dot), th.accent, radius: 1) }
         }
-        // The dots, together: a click opens the agents' list (as the pill did), to pick one there; a project's arrow
-        // folds it or opens it out.
+        // The dots, together: a click opens the agents' list (as the pill did), to pick one there; the handle under them
+        // folds the projects or opens them out.
         if !list.isEmpty {
-            hit(NSRect(x: 0, y: 0, width: r.width, height: y - Self.spotGap / 2), "agents") { [weak self] in self?.openList() }
+            hit(NSRect(x: 0, y: 0, width: r.width, height: dotsEnd - Self.spotGap / 2), "agents") { [weak self] in self?.openList() }
         }
-        if !measuring { foldKeys = folds.map(\.1) }
-        for (i, (rect, key)) in folds.enumerated() {
-            hit(rect, "fold.\(i)") {
-                if !Self.expanded.insert(key).inserted { Self.expanded.remove(key) }
-                for wc in (NSApp.delegate as? AppDelegate)?.windows ?? [] { wc.rootView.edgeStrip.needsDisplay = true }
-            }
-        }
+        if let handle { hit(handle, "fold") { [weak self] in self?.toggleFold() } }
         if let t = shownTally {
             if !list.isEmpty {
                 fill(NSRect(x: cx - 3, y: y + 2, width: 6, height: 1), th.dimText.withAlphaComponent(0.5))

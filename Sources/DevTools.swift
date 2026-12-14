@@ -326,12 +326,9 @@ enum SelfTest {
                       && h([.done], [.workers([])]) == "1 agent working",
                       h([.working, .done, .done, .done], [nil, .command("npm test", since: Date()), .workers(["a"]), nil]))
                 // The edge strip's dots: in tab order, a project's (or group's) together where its first tab is, whichever
-                // tab you're on; its mark the agents' kind when they're all one, else the sparkles (nil).
+                // tab you're on.
                 check("edge strip: tab order, groups together", AgentsRunning.tabOrder(["p", nil, "p", "g", nil, "g"]) == [0, 2, 1, 3, 5, 4]
                       && AgentsRunning.tabOrder([nil, "p", nil]) == [0, 1, 2], "\(AgentsRunning.tabOrder(["p", nil, "p", "g", nil, "g"]))")
-                check("edge strip: the mark is the agents' kind, or the sparkles when mixed",
-                      EdgeStripView.headerKind([.claude, .claude]) == .claude && EdgeStripView.headerKind([.codex]) == .codex
-                      && EdgeStripView.headerKind([.claude, .antigravity]) == nil && EdgeStripView.headerKind([]) == nil)
             }
             do {
                 // A prompt sent before Solanum was watching (after a restart) is measured with git from the commit checked
