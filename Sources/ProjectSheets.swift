@@ -61,7 +61,7 @@ private final class SheetField: NSTextField {
             lineBreakMode = .byClipping
         }
         placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
-            .font: font!, .foregroundColor: Config.shared.theme.dimText.withAlphaComponent(0.7)])
+            .font: font!, .foregroundColor: Config.shared.theme.dimText.withAlphaComponent(0.45)])
     }
     required init?(coder: NSCoder) { fatalError() }
 }
@@ -223,7 +223,11 @@ final class ProjectSheet: NSView, NSTextFieldDelegate {
         super.layout()
         canvas.frame.size.width = width
         cardHeight = canvas.measure()
+        let was = card
         card = NSRect(x: round((bounds.width - width) / 2), y: max(20, round((bounds.height - cardHeight) / 2.4)), width: width, height: cardHeight)
+        // The card behind the form is drawn here: grown or moved (a row shown, like Its files), it's drawn again, or the
+        // form would hang out of the old one.
+        if card != was { needsDisplay = true }
         canvas.frame = card
         canvas.needsDisplay = true
         for (i, f) in fields.enumerated() {
@@ -473,7 +477,7 @@ enum ProjectSheets {
             if let problem {
                 y += c.paragraph(problem, ProjectFormCanvas.hintFont, th.red, x: pad, y: y, width: inner) + 12
             }
-            c.text(starting ? "Starting…" : "Started from the Lead's last commit", ProjectFormCanvas.hintFont, th.dimText, x: pad, y: y + 8, width: inner - 230)
+            c.text(starting ? "Starting…" : own ? "Starts from the Lead's last commit" : "Works in the Lead's folder as it is", ProjectFormCanvas.hintFont, th.dimText, x: pad, y: y + 8, width: inner - 230)
             let w = c.sheetButton("Start worker", id: "start", right: pad + inner, y: y, primary: true, enabled: !starting) { submit() }
             c.sheetButton("Cancel", id: "cancel", right: pad + inner - w - 10, y: y, primary: false) { s.close() }
             return y + 32 + 24

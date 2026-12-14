@@ -351,13 +351,16 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         needsLayout = true
     }
 
+    /// The strip along the bottom that holds Files | Agents | Git.
+    static let switchFoot: CGFloat = 36
+
     override func layout() {
         super.layout()
-        // Title, then the buttons, then the folder shown.
-        // Narrower in a narrow sidebar, so the title keeps some room.
-        let switchW = showsModeSwitch ? min(SidebarModeSwitch.width, max(128, bounds.width - 104)) : 0
-        modeSwitch.frame = NSRect(x: bounds.width - 8 - switchW, y: 6, width: switchW, height: 22)
-        titleLabel.frame = NSRect(x: 12, y: 8, width: max(20, bounds.width - 24 - (switchW > 0 ? switchW + 6 : 0)), height: 18)
+        // Title, then the buttons, then the folder shown. Files | Agents | Git runs along the bottom, so a long title has
+        // the whole top row.
+        let foot: CGFloat = showsModeSwitch ? Self.switchFoot : 0
+        modeSwitch.frame = NSRect(x: 8, y: bounds.height - foot + 6, width: max(0, bounds.width - 16), height: 24)
+        titleLabel.frame = NSRect(x: 12, y: 8, width: max(20, bounds.width - 24), height: 18)
         titleEditor.frame = titleLabel.frame
         window?.invalidateCursorRects(for: self)
         var x: CGFloat = 7
@@ -366,10 +369,10 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
             x += 24
         }
         subtitleLabel.frame = NSRect(x: 12, y: 57, width: bounds.width - 24, height: 14)
-        scroll.frame = NSRect(x: 0, y: Self.headerHeight, width: bounds.width, height: bounds.height - Self.headerHeight)
+        scroll.frame = NSRect(x: 0, y: Self.headerHeight, width: bounds.width, height: max(0, bounds.height - Self.headerHeight - foot))
         fitColumn()
         placeholder.frame = NSRect(x: 14, y: Self.headerHeight + 20, width: bounds.width - 28, height: 80)
-        railScroll.frame = NSRect(x: 0, y: 32, width: bounds.width, height: max(0, bounds.height - 32))
+        railScroll.frame = NSRect(x: 0, y: 32, width: bounds.width, height: max(0, bounds.height - 32 - foot))
         rail.frame.size.width = railScroll.contentSize.width
         if mode == .agents { rail.resize() }
         gitScroll.frame = railScroll.frame
