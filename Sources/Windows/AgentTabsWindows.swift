@@ -6,7 +6,8 @@ import Foundation
 // into, read or close it, and it's told when a command there finishes.
 
 extension Projects {
-    private static var tabCount = 0
+    /// The last tab id given (open_tab's, and open_file's in ShowingTools.swift).
+    private(set) static var tabCount = 0
 
     /// A tab's id taken (restored ones too), so new ones count on from it.
     static func noteTabID(_ id: String) {
@@ -77,6 +78,13 @@ extension Projects {
             let title = (req.args["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let command = (req.args["command"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let focus = req.args["focus"] as? Bool ?? false
+            // Lit for the user once it's open (highlight_tab's note: ShowingTools.swift).
+            var lightNote: String?
+            switch highlightArg(req) {
+            case .failure(let e)?: return ProjectTools.reply(e.message, error: true)
+            case .success(let n)?: lightNote = n
+            case nil: break
+            }
             let tabs = window.panes
 
             // Where it goes: after the caller's group (or the caller, and the tabs it opened beside it), or at the end
@@ -131,6 +139,7 @@ extension Projects {
             text += command.isEmpty ? ", at a shell prompt." : ", running: \(command)"
             text += focus ? " It's showing now." : " It opened in the background; it shows under you in the Agents side."
             text += " read_tab \(id) for its output."
+            if let n = lightNote { text += " " + highlight(new, .set(n), by: pane) }
             return ProjectTools.reply(text)
         }
     }

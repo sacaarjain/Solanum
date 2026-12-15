@@ -29,6 +29,8 @@ final class AgentRail {
 
     /// For tests: each row's status, by its id, as last drawn.
     private(set) var statuses: [String: String] = [:]
+    /// Rows lit for the user (highlight_tab), by id, as last drawn: their tips say the whole note, and who asked.
+    private(set) var litNotes: [String: TabAttention] = [:]
 
     // MARK: Drawing
 
@@ -48,6 +50,7 @@ final class AgentRail {
     func draw(on canvas: Canvas, area: UIRect, scale: Float, window: TerminalWindow, active: TerminalPane?) {
         hits = []
         statuses = [:]
+        litNotes = [:]
         showsOpened = false
         self.area = area
         let paint = Paint(p: PanelPaint(canvas: canvas, scale: scale), measuring: false)
@@ -178,7 +181,7 @@ final class AgentRail {
                     ?? Chip(label: "Lead's folder" + (w.claims.isEmpty ? "" : " · " + w.claims.joined(separator: ", ")), tint: Self.sharedTint, glyph: 0xE8A9)
                 y = row(d, id: "worker.\(w.name)", name: w.name, right: right, context: context(of: pane, session: w.session), chip: chip,
                         status: text, tint: tint, mark: pane?.agentShown?.kind,
-                        tasks: pane.map { AgentsRunning.shared.tasks(of: $0) } ?? [], y: y, area: area, current: pane === active) { [weak self] in
+                        tasks: pane.map { AgentsRunning.shared.tasks(of: $0) } ?? [], y: y, area: area, current: pane === active, lit: pane?.attention) { [weak self] in
                     if let pane { self?.go(pane) }
                 }
                 if let pane { y = openedRows(d, pane, y: y, area: area, active: active) }
@@ -234,15 +237,17 @@ final class AgentRail {
     private func openedRows(_ d: Paint, _ pane: TerminalPane, y y0: Float, area: UIRect, active: TerminalPane) -> Float {
         let list = ProjectBook.opened(by: pane)
         guard !list.isEmpty else { return y0 }
-        let s = d.s, x = area.x + 12 * s + 5.5 * s, r = 6 * s, h = 26 * s
+        let s = d.s, x = area.x + 12 * s + 5.5 * s, r = 6 * s
         var y = y0 + 2 * s
+        // Into each row's name line: a lit one (highlight_tab) is taller, its note under its name.
+        let tops = list.indices.map { i in y + list[..<i].reduce(Float(0)) { $0 + Self.openedHeight($1) * s } }
         if !d.measuring {
             let c = d.p.canvas.raw, color = d.fg
-            let lastMid = y + Float(list.count - 1) * h + h / 2
+            let lastMid = tops[tops.count - 1] + 13 * s
             let down: [Float] = [x, lastDot + 12 * s, x, lastMid - r]
             down.withUnsafeBufferPointer { sol_canvas_stroke_polyline(c, $0.baseAddress, 2, 0, color, 0.3, 1.25 * s) }
             for i in list.indices {
-                let mid = y + Float(i) * h + h / 2
+                let mid = tops[i] + 13 * s
                 // A quarter circle from the line into the row, then on to its icon.
                 var xy: [Float] = []
                 for k in 0...6 {
@@ -263,8 +268,10 @@ final class AgentRail {
         showsOpened = true
         let s = d.s, pad = 12 * s
         let id = "opened.\(t.id)"
-        let r = UIRect(x: area.x + pad - 4 * s + indent, y: y, width: area.width - pad * 2 + 8 * s - indent, height: 24 * s)
+        let r = UIRect(x: area.x + pad - 4 * s + indent, y: y, width: area.width - pad * 2 + 8 * s - indent, height: (Self.openedHeight(t) - 2) * s)
         markCurrent(d, r, current: t === active, hovered: hover == id)
+        markLit(d, r, t.attention)
+        litNotes[id] = t.attention
         let said: String, dot: UInt32, dotAlpha: Float, saidColor: UInt32?
         var shownAlone: String?
         if let a = t.agentShown {
@@ -303,14 +310,31 @@ final class AgentRail {
                 AgentMarks.draw(a.kind, on: d.p.canvas, in: UIRect(x: r.x + 5 * s, y: y + 5.5 * s, width: 13 * s, height: 13 * s), scale: s)
             } else {
                 let glyph: UInt16 = shownAlone == "page" ? 0xE774 : shownAlone == "file" ? 0xE8A5 : EditorItem.Glyph.terminal
-                d.p.icon(glyph, UIRect(x: r.x + 5 * s, y: y, width: 14 * s, height: r.height), pixels: 10, alpha: 0.55)
+                d.p.icon(glyph, UIRect(x: r.x + 5 * s, y: y, width: 14 * s, height: 24 * s), pixels: 10, alpha: 0.55)
             }
             sol_canvas_fill_ellipse(d.p.canvas.raw, sx - 8 * s, y + 12 * s, 3 * s, 3 * s, dot, dotAlpha)
         }
-        d.text(t.tabTitle, UIRect(x: nameX, y: y, width: max(0, sx - 14 * s - nameX), height: r.height), pixels: 11.5)
-        d.text(said, UIRect(x: sx, y: y, width: sw, height: r.height), pixels: 11, semibold: true, color: saidColor, alpha: saidColor == nil ? 0.55 : 1)
+        d.text(t.tabTitle, UIRect(x: nameX, y: y, width: max(0, sx - 14 * s - nameX), height: 24 * s), pixels: 11.5)
+        d.text(said, UIRect(x: sx, y: y, width: sw, height: 24 * s), pixels: 11, semibold: true, color: saidColor, alpha: saidColor == nil ? 0.55 : 1)
+        if let lit = t.attention { litNote(d, lit, UIRect(x: nameX, y: y + 19 * s, width: max(0, r.maxX - 8 * s - nameX), height: 16 * s)) }
         hit(r, id) { [weak self] in self?.go(t) }
-        return y + 26 * s
+        return y + Self.openedHeight(t) * s
+    }
+
+    /// How far an opened tab's row takes (with the gap after it), before scaling: taller when it's lit, for its note.
+    private static func openedHeight(_ t: TerminalPane) -> Float { t.attention == nil ? 26 : 42 }
+
+    /// A row an agent asked the user to look at (highlight_tab), as on the Mac: lit in the accent.
+    private func markLit(_ d: Paint, _ r: UIRect, _ lit: TabAttention?) {
+        guard lit != nil, !d.measuring else { return }
+        d.p.fill(r, TerminalPalette.accent, TerminalPalette.isDark ? 0.16 : 0.10, radius: 6)
+        sol_canvas_stroke_rounded(d.p.canvas.raw, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, 6 * d.s, TerminalPalette.accent, 0.65, 1)
+    }
+
+    /// A lit row's note, in the accent, on one line (the whole of it, and who asked, on hover).
+    private func litNote(_ d: Paint, _ a: TabAttention, _ r: UIRect) {
+        let ink = TerminalPalette.isDark ? TerminalPalette.mix(0xFFFFFF, TerminalPalette.accent, 0.25) : TerminalPalette.mix(0x000000, TerminalPalette.accent, 0.15)
+        d.text(a.note, r, pixels: 11.5, color: ink)
     }
 
     /// A worker's branch line: its branch (yellow), or the Lead's folder and the files it keeps to (blue).
@@ -325,14 +349,18 @@ final class AgentRail {
     /// context is), its state under them, a worker's branch line, then what it left running. The y after it.
     private func row(_ d: Paint, id: String, name: String, right: [(String, UInt32)]?, context: (String, UInt32)? = nil, chip: Chip? = nil,
                      status: String, tint: AgentRailStatus.Tint, mark: AgentKind?,
-                     tasks: [AgentTask], y y0: Float, area: UIRect, current: Bool, go: @escaping () -> Void) -> Float {
+                     tasks: [AgentTask], y y0: Float, area: UIRect, current: Bool, lit: TabAttention? = nil, go: @escaping () -> Void) -> Float {
         let s = d.s, pad = 12 * s, x0 = area.x, w = area.width
         // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
         let lines = TaskLines.group(tasks.map { ($0.shown, $0.started) }).map { $0.shown() }
         let chipH: Float = chip == nil ? 0 : 20
-        let h = (40 + chipH + Float(lines.count) * 15) * s
+        // Lit (its tab asks the user to look, highlight_tab): the note under its name.
+        let noteH: Float = lit == nil ? 0 : 16
+        let h = (40 + noteH + chipH + Float(lines.count) * 15) * s
         let r = UIRect(x: x0 + pad - 4 * s, y: y0, width: w - pad * 2 + 8 * s, height: h)
         markCurrent(d, r, current: current, hovered: hover == id)
+        markLit(d, r, lit)
+        litNotes[id] = lit
         statuses[id] = status
         lastDot = y0 + 10 * s
         // Its dot in the state it shows (Core's AgentShown: still waiting on something it started is working, a full
@@ -384,9 +412,10 @@ final class AgentRail {
             default: return nil
             }
         }()
-        d.text(status, UIRect(x: x0 + pad + 16 * s, y: y0 + 20 * s, width: w - pad * 2 - 16 * s, height: 17 * s), pixels: 11.5,
+        if let lit { litNote(d, lit, UIRect(x: x0 + pad + 16 * s, y: y0 + 20 * s, width: w - pad * 2 - 16 * s, height: 16 * s)) }
+        d.text(status, UIRect(x: x0 + pad + 16 * s, y: y0 + (20 + noteH) * s, width: w - pad * 2 - 16 * s, height: 17 * s), pixels: 11.5,
                color: tintColor, alpha: tintColor == nil ? 0.55 : 0.95)
-        var ty = y0 + 37 * s
+        var ty = y0 + (37 + noteH) * s
         if let chip {
             // The context it had no room for on the right, at this line's end.
             let below = contextBelow.map { ($0.0, $0.1, d.p.width($0.0, pixels: 11, semibold: true)) }
@@ -522,6 +551,8 @@ final class AgentRail {
     // MARK: Tips
 
     private func tip(_ id: String) -> String? {
+        // A lit tab's whole note, and who asked.
+        if let a = litNotes[id] { return "\(a.byName) asks you to look: \(a.note)" }
         if id.hasPrefix("worker.") { return "Go to this worker's tab" }
         if id == "lead" || id == "agent" || id == "opener" || id.hasPrefix("tab.") { return "Go to this tab" }
         if id.hasPrefix("opened.") { return "Go to this tab, which its agent opened" }

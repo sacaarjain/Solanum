@@ -124,6 +124,8 @@ enum Projects {
         case "read_notes": return readNotes(req)
         case "project_settings": return projectSettings(req)
         case "read_context": return readContext(req)
+        case "open_file": return openFile(req)
+        case "highlight_tab": return highlightTab(req)
         case "list_agents": return onMain { caller(req) == nil ? notInSolanum : ProjectTools.reply(listAgents()) }
         default: return ProjectTools.reply("Solanum has no tool named \(req.tool).", error: true)
         }

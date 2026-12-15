@@ -70,7 +70,16 @@ enum SidebarModeSwitch {
 /// A file sidebar: one tree, and where it is. There are two, on the left and right of a window.
 final class FileSidebar {
     let tree = FileTree()
-    var isVisible: Bool
+    /// The user's own choice (Ctrl+B, its button), kept between launches.
+    var chosen: Bool
+    /// Stepped aside for an extension's page that wants no sidebar (Web Pages in a tab of its own, see
+    /// TerminalWindow.followExtensionPage): hidden without changing `chosen`, which it goes back to.
+    var stepsAside = false
+    /// Showing (or sliding in): chosen, and not stepped aside. Setting it is the user's choice.
+    var isVisible: Bool {
+        get { chosen && !stepsAside }
+        set { chosen = newValue }
+    }
     var width: Float
     /// The folder it stays on, instead of following the terminal.
     var pinned: String?
@@ -180,7 +189,7 @@ final class FileSidebar {
     }
 
     init(visible: Bool, width: Float) {
-        isVisible = visible
+        chosen = visible
         self.width = width
         shown = visible ? 1 : 0
         tree.deletedNames = { [unowned self] folder in self.gitRoot == self.tree.root ? self.git?.deletedNames(in: folder) ?? [] : [] }
@@ -232,6 +241,9 @@ struct SidebarView {
     var titleField: (field: TextFieldState, placeholder: String)?
     /// The Files | Agents switch on its title row (the left sidebar's).
     var showsModeSwitch = false
+    /// A dot in the accent after "Agents" while Files shows: an agent asks the user to look at a tab in this window
+    /// (highlight_tab), as on the Mac.
+    var agentsDot = false
 
     private var scale: Float { layout.scale }
     private var fg: UInt32 { TerminalPalette.foreground }
@@ -384,6 +396,10 @@ struct SidebarView {
             let units = Array(title.utf16), pixels = 11 * scale
             let tw = sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels, 1)
             sol_canvas_draw_label(canvas.raw, r.x + Float(i) * w + (w - tw) / 2, r.y, tw + 2, r.height, units, Int32(units.count), pixels, 1, fg, 0.5 + 0.45 * lit)
+            if i == 1, agentsDot, thumb < 0.5 {
+                let d = 3 * scale
+                sol_canvas_fill_ellipse(canvas.raw, (r.x + w + (w + tw) / 2 + 3 * scale + d).rounded(), r.midY, d, d, TerminalPalette.accent, 1)
+            }
         }
     }
 

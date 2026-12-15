@@ -342,6 +342,8 @@ final class TerminalWindow {
 
     /// Each tab sized to its column.
     private func resizePanes() {
+        // Sliding: the slide's end does it (see `holdsSize`).
+        guard !holdsSize else { return }
         for pane in panes {
             let g = grid(for: area(for: pane))
             pane.resize(cols: g.cols, rows: g.rows)
@@ -599,22 +601,23 @@ final class TerminalWindow {
         return l
     }
 
-    /// The layout once the left sidebar has finished sliding.
-    private var settledLayout: WindowLayout { layout(leftWidth: left.isVisible || left.shown > 0 ? sidebarWidth(left) : 0) }
+    /// The layout once the left sidebar has finished sliding (where it's going).
+    private var settledLayout: WindowLayout { layout(leftWidth: left.isVisible ? sidebarWidth(left) : 0) }
 
-    /// Where the terminal (the left column's, when split) is drawn. While a sidebar slides, the terminal moves with it but
-    /// keeps the size it has at the start of opening or the end of closing, as on the Mac: each resize makes the shell and
-    /// programs redraw.
-    private var terminalArea: UIRect {
-        let now = layout.terminal
-        return UIRect(x: now.x, y: now.y, width: settledLayout.terminal.width, height: now.height)
-    }
+    /// Where the terminal (the left column's, when split) is drawn. While the left sidebar slides, its edge moves with the
+    /// sidebar's and its right edge stays where it is, as on the Mac; what runs in it keeps its size until the slide ends
+    /// (see `holdsSize`), as each resize makes the shell and programs like Claude Code redraw.
+    private var terminalArea: UIRect { layout.terminal }
 
-    /// The right column's, while split: it moves along with the left sidebar's slide too.
-    private var rightTerminalArea: UIRect {
-        let settled = settledLayout, shift = layout.terminal.x - settled.terminal.x
-        let r = settled.rightTerminal
-        return UIRect(x: r.x + shift, y: r.y, width: r.width, height: r.height)
+    /// The right column's, while split: its left edge moves with the band between the columns.
+    private var rightTerminalArea: UIRect { layout.rightTerminal }
+
+    /// The layout the tab bar is drawn with: while its tabs slide to where a sidebar that came or went at once left them
+    /// (see `stripSlide`), the left width they're at on the way.
+    private var tabBarLayout: WindowLayout {
+        guard let s = stripSlide else { return layout }
+        let l = layout
+        return layout(leftWidth: s.width(to: l.leftWidth).rounded())
     }
 
     /// Where the left sidebar is drawn: its full width, slid partly off the window's edge while it comes and goes.
@@ -797,13 +800,24 @@ final class TerminalWindow {
         return on.boolValue && IsWindowVisible(hwnd)
     }
 
+    /// While the left sidebar slides: the terminals keep their size (in rows and columns, and what runs in them is told
+    /// nothing) until it ends, drawn from their moving edge, cut off at their right edge, which stays put. One resize at the
+    /// end, rather than a redraw for every column on the way (Mac's TerminalView.holdingPTYSize).
+    private var holdsSize = false
+    /// Each shown chat's width when the slide started: it's laid out again once, at the end, not at every frame.
+    private var heldChatWidths: [UInt: Float] = [:]
+
     private func slideLeft() {
         let target: Float = left.isVisible ? 1 : 0
-        guard animatesSidebars else {
-            left.shown = target
-            layoutChanged()
+        guard animatesSidebars, left.shown != target else {
+            endSlide(at: target)
             return
         }
+        if !holdsSize {
+            heldChatWidths = [:]
+            for pane in visiblePanes where pane.chat.shown { heldChatWidths[pane.id] = area(for: pane).width }
+        }
+        holdsSize = true
         slideFrom = left.shown
         slideStart = Date()
         _ = SetTimer(hwnd, Self.slideTimer, 10, nil)
@@ -813,17 +827,108 @@ final class TerminalWindow {
     private func slideStep() {
         let target: Float = left.isVisible ? 1 : 0
         let t = Float(Date().timeIntervalSince(slideStart)), w: Float = 20
-        let done = t >= 0.4
-        let e = done ? 1 : 1 - (1 + w * t) * exp(-w * t)
-        left.shown = slideFrom + (target - slideFrom) * e
+        guard t < 0.4 else { return endSlide(at: target) }
+        left.shown = slideFrom + (target - slideFrom) * (1 - (1 + w * t) * exp(-w * t))
         canvas.terminalArea = terminalArea
-        if done {
-            KillTimer(hwnd, Self.slideTimer)
-            // Closing resizes the terminal at the end, now that the sidebar's gone.
-            layoutChanged()
+        invalidate()
+    }
+
+    /// The left sidebar where it's going, at once (a slide under way ends there), and everything sized for it.
+    private func endSlide(at target: Float) {
+        KillTimer(hwnd, Self.slideTimer)
+        left.shown = target
+        holdsSize = false
+        heldChatWidths = [:]
+        layoutChanged()
+    }
+
+    // MARK: - An extension's page that wants no sidebar
+
+    /// The page whose wish the left sidebar last followed, and whether the user showed the sidebar over it (Ctrl+B or its
+    /// button), which keeps it showing there until they leave the page.
+    private weak var sidebarPage: WebPagesPanel?
+    private var sidebarShownOverPage = false
+
+    /// Does what the extension page showing wants of the left sidebar, as on the Mac (Tabs.swift followExtensionPage):
+    /// Web Pages wants none, so in a tab of its own (its terminal tucked away) that you opened, the sidebar steps aside
+    /// while the page shows; in a tab that shows its terminal or chat too, or one an agent opened, it stays. Leaving the
+    /// page puts it back as the user has it. Called with every redraw asked for, so whatever changed what shows (a tab
+    /// or sub-tab picked, a page opened, moved or closed, the terminal shown) is followed; it does nothing unless that
+    /// changed.
+    private func followExtensionPage() {
+        guard panes.indices.contains(activeIndex) else { return }
+        let tab = activePane.column == 0 || !isSplit ? activePane : leftActivePane
+        let page = tab.editors.indices.contains(tab.activeEditor) ? tab.editors[tab.activeEditor].panel as? WebPagesPanel : nil
+        if page !== sidebarPage {
+            sidebarPage = page
+            sidebarShownOverPage = false
+        }
+        let hides = page != nil && !tab.showsTerminal && ProjectBook.opener(of: tab) == nil
+        stepAside(hides && !sidebarShownOverPage)
+    }
+
+    /// The left sidebar steps aside, or comes back, as the tab changes around it: simply there or not, with no slide (and
+    /// no laying out a chat at every width on the way), while the tabs, which start at its edge, slide to their new place.
+    private func stepAside(_ on: Bool) {
+        guard left.stepsAside != on else { return }
+        let from = tabBarLayout.leftWidth
+        left.stepsAside = on
+        if on && left.isFocused { focusTerminal() }
+        if animatesSidebars, from != settledLayout.leftWidth {
+            stripSlide = StripSlide(from: from)
+            _ = SetTimer(hwnd, Self.stripTimer, 10, nil)
+        }
+        endSlide(at: left.isVisible ? 1 : 0)
+        if left.isVisible {
+            if let pinned = left.pinned { left.tree.setRoot(pinned) } else { followTerminalFolder() }
+        }
+    }
+
+    /// The tabs sliding from where they started (the left sidebar's edge) to where they start now, over a fifth of a
+    /// second, eased out, as the Mac's slideStripMove.
+    private struct StripSlide {
+        let from: Float
+        let start = Date()
+        static let duration: Double = 0.2
+        var progress: Float { Float(min(Date().timeIntervalSince(start) / Self.duration, 1)) }
+        func width(to: Float) -> Float { from + (to - from) * (1 - pow(1 - progress, 3)) }
+    }
+    private var stripSlide: StripSlide?
+    private static let stripTimer: UINT_PTR = 44
+
+    private func stripStep() {
+        if let s = stripSlide, s.progress >= 1 {
+            stripSlide = nil
+            KillTimer(hwnd, Self.stripTimer)
         }
         invalidate()
     }
+
+    // MARK: - Tabs an agent lit (highlight_tab)
+
+    /// Redraws while a newly lit tab beats (its first few seconds), and only then.
+    private static let attentionTimer: UINT_PTR = 45
+
+    /// A tab's highlight came or went (TabLights): the tab bar and the Agents side show it.
+    func attentionChanged(_ pane: TerminalPane) {
+        if pane.attention?.pulse(at: Date()) != nil { _ = SetTimer(hwnd, Self.attentionTimer, 33, nil) }
+        invalidate()
+    }
+
+    private func attentionStep() {
+        let now = Date()
+        // Once more at rest, then no more.
+        if !panes.contains(where: { $0.attention?.pulse(at: now) != nil }) { KillTimer(hwnd, Self.attentionTimer) }
+        invalidate()
+    }
+
+    /// What the tab bar shows of the highlights, for tests: each lit tab's index.
+    var litTabsForTest: [Int] { panes.indices.filter { panes[$0].attention != nil } }
+
+    /// For tests: whether the left sidebar has stepped aside for a page, and whether the tabs are sliding.
+    var sidebarStepsAsideForTest: Bool { left.stepsAside }
+    var tabStripSlidingForTest: Bool { stripSlide != nil }
+    var holdsSizeForTest: Bool { holdsSize }
 
     private func sizeWindow(toCols cols: Int, rows: Int) {
         let m = canvas.metrics, bars = WindowLayout(width: 0, height: 0, scale: scale, tabCount: 0)
@@ -856,7 +961,7 @@ final class TerminalWindow {
                          environment: [String: String] = [:]) -> Bool {
         let wasSplit = isSplit
         let col = column ?? index.flatMap { i in panes.indices.contains(i - 1) ? panes[i - 1].column : nil } ?? (panes.isEmpty ? 0 : activePane.column)
-        let grid = clientWidth > 0 ? self.grid(for: col == 1 ? rightTerminalArea : terminalArea) : (cols: 110, rows: 32)
+        let grid = clientWidth > 0 ? self.grid(for: col == 1 ? settledLayout.rightTerminal : settledLayout.terminal) : (cols: 110, rows: 32)
         // A shell asked for, else the default as Settings has it now (a window started with its own command keeps that).
         let line = shell.map(Shells.commandLine) ?? (usesDefaultShell ? AppSettings.shared.shellCommandLine : commandLine)
         guard let pane = TerminalPane(host: self, commandLine: line, cols: grid.cols, rows: grid.rows, cwd: cwd, restoring: text, history: history,
@@ -1045,6 +1150,8 @@ final class TerminalWindow {
             otherActiveID = previous.id
         }
         activeIndex = i
+        // Gone to: what an agent asked the user to look at there is seen.
+        panes[i].attention = nil
         // Gone into, a tab brings its collapsed group open; a project's stays, the tab showing beside its Lead.
         if let g = panes[i].group, g.collapsed, ProjectBook.project(for: g) == nil { g.collapsed = false }
         moveTucked(from: tucked)
@@ -1089,6 +1196,7 @@ final class TerminalWindow {
         guard let i = panes.firstIndex(where: { $0.id == id }) else { return }
         panes[i].drainOutput()
         Projects.paneClosed(panes[i])
+        TabLights.lit[panes[i].id] = nil
         let wasActive = i == activeIndex, column = panes[i].column, wasSplit = isSplit
         let keep = wasActive ? nil : activePane
         let other = otherActivePane
@@ -1139,7 +1247,10 @@ final class TerminalWindow {
         if Date().timeIntervalSince(lastDrawn) > 1.0 / 30 { UpdateWindow(hwnd) }
     }
 
-    private func invalidate() { InvalidateRect(hwnd, nil, false) }
+    private func invalidate() {
+        followExtensionPage()
+        InvalidateRect(hwnd, nil, false)
+    }
 
     /// Keeps the tabs' scroll in range and, unless the person's own scrolling is what moved them, the active tab in view.
     private func settleTabScroll(showingActive: Bool = true) {
@@ -1181,8 +1292,13 @@ final class TerminalWindow {
             if t.blocks.last(where: { $0.state == .finished })?.failed == true { return .dot(running: false) }
             return .prompt
         }
-        // A stopped agent still waiting on something: a ring for its dot (see AgentHold).
-        chrome.tabHolds = panes.map(\.hold)
+        // Each agent's dot in the state it shows everywhere (a stopped one still waiting on something: working).
+        chrome.tabStatuses = panes.map(\.shownStatus)
+        // Tabs an agent asks the user to look at (highlight_tab).
+        if !TabLights.lit.isEmpty {
+            let now = Date()
+            for (i, p) in panes.enumerated() { if let a = p.attention { chrome.lit[i] = Float(a.pulse(at: now) ?? 0) } }
+        }
         chrome.hovered = hovered
         chrome.pressed = pressed
         chrome.shell = panes.isEmpty ? nil : activePane.shell
@@ -1333,7 +1449,7 @@ final class TerminalWindow {
             if visiblePanes.contains(where: { $0.picturesGrowing }) { _ = SetTimer(hwnd, Self.picturesTimer, 16, nil) }
             if !spinningChats.isEmpty { _ = SetTimer(hwnd, Self.spinnerTimer, 33, nil) }
         }
-        chrome(on: canvas, layout: layout).draw()
+        chrome(on: canvas, layout: tabBarLayout).draw()
         if !part { for pane in visiblePanes { drawColumn(pane, on: canvas, snapshot: false) } }
         drawPromptPanel(on: canvas)
         if !part { drawSidebars(on: canvas, layout: layout) }
@@ -1368,7 +1484,8 @@ final class TerminalWindow {
             if x1 > x0 && y1 > y0 { cards.append(UIRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)) }
         }
         if l.leftWidth > 0 { card(g, l.leftWidth - half, top, bottom) }
-        if l.rightWidth > 0 { card(l.width - l.rightWidth + half, l.width - g, top, bottom) }
+        // The right sidebar against the window's edge, or inside the edge strip (which has the gap at its own left).
+        if l.rightWidth > 0 { card(l.rightSidebar.x + half, l.edgeWidth > 0 ? l.rightSidebar.maxX - half : l.width - g, top, bottom) }
         for pane in visiblePanes {
             let split = editorSplit(for: pane), (x0, x1) = cardSpan(for: pane)
             if let e = split.editor, split.showsTerminal {
@@ -1399,8 +1516,10 @@ final class TerminalWindow {
         // The active tab (each column's) opens onto its card: no edge under it, and where it starts on the card's
         // corner, that corner is square.
         let actives = [activeIndex] + (isSplit ? [rightActivePane.flatMap { p in panes.firstIndex { $0 === p } }].compactMap { $0 } : [])
+        // The tabs as drawn (sliding, perhaps: see `stripSlide`), for where the active one opens onto its card.
+        let bar = tabBarLayout
         for i in actives where i < l.tabCount {
-            let t = l.tab(i)
+            let t = bar.tab(i)
             guard t.width > 2, let under = cards.first(where: { $0.y == top && t.x < $0.maxX && t.maxX > $0.x }) else { continue }
             let x0 = max(t.x + 1, under.x), x1 = min(t.maxX - 1, under.maxX)
             sol_canvas_backdrop_rect(c, x0, top - 1, x1 - x0, 2, TerminalPalette.background)
@@ -1411,7 +1530,7 @@ final class TerminalWindow {
             }
             // Its feet: each side curves out onto the card's top edge, as on the Mac (not where it runs straight down
             // into the card's edge, nor where the curve would go past the card or under the strip's arrows).
-            let f = (5 * s).rounded(), far = 100 * s, view = l.tabViewport(column: isSplit && panes[i].column == 1 ? 1 : 0)
+            let f = (5 * s).rounded(), far = 100 * s, view = bar.tabViewport(column: isSplit && panes[i].column == 1 ? 1 : 0)
             let leftFoot = !flush && t.x - f >= under.x + radius && t.x >= view.x - 0.5
             let rightFoot = t.maxX + f <= under.maxX - radius && t.maxX <= view.maxX + 0.5
             // The card's top edge goes from under the feet too: each curve lands on it where they end.
@@ -1572,6 +1691,8 @@ final class TerminalWindow {
         case Win.WM_SETFOCUS, Win.WM_KILLFOCUS:
             isFocused = message == Win.WM_SETFOCUS
             if isFocused { Self.lastFocused = self }
+            // A tab lit while it showed in a window in the back (highlight_tab) is seen now.
+            if isFocused { visiblePanes.forEach { $0.attention = nil } }
             // Going to another window keeps the name typed so far, as clicking elsewhere does.
             if !isFocused && naming != nil { finishNaming(commit: true) }
             if !panes.isEmpty { activePane.setFocused(isFocused && !activePane.editorFocused) }
@@ -1601,6 +1722,10 @@ final class TerminalWindow {
                 activePane.runQuietWork()
             } else if wParam == WPARAM(Self.slideTimer) {
                 slideStep()
+            } else if wParam == WPARAM(Self.stripTimer) {
+                stripStep()
+            } else if wParam == WPARAM(Self.attentionTimer) {
+                attentionStep()
             } else if wParam == WPARAM(Self.groupTimer) {
                 groupStep()
             } else if wParam == WPARAM(Self.iconTimer) {
@@ -2530,7 +2655,7 @@ final class TerminalWindow {
 
     private func drawSidebars(on target: Canvas, layout l: WindowLayout) {
         let home = ProcessInfo.processInfo.environment["USERPROFILE"]
-        for (sidebar, visible, area, edge) in [(left, l.leftSidebar, leftSidebarArea, l.leftWidth - 1), (right, l.rightSidebar, l.rightSidebar, l.width - l.rightWidth)] where visible.width > 0 {
+        for (sidebar, visible, area, edge) in [(left, l.leftSidebar, leftSidebarArea, l.leftWidth - 1), (right, l.rightSidebar, l.rightSidebar, l.rightSidebar.x)] where visible.width > 0 {
             // Each follows its own column's tab.
             let pane = panes.isEmpty ? nil : self.pane(for: sidebar)
             let folder = pane?.terminal.cwd, remoteHome = pane?.remote?.home, sshHost = pane?.sshHost, status = pane?.remoteStatus
@@ -2547,6 +2672,7 @@ final class TerminalWindow {
             }
             // The left one switches between its files and its agents (the Agents side, under its title row).
             view.showsModeSwitch = sidebar === left
+            view.agentsDot = sidebar === left && !TabLights.lit.isEmpty && panes.contains { $0.attention != nil }
             view.draw()
             let side = sidebar === left ? left.side() : 0
             if side > 0 {
@@ -2713,11 +2839,17 @@ final class TerminalWindow {
     private func toggleSidebar(_ sidebar: FileSidebar) {
         // The right sidebar is the right column's: there's none without a split.
         guard sidebar === left || isSplit else { return }
-        sidebar.isVisible.toggle()
+        if sidebar === left && left.stepsAside {
+            // Stepped aside for a page: shown over it, for that page only (and shown for good if it was hidden anyway).
+            sidebarShownOverPage = true
+            left.stepsAside = false
+            left.chosen = true
+        } else {
+            sidebar.isVisible.toggle()
+        }
         if !sidebar.isVisible && sidebar.isFocused { focusTerminal() }
-        // Opening resizes the terminal at the start, closing at the end of the slide.
+        // The terminals are sized once, at the end of the slide.
         if sidebar === left {
-            if left.isVisible { layoutChanged() }
             slideLeft()
         } else {
             layoutChanged()
@@ -2951,7 +3083,7 @@ final class TerminalWindow {
     }
 
     /// A Markdown file rendered, in a sub-tab of its own beside its editor, as on the Mac.
-    func showPreview(_ path: String, in pane: TerminalPane, remote: RemoteConnection? = nil) {
+    func showPreview(_ path: String, in pane: TerminalPane, remote: RemoteConnection? = nil, focus: Bool = true) {
         if AnyPath.isUnix(path) && remote == nil { return fileProblem() }
         let key = "preview\n" + (remote.map { "\(ObjectIdentifier($0).hashValue)" } ?? "local") + "\n" + path
         if focusEditor(key, in: pane) { return }
@@ -2976,7 +3108,7 @@ final class TerminalWindow {
                 : WindowsPath.join(AnyPath.parent(path) ?? "", file.replacingOccurrences(of: "/", with: "\\"))
             if MarkdownDoc.isMarkdown(path: full) { self.showPreview(full, in: pane, remote: remote) } else { self.showFile(full, in: pane, remote: remote) }
         }
-        openEditor(EditorItem(key: key, title: "Preview " + name, glyph: 0xE8A1, panel: panel), in: pane)
+        openEditor(EditorItem(key: key, title: "Preview " + name, glyph: 0xE8A1, panel: panel), in: pane, focus: focus)
     }
 
     /// The same from an ssh host, over the sidebar's connection: its size, then its bytes in base64.
@@ -3016,7 +3148,7 @@ final class TerminalWindow {
                 layoutChanged()
             case Win.WM_MOUSEMOVE:
                 let sidebar = edge == .leftEdge ? left : right
-                let wanted = edge == .leftEdge ? x : Float(clientWidth) - x
+                let wanted = edge == .leftEdge ? x : layout.rightSidebar.maxX - x
                 sidebar.width = min(max(wanted / scale, 160), 640)
                 layoutChanged()
             case Win.WM_LBUTTONUP:
@@ -3620,6 +3752,27 @@ final class TerminalWindow {
         wireWebPages(panel)
         openEditor(EditorItem(key: ext.id, title: ext.pageTitle, glyph: ext.glyph, panel: panel), in: pane, focus: focus)
     }
+    /// Web Pages in a tab of its own beside the active one (in its group, in its folder), the page alone, its terminal
+    /// tucked away until asked for, as the Mac's WebPages.open for a site's shortcut. Its left sidebar steps aside while
+    /// the page shows (see `followExtensionPage`). The tab.
+    @discardableResult
+    func openWebPagesInOwnTab(site: String? = nil) -> TerminalPane? {
+        guard !panes.isEmpty, WindowsExtensions.isInstalled(WindowsExtensions.webPages.id) else { return nil }
+        let from = activePane
+        let cwd = from.sshArguments == nil ? from.terminal.cwd : nil
+        // A project's tabs are its Lead and workers: a page's tab goes after them, outside the project.
+        var at = activeIndex + 1, group = from.group
+        if let g = group, ProjectBook.project(for: g) != nil {
+            group = nil
+            at = (panes.lastIndex { $0.group === g } ?? activeIndex) + 1
+        }
+        guard let tab = openProjectTab(cwd: cwd, at: at, column: from.column, group: group, select: true) else { return nil }
+        showWebPages(site: site, in: tab)
+        guard tab.editors.contains(where: { $0.panel is WebPagesPanel }) else { return tab }
+        becomeFileTab(tab)
+        return tab
+    }
+
     func invalidateForWebPages() { invalidate() }
     func showMenuForWebPages(_ items: [MenuItem], x: Float, y: Float) { openMenu(items, x: x, y: y, above: false) }
     func askForWebPages(placeholder: String, text: String, live: @escaping (String) -> [PaletteItem]) {
@@ -4132,6 +4285,30 @@ final class TerminalWindow {
         becomeFileTab(pane)
     }
 
+    /// The sub-tab open_file shows a file in (ShowingTools.swift), as `showFile` and `showPreview` key theirs.
+    static func agentFileKey(_ path: String, rendered: Bool) -> String { (rendered ? "preview" : "file") + "\nlocal\n" + path }
+
+    /// open_file (ShowingTools.swift): a file on this PC shown for an agent, without taking the keyboard: Markdown
+    /// rendered, anything else in the file panel (a picture or PDF as itself, through MediaViewer; text in its editor at
+    /// `line`). In `pane`, above its terminal; or in a new tab of its own at `index` in `pane`'s column, in the background,
+    /// its terminal tucked away (Show Terminal opens a shell in the file's folder), as on the Mac. The tab it's in.
+    func showFileForAgent(_ path: String, rendered: Bool, line: Int?, in pane: TerminalPane, newTabAt index: Int?, group: TabGroup?) -> TerminalPane? {
+        func show(in tab: TerminalPane) {
+            if rendered { showPreview(path, in: tab, focus: false) } else { showFile(path, in: tab, line: line, focus: false) }
+        }
+        guard let index else {
+            show(in: pane)
+            return pane
+        }
+        guard let new = openProjectTab(cwd: AnyPath.parent(path), at: min(index, panes.count), column: pane.column, group: group, select: false) else { return nil }
+        show(in: new)
+        new.showsTerminal = false
+        setEditorFocus(true, in: new)
+        layoutChanged()
+        detailsChanged()
+        return new
+    }
+
     /// A file opened in a new tab from a tab (a link in it, its sidebar, one of its pages moved out) goes right after that
     /// tab and joins its group, as on the Mac and in Edge: put there outside the group, it split the group in two.
     /// (Given a place, the caller sees to the group.)
@@ -4424,9 +4601,18 @@ final class TerminalWindow {
     /// Draws a tab's pages (strip and active page), its terminal, and the line between.
     private func drawColumn(_ pane: TerminalPane, on target: Canvas, snapshot: Bool) {
         let split = editorSplit(for: pane)
+        // While the sidebar slides, the terminal (its size held) is cut off at its card's edge.
+        if holdsSize {
+            let span = cardSpan(for: pane)
+            sol_canvas_push_clip(target.raw, span.x0, layout.tabBarHeight, span.x1 - span.x0, layout.statusBar.y - layout.tabBarHeight)
+        }
+        defer { if holdsSize { sol_canvas_pop_clip(target.raw) } }
         if (split.showsTerminal || pane.editors.isEmpty) && pane.chat.shown {
-            // Claude Code as a chat, in place of its terminal.
-            pane.chat.draw(on: target, in: area(for: pane), scale: scale, focused: snapshot ? pane === activePane : pane === activePane && pane.focused && !pane.editorFocused)
+            // Claude Code as a chat, in place of its terminal; while the sidebar slides, at the width it had, laid out
+            // again once, when the slide ends.
+            var a = area(for: pane)
+            if holdsSize, let w = heldChatWidths[pane.id] { a.width = w }
+            pane.chat.draw(on: target, in: a, scale: scale, focused: snapshot ? pane === activePane : pane === activePane && pane.focused && !pane.editorFocused)
         } else if split.showsTerminal || pane.editors.isEmpty {
             if snapshot {
                 target.terminalArea = area(for: pane)
@@ -6559,7 +6745,7 @@ final class TerminalWindow {
 
     private func saveSidebarSettings() {
         guard let file = Self.sidebarSettingsFile else { return }
-        let text = "left=\(left.isVisible ? 1 : 0)\nright=\(right.isVisible ? 1 : 0)\nhidden=\(left.tree.showHidden ? 1 : 0)\nleftWidth=\(left.width)\nrightWidth=\(right.width)\n"
+        let text = "left=\(left.chosen ? 1 : 0)\nright=\(right.isVisible ? 1 : 0)\nhidden=\(left.tree.showHidden ? 1 : 0)\nleftWidth=\(left.width)\nrightWidth=\(right.width)\n"
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? text.write(to: file, atomically: true, encoding: .utf8)
     }
