@@ -14,6 +14,12 @@ final class PTYProcess {
     private var readSource: DispatchSourceRead?
     private var procSource: DispatchSourceProcess?
     private var buffer = [UInt8](repeating: 0, count: 256 * 1024)
+    /// Read but not yet taken by the main thread, under `pendingLock`.
+    private var pending = Data()
+    private var handingOver = false, readingPaused = false
+    private let pendingLock = NSLock()
+    /// The emulator gets through this much in a few milliseconds, well within a frame.
+    private static let maxPending = 256 * 1024
     private var finished = false
     private var closed = false
 
@@ -95,13 +101,16 @@ final class PTYProcess {
             guard let self else { return }
             let n = self.buffer.withUnsafeMutableBytes { read(self.fd, $0.baseAddress, $0.count) }
             if n > 0 {
-                let data = Data(self.buffer[0..<n])
-                // Pause reading until the main thread has consumed this chunk (back-pressure keeps the UI responsive).
-                src.suspend()
-                DispatchQueue.main.async {
-                    self.onData?(data)
-                    src.resume()
-                }
+                // A read brings about 1 KB at most, so while the main thread is busy what's read next joins what it
+                // hasn't taken yet: one trip to it for each read made a long cat spend most of its time waiting.
+                self.pendingLock.lock()
+                self.buffer.withUnsafeBytes { self.pending.append($0.baseAddress!.assumingMemoryBound(to: UInt8.self), count: n) }
+                let handOver = !self.handingOver
+                self.handingOver = true
+                // Reading pauses at this much until the main thread catches up (back-pressure keeps the UI responsive).
+                if self.pending.count >= PTYProcess.maxPending { self.readingPaused = true; src.suspend() }
+                self.pendingLock.unlock()
+                if handOver { DispatchQueue.main.async { self.takePending(src) } }
             } else if n == 0 || (errno != EAGAIN && errno != EINTR) {
                 src.cancel()
                 DispatchQueue.main.async { self.handleExit() }
@@ -122,6 +131,19 @@ final class PTYProcess {
         }
         ps.resume()
         procSource = ps
+    }
+
+    /// Main thread: everything read since the last time, in one piece.
+    private func takePending(_ src: DispatchSourceRead) {
+        pendingLock.lock()
+        let data = pending
+        pending = Data()
+        handingOver = false
+        let paused = readingPaused
+        readingPaused = false
+        pendingLock.unlock()
+        onData?(data)
+        if paused { src.resume() }
     }
 
     private func handleExit() {
