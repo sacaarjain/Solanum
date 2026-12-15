@@ -322,7 +322,7 @@ enum Projects {
                     .filter { !$0.isEmpty && !$0.allSatisfy { "─│╭╮╰╯ ".contains($0) } }.suffix(6).map { $0 }
             }
             let asked = text + (q?.options.map(\.label) ?? [])
-            guard asked != w.askedAbout else { return }
+            guard asked != w.askedAbout, w.reports else { return }
             w.askedAbout = asked
             p.pending.append(ProjectReports.question(worker: w.name, text: text, options: q?.options.map { ($0.key, $0.label) } ?? []))
             deliverSoon()
@@ -383,7 +383,8 @@ enum Projects {
             let text = ProjectReports.text(f)
             TerminalWindow.onAnyWindowThread {
                 if f.branch != nil { w.lastMerge = f.merge }
-                p.pending.append(text)
+                // A worker of the user's own (not reporting to the Lead) keeps its result in its tab.
+                if w.reports { p.pending.append(text) }
                 then?(text)
                 deliverSoon()
                 changed()
@@ -432,8 +433,9 @@ enum Projects {
         // Not one of Claude's tools: the Agents side's New Project Here, for a plain tab.
         if tool == "new_project_here" {
             guard let window = pane.host, ProjectBook.project(of: pane) == nil else { return done("This tab is already in a project.", true) }
+            // The New project sheet asks first; its Start project makes the tab a project.
             newProjectHere(window, pane: pane)
-            return done("This tab is becoming a project, with its Claude Code as the Lead.", false)
+            return done("", false)
         }
         guard let req = ProjectTools.Request(ProjectTools.request(tool: tool, args: args, pane: pane.paneID, ancestors: []).dropLast()) else {
             return done("Solanum couldn't do that.", true)
@@ -456,7 +458,7 @@ enum Projects {
 
     /// Makes `lead` a project's Lead (once): in its own group if it has one, else in a new purple group named for its folder.
     @discardableResult
-    static func promote(_ lead: TerminalPane, folder: String) -> ProjectInfo {
+    static func promote(_ lead: TerminalPane, folder: String, name chosen: String? = nil) -> ProjectInfo {
         if let p = ProjectBook.led(by: lead) {
             // One left with no workers whose Lead has since gone to another group, or out of them: begun again where it is.
             guard p.workers.isEmpty, p.group == nil || p.group !== lead.group else { return p }
@@ -464,9 +466,11 @@ enum Projects {
         }
         if let p = ProjectBook.project(for: lead.group) { return p }
         let last = ProjectPaths.normalize(folder).split(separator: "/").last.map(String.init) ?? ""
-        let name = last.isEmpty || last.hasSuffix(":") ? "Project" : last
+        // The name the New project sheet was given, else the folder's.
+        let picked = chosen.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        let name = picked ?? (last.isEmpty || last.hasSuffix(":") ? "Project" : last)
         if let g = lead.group {
-            let p = ProjectInfo(lead: lead, name: g.name.isEmpty ? name : g.name, folder: folder, group: g, ownsGroup: false)
+            let p = ProjectInfo(lead: lead, name: picked ?? (g.name.isEmpty ? name : g.name), folder: folder, group: g, ownsGroup: false)
             ProjectBook.add(p)
             return p
         }

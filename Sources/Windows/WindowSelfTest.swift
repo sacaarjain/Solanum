@@ -2251,6 +2251,8 @@ enum WindowSelfTest {
         for page in agentPagesWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: page.name, action: page.action, done: page.done)) }
         // A Lead's review of its workers' changes, in its files-changed panel (ReviewWindowTest.swift).
         for review in reviewWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: review.name, action: review.action, done: review.done)) }
+        // The Mac's sheets: New project, New worker, Clean up old worktrees, and Web Pages' site dialog (SheetsWindowTest.swift).
+        for s in sheetsWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
 
         // Command blocks, as on the Mac: Ctrl+Up and Down step through them, and they copy with their output.
         steps.append(Step(name: "blocks: a command to step back to", action: {

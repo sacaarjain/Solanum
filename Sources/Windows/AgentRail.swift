@@ -73,7 +73,8 @@ final class AgentRail {
         var y = top + 8 * s
         guard let active else { return 0 }
         if let p = ProjectBook.project(of: active) ?? ProjectBook.project(for: active.group) {
-            return project(d, p, y: y, area: area, window: window, active: active) + 8 * s - top
+            let end = project(d, p, y: y, area: area, window: window, active: active)
+            return newWorkerButton(d, p, y: end, top: top, area: area, window: window) + 8 * s - top
         }
 
         // Not a project's tab: its own agent, if one's running, and the offer to make it a project.
@@ -117,13 +118,20 @@ final class AgentRail {
             PromptChangesPanel.sparkles(d.p, UIRect(x: b.x + 10 * s, y: b.y + 6 * s, width: 14 * s, height: 14 * s), color: TerminalPalette.accent)
             d.text(label, UIRect(x: b.x + 30 * s, y: b.y, width: bw - 34 * s, height: b.height), pixels: 12, semibold: true, color: TerminalPalette.accent)
         }
-        hit(b, "new") { [weak self] in self?.call(AgentRail.newProjectTool, [:], for: active, key: "new") }
+        // The New project sheet first (its folder, name and the workers' settings), as on the Mac; it starts the project.
+        hit(b, "new") { [weak window, weak active] in
+            guard let window, let active else { return }
+            Projects.newProjectHere(window, pane: active)
+        }
         y += 26 * s + 8 * s
         y = replyLines(d, "new", x: area.x + pad + 4 * s, y: y, width: area.width - pad * 2 - 8 * s) + 6 * s
         let elsewhere = AgentsRunning.shared.entries.filter { $0.pane !== active }.count
         if elsewhere > 0 {
             y += paragraph(d, "\(elsewhere) more running in other tabs: the agents pill lists them.", x: area.x + pad + 4 * s, y: y,
                            width: area.width - pad * 2 - 8 * s) + 4 * s
+        }
+        if active.sshArguments == nil, let folder = Projects.folder(of: active) {
+            y = oldWorktreesLine(d, folder: folder, y: y + 4 * s, area: area, window: window)
         }
         return y + 8 * s - top
     }
@@ -209,8 +217,103 @@ final class AgentRail {
                 y += 26 * s
             }
         }
+        if p.lead?.sshArguments == nil { y = oldWorktreesLine(d, folder: p.folder, y: y + 4 * s, area: area, window: window) }
         return y
     }
+
+    /// "+ New worker", at the foot of what shows (or under the rows, when they're longer), as on the Mac: the New worker
+    /// sheet for the project. The y after it.
+    private func newWorkerButton(_ d: Paint, _ p: ProjectInfo, y y0: Float, top: Float, area: UIRect, window: TerminalWindow) -> Float {
+        guard let lead = p.lead, lead.sshArguments == nil else { return y0 }
+        let s = d.s, h = (28 * s).rounded(), x = area.x + 10 * s
+        // Kept at the bottom of the rail while the rows above leave room.
+        let y = max(y0 + 16 * s, area.maxY - h - 10 * s)
+        let r = UIRect(x: x, y: y, width: area.width - 20 * s, height: h)
+        if !d.measuring {
+            d.p.fill(r, d.fg, hover == "addWorker" ? 0.13 : 0.07, radius: 6)
+            sol_canvas_stroke_rounded(d.p.canvas.raw, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, 6 * s, d.fg, 0.12, 1)
+            let label = "+ New worker", w = d.p.width(label, pixels: 12, semibold: true)
+            d.text(label, UIRect(x: r.x + (r.width - w) / 2, y: r.y, width: w + 2, height: r.height), pixels: 12, semibold: true)
+        }
+        hit(r, "addWorker") { [weak window, weak lead] in
+            guard let window, let lead else { return }
+            ProjectSheetsWindows.addWorker(to: lead, in: window)
+        }
+        return y + h + 2 * s
+    }
+
+    // MARK: Old worktrees
+
+    /// The repository's worktrees no one's in: no worker has it, no tab's shell is in it, and it isn't the main checkout
+    /// (left by a project that ended, or made by hand). Read in the background as the rail's drawn, when the last read
+    /// is a minute old or another folder's (or at once after a clean-up). `main` is the main checkout; paths are git's.
+    private var worktreesRead: (folder: String, main: String, old: [GitWorktree], at: Date)?
+    private var readingWorktrees = false
+
+    private func readWorktrees(_ folder: String, fresh: Bool = false) {
+        guard !readingWorktrees else { return }
+        if !fresh, let r = worktreesRead, r.folder == folder, Date().timeIntervalSince(r.at) < 60 { return }
+        readingWorktrees = true
+        let script = "git rev-parse --show-toplevel >/dev/null 2>&1 || exit 3\n\(GitWorktree.script)"
+        GitPlace(dir: folder, remote: nil).run(script, timeout: 30) { [weak self] status, out, _ in
+            let all = status == 0 ? GitWorktree.parse(out) : []
+            TerminalWindow.onAnyWindowThread {
+                guard let self else { return }
+                self.readingWorktrees = false
+                func key(_ p: String) -> String { ProjectPaths.normalize(p).lowercased() }
+                let main = all.first(where: \.isMain)?.path ?? ""
+                let paths = all.map { key($0.path) }
+                let workers = Set(ProjectBook.projects.flatMap(\.workers).compactMap { $0.worktree.map { key($0.folder) } })
+                // The deepest worktree holding each tab's folder.
+                let held = Set(TerminalWindow.allWindows.flatMap(\.allPanes).compactMap { pane -> String? in
+                    guard let dir = Projects.folder(of: pane).map(key) else { return nil }
+                    return paths.filter { dir == $0 || dir.hasPrefix($0 + "/") }.max { $0.count < $1.count }
+                })
+                let old = all.filter { !$0.isMain && !workers.contains(key($0.path)) && !held.contains(key($0.path)) }
+                let changed = self.worktreesRead.map { $0.main != main || $0.old != old } ?? true
+                self.worktreesRead = (folder, main, old, Date())
+                if changed { self.invalidate() }
+                if let then = self.afterRead { self.afterRead = nil; then() }
+            }
+        }
+    }
+
+    /// "3 old worktrees · Clean up…": opens the Clean up sheet (ProjectSheetsWindows), which lists them with what removing
+    /// each loses and removes the ones ticked. Nothing with none. The y after it.
+    private func oldWorktreesLine(_ d: Paint, folder: String, y y0: Float, area: UIRect, window: TerminalWindow) -> Float {
+        if !d.measuring { readWorktrees(folder) }
+        guard let r = worktreesRead, r.folder == folder, !r.old.isEmpty, !r.main.isEmpty else { return y0 }
+        let s = d.s, n = r.old.count, id = "oldWorktrees"
+        let lead = "\(n) old worktree\(n == 1 ? "" : "s") · ", link = "Clean up…"
+        let x = area.x + 14 * s, y = y0 + 4 * s, h = 18 * s
+        let lw = d.p.width(lead, pixels: 11.5), kw = d.p.width(link, pixels: 11.5)
+        if !d.measuring { d.p.icon(0xE8D4, UIRect(x: x, y: y, width: 13 * s, height: h), pixels: 10, alpha: 0.55) }
+        d.text(lead, UIRect(x: x + 20 * s, y: y, width: lw + 1, height: h), pixels: 11.5, alpha: 0.55)
+        d.text(link, UIRect(x: x + 20 * s + lw, y: y, width: kw + 2, height: h), pixels: 11.5, color: hover == id ? d.fg : TerminalPalette.accent)
+        statuses[id] = lead + link
+        hit(UIRect(x: x, y: y - 2 * s, width: 20 * s + lw + kw + 4 * s, height: h + 4 * s), id) { [weak self, weak window] in
+            guard let self, let window else { return }
+            self.cleanUpWorktrees(folder: folder, in: window)
+        }
+        return y + h + 4 * s
+    }
+
+    /// The Clean up sheet, from the worktrees just read again (some may have gone or been taken since the line was drawn).
+    func cleanUpWorktrees(folder: String, in window: TerminalWindow) {
+        let show = { [weak self, weak window] in
+            guard let self, let window, let r = self.worktreesRead, r.folder == folder, !r.old.isEmpty else { return }
+            ProjectSheetsWindows.cleanUpWorktrees(r.old, main: r.main, in: window, removed: { [weak self] in
+                self?.readWorktrees(folder, fresh: true)
+            }, openGitChanges: { [weak window] main in
+                guard let window, !window.panes.isEmpty else { return }
+                window.showGitChanges(in: window.activePane, place: GitPlace(dir: Projects.windowsPath(main), remote: nil))
+            })
+        }
+        // Shown once the read's back (it's quick); the line keeps the last read meanwhile.
+        afterRead = show
+        readWorktrees(folder, fresh: true)
+    }
+    private var afterRead: (() -> Void)?
 
     /// The tab the window shows: its row lit.
     private func markCurrent(_ d: Paint, _ r: UIRect, current: Bool, hovered: Bool) {
@@ -557,6 +660,8 @@ final class AgentRail {
         if id == "lead" || id == "agent" || id == "opener" || id.hasPrefix("tab.") { return "Go to this tab" }
         if id.hasPrefix("opened.") { return "Go to this tab, which its agent opened" }
         if id == "new" { return "Start Claude Code here, able to start workers" }
+        if id == "addWorker" { return "Start a worker of your own in this project" }
+        if id == "oldWorktrees" { return "Worktrees of this repository no one's in: see what removing each loses" }
         return nil
     }
 

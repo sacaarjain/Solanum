@@ -76,6 +76,9 @@ final class WorkerInfo {
     var lastMerge: ProjectReports.MergeCheck?
     /// A session of its own that joined the project (join_project): merging or discarding it only lets it go.
     var joined = false
+    /// Its results and questions go to the Lead (start_workers' reports, the New worker sheet's "Reports to the Lead");
+    /// false, they stay in its own tab, as on the Mac.
+    var reports = true
     /// The folder it started in (in its worktree, where the Lead's folder is in the Lead's checkout): checks run there.
     var cwd: String?
     /// How the project's checks went on it, last time they ran (ProjectChecks).

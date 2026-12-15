@@ -217,6 +217,7 @@ extension Projects {
                 project.workers.append(info)
                 // What the Lead knows of its part, and the code it points to, read from the Lead's folder as it is now.
                 let raw = asked.first { ($0["name"] as? String).flatMap(ProjectTools.cleanName) == w.name } ?? [:]
+                if raw["reports"] as? Bool == false { info.reports = false }
                 let excerpts = ProjectTools.excerpts(raw["read_first"] as? [[String: Any]] ?? []) { path in
                     let full = ProjectPaths.resolve(path, in: ask.folder)
                     return (try? String(contentsOfFile: full, encoding: .utf8)) ?? (try? String(contentsOfFile: full, encoding: .isoLatin1))
@@ -985,7 +986,7 @@ extension Projects {
     /// keeps the conversation), since a session only loads the tools it had when it started. A tab at a shell prompt
     /// starts Claude Code; only a tab busy with something else gets a new tab beside it. Solanum's MCP server is
     /// registered with Claude Code first, if it isn't.
-    static func newProjectHere(_ window: TerminalWindow, pane picked: TerminalPane? = nil) {
+    static func newProjectHere(_ window: TerminalWindow, pane picked: TerminalPane? = nil, setup: ProjectSetup? = nil) {
         guard !window.panes.isEmpty else { return }
         let pane = picked ?? window.activePane
         guard pane.sshArguments == nil else {
@@ -993,31 +994,45 @@ extension Projects {
             return
         }
         if ProjectBook.project(of: pane) != nil { _ = MessageBeep(UINT(0x30)); return }
+        // The New project sheet comes first (folder, name, a first message, the workers' settings), as on the Mac.
+        guard let setup else {
+            return ProjectSheetsWindows.newProject(for: pane, in: window) { [weak window, weak pane] chosen in
+                guard let window, let pane else { return }
+                newProjectHere(window, pane: pane, setup: chosen)
+            }
+        }
+        // The Lead's introduction, then the user's choices for its workers, then their first message, as each can go in.
+        let introduce: (TerminalPane, TimeInterval) -> Void = { lead, after in
+            ProjectSetup.chosen[lead.paneID] = setup
+            tellWhenReady(lead, ProjectTools.leadIntro + "\n\n" + setup.note, after: after)
+            if !setup.firstMessage.isEmpty { tellWhenReady(lead, setup.firstMessage, after: after + 6) }
+        }
         let go = { [weak window, weak pane] in
             guard let window, let pane else { return }
             pane.refreshAgent()
-            let folder = folder(of: pane) ?? home
-            if runsClaude(pane) {
-                makeProject(pane, folder: folder)
+            let here = folder(of: pane) ?? home
+            let elsewhere = ProjectPaths.normalize(setup.folder).lowercased() != ProjectPaths.normalize(here).lowercased()
+            if !elsewhere, runsClaude(pane) {
+                makeProject(pane, folder: setup.folder, name: setup.name)
                 if sessionHasTools(pane) {
-                    tellWhenReady(pane, ProjectTools.leadIntro)
+                    introduce(pane, 0)
                 } else {
                     // Restarted where it is, keeping its conversation, so it loads the tools.
                     pane.sendKeys("/exit")
                     later(0.3) { [weak pane] in pane?.sendKeys("\r") }
                     pane.pendingCommand = "claude --continue"
-                    tellWhenReady(pane, ProjectTools.leadIntro, after: 2)
+                    introduce(pane, 2)
                 }
-            } else if pane.atPrompt, pane.typeCommand("claude") {
-                makeProject(pane, folder: folder)
-                tellWhenReady(pane, ProjectTools.leadIntro, after: 1)
+            } else if !elsewhere, pane.atPrompt, pane.typeCommand("claude") {
+                makeProject(pane, folder: setup.folder, name: setup.name)
+                introduce(pane, 1)
             } else {
-                // Busy with something else: Claude Code beside it.
-                guard let t = window.openProjectTab(cwd: folder, at: (window.panes.firstIndex { $0 === pane } ?? window.panes.count - 1) + 1,
+                // Busy with something else, or another folder: Claude Code in a tab of its own beside it.
+                guard let t = window.openProjectTab(cwd: setup.folder, at: (window.panes.firstIndex { $0 === pane } ?? window.panes.count - 1) + 1,
                                                     column: pane.column, group: nil, select: true) else { return }
                 t.pendingCommand = "claude"
-                makeProject(t, folder: folder)
-                tellWhenReady(t, ProjectTools.leadIntro, after: 1)
+                makeProject(t, folder: setup.folder, name: setup.name)
+                introduce(t, 1)
             }
         }
         ClaudeMCP.status(ProjectTools.serverName) { status in
@@ -1034,8 +1049,8 @@ extension Projects {
     }
 
     /// The tab made a project's Lead now, before it has workers.
-    static func makeProject(_ pane: TerminalPane, folder: String) {
-        let p = promote(pane, folder: folder)
+    static func makeProject(_ pane: TerminalPane, folder: String, name: String? = nil) {
+        let p = promote(pane, folder: folder, name: name)
         // Idle at its prompt already: messages for it (a worker joining, a question) can go in now, not only after its
         // first turn.
         pane.refreshAgent()

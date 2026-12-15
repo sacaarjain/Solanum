@@ -724,7 +724,7 @@ final class TerminalWindow {
         // A frame's due anyway, and has them.
         guard !GetUpdateRect(hwnd, nil, false) else { return }
         spinnerTicks += 1
-        let covered = menu != nil || dialog != nil || palette != nil || dragGhost != nil || themeHovered || !notices.isEmpty || reading != nil
+        let covered = menu != nil || dialog != nil || palette != nil || sheet != nil || dragGhost != nil || themeHovered || !notices.isEmpty || reading != nil
             || agentsPill.expanded || promptPanel.expanded || chats.contains { $0.listRect != nil || $0.preview != nil }
         if covered {
             if spinnerTicks % 4 == 0 { invalidate() }
@@ -1401,7 +1401,7 @@ final class TerminalWindow {
 
     private func updateBlink() {
         let phase = Int(Date().timeIntervalSince(blinkStart) / 0.53) % 2 == 0
-        let blinking = AppSettings.shared.cursorBlink && isFocused && palette == nil && !sidebarHasFocus
+        let blinking = AppSettings.shared.cursorBlink && isFocused && palette == nil && sheet == nil && !sidebarHasFocus
         let shown = !blinking || phase
         if shown != cursorShown {
             cursorShown = shown
@@ -1431,7 +1431,7 @@ final class TerminalWindow {
         // Only the status bar changed (a GIF's frame, the steam): only it is drawn again, over the last frame, rather than
         // every terminal and sidebar 20 times a second.
         let dirty = ps.rcPaint, bar = layout.statusBar
-        let barOnly = Float(dirty.top) >= bar.y && menu == nil && dialog == nil && palette == nil && dragGhost == nil
+        let barOnly = Float(dirty.top) >= bar.y && menu == nil && dialog == nil && palette == nil && sheet == nil && dragGhost == nil
             && tabPress?.dragging != true && !themeHovered && hovered != .keepAwake
         let begun = barOnly
             ? sol_canvas_begin_part(canvas.raw, TerminalPalette.background, 0, bar.y, Float(clientWidth), Float(clientHeight) - bar.y)
@@ -1461,15 +1461,19 @@ final class TerminalWindow {
         drawPalette(on: canvas)
         drawReading(on: canvas)
         drawDragGhost(on: canvas)
-        if menu == nil {
+        if menu == nil, sheet == nil {
             let bar = chrome(on: canvas, layout: layout)
             bar.drawKeepAwakeTip()
             bar.drawThemeHoverCard()
         }
+        if let sheet, !part {
+            sheet.draw(on: canvas, width: Float(clientWidth), height: Float(clientHeight), scale: scale)
+            placeSystemCaret()
+        }
         if let menu { MenuView(canvas: canvas, menu: menu).draw() }
         if let dialog { DialogView(canvas: canvas, dialog: dialog, width: Float(clientWidth), height: Float(clientHeight), scale: scale).draw() }
         // Web pages are windows of their own over the window: each goes where its page was drawn, or hides.
-        if !part { placeWebPages(visible: visiblePanes, overlaid: menu != nil || palette != nil || dialog != nil) }
+        if !part { placeWebPages(visible: visiblePanes, overlaid: menu != nil || palette != nil || dialog != nil || sheet != nil) }
         _ = sol_canvas_end(canvas.raw)
         paints += 1
         lastDrawn = Date()
@@ -1607,6 +1611,7 @@ final class TerminalWindow {
         drawPalette(on: bitmap)
         drawReading(on: bitmap)
         drawDragGhost(on: bitmap)
+        sheet?.draw(on: bitmap, width: Float(clientWidth), height: Float(clientHeight), scale: scale)
         if let menu { MenuView(canvas: bitmap, menu: menu).draw() }
         if let dialog { DialogView(canvas: bitmap, dialog: dialog, width: Float(clientWidth), height: Float(clientHeight), scale: scale).draw() }
         guard sol_canvas_end(bitmap.raw) >= 0 else { return false }
@@ -1810,6 +1815,8 @@ final class TerminalWindow {
                 }
             } else if menu != nil || dialog != nil {
                 // A menu or a question takes no text.
+            } else if let sheet {
+                sheet.typed(UInt16(truncatingIfNeeded: wParam))
             } else if palette == nil, promptPanel.takesCharacters {
                 // A comment on a worker's diff, in the files-changed panel's review.
                 _ = promptPanel.typed(UInt16(truncatingIfNeeded: wParam))
@@ -1844,7 +1851,7 @@ final class TerminalWindow {
             }
             return 0
         case Win.WM_SYSCHAR:
-            if palette == nil && !panes.isEmpty { activePane.typed(UInt16(truncatingIfNeeded: wParam), meta: true) }
+            if palette == nil && sheet == nil && dialog == nil && !panes.isEmpty { activePane.typed(UInt16(truncatingIfNeeded: wParam), meta: true) }
             return 0
         case 0x0006 /* WM_ACTIVATE */:
             // Made the window in front while minimized, as a click on the taskbar button does here without the restore
@@ -1882,6 +1889,8 @@ final class TerminalWindow {
             let point = screenPoint(lParam)
             guard !panes.isEmpty else { return 0 }
             let swiped = Float(Int16(truncatingIfNeeded: (wParam >> 16) & 0xFFFF)) / Float(Win.WHEEL_DELTA)
+            // A sheet keeps the wheel from what's behind it.
+            if sheet != nil { return 1 }
             if menu == nil, palette == nil,
                promptPanel.wheel(x: point.x, y: point.y, delta: -swiped * 40 * scale, sideways: true, cellWidth: canvas.metrics.cellWidth) { return 1 }
             // Over a tab's file sub-tabs, it moves those along, as it does the tabs; over the sidebar or a file, they
@@ -1912,6 +1921,11 @@ final class TerminalWindow {
             let (x, _) = screenPoint(lParam)
             let part = layout.part(atX: x, y: y)
             let notch = Float(Int16(truncatingIfNeeded: (wParam >> 16) & 0xFFFF)) / Float(Win.WHEEL_DELTA)
+            if let sheet, menu == nil {
+                // Over a sheet: a field of several lines scrolls; nothing behind it does.
+                sheet.wheel(x: x, y: y, notches: notch)
+                return 0
+            }
             if menu == nil, palette == nil,
                agentsPill.wheel(x: x, y: y, delta: notch * 60 * scale)
                 || promptPanel.wheel(x: x, y: y, delta: notch * 60 * scale, sideways: isDown(Win.VK_SHIFT), cellWidth: canvas.metrics.cellWidth) {
@@ -2040,6 +2054,12 @@ final class TerminalWindow {
             return 1
         }
         let px = Float(point.x), py = Float(point.y)
+        if let sheet {
+            // The I-beam over its fields, the arrow over the rest (and over a menu open on it).
+            let overMenu = menu?.frame.contains(px, py) == true
+            SetCursor(LoadCursorW(nil, !overMenu && sheet.isOverField(x: px, y: py) ? Win.ibeamCursor : Win.arrowCursor))
+            return 1
+        }
         // A scrollbar is a control: the arrow over it, whatever it scrolls (but an edge that resizes wins).
         let resizing = draggingEdge != nil || part == .leftEdge || part == .rightEdge || part == .columnDivider
         if !resizing, ScrollBars.isOver(x: px, y: py, on: canvas) {
@@ -2211,7 +2231,7 @@ final class TerminalWindow {
             runReading()
             return r.contains(x, y)
         }
-        guard onMoon, dialog == nil, menu == nil, palette == nil else { return false }
+        guard onMoon, dialog == nil, menu == nil, palette == nil, sheet == nil else { return false }
         if message == Win.WM_LBUTTONUP {
             if let r = reading, r.dismissedAt == nil { r.dismiss() } else { reading = QuantumMoon.nextReading() }
             runReading()
@@ -2315,7 +2335,7 @@ final class TerminalWindow {
     /// A finger going down on a sub-tab, or between them; not on a close button, an arrow or the terminal button, which a
     /// finger taps as a mouse clicks.
     private func stripTouchStart(x: Float, y: Float, lParam: LPARAM) -> StripTouch? {
-        guard !panes.isEmpty, dialog == nil, menu == nil, palette == nil, layout.part(atX: x, y: y) == .terminal else { return nil }
+        guard !panes.isEmpty, dialog == nil, menu == nil, palette == nil, sheet == nil, layout.part(atX: x, y: y) == .terminal else { return nil }
         let under = pane(atX: x)
         guard let strip = editorStrip(for: under), strip.strip.contains(x, y) else { return nil }
         switch strip.part(atX: x, y: y) {
@@ -2373,7 +2393,7 @@ final class TerminalWindow {
     /// What a finger moving across scrolls, where something does: a file's long lines (unwrapped), a column at a time,
     /// and the sidebar's long names, a pixel at a time.
     private func touchSideways(x: Float, y: Float) -> TouchScroll.Axis? {
-        guard !panes.isEmpty, dialog == nil, menu == nil, palette == nil else { return nil }
+        guard !panes.isEmpty, dialog == nil, menu == nil, palette == nil, sheet == nil else { return nil }
         let part = layout.part(atX: x, y: y)
         if part == .leftSidebar || part == .rightSidebar {
             let isLeft = part == .leftSidebar
@@ -2390,6 +2410,8 @@ final class TerminalWindow {
 
     private func touchTarget(x: Float, y: Float, lParam: LPARAM) -> (Float, (Int) -> Void)? {
         guard !panes.isEmpty, dialog == nil else { return nil }
+        // A sheet scrolls nothing behind it (its menu, when one's open over it, does).
+        if sheet != nil, menu == nil { return nil }
         if let menu {
             guard menu.frame.contains(x, y) else { return nil }
             return (1, { [weak self] in self?.menu?.scrollBy(-Float($0)) })
@@ -2480,6 +2502,13 @@ final class TerminalWindow {
         if moonMouse(message, x: x, y: y) { return }
         if dialog != nil {
             dialogMouse(message, x: x, y: y)
+            return
+        }
+        if let sheet {
+            // A menu opened from it (its dropdown) first; else the sheet takes every press, over the card or not.
+            if menu != nil { menuMouse(message, x: x, y: y); return }
+            sheet.mouse(message, x: x, y: y, shift: isDown(Win.VK_SHIFT))
+            if message == Win.WM_LBUTTONDOWN { SetCapture(hwnd) } else if message == Win.WM_LBUTTONUP { ReleaseCapture() }
             return
         }
         if fieldMouse(message, x: x, y: y) { return }
@@ -4125,6 +4154,53 @@ final class TerminalWindow {
 
     /// For tests.
     var dialogTitle: String? { dialog?.title }
+
+    // MARK: - Sheets
+
+    /// A form over the window (see Sheet): it has the keyboard and the mouse until it closes.
+    private(set) var sheet: Sheet?
+    /// The system caret, made while a sheet's field has the keyboard: hidden, but where an IME puts its window.
+    private var systemCaret = false
+
+    func showSheet(_ s: Sheet) {
+        closeMenu()
+        if palette != nil { closePalette() }
+        if let old = sheet { sheet = nil; old.closed() }
+        s.invalidate = { [weak self] in self?.invalidate() }
+        s.dismiss = { [weak self, weak s] in if let s { self?.closeSheet(s) } }
+        s.openMenu = { [weak self] items, r in
+            guard let self else { return }
+            self.openMenu(items, x: r.x, y: r.maxY + 2 * self.scale, above: false, minWidth: r.width)
+        }
+        sheet = s
+        s.focusFirst()
+        // The keyboard comes back from a web page that had it, and the terminal shows it hasn't it.
+        if let f = GetFocus(), f != hwnd, IsChild(hwnd, f) { SetFocus(hwnd) }
+        if !panes.isEmpty { activePane.setFocused(false) }
+        restartBlink()
+        invalidate()
+    }
+
+    /// Closes `s` (if it's the one showing): the terminal has the keyboard back.
+    func closeSheet(_ s: Sheet) {
+        guard sheet === s else { return }
+        closeMenu()
+        sheet = nil
+        if systemCaret { DestroyCaret(); systemCaret = false }
+        if !panes.isEmpty { activePane.setFocused(isFocused) }
+        invalidate()
+        s.closed()
+    }
+
+    /// Puts the (hidden) system caret where the sheet's caret is, so an IME's composition opens there.
+    private func placeSystemCaret() {
+        guard let r = sheet?.caretRect else {
+            if systemCaret { DestroyCaret(); systemCaret = false }
+            return
+        }
+        if !systemCaret { systemCaret = CreateCaret(hwnd, nil, 1, Int32(r.height)) }
+        if systemCaret { SetCaretPos(Int32(r.x), Int32(r.y)) }
+    }
 
     /// Ctrl+Shift+R, as the Mac's Shift-Command-R: saves what's open, starts Solanum.exe (the newest build) and closes,
     /// so everything comes back in it. Fresh (Ctrl+Alt+Shift+R) brings nothing back.
@@ -7654,6 +7730,7 @@ final class TerminalWindow {
         if ![Win.VK_SHIFT, Win.VK_CONTROL, Win.VK_MENU].contains(key) { restartBlink() }
         if dialog != nil { return dialogKey(key) }
         if menu != nil { return menuKey(key) }
+        if let sheet { return sheet.key(key, shift: shift, ctrl: ctrl, alt: alt) }
         if agentsPill.expanded, palette == nil {
             if agentsPill.key(key) { return true }
             if ![Win.VK_SHIFT, Win.VK_CONTROL, Win.VK_MENU].contains(key) { agentsPill.collapse() }

@@ -9,6 +9,8 @@ struct TextFieldState {
     private(set) var caret: Int
     /// Where a selection started; the caret is its other end. Nil when nothing's selected.
     private(set) var anchor: Int?
+    /// Keeps line breaks (a sheet's field of several lines), each as "\n"; a one-line field drops them.
+    let multiline: Bool
 
     /// What an edit was, so a run of typing (or of deleting) undoes as one step, as in a document.
     private enum EditKind { case typing, deleting, other }
@@ -18,14 +20,20 @@ struct TextFieldState {
     private var lastEdit: EditKind?
     private static let maxUndo = 200
 
-    init(_ text: String, selected: Bool = false) {
-        let clean = text.filter { !$0.isNewline }
+    init(_ text: String, selected: Bool = false, multiline: Bool = false) {
+        self.multiline = multiline
+        let clean = Self.clean(text, multiline: multiline)
         self.text = clean
         caret = clean.count
         anchor = selected && !clean.isEmpty ? 0 : nil
     }
 
     var beforeCaret: String { String(text.prefix(caret)) }
+
+    /// What goes in: line breaks dropped from a one-line field, and made "\n" (from "\r\n" or "\r") in one of several.
+    private static func clean(_ s: String, multiline: Bool) -> String {
+        multiline ? String(s.map { $0.isNewline ? "\n" : $0 }) : s.filter { !$0.isNewline }
+    }
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
 
@@ -108,7 +116,7 @@ struct TextFieldState {
 
     /// Typing (or pasting) at the caret, over the selection.
     mutating func insert(_ s: String) {
-        let clean = s.filter { !$0.isNewline }
+        let clean = Self.clean(s, multiline: multiline)
         guard !clean.isEmpty || selection != nil else { return }
         // One character typed after another is one step to undo; a paste, a space after a word, or typing over a
         // selection starts a new one.
@@ -155,7 +163,7 @@ struct TextFieldState {
 
     /// The whole text replaced, as one step to undo (a picked completion, say). The caret goes to its end.
     mutating func setText(_ s: String) {
-        let clean = s.filter { !$0.isNewline }
+        let clean = Self.clean(s, multiline: multiline)
         guard clean != text else { return }
         record(.other)
         text = clean

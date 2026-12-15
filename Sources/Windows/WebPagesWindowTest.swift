@@ -2,7 +2,7 @@ import Foundation
 import WinSDK
 
 /// The window test's Web Pages steps (WindowSelfTest runs them as its "web" section): installing it from Extensions,
-/// adding a site in the palette, the site loading from a server the test runs on 127.0.0.1, a download, a site that
+/// adding a site in its dialog, the site loading from a server the test runs on 127.0.0.1, a download, a site that
 /// can't be reached, plain http to a public address refused, an untrusted certificate trusted for its site alone, the
 /// page hiding under the palette, and closing. Without WebView2's runtime the page says so, and the steps that need a
 /// page check that instead.
@@ -45,18 +45,22 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
     step("with no sites, it says how to add one", done: { snapshot("web-empty.png") })
     step("Extensions lists it as installed", done: { window.installedExtensionItems().map(\.title) == ["Web Pages"] })
 
-    // Adding a site: its name, then its address, in the palette.
-    step("Add Site asks for a name", { web?.press("add") }, done: { window.isPaletteOpen })
-    step("a name", { pane.type("Test page") }, done: { window.paletteSelection?.title == "Next: Test page's Address" })
-    step("then its address", { pane.pressEnter() }, done: { window.isPaletteOpen && window.paletteSelection == nil })
-    step("a public http address is refused there", { pane.type("http://203.0.113.5/") },
-         done: { window.paletteQuery == "http://203.0.113.5/" && window.paletteSelection == nil })
+    // Adding a site: its name and its address, in the Mac's dialog (a Sheet; SheetsWindowTest.swift tries it further).
+    func problems() -> [String] {
+        window.redrawNowForTest()
+        return window.sheet?.testErrors ?? []
+    }
+    step("Add Site opens its dialog, the keyboard in Name", { web?.press("add") }, done: { web?.siteSheetForTest?.focused == 0 })
+    step("a name", { pane.type("Test page") }, done: { web?.siteSheetForTest?.name == "Test page" })
+    step("Tab goes to its address", { key(Win.VK_TAB) }, done: { web?.siteSheetForTest?.focused == 1 })
+    step("a public http address is refused under it", { pane.type("http://203.0.113.5/") },
+         done: { web?.siteSheetForTest?.address == "http://203.0.113.5/" && problems().count == 1 })
     step("a local one is taken", {
         for _ in 0..<40 { key(Win.VK_BACK) }
         pane.type(server?.url ?? "")
-    }, done: { window.paletteSelection?.title == "Add Test page" })
-    step("Enter saves it and shows it", { pane.pressEnter() }, done: {
-        !window.isPaletteOpen && WebPagesStore.sites.map(\.name) == ["Test page"] && web?.site?.name == "Test page"
+    }, done: { web?.siteSheetForTest?.address == server?.url && problems().isEmpty })
+    step("Enter saves it and shows it", { key(Win.VK_RETURN) }, done: {
+        window.sheet == nil && WebPagesStore.sites.map(\.name) == ["Test page"] && web?.site?.name == "Test page"
             && FileManager.default.fileExists(atPath: WebPagesStore.file.path)
     })
     step("the palette offers it", { key(0x50, ctrl: true, shift: true); pane.type("web: open test") },
