@@ -98,6 +98,7 @@ final class TabColumn: NSObject, TabOwner {
         activeIndex = index
         let tab = tabs[index]
         tab.rang = false
+        tab.attention = nil
         tab.view.frame = content.bounds
         tab.view.autoresizingMask = [.width, .height]
         content.addSubview(tab.view)

@@ -392,6 +392,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         }
         NotificationCenter.default.addObserver(forName: .solanumProjectsChanged, object: nil, queue: .main) { [weak self] _ in
             self?.updateHeader()
+            self?.updateAgentsDot()
         }
         rail.onNewProject = { [weak self] in Projects.newProjectHere(self?.window?.windowController as? TerminalWindowController) }
         mode = Mode(rawValue: UserDefaults.standard.string(forKey: "solanum.sidebar.mode") ?? "") ?? .files
@@ -408,12 +409,25 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     override var isFlipped: Bool { true }
 
+    /// A dot on the switch's Agents while Files (or an extension's side) shows and an agent asks the user to look at a
+    /// tab in this window (highlight_tab).
+    private func updateAgentsDot() {
+        let tabs = (window?.windowController as? TerminalWindowController)?.allTabs ?? []
+        modeSwitch.agentsDot = showsModeSwitch && side != .agents && tabs.contains { $0.attention != nil }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateAgentsDot()
+    }
+
     /// Shows the tree and its buttons, or the rail or the Git side in their place.
     private func applyMode() {
         let shown = side
         let files = shown == .files
         modeSwitch.isHidden = !showsModeSwitch
         if shown == .ext { modeSwitch.showExtension() } else { modeSwitch.mode = mode }
+        updateAgentsDot()
         buttons.forEach { $0.isHidden = !files }
         subtitleLabel.isHidden = !files
         scroll.isHidden = !files
@@ -2402,6 +2416,17 @@ final class SidebarModeSwitch: SlidingSwitch {
     var onPickExtension: (() -> Void)?
     /// The extension's segment picked.
     func showExtension() { if extensionName != nil { selected = Self.modes.count } }
+    /// A dot in the accent after "Agents": a tab in this window asks the user to look (highlight_tab).
+    var agentsDot = false { didSet { if agentsDot != oldValue { needsDisplay = true } } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard agentsDot, titles.count > 1 else { return }
+        let cell = bounds.width / CGFloat(titles.count)
+        let x = cell * 1.5 + PageCanvas.textWidth(titles[1], font) / 2 + 4
+        Config.shared.theme.accent.setFill()
+        NSBezierPath(ovalIn: NSRect(x: x, y: bounds.midY - 3.5, width: 6, height: 6)).fill()
+    }
 
     init() {
         super.init(titles: ["Files", "Agents"], font: .systemFont(ofSize: 11.5, weight: .medium), backed: false)

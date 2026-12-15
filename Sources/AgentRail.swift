@@ -229,6 +229,14 @@ final class AgentRailView: PageCanvas {
     }
 
     override func tip(for id: String) -> String? {
+        // A lit tab's whole note, and who asked.
+        let litTab: TabSession?
+        switch targets[id] {
+        case .worker(let p, _)?: litTab = p.tab
+        case .opened(let t)?: litTab = t
+        default: litTab = nil
+        }
+        if let a = litTab?.attention { return "\(a.byName) asks you to look: \(a.note)" }
         if id.hasPrefix("worker.") { return "Go to this worker's tab (right-click for its changes)" }
         if id.hasPrefix("lead.") || id.hasPrefix("agent.") || id.hasPrefix("tab.") || id.hasPrefix("opener.") { return "Go to this tab" }
         if id.hasPrefix("opened.") { return "Go to this tab, which its agent opened (right-click to close it)" }
@@ -520,7 +528,7 @@ final class AgentRailView: PageCanvas {
                     .flatMap { b in b == leadBranch ? nil : b } : nil
                 y = row(id: id, name: info.name, right: right, context: context(of: pane, counter: info.usage), status: said.text, dot: said.color,
                         mark: .agent(AgentWords.running(pane)?.kind ?? .claude),
-                        worker: info, branch: ownBranch, tasks: tasks(of: pane), y: y, width: w, current: t === activeTab)
+                        worker: info, branch: ownBranch, tasks: tasks(of: pane), y: y, width: w, current: t === activeTab, lit: t.attention)
                 for p in t.panes { y = openedRows(p, y: y, width: w) }
             }
         } else {
@@ -591,14 +599,16 @@ final class AgentRailView: PageCanvas {
         let list = Projects.opened(by: pane)
         guard !list.isEmpty else { return y0 }
         // A line down from under the agent's dot, curving into each tab it opened: one stroke, rounded.
-        let x = Self.dotX + 3.5, r: CGFloat = 6, h: CGFloat = 26
+        // Into each row's name line: a lit one (highlight_tab) is taller, its note under its name.
+        let x = Self.dotX + 3.5, r: CGFloat = 6
+        let tops = list.indices.map { i in y + list[..<i].reduce(0) { $0 + Self.openedHeight($1) } }
         if !measuring {
             let path = NSBezierPath()
-            let lastMid = y + CGFloat(list.count - 1) * h + h / 2
+            let lastMid = tops[tops.count - 1] + 13
             path.move(to: NSPoint(x: x, y: lastDot + 12))
             path.line(to: NSPoint(x: x, y: lastMid - r))
             for i in list.indices {
-                let mid = y + CGFloat(i) * h + h / 2
+                let mid = tops[i] + 13
                 path.move(to: NSPoint(x: x, y: mid - r))
                 path.curve(to: NSPoint(x: x + r, y: mid), controlPoint1: NSPoint(x: x, y: mid - r * 0.45), controlPoint2: NSPoint(x: x + r * 0.45, y: mid))
                 path.line(to: NSPoint(x: x + 11, y: mid))
@@ -619,13 +629,28 @@ final class AgentRailView: PageCanvas {
         return s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m" : "\(s / 3600)h \(s % 3600 / 60)m"
     }
 
+    /// How far an opened tab's row takes (with the gap after it): taller when it's lit, for its note.
+    private static func openedHeight(_ t: TabSession) -> CGFloat { t.attention == nil ? 26 : 42 }
+
+    /// A row an agent asked the user to look at (highlight_tab): lit in the accent.
+    private func markLit(_ r: NSRect) {
+        fill(r, th.accent.withAlphaComponent(th.isDark ? 0.16 : 0.10), radius: 8)
+        stroke(r, th.accent.withAlphaComponent(0.65), radius: 8)
+    }
+
+    /// A lit row's note, in the accent, on one line (the whole of it on hover).
+    private func litNote(_ a: TabAttention, x: CGFloat, y: CGFloat, width: CGFloat) {
+        text(a.note, Self.lineFont, th.isDark ? th.accent.mix(.white, 0.25) : th.accent.mix(.black, 0.15), x: x, y: y, width: width)
+    }
+
     /// A tab an agent opened: its name, and on the right a dot in its state's color with what's running there (and for
-    /// how long) or how it ended.
+    /// how long) or how it ended; lit, with its note under its name, while it asks the user to look (highlight_tab).
     private func openedRow(_ t: TabSession, y: CGFloat, width w: CGFloat, indent: CGFloat) -> CGFloat {
         let id = "opened.\(ObjectIdentifier(t).hashValue)"
         targets[id] = .opened(t)
-        let r = NSRect(x: Self.rowX + indent, y: y, width: w - Self.rowX * 2 - indent, height: 24)
+        let r = NSRect(x: Self.rowX + indent, y: y, width: w - Self.rowX * 2 - indent, height: Self.openedHeight(t) - 2)
         markCurrent(r, current: t === activeTab, hovered: hover == id)
+        if t.attention != nil, !measuring { markLit(r) }
         // A coding agent running in it (an Antigravity or Codex it started): shown as one, its mark and what it's doing.
         if let a = t.agent {
             let said: String
@@ -641,8 +666,9 @@ final class AgentRailView: PageCanvas {
             let nameX = r.minX + 5 + AgentInfo.markSide + 3 + 6 + 6
             text(t.title, Self.lineFont, th.foreground, x: nameX, y: y + 4.5, width: sx - 8 - nameX)
             text(said, Self.countFont, a.status == .waiting ? a.status.color : th.dimText, x: sx, y: y + 5, width: sw)
+            if let lit = t.attention { litNote(lit, x: nameX, y: y + 21, width: r.maxX - 8 - nameX) }
             hit(r, id) { [weak self] in self?.go(id) }
-            return y + 26
+            return y + Self.openedHeight(t)
         }
         let (stateText, state) = t.openedState()
         let dot: NSColor, said: String
@@ -666,8 +692,9 @@ final class AgentRailView: PageCanvas {
         text(t.title, Self.lineFont, th.foreground, x: r.minX + 24, y: y + 4.5, width: sx - 14 - (r.minX + 24))
         fill(NSRect(x: sx - 11, y: y + 9, width: 6, height: 6), dot, radius: 3)
         text(said, Self.countFont, state == .failed ? th.ansi[1] : th.dimText, x: sx, y: y + 5, width: sw)
+        if let lit = t.attention { litNote(lit, x: r.minX + 24, y: y + 21, width: r.maxX - 8 - (r.minX + 24)) }
         hit(r, id) { [weak self] in self?.go(id) }
-        return y + 26
+        return y + Self.openedHeight(t)
     }
 
     /// The tab the window shows: its row lit.
@@ -713,13 +740,16 @@ final class AgentRailView: PageCanvas {
 
     private func row(id: String, name: String, right: [(String, NSColor)]?, context: (String, NSColor)? = nil, status: String, dot: NSColor,
                      mark: Mark?, worker: WorkerInfo? = nil, branch: String? = nil, tasks: [AgentTask],
-                     y y0: CGFloat, width w: CGFloat, current: Bool = false) -> CGFloat {
+                     y y0: CGFloat, width w: CGFloat, current: Bool = false, lit: TabAttention? = nil) -> CGFloat {
         // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
         let lines = TaskLines.group(tasks.map { ($0.shown, $0.started) }).map { $0.shown() }
         let chipH: CGFloat = worker == nil && branch == nil ? 0 : 22
-        let h: CGFloat = 50 + chipH + CGFloat(lines.count) * 17
+        // Lit (its tab asks the user to look, highlight_tab): the note under its name.
+        let noteH: CGFloat = lit == nil ? 0 : 17
+        let h: CGFloat = 50 + noteH + chipH + CGFloat(lines.count) * 17
         let r = NSRect(x: Self.rowX, y: y0, width: w - Self.rowX * 2, height: h)
         markCurrent(r, current: current, hovered: hover == id)
+        if lit != nil, !measuring { markLit(r) }
         let nameY = y0 + 8, mid = y0 + 16
         // The mark, then the state's dot (a ring while it waits on something, as on its tab).
         if !measuring {
@@ -749,8 +779,9 @@ final class AgentRailView: PageCanvas {
             rightW += 8
         }
         text(name, Self.nameFont, th.foreground, x: Self.nameX, y: nameY, width: w - Self.innerX - Self.nameX - rightW)
-        text(status, Self.lineFont, statusColor, x: Self.nameX, y: nameY + 19, width: w - Self.innerX - Self.nameX)
-        var ty = nameY + 38
+        if let lit { litNote(lit, x: Self.nameX, y: nameY + 19, width: w - Self.innerX - Self.nameX) }
+        text(status, Self.lineFont, statusColor, x: Self.nameX, y: nameY + 19 + noteH, width: w - Self.innerX - Self.nameX)
+        var ty = nameY + 38 + noteH
         if worker != nil || branch != nil {
             // Its branch (yellow): its own worktree's, or the one it's on in a folder of its own, or the Lead's. Else it works
             // in the Lead's folder (blue), on the files it keeps to.
