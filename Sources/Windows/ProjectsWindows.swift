@@ -60,7 +60,10 @@ enum Projects {
         guard let data = readLine(pipe) else { return }
         let reply: Data
         if let line = data.split(separator: 10).first, let req = ProjectTools.Request(Data(line)) {
+            // A long call (wait_for) looks at its pipe to see its caller's still there.
+            answering(on: pipe)
             reply = handle(req)
+            answering(on: nil)
         } else {
             reply = ProjectTools.reply("Solanum couldn't read that call.", error: true)
         }
@@ -116,6 +119,11 @@ enum Projects {
         case "read_tab": return readTab(req)
         case "rename_tab": return renameTab(req)
         case "close_tab": return closeTab(req)
+        case "wait_for": return waitFor(req)
+        case "post_note": return postNote(req)
+        case "read_notes": return readNotes(req)
+        case "project_settings": return projectSettings(req)
+        case "read_context": return readContext(req)
         case "list_agents": return onMain { caller(req) == nil ? notInSolanum : ProjectTools.reply(listAgents()) }
         default: return ProjectTools.reply("Solanum has no tool named \(req.tool).", error: true)
         }
@@ -243,6 +251,7 @@ enum Projects {
             liveAt = now
             refreshLive()
         }
+        engineTickIfDue(now)
     }
 
     // MARK: Agents stopping
@@ -327,6 +336,9 @@ enum Projects {
         let sharedFolder = folder(of: pane)
         // An agent other than Claude Code keeps no transcript Solanum reads: its summary is the end of its screen.
         let screenSummary = pane.agent.map { $0.kind != .claude } == true ? lastLines(of: pane) : nil
+        // The project's checks, run in its folder before the report goes (ProjectChecks), and its tokens so far.
+        let checks = w.worktree == nil ? nil : p.checks.isEmpty ? nil : (command: p.checks, project: p.name, env: environment(of: w, in: p), queue: p.checkQueue)
+        let counter = w.usage
         startThread {
             var f = ProjectReports.Facts(name: w.name, worked: worked)
             if let wt = w.worktree {
@@ -349,6 +361,13 @@ enum Projects {
                 if let u = ClaudeTranscript.usage(data) { (f.outputTokens, f.context) = (u.output, u.context) }
                 f.rampUp = ClaudeTranscript.rampUp(data)
                 f.summary = last.reply
+            }
+            if let id = session {
+                let c = count(counter, transcript: id)
+                if c.offset > 0 { f.tokens = c.sum }
+            }
+            if let c = checks, let state = runChecks(w, command: c.command, project: c.project, env: c.env, queue: c.queue) {
+                f.checks = ProjectChecks.reportLine(state, command: c.command)
             }
             let text = ProjectReports.text(f)
             TerminalWindow.onAnyWindowThread {
@@ -466,8 +485,10 @@ enum Projects {
         ProjectBook.plans[pane.paneID] = nil
         workingSince[pane.paneID] = nil
         stopChecks[pane.paneID] = nil
+        waiters[pane.paneID] = nil
         if let found = ProjectBook.worker(pane) {
             // Its last one too: the Lead stays one.
+            workerGone(found.worker, from: found.project)
             found.project.workers.removeAll { $0 === found.worker }
         } else if let p = ProjectBook.led(by: pane) {
             // Its workers stay as tabs of their own.

@@ -59,10 +59,6 @@ enum ProjectTools {
     """
     #endif
 
-    #if os(Windows)
-    // Not on Windows yet: warm workers, checks, budgets, collisions and notes.
-    static let engineInstructions = ""
-    #else
     /// Warm workers, checks, budgets, collisions and notes.
     static let engineInstructions = """
 
@@ -72,7 +68,6 @@ enum ProjectTools {
     runs on each report and merge_worker refuses a failed branch; budget_tokens caps tokens. Solanum tells you when \
     two workers change the same file. post_note and read_notes share facts across the project.
     """
-    #endif
 
     static let baseInstructions = """
     Tabs: a dev server, watcher, log tail or long build goes in a tab of its own (open_tab), not a background shell; \
@@ -114,15 +109,8 @@ enum ProjectTools {
         "What you've learned that every worker needs, so it can start working instead of exploring: the design in brief, the key files (paths, and what's in each), decisions made, conventions, how to build and run the checks, and what they can't run. Markdown; each worker gets it in its brief. Without it, the project's last handoff is used."]
 
     /// A worker's own say on where it works, over the plan's worktrees flag: a plan can give one piece its own branch and
-    /// let another (new files, say) work in the Lead's folder on files of its own. The Mac honours it; Windows doesn't
-    /// yet, so it isn't offered there.
-    static let worktreeProperty: [String: Any] = {
-        #if os(Windows)
-        return [:]
-        #else
-        return ["worktree": ["type": "boolean", "description": "This worker only: true, its own worktree and branch (a risky change, one easy to throw away); false, it works in your folder on its files (new files that should land with your checkout). Without it, the plan's worktrees."]]
-        #endif
-    }()
+    /// let another (new files, say) work in the Lead's folder on files of its own.
+    static let worktreeProperty: [String: Any] = ["worktree": ["type": "boolean", "description": "This worker only: true, its own worktree and branch (a risky change, one easy to throw away); false, it works in your folder on its files (new files that should land with your checkout). Without it, the plan's worktrees."]]
 
     static let contextProperty: [String: Any] = ["type": "string", "description":
         "What you know that this worker in particular needs, beyond the handoff: what you found about its part (where things are, how they work, what's broken and why), decisions, dead ends to skip. Write it so it can start on the change, not on finding its way."]
@@ -260,14 +248,6 @@ enum ProjectTools {
 
     static let engineDefinitions: [[String: Any]] = showDefinitions + pageDefinitions + coordinationDefinitions
 
-    #if os(Windows)
-    // Not on Windows yet: wait_for, notes, project_settings, read_context, and the options below.
-    static let coordinationDefinitions: [[String: Any]] = []
-    static let workerEngineProperties: [String: Any] = [:]
-    static let projectEngineProperties: [String: Any] = [:]
-    static let mergeEngineProperties: [String: Any] = [:]
-    static let tellWorkerExtra = ""
-    #else
     static let workerEngineProperties: [String: Any] = [
         "warm": ["type": "boolean", "description": "As start_workers' warm, for this worker."],
         "context_from": ["type": "string", "description": "Start it with another member's context: \"lead\" (yours) or a worker's name. Over warm."],
@@ -313,7 +293,6 @@ enum ProjectTools {
               "depth": ["type": "string", "enum": ContextDigest.readDepths, "description": "summary (default): its task, files changed, commits and latest messages. recent: its last turns, with the files it edited and commands it ran."]],
              required: ["name"], readOnly: true),
     ]
-    #endif
 
     #if os(Windows)
     // Not on Windows yet: open_file, highlight_tab and the highlight option.
@@ -554,12 +533,8 @@ enum ProjectTools {
         """
     }
 
-    #if os(Windows)
-    static let engineBriefNote = ""
-    #else
     /// Messages between workers, notes and waiting, in a worker's brief.
     static let engineBriefNote = " A fact other workers need (you changed something they use): post_note. Something for one of them: tell_worker. Waiting on something (a build, a CI run, another worker, a file): wait_for, never a sleep loop. read_context reads another member's context (the Lead's or a worker's) when you need what they know."
-    #endif
 
     /// What the Lead knows of this worker's own part (or what the user wrote for it, starting it from the New worker sheet).
     static func contextSection(_ context: String, byUser: Bool = false) -> String {
