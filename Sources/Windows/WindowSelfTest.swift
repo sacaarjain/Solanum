@@ -2574,6 +2574,90 @@ enum WindowSelfTest {
             let mine = AgentsRunning.shared.entries.filter { e in uiTabs.contains { $0 === e.pane } }
             return mine.count == 1 && AgentsRunning.label(mine) == "1 agent working"
         }))
+        // The pill and the edge strip as on the Mac now (win-agents-ui): the dots in tab order, a project with workers folded
+        // into its Lead's dot by default, the arrow (the strip's chevron) opening every project out, the line under this
+        // tab's agent; the Agents side's context % and the half-orange dot for a server left running.
+        var foldedWidth: Float = 0
+        steps.append(Step(name: "agents-ui: the pill folds the project into its Lead's dot, a line under it", action: {
+            EdgeStrip.allOpen = false
+            window.selectTab(window.panes.firstIndex { $0 === uiTabs[0] } ?? 0)
+            window.agentsChanged()
+        }, done: {
+            window.redrawNowForTest()
+            let pill = window.agentsPill
+            foldedWidth = pill.testRect("agents")?.width ?? 0
+            return window.showsAgentsPill && !pill.isAnimating && pill.spotsDrawn == 1 && pill.testLineAt != nil && pill.testRect("fold") != nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-pill-folded.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: its arrow opens the projects out, the pill growing to the left", action: {
+            if let r = window.agentsPill.testRect("fold") { window.click(r) }
+        }, done: {
+            window.redrawNowForTest()
+            let pill = window.agentsPill, r = pill.testRect("agents")
+            return EdgeStrip.allOpen && !pill.isAnimating && pill.spotsDrawn == 3 && (r?.width ?? 0) > foldedWidth
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-pill-open.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: and folds them back", action: {
+            if let r = window.agentsPill.testRect("fold") { window.click(r) }
+        }, done: {
+            window.redrawNowForTest()
+            return !EdgeStrip.allOpen && !window.agentsPill.isAnimating && window.agentsPill.spotsDrawn == 1
+        }))
+        steps.append(Step(name: "agents-ui: on the edge strip the project folds too, and the pill is gone at once", action: {
+            AppSettings.shared.set("pill-placement", "edge")
+            window.agentsChanged()
+        }, done: {
+            window.redrawNowForTest()
+            return window.showsEdgeStrip && window.edgeStrip.dotsDrawn == 1 && window.edgeStrip.testRect("fold") != nil
+                && window.edgeStrip.testBarAt != nil && window.agentsPill.testRect("agents") == nil && window.extensionsSpotRect.width == 0
+                && window.edgeStrip.testRect(EdgeStrip.extensionsButton) != nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-strip-folded.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: its chevron opens them out", action: {
+            if let r = window.edgeStrip.testRect("fold") { window.click(r) }
+        }, done: {
+            window.redrawNowForTest()
+            return EdgeStrip.allOpen && !window.edgeStrip.tick() && window.edgeStrip.dotsDrawn == 3
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-strip-open.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: and back over the terminal, folded", action: {
+            if let r = window.edgeStrip.testRect("fold") { window.click(r) }
+            AppSettings.shared.remove("pill-placement")
+            window.agentsChanged()
+        }, done: { !window.showsEdgeStrip && !EdgeStrip.allOpen && window.extensionsSpotRect.width > 0 }))
+        steps.append(Step(name: "agents-ui: a worker's context, from its status line", action: {
+            window.setSidebarMode(.agents)
+            // Claude Code's input box, its status line and its footer under it, the cursor in the box.
+            let screen = "\u{1b}[2J\u{1b}[H> \r\n" + String(repeating: "\u{2500}", count: 30) + "\r\n  Opus | ctx 72% | $1.20\r\n"
+                + "  auto mode on \u{00B7} 1 shell \u{00B7} \u{2193} to manage\u{1b}[1;3H"
+            Array(screen.utf8).withUnsafeBufferPointer { uiTabs[1].terminal.feed($0) }
+        }, done: {
+            window.redrawNowForTest()
+            return window.showsAgentsSide && (window.agentRail.statuses["worker.w1.ctx"] ?? "").hasPrefix("72% ctx")
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-side-context.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: a server it left running is half its dot", action: {
+            AgentsRunning.shared.setTasksForTest([AgentTask(pid: 1, command: "npm run dev", started: Date().addingTimeInterval(-300))], for: uiTabs[2])
+        }, done: {
+            window.redrawNowForTest()
+            return uiTabs[2].hold == nil && window.agentRail.statuses["worker.w2.dot"] == "done half"
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-side-server.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: a test run it waits on is all of it, Waiting on", action: {
+            AgentsRunning.shared.setTasksForTest([AgentTask(pid: 1, command: "npx playwright test", started: Date().addingTimeInterval(-60))], for: uiTabs[2])
+        }, done: {
+            window.redrawNowForTest()
+            return window.agentRail.statuses["worker.w2.dot"] == "working" && uiStatus("worker.w2").hasPrefix("Waiting on npx playwright test")
+        }))
+        steps.append(Step(name: "agents-ui: Claude Code's footer counts its shells", action: {
+            AgentsRunning.shared.setTasksForTest([], for: uiTabs[2])
+            window.selectTab(window.panes.firstIndex { $0 === uiTabs[0] } ?? 0)
+            let screen = "\u{1b}[2J\u{1b}[H> \r\n" + String(repeating: "\u{2500}", count: 30) + "\r\n  auto mode on \u{00B7} 1 shell \u{00B7} \u{2193} to manage\u{1b}[1;3H"
+            Array(screen.utf8).withUnsafeBufferPointer { uiTabs[0].terminal.feed($0) }
+        }, done: {
+            AgentsRunning.shared.refresh()
+            return AgentsRunning.shared.tasks(of: uiTabs[0]).contains { $0.pid < 0 && $0.command == "a background shell" }
+        }))
         steps.append(Step(name: "agents-ui: and its tabs close", action: {
             _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
             uiTabs.forEach { $0.agentForTest = nil }
@@ -2636,6 +2720,22 @@ enum WindowSelfTest {
             return !window.agentsPill.expanded && window.edgeStrip.noticeCount == 1 && window.edgeStrip.testHits.contains { $0.hasPrefix("notice.") }
                 && !window.edgeStrip.tick() && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-news.png") } ?? true)
         }))
+        // Sites saved as extension shortcuts (Web Pages' pinned sites): at the strip's foot over its Extensions button, and
+        // in the status bar left of the Extensions button while the pills are used instead.
+        var sitesHadWebPages = false, siteID = ""
+        steps.append(Step(name: "edge: pinned sites at its foot, over the Extensions button", action: {
+            sitesHadWebPages = WindowsExtensions.isInstalled(WindowsExtensions.webPages.id)
+            WindowsExtensions.install(WindowsExtensions.webPages.id)
+            let site = WebSite(name: "Docs", url: "http://127.0.0.1:41030/", pinned: true)
+            siteID = "site." + site.id
+            _ = WebPagesStore.update { $0.append(site) }
+            window.agentsChanged()
+        }, done: {
+            window.redrawNowForTest()
+            guard let tile = window.edgeStrip.testRect(siteID), let button = window.edgeStrip.testRect(EdgeStrip.extensionsButton) else { return false }
+            return tile.maxY <= button.y + 1 && window.siteTileRects.isEmpty
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-sites.png") } ?? true)
+        }))
         steps.append(Step(name: "edge: and back over the terminal", action: {
             AppSettings.shared.remove("pill-placement")
             window.edgeStrip.filesForTest = nil
@@ -2643,6 +2743,17 @@ enum WindowSelfTest {
             edgeTabs.forEach { $0.agentForTest = nil; $0.agentNote = nil }
             for t in edgeTabs { if let i = window.panes.firstIndex(where: { $0 === t }) { window.closeTab(i) } }
         }, done: { !window.showsEdgeStrip && window.panes.count == edgeBefore && window.currentLayout.edgeStrip.width == 0 }))
+        steps.append(Step(name: "status bar: pinned sites left of the Extensions button", action: { window.agentsChanged() }, done: {
+            window.redrawNowForTest()
+            let ext = window.extensionsSpotRect, tiles = window.siteTileRects
+            return ext.width > 0 && tiles.count == 1 && tiles[0].id == siteID && tiles[0].rect.maxX <= ext.x
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\statusbar-sites.png") } ?? true)
+        }))
+        steps.append(Step(name: "status bar: and gone with the site", action: {
+            _ = WebPagesStore.update { sites in sites.removeAll { "site." + $0.id == siteID } }
+            if !sitesHadWebPages { WindowsExtensions.uninstall(WindowsExtensions.webPages.id) }
+            window.agentsChanged()
+        }, done: { window.siteTileRects.isEmpty }))
 
         // Tab groups.
         // Four tabs, however many earlier sections left (two in a full run; one when run by itself).

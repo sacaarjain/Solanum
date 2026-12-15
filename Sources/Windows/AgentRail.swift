@@ -94,7 +94,8 @@ final class AgentRail {
             y = section(d, "THIS TAB", y: y, area: area)
             let hold = active.hold
             let status = hold?.label ?? agent.status.label
-            y = row(d, id: "agent", name: active.tabTitle, right: nil, status: status, tint: hold.map { .hold($0) } ?? .status(agent.status),
+            y = row(d, id: "agent", name: active.tabTitle, right: nil, context: context(of: active, session: nil), status: status,
+                    tint: hold.map { .hold($0) } ?? .status(agent.status),
                     mark: agent.kind, tasks: AgentsRunning.shared.tasks(of: active), y: y, area: area, current: true) { [weak self] in self?.go(active) }
             y = openedRows(d, active, y: y, area: area, active: active)
             y += 6 * s
@@ -159,7 +160,8 @@ final class AgentRail {
         if let lead = p.lead {
             let asking = workers.compactMap { w in w.pane?.agentShown?.status == .waiting ? w.name : nil }
             let (text, tint) = AgentRailStatus.lead(status: lead.agentShown?.status, asking: asking, hold: lead.hold, pending: p.pending.count)
-            y = row(d, id: "lead", name: "Lead", right: nil, status: text, tint: tint, mark: lead.agentShown?.kind,
+            y = row(d, id: "lead", name: "Lead", right: nil, context: context(of: lead, session: p.leadSession), status: text, tint: tint,
+                    mark: lead.agentShown?.kind,
                     tasks: AgentsRunning.shared.tasks(of: lead), y: y, area: area, current: lead === active) { [weak self] in self?.go(lead) }
             y = openedRows(d, lead, y: y, area: area, active: active)
         }
@@ -174,7 +176,11 @@ final class AgentRail {
                 let right: [(String, UInt32)] = w.live.added + w.live.removed > 0
                     ? [("+\(w.live.added)", TerminalPalette.ansi[2]), (" −\(w.live.removed)", TerminalPalette.ansi[1])]
                     : [(AgentRailStatus.elapsed(w.started), TerminalPalette.mix(TerminalPalette.foreground, TerminalPalette.background, 0.5))]
-                y = row(d, id: "worker.\(w.name)", name: w.name, right: right, status: text, tint: tint, mark: pane?.agentShown?.kind,
+                // Its branch (yellow): its own worktree's; else it works in the Lead's folder (blue), on the files it keeps to.
+                let chip: Chip = w.worktree.map { Chip(label: $0.branch, tint: Self.branchTint, glyph: 0xE8D4) }
+                    ?? Chip(label: "Lead's folder" + (w.claims.isEmpty ? "" : " · " + w.claims.joined(separator: ", ")), tint: Self.sharedTint, glyph: 0xE8A9)
+                y = row(d, id: "worker.\(w.name)", name: w.name, right: right, context: context(of: pane, session: w.session), chip: chip,
+                        status: text, tint: tint, mark: pane?.agentShown?.kind,
                         tasks: pane.map { AgentsRunning.shared.tasks(of: $0) } ?? [], y: y, area: area, current: pane === active, lit: pane?.attention) { [weak self] in
                     if let pane { self?.go(pane) }
                 }
@@ -267,6 +273,7 @@ final class AgentRail {
         markLit(d, r, t.attention)
         litNotes[id] = t.attention
         let said: String, dot: UInt32, dotAlpha: Float, saidColor: UInt32?
+        var shownAlone: String?
         if let a = t.agentShown {
             switch a.status {
             case .working: said = "working"
@@ -282,7 +289,10 @@ final class AgentRail {
             let last = t.terminal.blocks.last { $0.state == .finished && !$0.command.isEmpty && !$0.restored }
             let state = OpenedTabState.of(pending: t.pendingCommand != nil, running: running != nil, runningFor: running?.duration,
                                           lastExit: last.map { $0.exitCode ?? 0 })
-            said = state.said
+            // A page shown alone (open_page) says so, with a globe; a file shown alone, "file".
+            let page = !t.showsTerminal && t.editors.indices.contains(t.activeEditor) ? t.editors[t.activeEditor].key : nil
+            shownAlone = page.map { $0 == WindowsExtensions.webPages.id ? "page" : "file" }
+            said = state == .idle ? shownAlone ?? state.said : state.said
             switch state {
             case .running, .starting: dot = AgentStatus.working.rgb; dotAlpha = 1
             case .ok: dot = TerminalPalette.ansi[2]; dotAlpha = 1
@@ -299,7 +309,8 @@ final class AgentRail {
             if let a = t.agentShown {
                 AgentMarks.draw(a.kind, on: d.p.canvas, in: UIRect(x: r.x + 5 * s, y: y + 5.5 * s, width: 13 * s, height: 13 * s), scale: s)
             } else {
-                d.p.icon(EditorItem.Glyph.terminal, UIRect(x: r.x + 5 * s, y: y, width: 14 * s, height: 24 * s), pixels: 10, alpha: 0.55)
+                let glyph: UInt16 = shownAlone == "page" ? 0xE774 : shownAlone == "file" ? 0xE8A5 : EditorItem.Glyph.terminal
+                d.p.icon(glyph, UIRect(x: r.x + 5 * s, y: y, width: 14 * s, height: 24 * s), pixels: 10, alpha: 0.55)
             }
             sol_canvas_fill_ellipse(d.p.canvas.raw, sx - 8 * s, y + 12 * s, 3 * s, 3 * s, dot, dotAlpha)
         }
@@ -326,32 +337,62 @@ final class AgentRail {
         d.text(a.note, r, pixels: 11.5, color: ink)
     }
 
-    /// A row: its dot (a ring while it waits on something) and its agent's mark and name, what's on the right (lines
-    /// changed, or how long), its state under them, then what it left running. The y after it.
-    private func row(_ d: Paint, id: String, name: String, right: [(String, UInt32)]?, status: String, tint: AgentRailStatus.Tint, mark: AgentKind?,
+    /// A worker's branch line: its branch (yellow), or the Lead's folder and the files it keeps to (blue).
+    private struct Chip {
+        let label: String
+        let tint: UInt32
+        let glyph: UInt16
+    }
+    private static let branchTint: UInt32 = 0xE8B93C, sharedTint: UInt32 = 0x78AAFF
+
+    /// A row: its dot and its agent's mark and name, what's on the right (lines changed, or how long, and how full its
+    /// context is), its state under them, a worker's branch line, then what it left running. The y after it.
+    private func row(_ d: Paint, id: String, name: String, right: [(String, UInt32)]?, context: (String, UInt32)? = nil, chip: Chip? = nil,
+                     status: String, tint: AgentRailStatus.Tint, mark: AgentKind?,
                      tasks: [AgentTask], y y0: Float, area: UIRect, current: Bool, lit: TabAttention? = nil, go: @escaping () -> Void) -> Float {
         let s = d.s, pad = 12 * s, x0 = area.x, w = area.width
         // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
         let lines = TaskLines.group(tasks.map { ($0.shown, $0.started) }).map { $0.shown() }
+        let chipH: Float = chip == nil ? 0 : 20
         // Lit (its tab asks the user to look, highlight_tab): the note under its name.
         let noteH: Float = lit == nil ? 0 : 16
-        let h = (40 + noteH + Float(lines.count) * 15) * s
+        let h = (40 + noteH + chipH + Float(lines.count) * 15) * s
         let r = UIRect(x: x0 + pad - 4 * s, y: y0, width: w - pad * 2 + 8 * s, height: h)
         markCurrent(d, r, current: current, hovered: hover == id)
         markLit(d, r, lit)
         litNotes[id] = lit
         statuses[id] = status
         lastDot = y0 + 10 * s
+        // Its dot in the state it shows (Core's AgentShown: still waiting on something it started is working, a full
+        // orange dot); stopped otherwise with something it left running (a server, a watcher), its right half orange.
+        let shown: AgentStatus?
+        switch tint {
+        case .hold: shown = .working
+        case .status(let st): shown = st
+        case .dim: shown = nil
+        }
+        let half = !tasks.isEmpty && shown != nil && shown != .working
+        statuses[id + ".dot"] = (shown.map { "\($0)" } ?? "none") + (half ? " half" : "")
         if !d.measuring {
             let cx = x0 + pad + 5.5 * s, cy = y0 + 13.5 * s
-            switch tint {
-            case .hold(let hold): hold.drawRing(on: d.p.canvas, x: cx, y: cy, d: 7 * s, scale: s)
-            case .status(let st): sol_canvas_fill_ellipse(d.p.canvas.raw, cx, cy, 3.5 * s, 3.5 * s, st.rgb, 1)
-            case .dim: sol_canvas_fill_ellipse(d.p.canvas.raw, cx, cy, 3.5 * s, 3.5 * s, d.fg, 0.35)
+            if let shown {
+                AgentDot.draw(on: d.p.canvas, x: cx, y: cy, r: 3.5 * s, status: shown, tasks: !tasks.isEmpty)
+            } else {
+                sol_canvas_fill_ellipse(d.p.canvas.raw, cx, cy, 3.5 * s, 3.5 * s, d.fg, 0.35)
             }
         }
+        // Its agent's mark (Claude, Codex, Antigravity…) after the dot, the name after it.
+        var nameX = x0 + pad + 16 * s
+        // What goes on the right is short (+42 −7, 38s): its context after the rest ("48m · 34% ctx"), left out when that
+        // would take more than two fifths of the row, and said on the branch line instead.
+        let fits: ([(String, UInt32)]) -> Bool = { $0.reduce(0) { $0 + d.p.width($1.0, pixels: 11, semibold: true) } <= (w - pad - nameX + x0) * 0.4 }
+        let dim = TerminalPalette.mix(TerminalPalette.foreground, TerminalPalette.background, 0.5)
+        let withContext = context.map { (right.map { $0 + [(" · ", dim)] } ?? []) + [$0] }
+        let shownRight = withContext.flatMap { fits($0) ? $0 : nil } ?? right
+        let contextBelow = withContext.map { !fits($0) } ?? false ? context : nil
+        if let context { statuses[id + ".ctx"] = context.0 + (contextBelow != nil ? " (below)" : "") }
         var rightW: Float = 0
-        if let right {
+        if let right = shownRight {
             rightW = right.reduce(0) { $0 + d.p.width($1.0, pixels: 11, semibold: true) }
             var x = x0 + w - pad - rightW
             for (t, c) in right {
@@ -360,8 +401,6 @@ final class AgentRail {
                 x += tw
             }
         }
-        // Its agent's mark (Claude, Codex, Antigravity…) after the dot, the name after it.
-        var nameX = x0 + pad + 16 * s
         if let mark {
             if !d.measuring { AgentMarks.draw(mark, on: d.p.canvas, in: UIRect(x: nameX, y: y0 + 7 * s, width: 13 * s, height: 13 * s), scale: s) }
             nameX += 18 * s
@@ -377,12 +416,80 @@ final class AgentRail {
         d.text(status, UIRect(x: x0 + pad + 16 * s, y: y0 + (20 + noteH) * s, width: w - pad * 2 - 16 * s, height: 17 * s), pixels: 11.5,
                color: tintColor, alpha: tintColor == nil ? 0.55 : 0.95)
         var ty = y0 + (37 + noteH) * s
+        if let chip {
+            // The context it had no room for on the right, at this line's end.
+            let below = contextBelow.map { ($0.0, $0.1, d.p.width($0.0, pixels: 11, semibold: true)) }
+            let room = w - pad * 2 - 16 * s - (below.map { $0.2 + 8 * s } ?? 0)
+            let cw = min(room, d.p.width(chip.label, pixels: 11, semibold: true) + 30 * s)
+            let c = UIRect(x: x0 + pad + 16 * s, y: ty + 1 * s, width: max(0, cw), height: 16 * s)
+            if !d.measuring {
+                d.p.fill(c, chip.tint, TerminalPalette.isDark ? 0.16 : 0.18, radius: 5)
+                d.p.icon(chip.glyph, UIRect(x: c.x + 5 * s, y: c.y, width: 11 * s, height: c.height), pixels: 9,
+                         color: TerminalPalette.isDark ? chip.tint : TerminalPalette.mix(chip.tint, 0x000000, 0.35))
+            }
+            let text = TerminalPalette.isDark ? TerminalPalette.mix(chip.tint, 0xFFFFFF, 0.45) : TerminalPalette.mix(chip.tint, 0x000000, 0.5)
+            d.text(chip.label, UIRect(x: c.x + 20 * s, y: c.y, width: max(0, c.width - 24 * s), height: c.height), pixels: 11, semibold: true, color: text)
+            if let below {
+                d.text(below.0, UIRect(x: x0 + w - pad - below.2, y: c.y, width: below.2 + 2 * s, height: c.height), pixels: 11, semibold: true, color: below.1)
+            }
+            ty += chipH * s
+        }
         for l in lines {
             d.text(l, UIRect(x: x0 + pad + 16 * s, y: ty, width: w - pad * 2 - 16 * s, height: 15 * s), pixels: 10.5, alpha: 0.5)
             ty += 15 * s
         }
         hit(r, id, go)
         return y0 + h + 2 * s
+    }
+
+    // MARK: How full each agent's context is
+
+    /// How full an agent's context is: the percent its Claude Code status line shows (read off its screen, as the chat
+    /// bar reads it), else the tokens its last turn read, from its transcript (`session`'s). Yellow from 60%, red from
+    /// 80%: it'll compact soon.
+    private func context(of pane: TerminalPane?, session: String?) -> (String, UInt32)? {
+        if let pane, pane.agentShown != nil {
+            let t = pane.terminal
+            if t.rows > 0 {
+                let rows = (max(0, t.cursorY - 3)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
+                let below = (min(t.rows, t.cursorY + 1)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
+                if let pct = ChatLog.usage(rows)?.context ?? ChatLog.statusContext(below) {
+                    let color = pct >= 80 ? TerminalPalette.ansi[1] : pct >= 60 ? TerminalPalette.ansi[3]
+                        : TerminalPalette.mix(TerminalPalette.foreground, TerminalPalette.background, 0.5)
+                    return ("\(pct)% ctx", color)
+                }
+            }
+        }
+        if let n = Self.contextTokens(session), n > 0 {
+            return (ProjectReports.tokens(n) + " ctx", TerminalPalette.mix(TerminalPalette.foreground, TerminalPalette.background, 0.5))
+        }
+        return nil
+    }
+
+    /// The context each session's last message had, from its transcript, read off the window's thread at most every
+    /// 15 seconds while it's shown.
+    private static var tokens: [String: (n: Int, at: Date)] = [:]
+    private static var reading = Set<String>()
+
+    private static func contextTokens(_ session: String?) -> Int? {
+        guard let id = session else { return nil }
+        let had = tokens[id]
+        if let had, Date().timeIntervalSince(had.at) < 15 { return had.n }
+        guard !reading.contains(id) else { return had?.n }
+        reading.insert(id)
+        startThread {
+            var n = 0
+            if let path = PromptChangesTracker.transcript(id), let data = ClaudeTranscript.tail(of: path, bytes: 1 << 20) {
+                n = ClaudeTranscript.usage(data)?.context ?? 0
+            }
+            TerminalWindow.onAnyWindowThread {
+                reading.remove(id)
+                let changed = tokens[id]?.n != n
+                tokens[id] = (n, Date())
+                if changed { TerminalWindow.allWindows.forEach { $0.agentsChanged() } }
+            }
+        }
+        return had?.n
     }
 
     /// The reply to the last call for `key`, a few lines of it, while it's fresh. The y after it.
