@@ -780,6 +780,8 @@ final class AgentRailView: PageCanvas {
         let fits: ([(String, NSColor)]) -> Bool = { $0.reduce(0) { $0 + PageCanvas.textWidth($1.0, Self.monoFont) } <= (w - Self.innerX - Self.nameX) * 0.4 }
         let withContext = context.map { (right.map { $0 + [(" · ", th.dimText.withAlphaComponent(0.6))] } ?? []) + [$0] }
         let right = withContext.flatMap { fits($0) ? $0 : nil } ?? right
+        // No room for it there (lines changed take it): on the branch's line instead, before the tokens.
+        let contextBelow = withContext.map { !fits($0) } ?? false ? context : nil
         if let right, fits(right) {
             rightW = right.reduce(0) { $0 + PageCanvas.textWidth($1.0, Self.monoFont) }
             var x = w - Self.innerX - rightW
@@ -806,14 +808,25 @@ final class AgentRailView: PageCanvas {
                 (label, tint, sym) = ("Lead's folder" + (files.isEmpty ? "" : " · " + files), sharedTint, "rectangle.split.2x1")
             }
             let tok = worker.flatMap { tokens(of: $0) }
-            let tokW = tok.map { PageCanvas.textWidth($0, Self.monoFont) + 8 } ?? 0
+            let below = contextBelow.map { $0.0 + (tok == nil ? "" : " · ") }
+            let tokW = (tok.map { PageCanvas.textWidth($0, Self.monoFont) + 8 } ?? 0) + (below.map { PageCanvas.textWidth($0, Self.monoFont) + (tok == nil ? 8 : 0) } ?? 0)
             let room = w - Self.innerX - Self.nameX - tokW
             let cw = min(room, PageCanvas.textWidth(label, Self.chipFont) + 14 + 18)
             let chip = NSRect(x: Self.nameX, y: ty, width: max(0, cw), height: 17)
             fill(chip, tint.withAlphaComponent(th.isDark ? 0.16 : 0.18), radius: 5)
             symbol(sym, NSRect(x: chip.minX + 6, y: chip.minY, width: 12, height: 17), th.isDark ? tint : tint.mix(.black, 0.35), size: 9.5, weight: .semibold)
             text(label, Self.chipFont, chipText(tint), x: chip.minX + 22, y: chip.minY + 1.5, width: chip.width - 28)
-            if let tok { text(tok, Self.monoFont, th.dimText, x: w - Self.innerX - tokW + 8, y: chip.minY + 1.5, width: tokW) }
+            var tx = w - Self.innerX - tokW + 8
+            if let below, let c = contextBelow {
+                let parts = below.components(separatedBy: " · ")
+                text(parts[0], Self.monoFont, c.1, x: tx, y: chip.minY + 1.5, width: tokW)
+                tx += PageCanvas.textWidth(parts[0], Self.monoFont)
+                if parts.count > 1 {
+                    text(" · ", Self.monoFont, th.dimText.withAlphaComponent(0.6), x: tx, y: chip.minY + 1.5, width: 30)
+                    tx += PageCanvas.textWidth(" · ", Self.monoFont)
+                }
+            }
+            if let tok { text(tok, Self.monoFont, th.dimText, x: tx, y: chip.minY + 1.5, width: tokW) }
             ty += chipH
         }
         for l in lines {
