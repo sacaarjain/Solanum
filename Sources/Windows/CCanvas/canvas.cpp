@@ -758,6 +758,15 @@ int32_t sol_canvas_set_wallpaper(SolCanvas *canvas, const uint16_t *path, int32_
     return result;
 }
 
+void sol_canvas_share_wallpaper(SolCanvas *from, SolCanvas *to) {
+    to->wallpaper = from->wallpaper;
+    to->wallpaperBrush.Reset();
+    to->wallpaperScale = from->wallpaperScale;
+    to->wallpaperOrigin = from->wallpaperOrigin;
+    to->wallpaperZoom = from->wallpaperZoom;
+    if (from->wallpaper) to->opacity = from->opacity;
+}
+
 void sol_canvas_set_wallpaper_origin(SolCanvas *canvas, float x, float y) { canvas->wallpaperOrigin = D2D1::Point2F(x, y); }
 
 void sol_canvas_set_wallpaper_zoom(SolCanvas *canvas, float zoom) { canvas->wallpaperZoom = zoom > 0 ? zoom : 1; }

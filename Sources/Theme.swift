@@ -79,6 +79,8 @@ struct Theme {
             j["background-image"] = image.file
             j["background-image-blur"] = (image.blur * 10).rounded() / 10
             j["background-image-tint"] = (image.tint * 100).rounded() / 100
+            // Its numbers have the Mac's meaning, which Windows draws to (ThemeBackdrop).
+            j[ThemeBackdrop.versionKey] = ThemeBackdrop.version
         }
         return j
     }
@@ -191,6 +193,12 @@ enum ThemeLibrary {
                   let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let bg = j["background"] as? String, let fg = j["foreground"] as? String,
                   let ansi = j["ansi"] as? [String] else { continue }
+            // A picture's numbers here have always had the Mac's meaning: said so in the file, once, so that moved to
+            // Windows it isn't taken for one Windows saved before they meant the same there (ThemeBackdrop).
+            let marked = ThemeBackdrop.marked(j)
+            if marked.count != j.count, let out = try? JSONSerialization.data(withJSONObject: marked, options: [.prettyPrinted, .sortedKeys]) {
+                try? out.write(to: f, options: .atomic)
+            }
             let name = (j["name"] as? String) ?? f.deletingPathExtension().lastPathComponent
             var t = Theme(name: name, bg: bg, bg2: j["background2"] as? String, fg: fg,
                           cursor: j["cursor"] as? String, selection: j["selection"] as? String,

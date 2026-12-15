@@ -35,12 +35,13 @@ struct ThemeSpec {
 }
 
 /// A theme's background picture: its file (in the themes folder, by name, or a full path), how blurred it is, and how
-/// much of the theme's background color lies over it.
+/// much of the theme's background color lies over it. The numbers mean the same on the Mac and Windows (ThemeBackdrop).
 struct ThemeImage: Equatable {
     var file: String
-    /// In pixels at the picture's size on screen; 0 is sharp.
+    /// In points (Windows' device-independent pixels), 0 to 100: twice the Gaussian's standard deviation, in linear
+    /// light (ThemeBackdrop.sigma). 0 is sharp.
     var blur: Double = 24
-    /// 0 shows the picture as it is; 1 would hide it under the background color.
+    /// The background color's opacity over the picture, 0 to 0.95: 0 shows the picture as it is; 1 would hide it.
     var tint: Double = 0.7
 }
 

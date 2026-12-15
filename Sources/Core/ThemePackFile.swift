@@ -57,7 +57,9 @@ enum ThemePack {
 
     /// What's wrong with a theme's JSON for sharing, or nil when nothing is.
     static func problem(_ j: [String: Any]) -> String? {
-        if let extra = j.keys.filter({ !keys.contains($0) }).sorted().first { return "It has a setting themes don't have (\(extra.prefix(40)))." }
+        // What the picture's numbers mean is said by the theme file in the themes folder, not a shared one (whose numbers
+        // always have today's meaning): tolerated, and never shared (`prepare` leaves it out), so older Solanums read it.
+        if let extra = j.keys.filter({ !keys.contains($0) && $0 != ThemeBackdrop.versionKey }).sorted().first { return "It has a setting themes don't have (\(extra.prefix(40)))." }
         if !plainText(j["name"], max: 60, required: true) { return "Its name is missing or longer than 60 letters." }
         if !plainText(j["author"], max: 40, required: false) { return "Its author's name is longer than 40 letters." }
         if !plainText(j["description"], max: 200, required: false) { return "Its description is longer than 200 letters." }
@@ -242,6 +244,8 @@ enum ThemePack {
             out.append((base + "-" + v, data))
         }
         j["marketplace"] = marketplace
+        // Its picture's numbers have today's meaning: noted, so Windows doesn't take them for its old ones.
+        j = ThemeBackdrop.marked(j)
         out.append((base + ".json", json(j, pretty: true)))
         return out
     }

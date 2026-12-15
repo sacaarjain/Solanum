@@ -1600,6 +1600,8 @@ final class TerminalWindow {
         applyFont(to: bitmap)
         bitmap.padding = canvas.padding
         bitmap.terminalArea = canvas.terminalArea
+        // The theme's picture, or the desktop's, behind it as in the window.
+        sol_canvas_share_wallpaper(canvas.raw, bitmap.raw)
         guard sol_canvas_begin(bitmap.raw, TerminalPalette.background) >= 0 else { return false }
         chrome(on: bitmap, layout: layout).draw()
         for pane in visiblePanes { drawColumn(pane, on: bitmap, snapshot: true) }

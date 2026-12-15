@@ -88,6 +88,8 @@ enum ThemeMarketplace {
             if let v = j[key] as? String, let local = renames[v] { j[key] = local }
         }
         j["marketplace"] = entry.id
+        // Its picture's numbers have today's meaning: noted, so Windows doesn't take them for its old ones.
+        j = ThemeBackdrop.marked(j)
         return try? JSONSerialization.data(withJSONObject: j, options: [.prettyPrinted, .sortedKeys])
     }
 
@@ -114,6 +116,8 @@ enum ThemeMarketplace {
         guard var j = try? JSONSerialization.jsonObject(with: themeJSON) as? [String: Any], let name = j["name"] as? String else { return nil }
         let id = slug(name)
         j["marketplace"] = nil
+        // Shared, its picture's numbers always have today's meaning; older Solanums don't know the key that says so.
+        j[ThemeBackdrop.versionKey] = nil
         if (j["author"] as? String ?? "").isEmpty, !author.isEmpty { j["author"] = author }
         var files: [(String, String)] = []
         for (key, base) in [("background-image", "background"), ("icon", "icon")] {
