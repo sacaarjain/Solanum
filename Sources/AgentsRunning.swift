@@ -85,7 +85,10 @@ final class AgentsRunning {
     /// The pills laid out again at the next refresh (one folded or opened its projects, so its width changes).
     func relayoutPills() {
         signature = []
-        setNeedsRefresh()
+        // Now, not at the next turn of the run loop: the click that folded them redraws the pill first, which drew its
+        // new dots in its old frame (sticking out on the right) until the refresh resized it.
+        pending = false
+        refresh()
     }
     /// The note the pills are announcing now, and whose (for a few seconds after it comes).
     private(set) var announcing: (pane: TerminalView, note: Note)?
@@ -427,6 +430,31 @@ final class AgentsPillController {
     private var pulseTimer: Timer?
     /// The pill changes width (announcing, or back): it slides to its new width rather than jumping.
     private var animateWidth = false
+    /// Its width changing, stepped here frame by frame (from, to, when it began): the pill stays against the card's
+    /// right edge at each step. An animator() frame moved the card as one picture with its contents already where the
+    /// new width puts them, so they rode the moving left edge and jumped right at the end.
+    private var widthAnim: (from: NSRect, to: NSRect, start: CFTimeInterval)?
+    private var widthTimer: Timer?
+    private static let widthTime: CFTimeInterval = 0.25
+
+    private func stepWidth() {
+        guard let a = widthAnim else { widthTimer?.invalidate(); widthTimer = nil; return }
+        let t = min(1, (CACurrentMediaTime() - a.start) / Self.widthTime)
+        if ProcessInfo.processInfo.environment["SOLANUM_DEBUG_PILL"] != nil {
+            FileHandle.standardError.write(String(format: "pill-step: t=%.2f x=%.0f w=%.0f at %.3f\n", t, card.frame.minX, card.frame.width, CACurrentMediaTime()).data(using: .utf8)!)
+        }
+        let e = CGFloat(1 - pow(1 - t, 3))
+        func mix(_ x: CGFloat, _ y: CGFloat) -> CGFloat { (x + (y - x) * e).rounded() }
+        card.frame = t >= 1 ? a.to : NSRect(x: mix(a.from.minX, a.to.minX), y: a.to.minY, width: mix(a.from.width, a.to.width), height: a.to.height)
+        let body = card.body.bounds
+        pill.frame = t >= 1 ? NSRect(x: 0, y: 0, width: body.width, height: body.height)
+            : NSRect(x: body.width - a.to.width, y: 0, width: a.to.width, height: AgentsPill.height)
+        if t >= 1 {
+            widthAnim = nil
+            widthTimer?.invalidate()
+            widthTimer = nil
+        }
+    }
 
     init(root: NSView) {
         self.root = root
@@ -497,7 +525,9 @@ final class AgentsPillController {
         card.isHidden = !shown || expanded || Config.shared.pillsOnEdge
         // The terminal it's over places it (and moves its files-changed pill under it); the one it left moves its own back up.
         if moved { old?.needsLayout = true }
-        if relayout { if page != nil { layoutOverPage() } else { host?.needsLayout = true } }
+        // Laid out now, not at the terminal's next layout: its new content (more dots, an arrow) drawn in its old frame
+        // until then stuck out on the right before the card caught up.
+        if relayout { if page != nil { layoutOverPage() } else { host?.needsLayout = true; host?.layoutSubtreeIfNeeded() } }
     }
 
     /// Laid out again where it is: over its page, or by its terminal.
@@ -528,17 +558,21 @@ final class AgentsPillController {
         if Config.shared.pillsOnEdge, let strip = (root as? WindowRootView)?.edgeStrip, strip.superview != nil, !strip.isHidden {
             frame = NSRect(x: strip.frame.minX, y: strip.frame.minY + 6, width: strip.frame.width, height: AgentsPill.height)
         }
-        if animateWidth, frame != card.frame, !expanded {
+        if animateWidth, frame != card.frame, !expanded, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             animateWidth = false
-            // The pill at its new width now, against the card's right edge (from the card's width as it is); the card's
-            // frame, animated, reveals it to the left, the pill riding its right edge.
-            pill.frame = NSRect(x: card.body.bounds.width - frame.width, y: 0, width: frame.width, height: AgentsPill.height)
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.25
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.85, 0.25, 1)
-                card.animator().frame = frame
+            // Growing or shrinking to the left, its right edge where it is: stepped frame by frame (stepWidth).
+            widthAnim = (card.frame, frame, CACurrentMediaTime())
+            stepWidth()
+            if widthTimer == nil {
+                let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in self?.stepWidth() }
+                RunLoop.main.add(timer, forMode: .common)
+                widthTimer = timer
             }
+        } else if let a = widthAnim, !expanded {
+            // Laid out again on the way (each terminal layout asks): carry on toward where it's going now.
+            if a.to != frame { widthAnim = (card.frame, frame, CACurrentMediaTime()) }
         } else {
+            widthAnim = nil
             if !card.frame.equalTo(frame) {
                 animateWidth = false
                 card.frame = frame
