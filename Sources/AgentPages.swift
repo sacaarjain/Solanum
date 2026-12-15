@@ -21,14 +21,16 @@ import WebKit
 enum AgentPageScripts {
     static let handler = "solanumPage"
 
-    /// Catches the page's console, uncaught errors, rejected promises and failed requests, and counts requests in flight
-    /// (for waiting until the network is quiet). In every frame, from the document's start.
+    /// Catches the page's console, uncaught errors, rejected promises and failed requests, counts requests in flight
+    /// (for waiting until the network is quiet), and tells Solanum of each fetch and XMLHttpRequest as it ends (for
+    /// page_network: its status, time and headers; its bodies too while window.__solanumBodies is set). In every frame,
+    /// from the document's start. window.__solanumPage.restore() undoes it (an agent done with a user's saved site).
     static let capture = #"""
     (() => {
       if (window.__solanumPage) return;
-      window.__solanumPage = true;
       const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.solanumPage;
       if (!h) return;
+      const page = window.__solanumPage = { off: false };
       const net = window.__solanumNet = { inflight: 0, last: Date.now() };
       const fmt = a => {
         if (typeof a === 'string') return a;
@@ -41,53 +43,137 @@ enum AgentPageScripts {
         try { const s = JSON.stringify(a); return s === undefined ? String(a) : s; } catch (e) { return String(a); }
       };
       const post = (level, args, source) => {
+        if (page.off) return;
         try { h.postMessage({ level, text: Array.from(args).map(fmt).join(' '), source: source || '' }); } catch (e) {}
       };
+      const consoles = {};
       for (const level of ['log', 'info', 'debug', 'warn', 'error']) {
         const orig = console[level];
         if (typeof orig !== 'function') continue;
-        console[level] = function (...args) { post(level, args); return orig.apply(this, args); };
+        const ours = function (...args) { post(level, args); return orig.apply(this, args); };
+        consoles[level] = [orig, ours];
+        console[level] = ours;
       }
-      window.addEventListener('error', e => {
+      const onError = e => {
         const t = e.target;
         if (t && t !== window && t.tagName) {
           post('network', ["couldn't load " + t.tagName.toLowerCase() + ' ' + (t.currentSrc || t.src || t.href || '')]);
           return;
         }
         post('uncaught', [e.error || e.message], e.filename ? e.filename + ':' + e.lineno + ':' + e.colno : '');
-      }, true);
-      window.addEventListener('unhandledrejection', e => post('rejection', [e.reason]));
+      };
+      const onRejection = e => post('rejection', [e.reason]);
+      window.addEventListener('error', onError, true);
+      window.addEventListener('unhandledrejection', onRejection);
       const done = () => { net.inflight = Math.max(0, net.inflight - 1); net.last = Date.now(); };
+      // page_network: a request as it ends. Bodies only while asked for, cut to 64 KB (Solanum keeps 2 MB a page).
+      const CAP = 65536;
+      const abs = u => { try { return new URL(u, location.href).href; } catch (e) { return String(u); } };
+      const pairs = x => { try { return x ? Array.from(new Headers(x)).slice(0, 100) : []; } catch (e) { return []; } };
+      const bodyOf = b => b == null ? null : typeof b === 'string' ? b : (typeof URLSearchParams !== 'undefined' && b instanceof URLSearchParams) ? b.toString()
+        : '[' + ((b.constructor && b.constructor.name) || typeof b) + ']';
+      const cut = t => t == null ? null : t.length > CAP ? t.slice(0, CAP) : t;
+      const send = e => { if (page.off) return; try { h.postMessage(Object.assign({ kind: 'request' }, e)); } catch (x) {} };
+      const bodies = () => window.__solanumBodies === true;
       const f = window.fetch;
-      if (typeof f === 'function') window.fetch = function (input, init) {
+      const ourFetch = function (input, init) {
+        if (page.off) return f.apply(this, arguments);
         const url = typeof input === 'string' ? input : (input && input.url) || String(input);
         const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+        const want = bodies(), t0 = performance.now();
+        const e = { type: 'fetch', method, url: abs(url), reqHeaders: pairs((init && init.headers) || (input && input.headers)) };
+        if (want) e.reqBody = cut(bodyOf(init && init.body));
         net.inflight++; net.last = Date.now();
         return f.apply(this, arguments).then(
-          r => { done(); if (!r.ok) post('network', [method + ' ' + url + ' → ' + r.status + (r.statusText ? ' ' + r.statusText : '')]); return r; },
-          err => { done(); post('network', [method + ' ' + url + ' failed: ' + fmt(err)]); throw err; });
-      };
-      const X = window.XMLHttpRequest && XMLHttpRequest.prototype;
-      if (X) {
-        const open = X.open, send = X.send;
-        X.open = function (method, url) { this.__solanum = [String(method || 'GET').toUpperCase(), String(url)]; return open.apply(this, arguments); };
-        X.send = function () {
-          net.inflight++; net.last = Date.now();
-          this.addEventListener('loadend', () => {
+          r => {
             done();
-            const [m, u] = this.__solanum || ['GET', ''];
-            if (this.status === 0 || this.status >= 400) post('network', [m + ' ' + u + (this.status ? ' → ' + this.status + (this.statusText ? ' ' + this.statusText : '') : ' failed')]);
-          });
-          return send.apply(this, arguments);
+            if (!r.ok) post('network', [method + ' ' + url + ' → ' + r.status + (r.statusText ? ' ' + r.statusText : '')]);
+            Object.assign(e, { status: r.status, statusText: r.statusText, ms: performance.now() - t0, resHeaders: Array.from(r.headers).slice(0, 100),
+              size: +r.headers.get('content-length') || null, mime: r.headers.get('content-type') || '' });
+            if (r.url) e.url = r.url;
+            // A stream (server-sent events) never ends, and a big download isn't read twice.
+            if (want && !/event-stream/.test(e.mime) && !(e.size > 5e6)) {
+              try { r.clone().text().then(t => { e.resBody = cut(t); e.resLength = t.length; send(e); }, () => send(e)); } catch (x) { send(e); }
+            } else send(e);
+            return r;
+          },
+          err => { done(); post('network', [method + ' ' + url + ' failed: ' + fmt(err)]); e.ms = performance.now() - t0; e.error = fmt(err); send(e); throw err; });
+      };
+      if (typeof f === 'function') window.fetch = ourFetch;
+      const X = window.XMLHttpRequest && XMLHttpRequest.prototype;
+      const xo = X && X.open, xs = X && X.send, xh = X && X.setRequestHeader;
+      if (X) {
+        X.open = function (method, url) {
+          if (!page.off) this.__solanum = { type: 'xhr', method: String(method || 'GET').toUpperCase(), url: abs(String(url)), reqHeaders: [] };
+          return xo.apply(this, arguments);
+        };
+        X.setRequestHeader = function (k, v) { if (this.__solanum && this.__solanum.reqHeaders.length < 100) this.__solanum.reqHeaders.push([String(k), String(v)]); return xh.apply(this, arguments); };
+        X.send = function (body) {
+          const e = this.__solanum;
+          if (e && !page.off) {
+            const want = bodies(), t0 = performance.now();
+            if (want) e.reqBody = cut(bodyOf(body));
+            net.inflight++; net.last = Date.now();
+            this.addEventListener('loadend', () => {
+              done();
+              if (this.status === 0 || this.status >= 400) post('network', [e.method + ' ' + e.url + (this.status ? ' → ' + this.status + (this.statusText ? ' ' + this.statusText : '') : ' failed')]);
+              const resHeaders = String(this.getAllResponseHeaders() || '').trim().split(/[\r\n]+/).filter(Boolean).slice(0, 100)
+                .map(l => { const i = l.indexOf(':'); return [l.slice(0, i).trim(), l.slice(i + 1).trim()]; });
+              Object.assign(e, { status: this.status, statusText: this.statusText, ms: performance.now() - t0, resHeaders,
+                mime: this.getResponseHeader('content-type') || '', size: +this.getResponseHeader('content-length') || null });
+              if (!this.status) e.error = 'no answer (network error, CORS, or stopped)';
+              if (want) {
+                try {
+                  const t = this.responseType === '' || this.responseType === 'text' ? this.responseText : this.responseType === 'json' ? JSON.stringify(this.response) : null;
+                  if (t != null) { e.resBody = cut(t); e.resLength = t.length; }
+                } catch (x) {}
+              }
+              send(e);
+            });
+          }
+          return xs.apply(this, arguments);
         };
       }
-      try { new PerformanceObserver(() => { net.last = Date.now(); }).observe({ type: 'resource' }); } catch (e) {}
+      const ours = X ? { open: X.open, send: X.send, setRequestHeader: X.setRequestHeader } : {};
+      let po = null;
+      try { po = new PerformanceObserver(() => { net.last = Date.now(); }); po.observe({ type: 'resource' }); } catch (e) {}
+      page.restore = () => {
+        page.off = true;
+        for (const level in consoles) if (console[level] === consoles[level][1]) console[level] = consoles[level][0];
+        if (window.fetch === ourFetch) window.fetch = f;
+        // Each put back only if it's still ours (one the page wrapped after us keeps working, ours inside it off).
+        if (X) { if (X.open === ours.open) X.open = xo; if (X.send === ours.send) X.send = xs; if (X.setRequestHeader === ours.setRequestHeader) X.setRequestHeader = xh; }
+        window.removeEventListener('error', onError, true);
+        window.removeEventListener('unhandledrejection', onRejection);
+        if (po) po.disconnect();
+      };
     })();
     """#
 
+    /// Turns page_network's bodies on in a page from its start (in every frame), added beside the capture.
+    static let bodiesOn = "window.__solanumBodies = true;"
+
     static func install(in uc: WKUserContentController, relay: Relay) {
-        uc.addUserScript(WKUserScript(source: capture, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        setScripts(in: uc, bodies: false)
+        uc.removeScriptMessageHandler(forName: handler)
         uc.add(relay, name: handler)
+    }
+
+    /// The scripts the pages to come start with: the capture, and (bodies) page_network's bodies on. The handler is left
+    /// as it is: replacing it would cut off the page there now.
+    static func setScripts(in uc: WKUserContentController, bodies: Bool) {
+        uc.removeAllUserScripts()
+        if bodies { uc.addUserScript(WKUserScript(source: bodiesOn, injectionTime: .atDocumentStart, forMainFrameOnly: false)) }
+        uc.addUserScript(WKUserScript(source: capture, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    }
+
+    /// Takes it out again: from the pages to come, and (restore) from the page there now. Web Pages adds no other
+    /// scripts or handlers of its own.
+    static func uninstall(from w: WKWebView) {
+        let uc = w.configuration.userContentController
+        uc.removeAllUserScripts()
+        uc.removeScriptMessageHandler(forName: handler)
+        w.evaluateJavaScript("window.__solanumPage && window.__solanumPage.restore && window.__solanumPage.restore(); window.__solanumBodies = false; undefined", completionHandler: nil)
     }
 
     /// Hands the page's messages to its WebPagesView, without keeping it (the web view's content controller keeps this).
@@ -258,15 +344,18 @@ enum AgentPageScripts {
       };
       const focusables = () => Array.from(document.querySelectorAll('a[href], button, input, select, textarea, [tabindex], [contenteditable=""], [contenteditable=true]'))
         .filter(e => !e.disabled && e.tabIndex >= 0 && visible(e));
-      const press = (el, key, code) => {
+      const press = (el, key, code, mods) => {
         if (el && el.focus && el !== document.activeElement) el.focus({ preventScroll: true });
         el = el || document.activeElement || document.body;
-        const o = { key, code, bubbles: true, cancelable: true, composed: true };
+        const m = mods || [];
+        const o = { key, code, bubbles: true, cancelable: true, composed: true,
+          metaKey: m.includes('meta'), ctrlKey: m.includes('ctrl'), altKey: m.includes('alt'), shiftKey: m.includes('shift') };
+        const chord = (o.metaKey || o.ctrlKey || o.altKey);
         const ok = el.dispatchEvent(new KeyboardEvent('keydown', o));
         const printable = key.length === 1;
         if (ok && (printable || key === 'Enter')) el.dispatchEvent(new KeyboardEvent('keypress', o));
         let did = '';
-        if (ok) {
+        if (ok && !chord) {
           const text = (el.tagName === 'INPUT' && !['checkbox', 'radio', 'submit', 'button'].includes(el.type)) || el.tagName === 'TEXTAREA';
           if (printable && text) {
             const s = el.selectionStart ?? el.value.length, e = el.selectionEnd ?? s;
@@ -292,7 +381,8 @@ enum AgentPageScripts {
           }
         }
         el.dispatchEvent(new KeyboardEvent('keyup', o));
-        return 'Pressed ' + key + ' in ' + (el === document.body ? 'the page' : describe(el)) + (ok ? did : ' (the page stopped it: preventDefault)') + '.';
+        const name = m.map(x => ({ meta: 'Cmd', ctrl: 'Ctrl', alt: 'Option', shift: 'Shift' })[x]).concat([key]).join('+');
+        return 'Pressed ' + name + ' in ' + (el === document.body ? 'the page' : describe(el)) + (ok ? did : ' (the page stopped it: preventDefault)') + '.';
       };
       const select = (el, want) => {
         if (el.tagName !== 'SELECT') {
@@ -373,7 +463,7 @@ enum AgentPageScripts {
           return s === undefined ? JSON.stringify(String(v)) : s;
         } catch (e) { return JSON.stringify(String(v)); }
       };
-      return { norm, find, present, describe, click, fill, press, select, hover, scroll, outline, json, submitFrom };
+      return { norm, find, present, describe, click, fill, press, select, hover, scroll, outline, json, submitFrom, center, covered, visible };
     })();
     """#
 
@@ -518,7 +608,7 @@ extension Projects {
     }
 
     /// The page and its web view, on the main thread; an error reply if it isn't the caller's.
-    private static func resolvePage(_ req: ProjectTools.Request) -> Result<AgentPageRef, Reply> {
+    static func resolvePage(_ req: ProjectTools.Request) -> Result<AgentPageRef, Reply> {
         onMain {
             guard let pane = caller(req) else { return .failure(Reply(notInSolanum)) }
             switch ownPage(req.args["tab"] as? String, of: pane) {
@@ -554,7 +644,7 @@ extension Projects {
     }
 
     /// The page's title and address, and whether it's loading or shows a notice instead.
-    private static func status(_ r: AgentPageRef) -> String {
+    static func status(_ r: AgentPageRef) -> String {
         onMain {
             let w = r.web
             var s = "\(r.id): " + ((w.title ?? "").isEmpty ? "(no title)" : "\"\(w.title!)\"") + " at " + (w.url?.absoluteString ?? "-")
@@ -566,7 +656,7 @@ extension Projects {
 
     /// Until the page has loaded (or `timeout`): whether it has.
     @discardableResult
-    private static func waitLoaded(_ w: WKWebView, timeout: TimeInterval) -> Bool {
+    static func waitLoaded(_ w: WKWebView, timeout: TimeInterval) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while onMain({ w.isLoading }) {
             if Date() >= end { return false }
@@ -940,12 +1030,12 @@ extension Projects {
         return ProjectTools.reply(text, error: failed)
     }
 
-    private static func targetArgs(_ t: PageTools.Target) -> [String: Any] {
+    static func targetArgs(_ t: PageTools.Target) -> [String: Any] {
         ["selector": t.selector ?? NSNull(), "text": t.text ?? NSNull()]
     }
 
     /// One action; what it did, in words.
-    private static func act(_ a: PageTools.Action, on r: AgentPageRef) -> Result<String, ProjectTools.ProjectError> {
+    static func act(_ a: PageTools.Action, on r: AgentPageRef) -> Result<String, ProjectTools.ProjectError> {
         func js(_ body: String, _ args: [String: Any], settle: Bool = true) -> Result<String, ProjectTools.ProjectError> {
             if let p = onMain({ r.page.agentProblem }) { return .failure(.init("The page isn't showing. " + p)) }
             switch runJS(r.web, body, args: args) {
@@ -957,20 +1047,30 @@ extension Projects {
             }
         }
         switch a {
-        case .click(let t):
+        case .click(let t, real: true):
+            return realClick(t, on: r)
+        case .click(let t, real: false):
             return js("return __S.click(__S.find(__a.t, 'click'));", ["t": targetArgs(t)])
         case .fill(let t, let value, let submit):
             return js("return __S.fill(__S.find(__a.t, 'field'), __a.value, __a.submit);", ["t": targetArgs(t), "value": value, "submit": submit], settle: submit)
-        case .press(let key, let t):
-            let k = PageTools.key(key)
-            return js("return __S.press(__a.t.selector || __a.t.text ? __S.find(__a.t, 'any') : null, __a.key, __a.code);", ["t": targetArgs(t), "key": k.key, "code": k.code])
+        case .press(let key, let t, real: true):
+            return realPress(key, target: t, on: r)
+        case .press(let key, let t, real: false):
+            let chord = PageTools.chord(key)
+            let k = PageTools.key(chord.key)
+            return js("return __S.press(__a.t.selector || __a.t.text ? __S.find(__a.t, 'any') : null, __a.key, __a.code, __a.mods);",
+                      ["t": targetArgs(t), "key": k.key, "code": k.code, "mods": chord.modifiers])
         case .scroll(let t, let to, let by):
             return js("return __S.scroll(__a.t.selector || __a.t.text ? __S.find(__a.t, 'any') : null, __a.to, __a.by);",
                       ["t": targetArgs(t), "to": to ?? NSNull(), "by": by.map { NSNumber(value: $0) } ?? NSNull()], settle: false)
         case .select(let t, let option):
             return js("return __S.select(__S.find(__a.t, 'select'), __a.option);", ["t": targetArgs(t), "option": option])
-        case .hover(let t):
+        case .hover(let t, real: true):
+            return realHover(t, on: r)
+        case .hover(let t, real: false):
             return js("return __S.hover(__S.find(__a.t, 'any'));", ["t": targetArgs(t)], settle: false)
+        case .drag(let t, let to, let by, let moves):
+            return drag(t, to: to, by: by, moves: moves, on: r)
         case .navigate(let where_):
             let w = r.web
             switch where_.lowercased() {
@@ -1028,7 +1128,7 @@ extension Projects {
     }
 
     /// After a click or a key: a moment for what it set off, and if that's a new page, until it's loaded.
-    private static func settleAfter(_ w: WKWebView) {
+    static func settleAfter(_ w: WKWebView) {
         pause(0.3)
         waitLoaded(w, timeout: 15)
     }

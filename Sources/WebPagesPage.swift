@@ -83,6 +83,16 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         observers.append(NotificationCenter.default.addObserver(forName: .solanumWebSitesChanged, object: nil, queue: .main) { [weak self] _ in
             self?.sitesChanged()
         })
+        // Safari's Web Inspector for the user's own sites, as Settings say (an agent's page always has it).
+        observers.append(NotificationCenter.default.addObserver(forName: .solanumConfigChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.updateInspectable()
+        })
+        // An agent done with a saved site of the user's lets go of it (its capture comes out).
+        for name in [Notification.Name.solanumAgentsChanged, .solanumProjectsChanged] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.checkAgentGone()
+            })
+        }
         // A page an agent opened (open_page) starts on its site, not the user's last.
         if let use = Self.starting {
             Self.starting = nil
@@ -189,6 +199,8 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         let agent = agentUse?.site == site.id
         if agent { AgentPageScripts.install(in: cfg.userContentController, relay: relay) }
         let w = PageWebView(frame: webArea, configuration: cfg)
+        // Safari's Web Inspector (Develop menu) can attach: an agent's page always, the user's sites as Settings say.
+        w.isInspectable = agent || Config.shared.webInspector
         if agent { startConsole(w) }
         w.navigationDelegate = self
         w.uiDelegate = self
@@ -370,6 +382,9 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         switch Self.policy(url) {
         case .allow:
             if main { heading[id] = url }
+            if networks[ObjectIdentifier(w)] != nil {
+                pendingLoads[ObjectIdentifier(w), default: [:]][url.absoluteString] = (a.request.httpMethod ?? "GET", a.request.allHTTPHeaderFields ?? [:], Date())
+            }
             decisionHandler(.allow)
         case .insecure:
             decisionHandler(.cancel)
@@ -393,6 +408,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
     }
 
     func webView(_ w: WKWebView, decidePolicyFor r: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if networks[ObjectIdentifier(w)] != nil { recordLoad(w, r) }
         let disposition = (r.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
         decisionHandler(disposition.hasPrefix("attachment") || !r.canShowMIMEType ? .download : .allow)
     }
@@ -409,6 +425,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
 
     func webView(_ w: WKWebView, didFinish navigation: WKNavigation!) {
         guard let id = siteId(of: w) else { return }
+        pendingLoads[ObjectIdentifier(w)] = nil
         if let url = w.url { store.lastURL[id] = url }
         bar.needsDisplay = true
         if let site = store.site(id), problems[id] == nil { WebShortcuts.fetchIfNeeded(site, from: w) }
@@ -420,6 +437,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
 
     private func failed(_ w: WKWebView, _ error: Error) {
         guard let id = siteId(of: w) else { return }
+        if networks[ObjectIdentifier(w)] != nil { recordFailedLoad(w, error) }
         bar.needsDisplay = true
         let e = error as NSError
         let url = (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? heading[id] ?? w.url ?? store.site(id)?.address
@@ -585,17 +603,27 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
     /// The agent's page's web view.
     var agentWeb: WKWebView? { agentUse.flatMap { webs[$0.site] } }
 
-    /// Each agent's web view's console (page_console), and when it began.
+    /// Each agent's web view's console (page_console) and network (page_network), and when they began.
     private var consoles: [ObjectIdentifier: PageConsole] = [:]
+    private var networks: [ObjectIdentifier: PageNetwork] = [:]
     private var consoleStart: [ObjectIdentifier: Date] = [:]
+    /// Whether page_network keeps bodies, by web view.
+    private var bodiesOn: Set<ObjectIdentifier> = []
+    /// Pages and frames on their way, by address: how they were asked for, for page_network.
+    private var pendingLoads: [ObjectIdentifier: [String: (method: String, headers: [String: String], start: Date)]] = [:]
+    /// Whether the agent's pane has been seen running an agent (so its stopping means it's done).
+    private var agentSeen = false
     private lazy var relay = AgentPageScripts.Relay(self)
 
     /// This page becomes the agent's, on its site (shown now), its console caught from here on.
     func attachAgent(_ use: AgentUse) {
+        // Another site of the user's it had: let go of that one.
+        if let old = agentUse, old.site != use.site, !store.isAgentSite(old.site), let w = webs[old.site] { release(w, site: old.site) }
         agentUse = use
         select(use.site)
         guard let w = webs[use.site], consoles[ObjectIdentifier(w)] == nil else { return }
         AgentPageScripts.install(in: w.configuration.userContentController, relay: relay)
+        w.isInspectable = true
         startConsole(w)
         // The page already there gets it now; the next ones get it as they start.
         w.evaluateJavaScript(AgentPageScripts.capture, completionHandler: nil)
@@ -615,15 +643,136 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
 
     private func startConsole(_ w: WKWebView) {
         consoles[ObjectIdentifier(w)] = PageConsole()
+        networks[ObjectIdentifier(w)] = PageNetwork()
         consoleStart[ObjectIdentifier(w)] = Date()
     }
 
-    /// A message from a page's console (AgentPageScripts.capture).
+    /// The agent's capture out of a saved site's web view (the agent's done with it): its console and network no
+    /// longer caught, its page put back as it was, Safari's inspector as Settings say.
+    private func release(_ w: WKWebView, site: String) {
+        let k = ObjectIdentifier(w)
+        AgentPageScripts.uninstall(from: w)
+        consoles[k] = nil
+        networks[k] = nil
+        consoleStart[k] = nil
+        pendingLoads[k] = nil
+        bodiesOn.remove(k)
+        w.isInspectable = Config.shared.webInspector
+    }
+
+    /// The agent's done when its pane is gone, or stopped running the agent it was seen running: a saved site of the
+    /// user's is let go of (its page stays, the user's). A site of the agent's own (by address) stays as it is.
+    private func checkAgentGone() {
+        guard let use = agentUse, !store.isAgentSite(use.site) else { return }
+        let pane = Projects.allPanes.first { $0.paneID == use.pane }
+        let running = pane != nil && AgentsRunning.shared.all.contains { $0.pane === pane }
+        if running { agentSeen = true; return }
+        guard pane == nil || agentSeen else { return }
+        if let w = webs[use.site] { release(w, site: use.site) }
+        agentUse = nil
+        agentSeen = false
+        refresh()
+    }
+
+    /// Safari's inspector on each web view: an agent's always, the user's as Settings say.
+    private func updateInspectable() {
+        for (id, w) in webs { w.isInspectable = agentUse?.site == id || Config.shared.webInspector }
+    }
+
+    /// page_network's bodies for the agent's page, from now on (on: every frame, pages to come too).
+    func setAgentBodies(_ on: Bool) {
+        guard let w = agentWeb, networks[ObjectIdentifier(w)] != nil else { return }
+        let k = ObjectIdentifier(w)
+        guard bodiesOn.contains(k) != on else { return }
+        AgentPageScripts.setScripts(in: w.configuration.userContentController, bodies: on)
+        if on { bodiesOn.insert(k) } else { bodiesOn.remove(k) }
+        w.evaluateJavaScript("window.__solanumBodies = \(on); undefined", completionHandler: nil)
+    }
+
+    var agentBodies: Bool { agentWeb.map { bodiesOn.contains(ObjectIdentifier($0)) } ?? false }
+
+    /// A page or frame's answer, for page_network.
+    private func recordLoad(_ w: WKWebView, _ r: WKNavigationResponse) {
+        let k = ObjectIdentifier(w)
+        let url = r.response.url?.absoluteString ?? ""
+        let asked = pendingLoads[k]?.removeValue(forKey: url)
+        var e = PageNetwork.Entry()
+        e.kind = r.isForMainFrame ? "document" : "frame"
+        e.method = asked?.method ?? "GET"
+        e.url = url
+        e.mime = r.response.mimeType ?? ""
+        if let h = r.response as? HTTPURLResponse {
+            e.status = h.statusCode
+            e.statusText = HTTPURLResponse.localizedString(forStatusCode: h.statusCode)
+            e.responseHeaders = h.allHeaderFields.map { ["\($0.key)", "\($0.value)"] }.sorted { $0[0].lowercased() < $1[0].lowercased() }
+        } else {
+            e.status = 200
+        }
+        if r.response.expectedContentLength >= 0 { e.size = Int(r.response.expectedContentLength) }
+        if let asked {
+            e.ms = Date().timeIntervalSince(asked.start) * 1000
+            e.requestHeaders = asked.headers.map { [$0.key, $0.value] }.sorted { $0[0] < $1[0] }
+        }
+        networks[k]?.add(e)
+    }
+
+    /// A page that never answered, for page_network.
+    private func recordFailedLoad(_ w: WKWebView, _ error: Error) {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+        if ns.domain == "WebKitErrorDomain" && (ns.code == 102 || ns.code == 204) { return }
+        let url = (ns.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.absoluteString ?? w.url?.absoluteString ?? ""
+        let asked = pendingLoads[ObjectIdentifier(w)]?.removeValue(forKey: url)
+        var e = PageNetwork.Entry()
+        e.kind = "document"
+        e.method = asked?.method ?? "GET"
+        e.url = url
+        e.error = ns.localizedDescription
+        if let asked { e.ms = Date().timeIntervalSince(asked.start) * 1000 }
+        networks[ObjectIdentifier(w)]?.add(e)
+    }
+
+    /// The agent's network: what's new (or all of it), with how many were missed; nil if it isn't caught.
+    func readNetwork(all: Bool, filter: String?, failedOnly: Bool) -> (entries: [PageNetwork.Entry], missed: Int, start: Date)? {
+        guard let w = agentWeb, let start = consoleStart[ObjectIdentifier(w)], var n = networks[ObjectIdentifier(w)] else { return nil }
+        let r = n.read(all: all, filter: filter, failedOnly: failedOnly)
+        networks[ObjectIdentifier(w)] = n
+        return (r.entries, r.missed, start)
+    }
+
+    /// One of the agent's requests by its number, and when its page opened.
+    func networkEntry(_ seq: Int) -> (entry: PageNetwork.Entry?, start: Date)? {
+        guard let w = agentWeb, let start = consoleStart[ObjectIdentifier(w)], let n = networks[ObjectIdentifier(w)] else { return nil }
+        return (n.entry(seq), start)
+    }
+
+    /// A message from a page's capture (AgentPageScripts.capture): its console, or a request that ended.
     func consoleMessage(_ m: WKScriptMessage) {
         guard let w = m.webView, consoles[ObjectIdentifier(w)] != nil, let d = m.body as? [String: Any] else { return }
+        if d["kind"] as? String == "request" { return networkMessage(w, d) }
         var source = d["source"] as? String ?? ""
         if source.isEmpty, !m.frameInfo.isMainFrame { source = "frame " + (m.frameInfo.request.url?.absoluteString ?? "") }
         consoles[ObjectIdentifier(w)]?.add(level: d["level"] as? String ?? "log", text: d["text"] as? String ?? "", source: source)
+    }
+
+    private func networkMessage(_ w: WKWebView, _ d: [String: Any]) {
+        func pairs(_ v: Any?) -> [[String]] { (v as? [Any] ?? []).compactMap { ($0 as? [Any])?.map { "\($0)" } } }
+        var e = PageNetwork.Entry()
+        e.kind = d["type"] as? String == "xhr" ? "xhr" : "fetch"
+        e.method = d["method"] as? String ?? "GET"
+        e.url = d["url"] as? String ?? ""
+        e.status = (d["status"] as? NSNumber)?.intValue
+        e.statusText = d["statusText"] as? String ?? ""
+        e.ms = (d["ms"] as? NSNumber)?.doubleValue
+        e.size = (d["size"] as? NSNumber)?.intValue
+        e.mime = d["mime"] as? String ?? ""
+        e.requestHeaders = pairs(d["reqHeaders"])
+        e.responseHeaders = pairs(d["resHeaders"])
+        e.error = d["error"] as? String ?? ""
+        e.requestBody = d["reqBody"] as? String
+        e.responseBody = d["resBody"] as? String
+        if let n = (d["resLength"] as? NSNumber)?.intValue, let b = e.responseBody, n > b.count { e.responseLength = n }
+        networks[ObjectIdentifier(w)]?.add(e)
     }
 
     /// The agent's console: what's new (or all of it), as lines, with how many were missed; nil if it isn't caught.
@@ -660,6 +809,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         let sites = store.sites.map { "\($0.name)=\($0.url)\($0.pins.isEmpty ? "" : " pins=\($0.pins)")\($0.pinned ? " pinned" : "")" }
         var s = "web: sites [\(sites.joined(separator: ", "))] current=\(currentSite?.name ?? "-")"
         if let w = web { s += " url=\(w.url?.absoluteString ?? "-") title=\(w.title ?? "-") loading=\(w.isLoading) back=\(w.canGoBack)" }
+        if let w = web { s += " inspectable=\(w.isInspectable) captured=\(consoles[ObjectIdentifier(w)] != nil)" }
         // Where it is in the window, from its top left (for click-at).
         if let w = web, let c = w.window?.contentView {
             let r = w.convert(w.bounds, to: c)
