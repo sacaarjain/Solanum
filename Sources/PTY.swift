@@ -43,9 +43,15 @@ final class PTYProcess {
         let cDir = strdup(cwd ?? NSHomeDirectory())
         let cHome = strdup(NSHomeDirectory())
 
+        // Everything Solanum has open is closed in the child, or the shell would hold on to it: a git command running
+        // just then has its pipes in there, and whoever reads them would wait for the shell to exit, not just for git.
+        let descriptors = min(getdtablesize(), 4096)
+
         var master: Int32 = -1
         let child = forkpty(&master, nil, &t, &ws)
         if child == 0 {
+            var d: Int32 = 3
+            while d < descriptors { close(d); d += 1 }
             if chdir(cDir) != 0 { _ = chdir(cHome) }
             execve(cExe, argv, envp)
             _exit(127)
