@@ -17,7 +17,7 @@ app="${SOLANUM_APP:-$root/build/Solanum.app/Contents/MacOS/Solanum}"
 work="${PARITY_WORK:-${TMPDIR:-/tmp}/solanum-parity}"
 windows="${1:-}"
 out="${2:-$work/side-by-side}"
-all="agents-empty agents-project agents-rows pill-folded pill-open edge-folded edge-open review chat chat-question chat-picture web web-add new-project new-worker clean-up split"
+all="agents-empty agents-project agents-rows pill-folded pill-open edge-folded edge-open review chat chat-question chat-picture web web-add new-project new-worker clean-up split webpages-tab webpages-menu webpages-many webpages-empty webpages-popover webpages-tile-menu webpages-strip-150 webpages-statusbar"
 
 # Puts each scene's Mac snapshot (from this run, or the last one) beside Windows'.
 compose() {
@@ -90,11 +90,18 @@ plain_session() { session 2 "" "$(first_tabs),$(tab Solanum "$repo")"; }
 # The project's agents: the Lead done, w1 working, w2 ready to review, w3 asking.
 project_states="pretend-claude:done,worker-pretend:w1:working:120:14:0:Edit Sources/Login.swift,worker-pretend:w2:done:48:6:2,worker-pretend:w3:waiting:5:1:0"
 
+# Web Pages' sites: Docs, pinned, at an address nothing answers; for "webpages-many", seven more on the local network.
+docs_site='{"id":"parity-docs","name":"Docs","pinned":true,"pins":{},"url":"http://127.0.0.1:9/"}'
+many_sites="$(python3 -c '
+import json
+names = ["Router", "Home file drop", "Grafana dashboard", "Printer", "Pi-hole", "Synology NAS", "Home Assistant"]
+print(",".join(json.dumps({"id": "parity-%d" % i, "name": n, "pinned": False, "pins": {}, "url": "https://192.168.1.%d/" % (i + 10)}) for i, n in enumerate(names)))')"
+
 # MARK: Scenes
 # Each sets: session, placement (edge | over), actions, and optionally theme and delay.
 
 scene() {
-  side=files project=0 placement=edge actions="" theme="" delay=7 chat=false
+  side=files project=0 placement=edge actions="" theme="" delay=7 chat=false sites="$docs_site"
   case "$1" in
     agents-empty) side=agents ;;
     agents-project) side=agents project=1; actions="$project_states" ;;
@@ -119,6 +126,16 @@ scene() {
     new-worker) side=agents project=1; actions="$project_states,add-worker-sheet" ;;
     clean-up) side=agents; actions="sleep:2,clean-up-worktrees" ;;
     split) project=1; actions="$project_states,split-columns" ;;
+    # Web Pages (WebPagesParityWindowTest.swift): opened from its icon on the edge strip, in a tab of its own.
+    webpages-tab) delay=9; actions="edge-press:ext.web-pages" ;;
+    webpages-menu) delay=9; actions="edge-press:ext.web-pages,sleep:2,web-menu:Docs" ;;
+    webpages-many) delay=9; sites="$docs_site,$many_sites"; actions="edge-press:ext.web-pages" ;;
+    webpages-empty) sites=""; actions="edge-press:ext.web-pages" ;;
+    webpages-popover) actions="edge-press:extensions" ;;
+    webpages-tile-menu) actions="edge-menu:ext.web-pages" ;;
+    # (Windows' is at 150%; the Mac's, at 2x, is scaled to 1.5x to compare.)
+    webpages-strip-150) ;;
+    webpages-statusbar) placement=over; actions="extensions-menu" ;;
     *) echo "No scene $1" >&2; return 1 ;;
   esac
   if [ "$project" = 1 ]; then session="$(project_session)"; else session="$(plain_session)"; fi
@@ -132,7 +149,7 @@ for name in ${SCENES:-$all}; do
   printf 'pill-placement = %s\nclaude-chat = %s\n' "$placement" "$chat" > "$cfg/config"
   [ -n "$theme" ] && printf 'theme = %s\n' "$theme" >> "$cfg/config"
   echo '{"installed":["web-pages"]}' > "$cfg/extensions.json"
-  echo '{"sites":[{"id":"parity-docs","name":"Docs","pinned":true,"pins":{},"url":"http://127.0.0.1:9/"}]}' > "$cfg/extensions/web-pages/sites.json"
+  printf '{"sites":[%s]}' "$sites" > "$cfg/extensions/web-pages/sites.json"
   cp "$here/theme.json" "$here/background.jpg" "$cfg/themes/"
   printf '%s' "$session" > "$work/mac/$name.session.json"
   # Sleeps need the actions early and time after them.

@@ -1294,6 +1294,7 @@ final class TerminalWindow {
         if layout.dropGap != nil, let g = dragGhost { chrome.dropGhost = (g.title, g.glyph) }
         chrome.tabIcons = panes.map { p -> TabIcon in
             if let agent = p.agentShown { return .agent(agent) }
+            if !p.showsTerminal, p.editors.indices.contains(p.activeEditor), let ext = p.editors[p.activeEditor].extensionIcon { return .extensionIcon(ext) }
             if !p.showsTerminal, p.editors.indices.contains(p.activeEditor) {
                 return .file(p.editors[p.activeEditor].glyph, name: p.editors[p.activeEditor].fileName)
             }

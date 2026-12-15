@@ -428,6 +428,11 @@ struct WindowChrome {
             if !(name.map { FileIcons.draw(name: $0, directory: false, x: promptX, y: (r.midY - side / 2).rounded(), size: side, on: canvas, alpha: active ? 1 : 0.65) } ?? false) {
                 sol_canvas_draw_icon(canvas.raw, promptX, r.y, (15 * scale).rounded(), r.height, glyph, 11 * scale, fg, active ? 1 : 0.65)
             }
+        case .extensionIcon(let id):
+            let side = (14 * scale).rounded()
+            if !active { sol_canvas_push_opacity(canvas.raw, 0.65) }
+            ExtensionIconWindows.draw(id, on: canvas, in: UIRect(x: promptX, y: (r.midY - side / 2).rounded(), width: side, height: side))
+            if !active { sol_canvas_pop_opacity(canvas.raw) }
         case .dot(let running):
             // Green while a command runs, red when the last one failed: not the accent, which can be orange or red.
             let d = 6 * scale

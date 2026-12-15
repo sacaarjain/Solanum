@@ -8,6 +8,8 @@ enum TabIcon {
     case agent(AgentInfo)
     /// A file tab's icon (Segoe Fluent Icons), as its sub-tab shows, and its file's name for the icon pack's.
     case file(UInt16, name: String?)
+    /// An extension's page's tab: the extension's own icon (Web Pages' globe on its blue tile), as on the Mac.
+    case extensionIcon(String)
     /// A command running (green) or the last one failed (red), in the prompt's place, as on the Mac.
     case dot(running: Bool)
 }
