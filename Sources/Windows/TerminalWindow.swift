@@ -1810,6 +1810,9 @@ final class TerminalWindow {
                 }
             } else if menu != nil || dialog != nil {
                 // A menu or a question takes no text.
+            } else if palette == nil, promptPanel.takesCharacters {
+                // A comment on a worker's diff, in the files-changed panel's review.
+                _ = promptPanel.typed(UInt16(truncatingIfNeeded: wParam))
             } else if notices.hasFocusedField {
                 if notices.typed(UInt16(truncatingIfNeeded: wParam)) { invalidate() }
             } else if !panes.isEmpty, activePane.hasQuestion {
@@ -4737,7 +4740,7 @@ final class TerminalWindow {
             let top = find.maxY - 2 * scale
             terminal = UIRect(x: terminal.x, y: top, width: terminal.width, height: max(0, terminal.maxY - top))
         }
-        let files = edgeStrip.filesForTest ?? (AppSettings.shared.filesChangedPill && promptPanel.shows(over: pane) ? pane.promptChanges.files : nil)
+        let files = edgeStrip.filesForTest ?? promptPanel.stripFiles(over: pane)
         edgeStrip.draw(on: target, strip: layout.edgeStrip, terminal: terminal, scale: scale, here: pane, files: files,
                        panelOpen: agentsPill.expanded || promptPanel.expanded)
     }
@@ -7347,6 +7350,7 @@ final class TerminalWindow {
             PaletteItem(title: "Close Window", category: "Window", shortcut: "Alt+F4") { [weak self] in self?.pressCaptionButton(.close) },
         ]
         items += Projects.paletteItems(for: self)
+        items += ProjectReview.paletteItems(for: self)
         if isSplit {
             items.append(PaletteItem(title: "Close Split", category: "Shell", shortcut: "Ctrl+Alt+W") { [weak self] in self?.closeSplit() })
             items.append(PaletteItem(title: "Focus Other Split", category: "Window") { [weak self] in self?.focusOtherColumn() })
@@ -7656,6 +7660,8 @@ final class TerminalWindow {
         }
         if promptPanel.expanded, palette == nil {
             if promptPanel.key(key, ctrl: ctrl, copy: { [weak self] text in self?.activePane.setClipboard(text) }) { return true }
+            // A review comment being written: what's typed is its (as WM_CHAR).
+            if promptPanel.takesCharacters { return false }
             // Typing anything else goes to the terminal, and the panel folds.
             if ![Win.VK_SHIFT, Win.VK_CONTROL, Win.VK_MENU].contains(key) { promptPanel.collapse() }
         }
