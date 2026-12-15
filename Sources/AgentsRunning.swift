@@ -806,17 +806,25 @@ final class AgentsPill: PageCanvas {
         return (cut, canFold, total)
     }
     private static let moreFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
-    private static let arrowW: CGFloat = 16
+    // The fold arrow: 4 wide, 4 after what's before it. Its drawn right end (the 1.5 stroke's round cap reaching 0.75
+    // past it) as far from the pill's edge as the sparkles' glyph is from the other, 12 (`endPad`); or `badgeGap` before
+    // the badge, which sits `badgeEnd` from the edge.
+    private static let arrowW: CGFloat = 8
+    private static let endPad: CGFloat = 13, badgeGap: CGFloat = 6, badgeEnd: CGFloat = 8
 
     var preferredWidth: CGFloat {
         if AgentsRunning.shared.announcing != nil { return 34 + PageCanvas.textWidth(label, Self.font) + 14 }
         let s = spots
         let shown = s.runs.flatMap(\.spots)
         let dots = shown.reduce(CGFloat(0)) { $0 + Self.slot($1.entry) } + CGFloat(max(0, s.runs.count - 1)) * Self.runGap
-        var w = 32 + PageCanvas.textWidth(label, Self.font) + (dots > 0 ? 8 + dots : 0) + 12
+        var w = 32 + PageCanvas.textWidth(label, Self.font) + (dots > 0 ? 8 + dots : 0)
         if s.total > shown.count { w += 2 + PageCanvas.textWidth("+\(s.total - shown.count)", Self.moreFont) + 2 }
         if s.canFold { w += Self.arrowW }
-        if let b = badge { w += 6 + PageCanvas.textWidth(b, Self.badgeFont) + 12 }
+        if let b = badge {
+            w += (s.canFold ? Self.badgeGap : 4) + PageCanvas.textWidth(b, Self.badgeFont) + 12 + Self.badgeEnd
+        } else {
+            w += s.canFold ? Self.endPad : 12
+        }
         return w
     }
 
@@ -932,7 +940,9 @@ final class AgentsPill: PageCanvas {
                 th.accent.withAlphaComponent(hover == "fold" ? 1 : 0.85).setStroke()
                 path.stroke()
             }
-            hit(NSRect(x: x - 2, y: 0, width: Self.arrowW + 2, height: r.height), "fold") {
+            // The whole arrow's area, full height: from just after the dots to the pill's edge (or halfway to the badge).
+            let end = badge == nil ? r.maxX : x + Self.arrowW + Self.badgeGap / 2
+            hit(NSRect(x: x - 2, y: 0, width: end - (x - 2), height: r.height), "fold") {
                 if let strip = ((NSApp.delegate as? AppDelegate)?.windows ?? []).first?.rootView.edgeStrip {
                     strip.toggleFold()
                 } else {
@@ -943,7 +953,7 @@ final class AgentsPill: PageCanvas {
             x += Self.arrowW
         }
         if let b = badge {
-            x += 4
+            x += s.canFold ? Self.badgeGap : 4
             pill(b, x: x, y: (r.midY - 9).rounded(), height: 18, color: th.accent, font: Self.badgeFont)
         }
         return r.height
