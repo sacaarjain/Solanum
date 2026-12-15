@@ -3394,14 +3394,15 @@ enum WindowSelfTest {
             var dib = Data()
             func le32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { dib.append(contentsOf: $0) } }
             func le16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { dib.append(contentsOf: $0) } }
-            le32(40); le32(48); le32(32); le16(1); le16(24); le32(0); le32(0); le32(0); le32(0); le32(0); le32(0)
-            for y in 0..<32 { for x in 0..<48 { dib.append(contentsOf: [UInt8(x * 5), UInt8(y * 7), 200]) } }
+            // Big enough for its "Image #1" tag to fit on it.
+            le32(40); le32(240); le32(160); le16(1); le16(24); le32(0); le32(0); le32(0); le32(0); le32(0); le32(0)
+            for y in 0..<160 { for x in 0..<240 { dib.append(contentsOf: [UInt8(x), UInt8(y * 3 / 2), 200]) } }
             _ = ChatClipboard.putBitmapForTest(dib)
             _ = window.keyDown(0x56, shift: false, ctrl: true, alt: false)
             pane.type("see this")
         }, done: {
             chat.pictures.count == 1 && FileManager.default.fileExists(atPath: chat.pictures[0].path) && chat.input.text == "[Image #1] see this"
-                && chat.hits.contains { $0.id == "unpic.0" } && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-picture.png") } ?? true)
+                && chat.hits.contains { $0.id == "unpic.0" } && chat.boxPictureHeight > 100 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-picture.png") } ?? true)
         }))
         steps.append(Step(name: "chat view: sent, its path goes where its [Image #1] is", action: {}, done: {
             ChatPictures.pieces(chat.input.trimmed, pictures: chat.pictures) == [.image(chat.pictures[0].path), .text(" see this")]
@@ -3658,6 +3659,142 @@ enum WindowSelfTest {
         }, done: {
             window.redrawNowForTest()
             return takenBackShown && chat.resending == nil && chat.editingID == nil && !chat.placedPieces.contains { $0.id == "s-u6" } && chat.placedPieces.contains { $0.id == "s-u8" }
+        }))
+        // Claude Code's questions, as Core's ChatAsk reads them. A permission: what Claude wants to do, the command in a box,
+        // the options in a row.
+        let across = String(repeating: "─", count: 40)
+        steps.append(Step(name: "chat view: a permission prompt is a card, its options in a row", action: {
+            chat.devStatus = .waiting
+            (chat.devRows, chat.devCursor, chat.devKeys) = (["● I'll build it first.", "", across, " Bash command", "", "   swift build -c release",
+                                                              "   Build the app in release mode", "", " Do you want to proceed?", " ❯ 1. Yes",
+                                                              "   2. Yes, and don't ask again for swift build commands in C:\\app",
+                                                              "   3. No, and tell Claude what to do differently (esc)", "", " Esc to cancel · Tab to amend"], 13, [])
+            chat.busy = nil
+            chat.refreshScreen()
+            chat.scroll(by: -1_000_000)
+        }, done: {
+            window.redrawNowForTest()
+            guard let q = chat.question else { return false }
+            return q.kind == .permission && q.action == "run a command" && q.code == ["swift build -c release"] && chatHit("answer.1") != nil && chatHit("answer.3") != nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-permission.png") } ?? true)
+        }))
+        // AskUserQuestion: its header chip, the question, each option with what it means; a click on one presses its number,
+        // the card shows the answer, and once Claude Code moves on a line stays where it was asked.
+        let askRows = ["● A question before I start.", "", across, " ☐ Sign-in", "", " Which sign-in should the app use?", "",
+                       " ❯ 1. OAuth", "      Sign in through the provider's page", "   2. API key", "      A key kept in the settings file",
+                       "   3. Magic link", "      A one-time link sent by email", "   4. Type something.", "", " Enter to select · ↑/↓ to navigate · Esc to cancel"]
+        steps.append(Step(name: "chat view: AskUserQuestion is a card, each option with what it means", action: {
+            (chat.devRows, chat.devCursor, chat.devKeys) = (askRows, askRows.count - 1, [])
+            chat.refreshScreen()
+        }, done: {
+            window.redrawNowForTest()
+            guard let q = chat.question else { return false }
+            return q.kind == .choice && q.header == "Sign-in" && q.options.count == 4 && q.options[1].detail == "A key kept in the settings file"
+                && chatHit("answer.2") != nil && chatHit("answer.4") != nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-ask.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: a click on an option presses its number, and the card shows the answer", action: {
+            // (An earlier message's Return may still have been on its way when the card came.)
+            chat.devKeys = []
+            if let r = chatHit("answer.2") { window.click(r) }
+        }, done: {
+            window.redrawNowForTest()
+            print("    keys \(chat.devKeys)")
+            return chat.devKeys.filter { $0 != "\r" } == ["2"] && chat.answering?.answer == "API key" && chatHit("answer.2") == nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-ask-answered.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: once Claude Code moves on, a line stays where it was asked", action: {
+            chat.devStatus = .done
+            (chat.devRows, chat.devCursor) = (["● Using an API key.", "", across, "❯ ", across], 3)
+            chat.refreshScreen()
+        }, done: {
+            window.redrawNowForTest()
+            return chat.question == nil && chat.answering == nil && chat.settled.last?.answer == "API key"
+                && chat.settled.last?.about == "Which sign-in should the app use?" && chat.placedPieces.contains { $0.id.hasPrefix("settled.") }
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-ask-settled.png") } ?? true)
+        }))
+        // Pictures: each tagged with Claude Code's number for it from the message's text, in a row as tall as the terminal
+        // draws them, scrolling sideways when they don't all fit.
+        func pictureTags(_ id: String) -> [Int] {
+            chat.placedPieces.first { $0.id == id }?.ops.compactMap { op -> Int? in if case let .imageTag(n, _) = op { return n } else { return nil } } ?? []
+        }
+        steps.append(Step(name: "chat view: a sent picture carries its Image #N", action: {}, done: {
+            window.redrawNowForTest()
+            return pictureTags("s-u4") == [4]
+        }))
+        steps.append(Step(name: "chat view: eight pictures in one row, tagged, scrolling sideways", action: {
+            let data = (FileManager.default.contents(atPath: chatPicture) ?? Data()).base64EncodedString()
+            let image = #"{"type":"image","source":{"type":"base64","media_type":"image/png","data":""# + data + #""}}"#
+            let text = (60...67).map { "[Image #\($0)]" }.joined(separator: " ") + " side by side"
+            addLine(#"{"type":"user","uuid":"s-u9","message":{"content":[{"type":"text","text":""# + text + #""},"# + Array(repeating: image, count: 8).joined(separator: ",") + "]}}")
+            chat.readNow()
+            chat.scroll(by: -1_000_000)
+        }, done: {
+            window.redrawNowForTest()
+            return chat.sentPictures["s-u9"]?.count == 8 && (chat.stripOverflow["s-u9"] ?? 0) > 0 && chat.strips.contains { $0.key == "s-u9" }
+                && pictureTags("s-u9").first == 60 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-picture-row.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: Shift and the wheel move the row to its end", action: {
+            chat.scrollStrip("s-u9", by: 1_000_000)
+        }, done: {
+            window.redrawNowForTest()
+            return chat.stripOffsets["s-u9"] == chat.stripOverflow["s-u9"] && pictureTags("s-u9").last == 67 && !pictureTags("s-u9").contains(60)
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-picture-row-end.png") } ?? true)
+        }))
+        // What Claude Code left running: the commands found under it, and those its footer counts besides, in a chip after
+        // the limits, listed in a tip.
+        steps.append(Step(name: "chat view: the shells it left running, in a chip after the limits", action: {
+            AgentsRunning.shared.setTasksForTest([AgentTask(pid: 4242, command: "npm run dev -- --port 41041", started: Date().addingTimeInterval(-300))], for: pane)
+            (chat.devRows, chat.devCursor) = (["● The dev server's running.", "", across, "❯ ", across,
+                                               "  ✓ │ Solanum │ ███░░░░ 34% │ $1.20 │ 5h █████████░ 76% (2h 10m) │ wk ████░░░ 93%",
+                                               "  ⏵⏵ accept edits on · 2 shells · ↓ to manage"], 3)
+            chat.readMode()
+        }, done: {
+            chat.readMode()
+            window.redrawNowForTest()
+            return chat.footerShells == 2 && chat.shellCount == 2 && chat.shellLines.count == 2 && chat.shellLines[0].contains("npm run dev")
+                && chat.usage?.week == 93 && chatHit("shells") != nil && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-shells.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: the pointer on it lists them", action: {
+            if let r = chatHit("shells") { _ = chat.mouse(.move, x: r.x + r.width / 2, y: r.y + r.height / 2) }
+        }, done: {
+            window.redrawNowForTest()
+            return chat.hover == "shells" && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-shells-tip.png") } ?? true)
+        }))
+        // A status line with no limits on it: the usage line says its context.
+        steps.append(Step(name: "chat view: without limits, the usage line has the status line's context", action: {
+            _ = chat.mouse(.leave, x: -1, y: -1)
+            AgentsRunning.shared.setTasksForTest([], for: pane)
+            (chat.devRows, chat.devCursor) = (["● Done.", "", across, "❯ ", across, "  ez581-wt | ▓▓▓▓▓ 86% | $100.15"], 3)
+            chat.readMode()
+        }, done: {
+            chat.readMode()
+            window.redrawNowForTest()
+            return chat.usage == ChatLog.Usage(context: 86) && chat.usageBars.count == 1 && chat.shellCount == 0 && chatHit("shells") == nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-usage-context.png") } ?? true)
+        }))
+        // While the window's being resized: the conversation is laid out again only every 48 points (and exactly once it
+        // stops), and Claude Code's terminal gets the first size and the last, not each one between.
+        var widths: [Float] = [], heldCols = 0
+        steps.append(Step(name: "chat view: a run of widths lays it out every 48 points, then exactly", action: {
+            chat.widthChangedAt = .distantPast
+            let s = chat.scale
+            widths = [chat.layoutWidth(1000 * s), chat.layoutWidth(1010 * s), chat.layoutWidth(1030 * s), chat.layoutWidth(1060 * s)]
+        }, done: {
+            window.redrawNowForTest()
+            let s = chat.scale
+            return widths == [1000 * s, 1000 * s, 1000 * s, 1060 * s] && chat.laidWidth == chat.widthSeen
+        }))
+        steps.append(Step(name: "chat view: and holds Claude Code's terminal size until the run stops", action: {
+            let (c, r) = (pane.terminal.cols, pane.terminal.rows)
+            heldCols = c
+            chat.sizeAskedAt = .distantPast
+            let first = chat.holdsResize(cols: c - 2, rows: r), second = chat.holdsResize(cols: c - 4, rows: r)
+            if first || !second { heldCols = -1 }
+        }, done: {
+            guard heldCols > 0, chat.heldSize == nil, pane.terminal.cols == heldCols - 4 else { return false }
+            pane.resize(cols: heldCols, rows: pane.terminal.rows)
+            return pane.terminal.cols == heldCols
         }))
         steps.append(Step(name: "chat view: (done)", action: {
             (chat.devRows, chat.devStatus, chat.screenMenu) = (nil, nil, nil)
