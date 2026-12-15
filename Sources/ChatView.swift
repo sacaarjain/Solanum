@@ -892,6 +892,50 @@ final class ChatModeSwitch: SlidingSwitch {
     required init?(coder: NSCoder) { fatalError() }
 }
 
+/// The chat's jump-to-bottom button, drawn as the terminal's (TerminalView's jump pill): the accent's circle with a white
+/// arrow down, lighter while the pointer's on it.
+final class ChatDownButton: NSView {
+    /// The terminal's 30pt circle, and a point around it for its shadow.
+    static let size: CGFloat = 32
+    var onPress: () -> Void = {}
+    private var hovered = false { didSet { if hovered != oldValue { needsDisplay = true } } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onPress() }
+    }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let th = Config.shared.theme
+        // Inset so the shadow has room inside the view.
+        let r = bounds.insetBy(dx: 1, dy: 1)
+        ctx.setShadow(offset: CGSize(width: 0, height: -1), blur: 4, color: NSColor.black.withAlphaComponent(0.35).cgColor)
+        ctx.setFillColor((hovered ? th.accent.blended(withFraction: 0.18, of: .white) ?? th.accent : th.accent).cgColor)
+        ctx.fillEllipse(in: r)
+        ctx.setShadow(offset: .zero, blur: 0, color: nil)
+        ctx.setStrokeColor(NSColor.white.cgColor)
+        ctx.setLineWidth(2)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        let cx = r.midX, cy = r.midY
+        ctx.move(to: CGPoint(x: cx, y: cy - 7)); ctx.addLine(to: CGPoint(x: cx, y: cy + 6))
+        ctx.move(to: CGPoint(x: cx - 5, y: cy + 1)); ctx.addLine(to: CGPoint(x: cx, y: cy + 6)); ctx.addLine(to: CGPoint(x: cx + 5, y: cy + 1))
+        ctx.strokePath()
+    }
+}
+
 /// The chat: the conversation, scrolled, and the box to type in under it.
 final class ChatView: NSView, NSTextViewDelegate {
     weak var controller: ChatController?
@@ -902,6 +946,8 @@ final class ChatView: NSView, NSTextViewDelegate {
         "backdrop: \(Int(backdrop.frame.height)) image=\(backdrop.image.map { "\(Int($0.size.width))x\(Int($0.size.height))" } ?? "none")"
     }
     let canvas = ChatCanvas()
+    /// Scrolled up: the terminal's jump-to-bottom button, bottom right of the conversation; a click glides to the latest.
+    let downButton = ChatDownButton()
     private let inputScroll = NSScrollView()
     let input = ChatInputView()
     let bar = ChatInputBar()
@@ -975,7 +1021,11 @@ final class ChatView: NSView, NSTextViewDelegate {
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self] _ in
             self?.canvas.scrolled()
+            self?.showDownButton()
         }
+        downButton.onPress = { [weak self] in self?.glideToBottom() }
+        downButton.isHidden = true
+        addSubview(downButton)
         attachments.chat = self
         attachScroll.documentView = attachments
         attachScroll.drawsBackground = false
@@ -1076,10 +1126,35 @@ final class ChatView: NSView, NSTextViewDelegate {
         // While a sidebar slides, the conversation (Markdown, code, pictures: ~9ms to lay out a long one) is laid out
         // again only every 48pt of width, not every frame, and exactly once the slide ends; in between it's clipped or
         // a little short of the edge. Laid out each frame, it dropped most of the slide's frames.
+        let size = ChatDownButton.size
+        downButton.frame = NSRect(x: scroll.frame.maxX - size - 22, y: scroll.frame.maxY - size - 12, width: size, height: size)
         let target = scroll.contentSize.width
         if !TerminalView.holdingPTYSize || canvas.frame.width == 0 || abs(target - canvas.frame.width) >= 48 {
             canvas.frame.size.width = target
             canvas.resize(stickToBottom: atBottom)
+        }
+        showDownButton()
+    }
+
+    /// The down button shows while the conversation is scrolled up from its latest lines (as the terminal's does).
+    func showDownButton() {
+        let doc = canvas.frame.height, clip = scroll.contentView.bounds
+        let hide = doc <= clip.height || clip.maxY >= doc - 40
+        if downButton.isHidden != hide { downButton.isHidden = hide }
+    }
+
+    /// Glides to the latest of the conversation.
+    func glideToBottom() {
+        let clip = scroll.contentView
+        let y = max(0, canvas.frame.height - clip.bounds.height)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.28
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            clip.animator().setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: y))
+        } completionHandler: { [weak self] in
+            guard let self else { return }
+            self.scroll.reflectScrolledClipView(clip)
+            self.showDownButton()
         }
     }
 
@@ -1793,6 +1868,8 @@ final class ChatCanvas: PageCanvas {
     }
 
     func resize(stickToBottom: Bool) {
+        // New lines in while scrolled up: the down button may be wanted now.
+        defer { chat?.showDownButton() }
         let before = measured, visibleH = enclosingScrollView?.contentSize.height ?? 0
         let h = max(measure(), visibleH)
         if abs(frame.height - h) > 0.5 { setFrameSize(NSSize(width: frame.width, height: h)) }

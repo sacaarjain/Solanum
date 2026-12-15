@@ -25,6 +25,14 @@ struct MenuItem {
     var fill: String?
     /// The keys that do the same, dim at the right, as the Mac's menus show them.
     var shortcut = ""
+    /// A picture drawn where the check would go (an extension's icon, a site's favicon), in that square, in pixels.
+    var picture: ((Canvas, UIRect) -> Void)?
+    /// What a Ctrl-click does instead (the Mac's ⌘-click): open it here rather than in a new tab.
+    var ctrlRun: (() -> Void)?
+    /// What a right-click does, the menu staying open and its rows made again (MenuModel.source): pin or unpin it.
+    var secondaryRun: (() -> Void)?
+    // (Every closure stays before `run`: a trailing closure, `MenuItem(title: …) { … }`, is `run`, which Swift 5 matches to
+    // the last closure-typed property.)
     var run: () -> Void = {}
     /// What it becomes while Alt is held, as the Mac's menus do with Option: another title and command.
     var alternate: (title: String, run: () -> Void)?
@@ -43,7 +51,7 @@ extension MenuItem: DropdownRow {
 /// it as you type. Solanum draws its own (MenuView), in the theme's colors.
 final class MenuModel {
     /// Everything it was opened with; `items` is what the search leaves.
-    let all: [MenuItem]
+    private(set) var all: [MenuItem]
     private(set) var items: [MenuItem]
     private(set) var highlighted: Int?
     /// Alt is held: items with an alternate show and run that instead.
@@ -63,6 +71,14 @@ final class MenuModel {
     var prefix: String?
     /// Rows made from what's typed, above the matches (connecting to a host that isn't listed).
     var extra: ((String) -> [MenuItem])?
+    /// A link along its foot ("Browse extensions…"): its title and what a click does, after it closes.
+    var footer: (title: String, run: () -> Void)? { didSet { fit(anchorY: above ? frame.maxY : frame.y) } }
+    var footerHeight: Float { footer == nil ? 0 : (32 * scale).rounded() }
+    var footerRect: UIRect? { footer == nil ? nil : UIRect(x: frame.x, y: frame.maxY - footerHeight, width: frame.width, height: footerHeight) }
+    /// The pointer's on the footer.
+    var footerHot = false
+    /// Makes the rows again after a row's right-click (its `secondaryRun`) changed what they show.
+    var source: (() -> [MenuItem])?
     /// Opened upward: as the search narrows it, it keeps its bottom edge.
     private let above: Bool
     /// The tallest it may grow where it is.
@@ -104,7 +120,7 @@ final class MenuModel {
 
     /// The frame's height for what's showing, from `anchorY` down (or up).
     private func fit(anchorY: Float) {
-        let h = min(top + contentHeight + padding, tallest)
+        let h = min(top + contentHeight + padding + footerHeight, tallest)
         frame = UIRect(x: frame.x, y: above ? anchorY - h : anchorY, width: frame.width, height: h)
     }
 
@@ -112,7 +128,7 @@ final class MenuModel {
 
     /// With nothing left after searching, one row's room for "No matches".
     private var contentHeight: Float { items.isEmpty ? rowHeight : items.reduce(0) { $0 + height($1) } }
-    var maxScroll: Float { max(contentHeight - (frame.height - top - padding), 0) }
+    var maxScroll: Float { max(contentHeight - (frame.height - top - padding - footerHeight), 0) }
     var scrolls: Bool { maxScroll > 0 }
 
     /// A row's rectangle, in the window, wherever the scroll has put it.
@@ -124,7 +140,7 @@ final class MenuModel {
 
     /// The item (not a heading or a line) at a point.
     func item(atX x: Float, y: Float) -> Int? {
-        guard frame.contains(x, y), y >= frame.y + top else { return nil }
+        guard frame.contains(x, y), y >= frame.y + top, y < frame.maxY - footerHeight else { return nil }
         return items.indices.first { items[$0].dropdownKind == .item && rect($0).contains(x, y) }
     }
 
@@ -149,12 +165,29 @@ final class MenuModel {
     }
 
     private func reveal(_ i: Int) {
-        let r = rect(i), bottom = frame.maxY - padding
+        let r = rect(i), bottom = frame.maxY - padding - footerHeight
         if r.y < frame.y + top { scrollBy(r.y - frame.y - top) }
         if r.maxY > bottom { scrollBy(r.maxY - bottom) }
     }
 
     func scrollBy(_ delta: Float) { scroll = min(max(scroll + delta, 0), maxScroll) }
+
+    /// The rows made again from `source` (a row's right-click changed them), still narrowed by what's typed; it keeps
+    /// its place and its highlight.
+    func reload() {
+        guard let source else { return }
+        all = source()
+        let anchorY = above ? frame.maxY : frame.y
+        let kept = highlighted
+        if let field = search, !field.text.isEmpty {
+            items = Dropdown.shown(all, typed: field.text, prefix: prefix, made: extra?(field.text) ?? [], separator: .separator).rows
+        } else {
+            items = all
+        }
+        fit(anchorY: anchorY)
+        scroll = min(scroll, maxScroll)
+        highlighted = kept.flatMap { items.indices.contains($0) && Dropdown.isPickable(items[$0]) ? $0 : nil }
+    }
 
     // MARK: The search box
 

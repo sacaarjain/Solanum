@@ -2,7 +2,7 @@ import CCanvas
 import Foundation
 
 /// A question asked over the window, as Windows 11 asks them (its ContentDialog): the window dims, and a card in the middle
-/// has a title, a message, and buttons along a darker strip at the bottom, the main one in the accent color. Enter picks
+/// has a title, a message, and buttons along the bottom, the main one in the accent color (the card one color, as the Mac's). Enter picks
 /// it and Esc cancels. Drawn by Solanum, like its menus, in the theme's colors.
 struct DialogModel {
     let title: String
@@ -64,16 +64,12 @@ struct DialogView {
         sol_canvas_fill_rect(c, 0, 0, width, height, 0x000000, TerminalPalette.isDark ? 0.45 : 0.3)
         let r = l.card, radius = 8 * s
         let body = TerminalPalette.mix(fg, TerminalPalette.background, TerminalPalette.isDark ? 0.07 : 0.0)
-        let strip = TerminalPalette.mix(0x000000, body, TerminalPalette.isDark ? 0.18 : 0.04)
         for k in 1...3 {
             let k = Float(k)
             sol_canvas_fill_rounded(c, r.x - k * 2 * s, r.y - k * s + 6 * s, r.width + k * 4 * s, r.height + k * 4 * s, radius + k * 2 * s, 0x000000, 0.08)
         }
+        // One color throughout, as the Mac's cards (no darker strip under the buttons).
         sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, radius, body, 1)
-        sol_canvas_push_clip(c, l.footer.x, l.footer.y, l.footer.width, l.footer.height)
-        sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, radius, strip, 1)
-        sol_canvas_pop_clip(c)
-        sol_canvas_fill_rect(c, l.footer.x, l.footer.y, l.footer.width, 1, fg, 0.08)
         sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, radius, fg, 0.12, 1)
 
         let pad = (24 * s).rounded()

@@ -412,7 +412,16 @@ final class TerminalWindow {
         activate(i)
     }
 
-    private var dpi: Float { Float(GetDpiForWindow(hwnd)) }
+    private var dpi: Float { dpiForTest ?? Float(GetDpiForWindow(hwnd)) }
+    /// For tests: the window drawn at another scale (1.5 for 150%), as on a monitor set so; nil for the monitor's own.
+    private var dpiForTest: Float?
+    func setScaleForTest(_ s: Float?) {
+        dpiForTest = s.map { $0 * 96 }
+        applyFont(to: canvas)
+        canvas.padding = scaledPadding()
+        layoutChanged()
+        invalidate()
+    }
     private var scale: Float { dpi / 96 }
     private func fontPixels() -> Float { Float(AppSettings.shared.fontSize) * dpi / 72 }
     private func scaledPadding() -> Float { (Float(AppSettings.shared.padding) * scale).rounded() }
@@ -482,6 +491,7 @@ final class TerminalWindow {
         }
         if themeImageSize != nil {
             themeImageSize = nil
+            themeImageShown = nil
             wallpaperKey = nil
             sol_canvas_set_wallpaper_zoom(canvas.raw, 1)
             sol_canvas_set_wallpaper(canvas.raw, nil, 0, 0, 0, 0xFFFFFFFF, 0)
@@ -504,33 +514,60 @@ final class TerminalWindow {
 
     /// The theme's picture's size as it was made, while one is showing (see `showThemeImage`).
     private var themeImageSize: (width: Int32, height: Int32)?
+    /// The picture showing and the blur it was made with, in its own pixels: made again when the window's size (or
+    /// the display's scale) changes that by more than a little.
+    private var themeImageShown: (url: URL, image: ThemeImage, sigma: Float)?
+    /// A picture's size as it's made, by its file and when it changed, so it's read only once.
+    private var themeImageMadeSize: (key: String, size: (width: Int32, height: Int32))?
 
-    /// A theme's picture behind the window, blurred as the theme has it, made again only when it's changed.
+    /// A theme's picture behind the window, blurred as the theme has it, made again only when it's changed. The blur
+    /// is the Mac's (ThemeBackdrop): its spread in points, so in pixels of the picture as it's made, which is drawn
+    /// zoomed to fill the window, it's that times the display's scale over the zoom.
     private func showThemeImage(_ url: URL, _ image: ThemeImage) {
         let modified = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let blur = Float(image.blur) * scale
-        let color = HexColor(AppSettings.shared.theme.background)?.rgb ?? 0
-        let key = "image|\(url.path)|\(modified)|\(blur)|\(color)"
-        if key != wallpaperKey {
-            wallpaperKey = key
-            wallpaperMonitor = nil
-            let made = wide(url.path).withUnsafeBufferPointer { path -> (Int32, Int32) in
+        let file = "\(url.path)|\(modified)"
+        if themeImageMadeSize?.key != file {
+            let size = wide(url.path).withUnsafeBufferPointer { path -> (Int32, Int32) in
                 var w: Int32 = 0, h: Int32 = 0
                 guard sol_image_file_size(canvas.raw, path.baseAddress, &w, &h) >= 0, w > 0, h > 0 else { return (0, 0) }
                 // Big pictures are made no bigger than a large screen: more wouldn't show.
                 let shrink = min(1, 2560 / Float(max(w, h)))
-                let size = (Int32(Float(w) * shrink), Int32(Float(h) * shrink))
-                sol_canvas_set_wallpaper(canvas.raw, path.baseAddress, size.0, size.1, 2, color, blur)
-                return size
+                return (Int32(Float(w) * shrink), Int32(Float(h) * shrink))
             }
-            themeImageSize = made.0 > 0 ? (made.0, made.1) : nil
+            themeImageMadeSize = (file, (size.0, size.1))
         }
-        fitThemeImage()
+        guard let made = themeImageMadeSize?.size, made.width > 0 else {
+            themeImageSize = nil
+            return
+        }
+        let sigma = themeImageSigma(image, made: made)
+        let color = HexColor(AppSettings.shared.theme.background)?.rgb ?? 0
+        let key = "image|\(file)|\(sigma)|\(color)"
+        if key != wallpaperKey {
+            wallpaperKey = key
+            wallpaperMonitor = nil
+            let ok = wide(url.path).withUnsafeBufferPointer { sol_canvas_set_wallpaper(canvas.raw, $0.baseAddress, made.width, made.height, 2, color, sigma) >= 0 }
+            themeImageSize = ok ? made : nil
+        }
+        themeImageShown = (url, image, sigma)
+        fitThemeImage(remake: false)
     }
 
-    /// The theme's picture filling the window, cropped to it, centered.
-    private func fitThemeImage() {
+    /// The blur in pixels of the picture as made, at the window's size now (to a tenth, so a pixel's resize doesn't remake it).
+    private func themeImageSigma(_ image: ThemeImage, made: (width: Int32, height: Int32)) -> Float {
+        let w = Float(clientWidth), h = Float(clientHeight)
+        let zoom = w > 0 && h > 0 ? max(w / Float(made.width), h / Float(made.height)) : 1
+        return (Float(ThemeBackdrop.sigma(blur: image.blur, scale: Double(scale), zoom: Double(zoom))) * 10).rounded() / 10
+    }
+
+    /// The theme's picture filling the window, cropped to it, centered; `remake`: made again first if the window's
+    /// size has changed its blur by more than a twentieth.
+    private func fitThemeImage(remake: Bool = true) {
         guard let size = themeImageSize else { return }
+        if remake, let shown = themeImageShown {
+            let sigma = themeImageSigma(shown.image, made: size)
+            if abs(sigma - shown.sigma) > max(0.2, shown.sigma * 0.05) { return showThemeImage(shown.url, shown.image) }
+        }
         let w = Float(clientWidth), h = Float(clientHeight)
         let zoom = max(w / Float(size.width), h / Float(size.height))
         sol_canvas_set_wallpaper_zoom(canvas.raw, zoom)
@@ -560,7 +597,8 @@ final class TerminalWindow {
             let file = String(decoding: path.prefix { $0 != 0 }, as: UTF16.self)
             // A slideshow changes the picture in the same file.
             let modified = ((try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-            let blur = settings.blur ? (48 * scale).rounded() : 0
+            // As the Mac blurs the desktop's picture (48 points), in pixels of the monitor it's made for.
+            let blur = settings.blur ? (Float(ThemeBackdrop.sigma(blur: 48)) * scale * 10).rounded() / 10 : 0
             let key = "\(file)|\(modified)|\(area)|\(position)|\(color)|\(blur)"
             if key != wallpaperKey {
                 wallpaperKey = key
@@ -597,7 +635,7 @@ final class TerminalWindow {
         // Windows' shells, beside the ssh hosts button.
         l.hasShellButton = true
         // The pills' strip down the right edge, when they go there.
-        if showsEdgeStrip { l.edgeWidth = (EdgeStrip.width * scale).rounded() }
+        if showsEdgeStrip { l.edgeWidth = (EdgeStrip.frameWidth * scale).rounded() }
         return l
     }
 
@@ -620,10 +658,11 @@ final class TerminalWindow {
         return layout(leftWidth: s.width(to: l.leftWidth).rounded())
     }
 
-    /// Where the left sidebar is drawn: its full width, slid partly off the window's edge while it comes and goes.
+    /// Where the left sidebar is drawn: its full width, slid partly off the window's edge while it comes and goes, down to
+    /// the foot its Files | Agents switch is in (SidebarModeSwitch).
     private var leftSidebarArea: UIRect {
         let l = layout, full = sidebarWidth(left)
-        return UIRect(x: l.leftWidth - full, y: l.leftSidebar.y, width: full, height: l.leftSidebar.height)
+        return UIRect(x: l.leftWidth - full, y: l.leftSidebar.y, width: full, height: max(l.leftSidebar.height - SidebarModeSwitch.foot(scale), 0))
     }
 
     // MARK: - Sliding the sidebars
@@ -1189,6 +1228,8 @@ final class TerminalWindow {
         closedTabs.append(ClosedTab(index: i, folder: terminal.cwd, text: terminal.restorableText(maxLines: 5000), place: panes[i].sidebarPlace,
                                     column: panes[i].column))
         if closedTabs.count > 25 { closedTabs.removeFirst() }
+        // Its web pages go now, the keyboard back with the window (the tab itself goes once its shell has exited).
+        for item in panes[i].editors { (item.panel as? WebPagesPanel)?.closePages() }
         panes[i].terminate()
     }
 
@@ -1284,6 +1325,7 @@ final class TerminalWindow {
         if layout.dropGap != nil, let g = dragGhost { chrome.dropGhost = (g.title, g.glyph) }
         chrome.tabIcons = panes.map { p -> TabIcon in
             if let agent = p.agentShown { return .agent(agent) }
+            if !p.showsTerminal, p.editors.indices.contains(p.activeEditor), let ext = p.editors[p.activeEditor].extensionIcon { return .extensionIcon(ext) }
             if !p.showsTerminal, p.editors.indices.contains(p.activeEditor) {
                 return .file(p.editors[p.activeEditor].glyph, name: p.editors[p.activeEditor].fileName)
             }
@@ -1600,6 +1642,8 @@ final class TerminalWindow {
         applyFont(to: bitmap)
         bitmap.padding = canvas.padding
         bitmap.terminalArea = canvas.terminalArea
+        // The theme's picture, or the desktop's, behind it as in the window.
+        sol_canvas_share_wallpaper(canvas.raw, bitmap.raw)
         guard sol_canvas_begin(bitmap.raw, TerminalPalette.background) >= 0 else { return false }
         chrome(on: bitmap, layout: layout).draw()
         for pane in visiblePanes { drawColumn(pane, on: bitmap, snapshot: true) }
@@ -2705,6 +2749,7 @@ final class TerminalWindow {
             }
             // The left one switches between its files and its agents (the Agents side, under its title row).
             view.showsModeSwitch = sidebar === left
+            view.groupChip = pane?.group.map { g in (ProjectBook.project(for: g)?.name ?? g.name, g.color.rgb) }
             view.agentsDot = sidebar === left && !TabLights.lit.isEmpty && panes.contains { $0.attention != nil }
             view.draw()
             let side = sidebar === left ? left.side() : 0
@@ -3731,26 +3776,38 @@ final class TerminalWindow {
     /// (the marketplace). With none installed, it says so above Add More.
     private func extensionsClicked(_ r: UIRect) {
         let installed = installedExtensionItems()
-        var items: [MenuItem] = installed.isEmpty ? [.header("No extensions yet")] : installed
+        var items: [MenuItem] = [.header(installed.isEmpty ? "No extensions yet" : "Extensions")] + installed
         items += [.separator, MenuItem(title: "Add More\u{2026}", icon: 0xE719, shortcut: "Ctrl+Shift+X", run: { [weak self] in self?.showExtensions() })]
         openMenu(items, x: r.x, y: r.y - 4 * scale, above: true, minWidth: 240 * scale)
     }
 
-    /// A pinned site's icon (the edge strip's or the status bar's, see ExtensionTiles): its page in a new tab beside the
-    /// active one, that tab's terminal tucked away under it, or `here`, in the active tab.
-    func openSiteShortcut(_ id: String, here: Bool) {
-        guard id.hasPrefix("site.") else { return }
-        let site = String(id.dropFirst(5))
+    /// An icon at the foot of the edge strip or in the status bar (a pinned extension's or site's, see ExtensionTiles):
+    /// its page in a new tab beside the active one, that tab's terminal tucked away under it, or `here`, in the active tab.
+    func openTile(_ id: String, here: Bool) {
+        let site: String? = id.hasPrefix("site.") ? String(id.dropFirst(5)) : nil
+        guard site != nil || id == "ext." + WindowsExtensions.webPages.id else { return }
         if here { return showWebPages(site: site) }
-        newTab()
-        let pane = activePane
-        showWebPages(site: site, in: pane)
-        becomeFileTab(pane)
+        openWebPagesInOwnTab(site: site)
     }
 
     /// The edge strip's Extensions button and its icons' menus open just left of the strip.
     private func edgeMenu(_ items: [MenuItem], beside r: UIRect, width: Float) {
         openMenu(items, x: r.x - width - 8 * scale, y: r.maxY, above: true, minWidth: width)
+    }
+
+    /// The edge strip's Extensions button's popover, as the Mac's: beside the strip, level with the button's foot, a
+    /// search box ("Search extensions") over every installed extension, pinned or not, and the sites pinned as shortcuts,
+    /// each with its icon (see extensionsPopoverRows). Typing filters them (Enter opens the first); a click opens one as
+    /// its icon on the strip does (Ctrl-click: here), a right-click pins or unpins it, the popover staying open; Browse
+    /// extensions… at its foot opens the Extensions page.
+    func openExtensionsPopover(beside r: UIRect) {
+        // A site unpinned here stays listed until the popover closes, to pin it back.
+        let sites = WindowsExtensions.isInstalled(WindowsExtensions.webPages.id) ? WebShortcuts.pinned.map(\.id) : []
+        let rows = { [weak self] () -> [MenuItem] in self?.extensionsPopoverRows(sites: sites) ?? [] }
+        let width = 250 * scale
+        openMenu(rows(), x: r.x - width - 8 * scale, y: r.maxY, above: true, search: "Search extensions", minWidth: width)
+        menu?.source = rows
+        menu?.footer = ("Browse extensions\u{2026}", { [weak self] in self?.showExtensions() })
     }
 
     /// For tests: what a tab's saved session keeps of its pages (a page's kind, else its path).
@@ -4335,6 +4392,7 @@ final class TerminalWindow {
             return
         }
         pane.editors.remove(at: i)
+        (item.panel as? WebPagesPanel)?.closePages()
         if pane.editors.isEmpty {
             pane.activeEditor = 0
             // A file tab left with nothing closes, as on the Mac.
@@ -4844,16 +4902,10 @@ final class TerminalWindow {
         }
         e.openAgents = { [weak self] in self?.agentsPill.expand() }
         e.openFiles = { [weak self] in self?.promptPanel.expand() }
-        e.openSite = { [weak self] id, here in self?.openSiteShortcut(id, here: here) }
-        e.showExtensions = { [weak self] r in
-            guard let self else { return }
-            let installed = self.installedExtensionItems()
-            var items: [MenuItem] = installed.isEmpty ? [.header("No extensions yet")] : installed
-            items += [.separator, MenuItem(title: "Add More\u{2026}", icon: 0xE719, shortcut: "Ctrl+Shift+X", run: { [weak self] in self?.showExtensions() })]
-            self.edgeMenu(items, beside: r, width: 240 * self.scale)
-        }
+        e.openSite = { [weak self] id, here in self?.openTile(id, here: here) }
+        e.showExtensions = { [weak self] r in self?.openExtensionsPopover(beside: r) }
         e.showTileMenu = { [weak self] id, r in
-            guard let self, let items = ExtensionTiles.menu(id, in: self) else { return }
+            guard let self, let items = ExtensionTiles.menu(id, in: self, unpin: "Unpin from Edge Strip") else { return }
             self.edgeMenu(items, beside: r, width: 220 * self.scale)
         }
         return e
@@ -5999,16 +6051,41 @@ final class TerminalWindow {
         switch message {
         case Win.WM_MOUSEMOVE:
             // The arrow over it, whatever's under it, as a menu has.
-            if menu.frame.contains(x, y) { SetCursor(LoadCursorW(nil, menu.search != nil && menu.searchBox.contains(x, y) ? Win.ibeamCursor : Win.arrowCursor)) }
+            let onFooter = menu.footerRect?.contains(x, y) ?? false
+            if menu.frame.contains(x, y) {
+                SetCursor(LoadCursorW(nil, onFooter ? Win.handCursor : menu.search != nil && menu.searchBox.contains(x, y) ? Win.ibeamCursor : Win.arrowCursor))
+            }
             if row != menu.highlighted {
                 menu.highlight(row)
+                invalidate()
+            }
+            if onFooter != menu.footerHot {
+                menu.footerHot = onFooter
                 invalidate()
             }
         case Win.WM_LBUTTONDOWN, Win.WM_RBUTTONDOWN:
             // Outside it dismisses. The click stops there.
             if !menu.frame.contains(x, y) { closeMenu() }
         case Win.WM_LBUTTONUP:
-            if let row, menu.items[row].isEnabled { pickMenuItem(row) }
+            if let footer = menu.footer, menu.footerRect?.contains(x, y) == true {
+                closeMenu()
+                footer.run()
+            } else if let row, menu.items[row].isEnabled {
+                // Ctrl-click: the row's other way (open here, the Mac's ⌘-click), where it has one.
+                if isDown(Win.VK_CONTROL), let run = menu.items[row].ctrlRun {
+                    closeMenu()
+                    run()
+                } else {
+                    pickMenuItem(row)
+                }
+            }
+        case Win.WM_RBUTTONUP:
+            // A right-click on a row that has one (pin or unpin): done, the menu staying open with its rows made again.
+            if let row, let run = menu.items[row].secondaryRun {
+                run()
+                menu.reload()
+                invalidate()
+            }
         default: break
         }
     }
@@ -6145,8 +6222,8 @@ final class TerminalWindow {
         }
         if let tile {
             // A click opens its page in a new tab (Ctrl-click: here), a right-click shows its menu.
-            if message == Win.WM_LBUTTONUP { openSiteShortcut(tile.tile.id, here: GetKeyState(Win.VK_CONTROL) < 0) }
-            if message == Win.WM_RBUTTONUP, let items = ExtensionTiles.menu(tile.tile.id, in: self) {
+            if message == Win.WM_LBUTTONUP { openTile(tile.tile.id, here: GetKeyState(Win.VK_CONTROL) < 0) }
+            if message == Win.WM_RBUTTONUP, let items = ExtensionTiles.menu(tile.tile.id, in: self, unpin: "Unpin") {
                 openMenu(items, x: tile.rect.x, y: tile.rect.y - 4 * scale, above: true, minWidth: 220 * scale)
             }
             return message != Win.WM_MOUSEMOVE
@@ -6315,8 +6392,12 @@ final class TerminalWindow {
 
     var themeSpotRect: UIRect { chrome(on: canvas, layout: layout).themeSpot() }
     var extensionsSpotRect: UIRect { chrome(on: canvas, layout: layout).extensionsSpot() }
-    /// The pinned sites' icons in the status bar, for tests.
-    var siteTileRects: [(id: String, rect: UIRect)] { chrome(on: canvas, layout: layout).tileSpots().tiles.map { ($0.tile.id, $0.rect) } }
+    /// For tests: a click on the status bar's Extensions button.
+    func clickExtensionsForTest() { extensionsClicked(extensionsSpotRect) }
+    /// The icons in the status bar left of its Extensions button (Web Pages' own, then the pinned sites'), for tests.
+    var siteTileRects: [(id: String, rect: UIRect)] {
+        chrome(on: canvas, layout: layout).tileSpots().tiles.map { ($0.tile.id, $0.rect) }
+    }
     var keepAwakeButtonRect: UIRect { layout.keepAwakeButton }
 
     // MARK: - Dragging tabs

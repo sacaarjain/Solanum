@@ -54,7 +54,8 @@ struct MenuView {
         MenuView.lastFrost = sol_canvas_frost_rounded(c, f.x, f.y, f.width, f.height, radius, 16 * s, surface, 0.6)
         sol_canvas_stroke_rounded(c, f.x + 0.5, f.y + 0.5, f.width - 1, f.height - 1, radius, fg, 0.14, 1)
         if menu.search != nil { drawSearch() }
-        let rows = UIRect(x: f.x, y: f.y + menu.top - menu.padding + 1, width: f.width, height: f.height - menu.top + menu.padding - 2)
+        let rows = UIRect(x: f.x, y: f.y + menu.top - menu.padding + 1, width: f.width, height: f.height - menu.top + menu.padding - 2 - menu.footerHeight)
+        if let footer = menu.footer, let r = menu.footerRect { drawFooter(footer.title, r) }
         sol_canvas_push_clip(c, rows.x, rows.y, rows.width, rows.height)
         defer { sol_canvas_pop_clip(c) }
         if menu.items.isEmpty {
@@ -67,7 +68,7 @@ struct MenuView {
             drawRow(i, r)
         }
         // Its scrollbar, when it's too tall for the window.
-        let menu = self.menu, shows = f.height - menu.top - menu.padding
+        let menu = self.menu, shows = f.height - menu.top - menu.padding - menu.footerHeight
         ScrollBars.draw(id: "menu", on: canvas, track: UIRect(x: rows.x, y: rows.y + 4 * s, width: rows.width - 3 * s, height: rows.height - 8 * s),
                         axis: .vertical, total: Double(menu.maxScroll + shows), visible: Double(shows), offset: Double(menu.scroll), scale: s) { top in
             menu.scrollBy(Float(top) - menu.scroll)
@@ -78,6 +79,19 @@ struct MenuView {
         let units = Array(text.utf16)
         sol_canvas_draw_label(canvas.raw, r.x, r.y, max(r.width, 0), r.height, units, Int32(units.count), pixels * menu.scale, semibold ? 1 : 0,
                               color ?? TerminalPalette.foreground, alpha)
+    }
+
+    /// The link along its foot, as the Mac's DropdownFooter: a line over it, its title in the accent, underlined while
+    /// the pointer's on it.
+    private func drawFooter(_ title: String, _ r: UIRect) {
+        let s = menu.scale, c = canvas.raw
+        sol_canvas_fill_rect(c, r.x + 6 * s, r.y, r.width - 12 * s, 1, TerminalPalette.foreground, TerminalPalette.isDark ? 0.10 : 0.14)
+        let t = UIRect(x: r.x + 14 * s, y: r.y + 1 * s, width: r.width - 28 * s, height: r.height)
+        label(title, t, 12, semibold: true, color: TerminalPalette.accent)
+        if menu.footerHot {
+            let units = Array(title.utf16), w = sol_canvas_measure_label(c, units, Int32(units.count), 12 * s, 1)
+            sol_canvas_fill_rect(c, t.x, (t.y + t.height / 2 + 7 * s).rounded(), w, max(1, s.rounded()), TerminalPalette.accent, 1)
+        }
     }
 
     /// The search box: a magnifying glass, then what's typed (or the placeholder) and the caret.
@@ -114,6 +128,9 @@ struct MenuView {
             let side = (AgentMarks.side * s).rounded()
             AgentMarks.draw(kind, on: canvas, in: UIRect(x: slot.x + ((slot.width - side) / 2).rounded(), y: (r.midY - side / 2).rounded(), width: side, height: side),
                             scale: s, alpha: on)
+        } else if let picture = item.picture {
+            let side = (16 * s).rounded()
+            picture(canvas, UIRect(x: slot.x + ((slot.width - side) / 2).rounded(), y: (r.midY - side / 2).rounded(), width: side, height: side))
         } else if let icon = item.icon {
             sol_canvas_draw_icon(c, slot.x, r.y, slot.width, r.height, icon, 12 * s, fg, 0.75 * on)
         }

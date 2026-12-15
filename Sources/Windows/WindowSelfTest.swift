@@ -2243,6 +2243,8 @@ enum WindowSelfTest {
         steps.append(Step(name: "themes: back to the default", action: { pane.pressEnter() },
                           done: { TerminalPalette.background == 0x111312 && !window.isPaletteOpen }))
 
+        // The Extensions page, as the Mac's marketplace: install, open and uninstall (ExtensionsWindowTest.swift).
+        for e in extensionsWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: e.name, action: e.action, done: e.done)) }
         // Web Pages, the first extension (WebPagesWindowTest.swift).
         for web in webPagesWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: web.name, action: web.action, done: web.done)) }
         // The sidebar stepping aside for a page, its slide, highlight_tab and open_file (SidebarWindowTest.swift).
@@ -2253,6 +2255,12 @@ enum WindowSelfTest {
         for review in reviewWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: review.name, action: review.action, done: review.done)) }
         // The Mac's sheets: New project, New worker, Clean up old worktrees, and Web Pages' site dialog (SheetsWindowTest.swift).
         for s in sheetsWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
+        // Each scene scripts/parity/run.sh puts beside the Mac's, as parity-<scene>.png (ParityWindowTest.swift).
+        for s in parityWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
+        // Every way of opening Web Pages, and its parity scenes (WebPagesParityWindowTest.swift).
+        for s in webPagesParityWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
+        // A theme's background picture, blurred and tinted as the Mac has it, with snapshots to set beside the Mac's (ThemeBackgroundWindowTest.swift).
+        for s in themeBackgroundWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
 
         // Command blocks, as on the Mac: Ctrl+Up and Down step through them, and they copy with their output.
         steps.append(Step(name: "blocks: a command to step back to", action: {
@@ -2738,8 +2746,10 @@ enum WindowSelfTest {
             window.agentsChanged()
         }, done: {
             window.redrawNowForTest()
-            guard let tile = window.edgeStrip.testRect(siteID), let button = window.edgeStrip.testRect(EdgeStrip.extensionsButton) else { return false }
-            return tile.maxY <= button.y + 1 && window.siteTileRects.isEmpty
+            // Web Pages' own icon nearest the button (installed, so pinned, as on the Mac), the site's over it.
+            guard let tile = window.edgeStrip.testRect(siteID), let ext = window.edgeStrip.testRect("ext.web-pages"),
+                  let button = window.edgeStrip.testRect(EdgeStrip.extensionsButton) else { return false }
+            return tile.maxY <= ext.y + 1 && ext.maxY <= button.y + 1 && window.siteTileRects.isEmpty
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-sites.png") } ?? true)
         }))
         steps.append(Step(name: "edge: and back over the terminal", action: {
@@ -2752,14 +2762,14 @@ enum WindowSelfTest {
         steps.append(Step(name: "status bar: pinned sites left of the Extensions button", action: { window.agentsChanged() }, done: {
             window.redrawNowForTest()
             let ext = window.extensionsSpotRect, tiles = window.siteTileRects
-            return ext.width > 0 && tiles.count == 1 && tiles[0].id == siteID && tiles[0].rect.maxX <= ext.x
+            return ext.width > 0 && tiles.map(\.id) == ["ext.web-pages", siteID] && tiles[0].rect.maxX <= ext.x && tiles[1].rect.maxX <= tiles[0].rect.x
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\statusbar-sites.png") } ?? true)
         }))
         steps.append(Step(name: "status bar: and gone with the site", action: {
             _ = WebPagesStore.update { sites in sites.removeAll { "site." + $0.id == siteID } }
             if !sitesHadWebPages { WindowsExtensions.uninstall(WindowsExtensions.webPages.id) }
             window.agentsChanged()
-        }, done: { window.siteTileRects.isEmpty }))
+        }, done: { !window.siteTileRects.contains { $0.id == siteID } }))
 
         // Tab groups.
         // Four tabs, however many earlier sections left (two in a full run; one when run by itself).

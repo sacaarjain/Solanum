@@ -283,7 +283,7 @@ enum ProjectSheetsWindows {
                 return y + 32 + 18
             }
             y += p.checkbox("Own worktree", detail: own ? "solanum/\(name)" : "Works in the Lead's folder, on the files below", on: own, id: "own",
-                            x: pad, y: y, width: inner) { own.toggle(); sheet.redraw() } + 14
+                            x: pad, y: y, width: inner, monoDetail: own) { own.toggle(); sheet.redraw() } + 14
             if !own {
                 p.fieldLabel("Its files", extra: "(paths or globs; others' edits there are refused)", x: pad, y: y, width: inner)
                 y += 22
@@ -361,7 +361,7 @@ enum ProjectSheetsWindows {
         sheet.content = { p in
             let pad: Float = 26, inner = p.width - pad * 2
             var y: Float = 24
-            p.title("Clean up old worktrees", glyph: 0xE8D4, x: pad, y: y, width: inner - 200)
+            p.title("Clean up old worktrees", branch: true, x: pad, y: y, width: inner - 200)
             p.text(repoName, x: pad + inner - 180, y: y + 5, width: 180, pixels: 11.5, alpha: 0.55, align: .right)
             y += 36
             y += p.hint("Worktrees of this repository no one's in: no worker has one and no tab's shell is in it.", x: pad, y: y, width: inner) + 14
@@ -382,13 +382,13 @@ enum ProjectSheetsWindows {
                     case .clean: return (p.fg, 0.55)
                     }
                 }()
-                let lossW = min(220, p.measure(loss, pixels: 12) + 2)
-                p.text(loss, x: pad + inner - lossW, y: top + 1, width: lossW, pixels: 12, color: color, alpha: alpha, align: .right)
+                let lossW = min(220, p.measure(loss, pixels: 11.5, mono: true) + 2)
+                p.text(loss, x: pad + inner - lossW, y: top + 1, width: lossW, pixels: 11.5, color: color, alpha: alpha, align: .right, mono: true)
                 // Its name and branch on the first line, its folder under them.
                 let x0 = pad + 28, room = inner - 28 - lossW - 16
                 let nw = p.text(w.solanumWorker ?? w.name, x: x0, y: top, width: room, semibold: true)
-                p.text(w.shownBranch, x: x0 + nw + 10, y: top + 1, width: max(0, room - nw - 10), pixels: 11.5, color: TerminalPalette.ansi[3])
-                p.text(w.shownFolder(main: main, home: Projects.home), x: x0, y: top + 20, width: room, pixels: 11.5, alpha: 0.55)
+                p.text(w.shownBranch, x: x0 + nw + 10, y: top + 1, width: max(0, room - nw - 10), pixels: 11.5, color: TerminalPalette.ansi[3], mono: true)
+                p.text(w.shownFolder(main: main, home: Projects.home), x: x0, y: top + 20, width: room, pixels: 11.5, alpha: 0.55, mono: true)
                 y = top + 40
                 p.hit(p.rect(pad - 8, top - 8, inner + 16, 46), id) {
                     guard !running else { return }

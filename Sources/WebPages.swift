@@ -98,12 +98,12 @@ enum WebPagesExtension {
 enum WebShortcuts {
     /// `<config folder>/extensions/web-pages/icons`: `<site id>.icon` holds the favicon as the site served it, and
     /// `<site id>.none` says the site has none (so it isn't asked again).
-    static var iconsDir: URL { WebSites.file(in: Config.shared.dir).deletingLastPathComponent().appendingPathComponent("icons") }
-    private static func iconFile(_ id: String) -> URL { iconsDir.appendingPathComponent(WebSiteStore.dataIdentifier(id).uuidString + ".icon") }
-    private static func noneFile(_ id: String) -> URL { iconsDir.appendingPathComponent(WebSiteStore.dataIdentifier(id).uuidString + ".none") }
+    /// (The layout is Core's, SiteShortcuts, shared with Windows.)
+    static var iconsDir: URL { SiteShortcuts.iconsDir(in: Config.shared.dir) }
+    private static func iconFile(_ id: String) -> URL { SiteShortcuts.iconFile(id, in: Config.shared.dir) }
 
     /// The pinned sites, in the user's order.
-    static var pinned: [WebSite] { WebSiteStore.shared.sites.filter(\.pinned) }
+    static var pinned: [WebSite] { SiteShortcuts.pinned(WebSiteStore.shared.sites) }
 
     /// The favicons read so far, by site id (nil: it has none, or none yet).
     private static var images: [String: NSImage?] = [:]
@@ -117,10 +117,7 @@ enum WebShortcuts {
     }
 
     /// Whether it's been looked for: found, or found to be missing.
-    static func fetched(_ id: String) -> Bool {
-        let fm = FileManager.default
-        return fm.fileExists(atPath: iconFile(id).path) || fm.fileExists(atPath: noneFile(id).path)
-    }
+    static func fetched(_ id: String) -> Bool { SiteShortcuts.fetched(id, in: Config.shared.dir) }
 
     /// A site's shortcut icon in `r`: its favicon, else its first letter on the accent.
     static func draw(_ site: WebSite, in r: NSRect, theme th: Theme) {
@@ -146,31 +143,13 @@ enum WebShortcuts {
     static func fetchIfNeeded(_ site: WebSite, from web: WKWebView) {
         guard site.pinned, !fetched(site.id), !fetching.contains(site.id), web.url != nil, !web.isLoading else { return }
         fetching.insert(site.id)
-        let js = """
-        const links = [...document.querySelectorAll('link[rel~="icon" i], link[rel="shortcut icon" i], link[rel="apple-touch-icon" i]')]
-          .filter(l => l.href).sort((a, b) => (a.rel.toLowerCase().includes('apple') ? 1 : 0) - (b.rel.toLowerCase().includes('apple') ? 1 : 0));
-        const urls = [...links.map(l => l.href), new URL('/favicon.ico', location.href).href];
-        const out = [];
-        for (const u of [...new Set(urls)].slice(0, 4)) {
-          try {
-            const r = await fetch(u, { credentials: 'include' });
-            if (!r.ok) continue;
-            const b = new Uint8Array(await r.arrayBuffer());
-            if (!b.length || b.length > 1048576) continue;
-            let s = '';
-            for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));
-            out.push(btoa(s));
-          } catch (e) {}
-        }
-        return out;
-        """
+        let js = SiteShortcuts.fetchScript
         web.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { result in
             fetching.remove(site.id)
             guard case .success(let value) = result else { return }
             let found = ((value as? [Any]) ?? []).compactMap { ($0 as? String).flatMap { Data(base64Encoded: $0) } }
                 .first { NSImage(data: $0).map { $0.isValid && $0.size.width > 0 } == true }
-            try? FileManager.default.createDirectory(at: iconsDir, withIntermediateDirectories: true)
-            if let found { try? found.write(to: iconFile(site.id), options: .atomic) } else { try? Data().write(to: noneFile(site.id)) }
+            SiteShortcuts.save(found, for: site.id, in: Config.shared.dir)
             images[site.id] = nil
             if Headless.active { FileHandle.standardError.write("web: shortcut icon for \(site.name): \(found.map { "\($0.count) bytes" } ?? "none")\n".data(using: .utf8)!) }
             NotificationCenter.default.post(name: .solanumWebShortcutIconChanged, object: nil)
@@ -186,8 +165,7 @@ enum WebShortcuts {
 
     /// A removed site's icon goes with it.
     static func forget(_ id: String) {
-        try? FileManager.default.removeItem(at: iconFile(id))
-        try? FileManager.default.removeItem(at: noneFile(id))
+        SiteShortcuts.forget(id, in: Config.shared.dir)
         images[id] = nil
     }
 
@@ -288,11 +266,7 @@ final class WebSiteStore {
     }
 
     /// The site's id when it's a UUID (as Solanum makes them), else one made from it.
-    static func dataIdentifier(_ siteId: String) -> UUID {
-        if let u = UUID(uuidString: siteId) { return u }
-        let h = SHA256Hash.hash(Array(siteId.utf8))
-        return UUID(uuid: (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10], h[11], h[12], h[13], h[14], h[15]))
-    }
+    static func dataIdentifier(_ siteId: String) -> UUID { SiteShortcuts.dataIdentifier(siteId) }
 
     private func save() {
         do { try WebSites.save(sites, to: file) } catch {

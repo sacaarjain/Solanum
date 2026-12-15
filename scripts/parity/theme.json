@@ -1,0 +1,15 @@
+{
+  "name" : "Parity Picture",
+  "background" : "#32080E",
+  "background2" : "#000000",
+  "foreground" : "#E6F4FC",
+  "cursor" : "#56F0B4",
+  "accent" : "#FF9DAC",
+  "selection" : "#FF9DAC4D",
+  "chrome" : "#0A2C4C",
+  "background-image" : "background.jpg",
+  "background-image-blur" : 41.1,
+  "background-image-tint" : 0.3,
+  "ansi" : ["#1B3046", "#F27C8E", "#56F0B4", "#ECE296", "#6FBCFF", "#B3A0FF", "#86EEF6", "#CDE2EE",
+            "#4E6880", "#FF9DAC", "#82F6C8", "#F5EDB2", "#99D0FF", "#CBBDFF", "#ADF4FA", "#F5FBFF"]
+}
