@@ -254,6 +254,10 @@ final class AtlassianSheet: NSView {
 
 /// ⌘↩ sends the form, esc closes it.
 final class SheetTextView: NSTextView {
+    /// Focused, it hears every move of the mouse in the window, and would set its I-beam over whatever's there.
+    override func mouseMoved(with e: NSEvent) { if isUnderPointer(e) { super.mouseMoved(with: e) } }
+    override func cursorUpdate(with e: NSEvent) { if isUnderPointer(e) { super.cursorUpdate(with: e) } }
+
     weak var sheet: AtlassianSheet?
 
     override func keyDown(with e: NSEvent) {

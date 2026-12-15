@@ -550,6 +550,15 @@ final class RemoteImages {
     }
 }
 
+extension NSView {
+    /// Whether the mouse, at `e`, is on this view (or something in it) rather than on something else in the window, or
+    /// something over it.
+    func isUnderPointer(_ e: NSEvent) -> Bool {
+        guard let root = window?.contentView?.superview ?? window?.contentView, let v = root.hitTest(root.convert(e.locationInWindow, from: nil)) else { return false }
+        return v === self || v.isDescendant(of: self)
+    }
+}
+
 // MARK: A page drawn by hand
 
 /// A flipped view drawn in one pass that also lays it out: `render()` draws (or, while `measuring`, only works out
