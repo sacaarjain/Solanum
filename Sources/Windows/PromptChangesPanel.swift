@@ -452,6 +452,8 @@ final class PromptChangesPanel {
 
     static func card(_ p: PanelPaint, _ r: UIRect) {
         let c = p.canvas.raw, s = p.scale, radius = Self.radius * s, dark = TerminalPalette.isDark
+        // A web page under it would cover it (a page is a window of its own): it leaves a hole for the card.
+        WebPagesPanel.drawnOver(r, radius: radius)
         let shadow: Float = dark ? 0.45 : 0.22
         for (grow, alpha) in [(Float(22), Float(0.05)), (16, 0.07), (10, 0.1), (5, 0.14), (2, 0.2)] {
             let g = grow * s

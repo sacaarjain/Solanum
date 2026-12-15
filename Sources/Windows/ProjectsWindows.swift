@@ -118,7 +118,7 @@ enum Projects {
         case "run_in_tab": return runInTab(req)
         case "read_tab": return readTab(req)
         case "rename_tab": return renameTab(req)
-        case "close_tab": return closeTab(req)
+        case "close_tab": return closePage(req) ?? closeTab(req)
         case "wait_for": return waitFor(req)
         case "post_note": return postNote(req)
         case "read_notes": return readNotes(req)
@@ -126,6 +126,15 @@ enum Projects {
         case "read_context": return readContext(req)
         case "open_file": return openFile(req)
         case "highlight_tab": return highlightTab(req)
+        // Web pages an agent opens and drives (AgentPagesWindows.swift).
+        case "open_page": return openPage(req)
+        case "page_screenshot": return pageScreenshot(req)
+        case "page_read": return pageRead(req)
+        case "page_console": return pageConsole(req)
+        case "page_eval": return pageEval(req)
+        case "page_act": return pageAct(req)
+        case "page_network": return pageNetwork(req)
+        case "page_perf": return pagePerf(req)
         case "list_agents": return onMain { caller(req) == nil ? notInSolanum : ProjectTools.reply(listAgents()) }
         default: return ProjectTools.reply("Solanum has no tool named \(req.tool).", error: true)
         }

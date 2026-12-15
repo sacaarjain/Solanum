@@ -1438,6 +1438,7 @@ final class TerminalWindow {
             : sol_canvas_begin(canvas.raw, TerminalPalette.background)
         guard begun >= 0 else { return }
         let part = barOnly && begun == 0
+        WebPagesPanel.paintBegins()
         if part { statusBarPaints += 1 }
         // Fields and scrollbars drawn in the part not drawn keep where they were.
         if !part {
@@ -3773,6 +3774,19 @@ final class TerminalWindow {
         return tab
     }
 
+    /// A page an agent opened (AgentPagesWindows.swift) in a tab of its own: the page alone, as a file's tab shows,
+    /// left where it is (in the background unless the agent asked to show it).
+    func showAgentWebPage(_ use: AgentPageUse, in pane: TerminalPane, focus: Bool) -> WebPagesPanel? {
+        WebPagesPanel.starting = use
+        showWebPages(site: use.site, in: pane, focus: focus)
+        WebPagesPanel.starting = nil
+        guard let panel = pane.editors.first(where: { $0.key == WindowsExtensions.webPages.id })?.panel as? WebPagesPanel else { return nil }
+        pane.showsTerminal = false
+        if focus { setEditorFocus(true, in: pane) }
+        layoutChanged()
+        detailsChanged()
+        return panel
+    }
     func invalidateForWebPages() { invalidate() }
     func showMenuForWebPages(_ items: [MenuItem], x: Float, y: Float) { openMenu(items, x: x, y: y, above: false) }
     func askForWebPages(placeholder: String, text: String, live: @escaping (String) -> [PaletteItem]) {

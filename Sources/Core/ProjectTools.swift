@@ -42,16 +42,11 @@ enum ProjectTools {
 
     """
 
-    #if os(Windows)
-    // Not on Windows yet: open_page and the page tools.
-    static let pageInstructions = ""
-    #else
     static let pageInstructions = """
     - open_page, then page_screenshot, page_read, page_console, page_network, page_perf, page_eval, page_act: a web page (a dev server, a \
     design preview) in Solanum's Web Pages, to check it yourself and show the user, instead of curl or another browser.
 
     """
-    #endif
 
     /// Warm workers, checks, budgets, collisions and notes.
     static let engineInstructions = """
@@ -310,24 +305,31 @@ enum ProjectTools {
              required: ["tab"], readOnly: false),
     ]
 
+    /// What open_page and page_perf say of the platform: whose certificates count, and how the user inspects a page.
     #if os(Windows)
-    // Not on Windows yet: open_page and the page tools.
-    static let pageDefinitions: [[String: Any]] = []
+    static let pageTrustedBy = "Windows"
+    static let pageInspector = "The user can inspect it with Edge DevTools (F12 in the page)."
+    static let pageProfiler = "for call stacks and layers the user can open Edge DevTools (F12 in the page)"
     #else
-    /// The page tools (AgentPages.swift): web pages an agent opens in Solanum's Web Pages, and drives.
+    static let pageTrustedBy = "macOS"
+    static let pageInspector = "The user can inspect it with Safari's Web Inspector (Safari's Develop menu)."
+    static let pageProfiler = "for call stacks and layers the user can attach Safari's Web Inspector"
+    #endif
+
+    /// The page tools (AgentPages.swift, AgentPagesWindows.swift): web pages an agent opens in Solanum's Web Pages, and drives.
     static let pageTabProperty: [String: Any] = ["type": "string", "description": "The page: its tab's id from open_page (tab-3), its name, or \"here\" for one open_page opened in your own tab. Left out: the page you opened last."]
 
     static let pageDefinitions: [[String: Any]] = [
         tool("open_page", "Open a web page",
-             "Opens a web page in Solanum's Web Pages, in a tab of its own beside yours (in the background, listed under you in the Agents side), for you to look at and drive with page_screenshot, page_read, page_console, page_network, page_perf, page_eval and page_act: your dev server's page, a local dashboard, a docs page. Plain http:// works only for addresses on this machine or the local network (localhost, 127.0.0.1, 192.168.x.x, name.local); everything else needs https:// with a certificate macOS trusts, or one the user trusted for that address on one of their saved sites (you can't trust certificates: ask the user). A page opened by url keeps its cookies in a store of yours, apart from the user's sites and forgotten when Solanum quits; a site opened by name is the user's saved site, signed in as they are. The user can inspect it with Safari's Web Inspector (Safari's Develop menu). Returns the tab's id; close_tab closes it.",
+             "Opens a web page in Solanum's Web Pages, in a tab of its own beside yours (in the background, listed under you in the Agents side), for you to look at and drive with page_screenshot, page_read, page_console, page_network, page_perf, page_eval and page_act: your dev server's page, a local dashboard, a docs page. Plain http:// works only for addresses on this machine or the local network (localhost, 127.0.0.1, 192.168.x.x, name.local); everything else needs https:// with a certificate \(pageTrustedBy) trusts, or one the user trusted for that address on one of their saved sites (you can't trust certificates: ask the user). A page opened by url keeps its cookies in a store of yours, apart from the user's sites and forgotten when Solanum quits; a site opened by name is the user's saved site, signed in as they are. \(pageInspector) Returns the tab's id; close_tab closes it.",
              ["url": ["type": "string", "description": "The address (http://localhost:3000/login). Without a scheme: https://, or http:// for a local address."],
               "site": ["type": "string", "description": "Instead of url: the name of a site the user saved in Web Pages, opened as theirs (its cookies and sign-in)."],
               "tab": ["type": "string", "description": "A page you opened (its id or name): go to this address there instead of opening another."],
               "where": ["type": "string", "enum": ["new_tab", "here"], "description": "new_tab (default): a tab of its own beside yours. here: above your terminal, in your own tab."],
               "reuse": ["type": "boolean", "description": "Default true: a tab you opened that's already on this address is used again (and reloaded). false: always a new one."],
               "focus": ["type": "boolean", "description": "Switch to it (default false: it opens in the background). Only when the user asked to see it."],
-              "wait": ["type": "boolean", "description": "Wait until it has loaded, up to 30 seconds, before answering (default true)."],
-              "highlight": highlightProperty],
+              "wait": ["type": "boolean", "description": "Wait until it has loaded, up to 30 seconds, before answering (default true)."]]
+                .merging(openTabEngineProperties) { a, _ in a },
              readOnly: false),
         tool("page_screenshot", "Screenshot a page",
              "A PNG of a page you opened (open_page), saved to a file whose path comes back for you to Read: what shows of it (the viewport), the whole page (full_page), or one element (selector).",
@@ -388,13 +390,12 @@ enum ProjectTools {
               "file": ["type": "boolean", "description": "With id: save it in full to a file and say where."]],
              readOnly: false),
         tool("page_perf", "Measure a page's speed",
-             "How smoothly and fast a page you opened runs, instead of guessing with page_eval: watches it for seconds (default 3, at most 10), doing actions meanwhile if given (page_act's steps; real ones are timed), then tells its frames (how many a second, the slowest, stutters over 50 ms), interactions over 16 ms (Event Timing: from input to the next frame, with time in handlers), its loading (first byte, first and largest contentful paint, DOM ready, loaded) and its slowest loads. Not a profiler: for call stacks and layers the user can attach Safari's Web Inspector.",
+             "How smoothly and fast a page you opened runs, instead of guessing with page_eval: watches it for seconds (default 3, at most 10), doing actions meanwhile if given (page_act's steps; real ones are timed), then tells its frames (how many a second, the slowest, stutters over 50 ms), interactions over 16 ms (Event Timing: from input to the next frame, with time in handlers), its loading (first byte, first and largest contentful paint, DOM ready, loaded) and its slowest loads. Not a profiler: \(pageProfiler).",
              ["tab": pageTabProperty,
               "seconds": ["type": "number", "description": "How long to watch (default 3, at most 10)."],
               "actions": ["type": "array", "items": ["type": "object"], "description": "What to do while it watches: page_act steps ({\"action\": \"click\", \"text\": \"Open\", \"real\": true})."]],
              readOnly: false),
     ]
-    #endif
 
     /// A worker's name as given, made usable: lowercase letters, digits and dashes. nil when nothing's left.
     /// Which of a question's options `answer` picks: by its number ("2", "2."), by its words (the same, or the only one
