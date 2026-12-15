@@ -538,7 +538,9 @@ final class ChatController {
         // Its status line is under its input box, by the cursor (at the screen's foot only once output has filled it).
         let t = pane.terminal
         let rows = (max(0, t.cursorY - 3)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
-        let u = ChatLog.usage(rows)
+        // A status line with no limits on it still says the context ("ez581-wt | ▓▓▓ 86% | $100.15").
+        let u = ChatLog.usage(rows) ?? ChatLog.statusContext((min(t.rows, t.cursorY + 1)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() })
+            .map { ChatLog.Usage(context: $0) }
         if u != usage {
             usage = u
             view.bar.needsDisplay = true

@@ -703,7 +703,8 @@ final class AgentRailView: PageCanvas {
         let t = pane.terminal
         if t.rows > 0 {
             let rows = (max(0, t.cursorY - 3)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
-            if let pct = ChatLog.usage(rows)?.context {
+            let below = (min(t.rows, t.cursorY + 1)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
+            if let pct = ChatLog.usage(rows)?.context ?? ChatLog.statusContext(below) {
                 return ("\(pct)% ctx", pct >= 80 ? th.ansi[1] : pct >= 60 ? th.yellow : th.dimText)
             }
         }

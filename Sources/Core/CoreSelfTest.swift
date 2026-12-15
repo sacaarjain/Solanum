@@ -1337,6 +1337,10 @@ enum CoreSelfTest {
             check("chat ask: nothing with the prompt back", ChatAsk.read(prompt, waiting: false, fromCommand: true) == nil
                   && ChatAsk.read(["● 1. one", "  2. two", "", across, "❯ ", across], waiting: false, fromCommand: false) == nil)
             let usage = ChatLog.usage(["> hi", "✓ │ Solanum │ ███░░░░ 34% │ $1.20 │ 🤖 Opus 5.5 │ 5h █████████░ 96% 🚨(2h 10m) │ wk ████░░░ 61%"])
+            check("chat: context from a status line without limits",
+                  ChatLog.statusContext(["● │ ez581-wt │ ████████ 86% 🔥 │ $100.15 │ +591"]) == 86
+                  && ChatLog.statusContext(["ctx 41% · opus"]) == 41
+                  && ChatLog.statusContext(["50% done"]) == nil && ChatLog.statusContext(["no percent | here"]) == nil)
             check("chat: background shells from Claude Code's footer",
                   ChatLog.backgroundShells(["❯ ", "", "▶▶ auto mode on · 1 shell · ↓ to manage"]) == 1
                   && ChatLog.backgroundShells(["  ⏵⏵ accept edits on · 3 shells · ↓ to manage"]) == 2 + 1

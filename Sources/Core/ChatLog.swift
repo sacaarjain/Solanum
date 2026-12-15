@@ -630,6 +630,23 @@ final class ChatLog {
         return nil
     }
 
+    /// The context's percent from a status line that shows no limits ("ez581-wt | ▓▓▓ 86% | $100.15"): the first
+    /// percentage on a row split into parts (│ or |), or one labelled ctx/context. Give it only the rows under Claude
+    /// Code's input box, where its status line is, so a "50% done" in the output isn't taken for it.
+    static func statusContext(_ rows: [String]) -> Int? {
+        func first(_ pattern: String, _ s: String) -> Int? {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+            let ns = s as NSString
+            guard let m = re.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)) else { return nil }
+            return Int(ns.substring(with: m.range(at: 1))).flatMap { $0 <= 100 ? $0 : nil }
+        }
+        for row in rows where row.contains("%") {
+            if let n = first(#"(?:ctx|context)[^0-9%]{0,40}?(\d{1,3})%"#, row) { return n }
+            if row.contains("│") || row.contains("|"), let n = first(#"(?<![0-9.])(\d{1,3})%"#, row) { return n }
+        }
+        return nil
+    }
+
     /// How many background shells Claude Code's footer says it has ("auto mode on · 1 shell · ↓ to manage"), from the
     /// rows under its input box; 0 when it says none.
     static func backgroundShells(_ rows: [String]) -> Int {
