@@ -28,23 +28,42 @@ enum ProjectTools {
 
     """
 
+    /// The tools that show the user things: what each replaces. Each platform's ports come in their own blocks
+    /// (showing, pages), so each can be ported to Windows on its own.
+    static let showInstructions: String = {
+        let lines = showFileInstructions + pageInstructions + highlightInstructions
+        return lines.isEmpty ? "" : "Showing the user things (use these, not the older ways):\n" + lines + "\n"
+    }()
+
     #if os(Windows)
-    static let showInstructions = ""
-    static let engineInstructions = ""
+    // Not on Windows yet: open_file and highlight_tab.
+    static let showFileInstructions = ""
+    static let highlightInstructions = ""
     #else
-    /// The tools that show the user things: what each replaces.
-    static let showInstructions = """
-    Showing the user things (use these, not the older ways):
-    - open_file: an image, PDF or Markdown shown as itself, instead of printing it or its path.
-    - open_page, then page_screenshot, page_read, page_console, page_network, page_perf, page_eval, page_act: a web page (a dev server, a \
-    design preview) in Solanum's Web Pages, to check it yourself and show the user, instead of curl or another browser.
+    static let showFileInstructions = "- open_file: an image, PDF or Markdown shown as itself, instead of printing it or its path.\n"
+    static let highlightInstructions = """
     - highlight_tab (or the highlight option of open_file, open_page, open_tab): a tab the user asked to see or must \
     act in. Not for routine tabs.
 
+    """
+    #endif
+
+    #if os(Windows)
+    // Not on Windows yet: open_page and the page tools.
+    static let pageInstructions = ""
+    #else
+    static let pageInstructions = """
+    - open_page, then page_screenshot, page_read, page_console, page_network, page_perf, page_eval, page_act: a web page (a dev server, a \
+    design preview) in Solanum's Web Pages, to check it yourself and show the user, instead of curl or another browser.
 
     """
+    #endif
 
-    /// Warm workers, checks, budgets, collisions and notes: not on Windows yet.
+    #if os(Windows)
+    // Not on Windows yet: warm workers, checks, budgets, collisions and notes.
+    static let engineInstructions = ""
+    #else
+    /// Warm workers, checks, budgets, collisions and notes.
     static let engineInstructions = """
 
 
@@ -239,11 +258,12 @@ enum ProjectTools {
              required: ["tab"], readOnly: false),
     ] + engineDefinitions
 
+    static let engineDefinitions: [[String: Any]] = showDefinitions + pageDefinitions + coordinationDefinitions
+
     #if os(Windows)
-    // Not on Windows yet: the tools and options below, until they're ported.
-    static let engineDefinitions: [[String: Any]] = []
+    // Not on Windows yet: wait_for, notes, project_settings, read_context, and the options below.
+    static let coordinationDefinitions: [[String: Any]] = []
     static let workerEngineProperties: [String: Any] = [:]
-    static let openTabEngineProperties: [String: Any] = [:]
     static let projectEngineProperties: [String: Any] = [:]
     static let mergeEngineProperties: [String: Any] = [:]
     static let tellWorkerExtra = ""
@@ -252,12 +272,6 @@ enum ProjectTools {
         "warm": ["type": "boolean", "description": "As start_workers' warm, for this worker."],
         "context_from": ["type": "string", "description": "Start it with another member's context: \"lead\" (yours) or a worker's name. Over warm."],
         "context_depth": ["type": "string", "enum": ContextDigest.depths, "description": "With context_from. summary (default): a digest of that member's session (its task, files changed, commits, latest messages) in the brief. full: a fork of its conversation, whose context every turn re-reads."]]
-
-    /// open_file's, open_tab's: light the tab it opens for the user (highlight_tab's note).
-    static let highlightProperty: [String: Any] = ["type": "string", "description":
-        "Light the tab up for the user, with this short note (why to look, or what to do there), until they go to it: only when they asked to see it or must act on it, not for routine tabs. As highlight_tab."]
-
-    static let openTabEngineProperties: [String: Any] = ["highlight": highlightProperty]
 
     static let projectEngineProperties: [String: Any] = [
         "warm": ["type": "boolean", "description": "Start workers as forks of this conversation (claude --resume --fork-session), knowing what you know, their briefs their first message. Default: warm while your context is under 60k tokens, else cold (every turn of a fork re-reads your context, which then costs more than catching up)."],
@@ -269,21 +283,7 @@ enum ProjectTools {
 
     static let tellWorkerExtra = " A worker can tell another worker in its project (the Lead gets a copy)."
 
-    static let engineDefinitions: [[String: Any]] = [
-        tool("open_file", "Open a file",
-             "Shows a file to the user in Solanum: an image or PDF as itself, Markdown rendered, other text in its editor. Use it to show an image, a chart or a document instead of printing it (or its bytes) in a terminal. Returns the tab it opened in.",
-             ["path": ["type": "string", "description": "The file (absolute, or relative to your folder)."],
-              "where": ["type": "string", "enum": ["new_tab", "here"], "description": "new_tab (default): a tab of its own beside yours, without taking focus. here: above your terminal, in your own tab."],
-              "line": ["type": "integer", "description": "For a text file: the line to scroll to (from 1)."],
-              "highlight": highlightProperty],
-             required: ["path"], readOnly: false),
-        tool("highlight_tab", "Highlight a tab",
-             "Lights a tab up for the user, with a short note, until they go to it: on the tab bar (an outline and a dot, or a ring on its group's chip when the group's collapsed) and on Solanum's Agents side. For a tab with something the user asked to see or must act on (previews to look over, a login or a question waiting there), not for routine tabs (a dev server, a log). The tab: one you opened, or for a project's Lead, one of its workers'. A tab the user's looking at already isn't lit.",
-             ["tab": ["type": "string", "description": "The tab: its id from open_tab or open_file (tab-3), or its name; for a Lead, a worker's name."],
-              "note": ["type": "string", "description": "Shown to the user beside the tab, in a few words: why to look, or what to do there (\"3 design previews to pick from\", \"sign in here\")."],
-              "clear": ["type": "boolean", "description": "Take its highlight away instead (no note needed)."]],
-             required: ["tab"], readOnly: false),
-    ] + pageDefinitions + [
+    static let coordinationDefinitions: [[String: Any]] = [
         tool("wait_for", "Wait for something",
              "Waits until something happens, instead of sleeping or polling: whichever you name comes first, up to timeout_seconds (default 600, at most 1800). Returns what happened, or that it's still waiting (call again to keep waiting). Your other calls aren't held up.",
              ["worker": ["type": "string", "description": "As the Lead: a worker's name, or \"any\": until it reports, asks something or tells you something; what it sent comes back here instead of later. Reports already waiting come back at once."],
@@ -313,7 +313,40 @@ enum ProjectTools {
               "depth": ["type": "string", "enum": ContextDigest.readDepths, "description": "summary (default): its task, files changed, commits and latest messages. recent: its last turns, with the files it edited and commands it ran."]],
              required: ["name"], readOnly: true),
     ]
+    #endif
 
+    #if os(Windows)
+    // Not on Windows yet: open_file, highlight_tab and the highlight option.
+    static let showDefinitions: [[String: Any]] = []
+    static let openTabEngineProperties: [String: Any] = [:]
+    #else
+    /// open_file's, open_tab's: light the tab it opens for the user (highlight_tab's note).
+    static let highlightProperty: [String: Any] = ["type": "string", "description":
+        "Light the tab up for the user, with this short note (why to look, or what to do there), until they go to it: only when they asked to see it or must act on it, not for routine tabs. As highlight_tab."]
+
+    static let openTabEngineProperties: [String: Any] = ["highlight": highlightProperty]
+
+    static let showDefinitions: [[String: Any]] = [
+        tool("open_file", "Open a file",
+             "Shows a file to the user in Solanum: an image or PDF as itself, Markdown rendered, other text in its editor. Use it to show an image, a chart or a document instead of printing it (or its bytes) in a terminal. Returns the tab it opened in.",
+             ["path": ["type": "string", "description": "The file (absolute, or relative to your folder)."],
+              "where": ["type": "string", "enum": ["new_tab", "here"], "description": "new_tab (default): a tab of its own beside yours, without taking focus. here: above your terminal, in your own tab."],
+              "line": ["type": "integer", "description": "For a text file: the line to scroll to (from 1)."],
+              "highlight": highlightProperty],
+             required: ["path"], readOnly: false),
+        tool("highlight_tab", "Highlight a tab",
+             "Lights a tab up for the user, with a short note, until they go to it: on the tab bar (an outline and a dot, or a ring on its group's chip when the group's collapsed) and on Solanum's Agents side. For a tab with something the user asked to see or must act on (previews to look over, a login or a question waiting there), not for routine tabs (a dev server, a log). The tab: one you opened, or for a project's Lead, one of its workers'. A tab the user's looking at already isn't lit.",
+             ["tab": ["type": "string", "description": "The tab: its id from open_tab or open_file (tab-3), or its name; for a Lead, a worker's name."],
+              "note": ["type": "string", "description": "Shown to the user beside the tab, in a few words: why to look, or what to do there (\"3 design previews to pick from\", \"sign in here\")."],
+              "clear": ["type": "boolean", "description": "Take its highlight away instead (no note needed)."]],
+             required: ["tab"], readOnly: false),
+    ]
+    #endif
+
+    #if os(Windows)
+    // Not on Windows yet: open_page and the page tools.
+    static let pageDefinitions: [[String: Any]] = []
+    #else
     /// The page tools (AgentPages.swift): web pages an agent opens in Solanum's Web Pages, and drives.
     static let pageTabProperty: [String: Any] = ["type": "string", "description": "The page: its tab's id from open_page (tab-3), its name, or \"here\" for one open_page opened in your own tab. Left out: the page you opened last."]
 
