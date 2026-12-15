@@ -3581,10 +3581,13 @@ enum WindowSelfTest {
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-ask.png") } ?? true)
         }))
         steps.append(Step(name: "chat view: a click on an option presses its number, and the card shows the answer", action: {
+            // (An earlier message's Return may still have been on its way when the card came.)
+            chat.devKeys = []
             if let r = chatHit("answer.2") { window.click(r) }
         }, done: {
             window.redrawNowForTest()
-            return chat.devKeys == ["2"] && chat.answering?.answer == "API key" && chatHit("answer.2") == nil
+            print("    keys \(chat.devKeys)")
+            return chat.devKeys.filter { $0 != "\r" } == ["2"] && chat.answering?.answer == "API key" && chatHit("answer.2") == nil
                 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-ask-answered.png") } ?? true)
         }))
         steps.append(Step(name: "chat view: once Claude Code moves on, a line stays where it was asked", action: {

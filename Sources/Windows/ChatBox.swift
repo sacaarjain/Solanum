@@ -174,14 +174,14 @@ extension ChatController {
         guard hover == "shells", let chip = shellsRect else { return }
         let s = paint.s, px: Float = 12 * s, lineH = (px * 1.45).rounded()
         let lines = ["Still running in the background (↓ in the terminal to manage):"] + shellLines
-        let w = min((lines.map { paint.width($0, pixels: px) }.max() ?? 0) + 22 * s, a.width - 12 * s)
+        let w = min((lines.map { paint.width($0, pixels: px) }.max() ?? 0) + 26 * s, a.width - 12 * s)
         let h = Float(lines.count) * lineH + 14 * s
         let box = UIRect(x: max(a.x + 6 * s, min(chip.x - 8 * s, a.maxX - w - 6 * s)).rounded(), y: max(a.y + 6 * s, chip.y - h - 4 * s).rounded(), width: w.rounded(), height: h)
         paint.fill(UIRect(x: box.x, y: box.y + 2 * s, width: box.width, height: box.height), 0x000000, 0.25, radius: 6 * s)
         paint.fill(box, TerminalPalette.mix(ChatLook.fg, TerminalPalette.chrome, 0.12), 1, radius: 6 * s)
         paint.stroke(box, ChatLook.fg, 0.18, radius: 6 * s)
         for (i, line) in lines.enumerated() {
-            paint.label(line, UIRect(x: box.x + 11 * s, y: box.y + 7 * s + Float(i) * lineH, width: box.width - 22 * s, height: lineH), pixels: px,
+            paint.label(line, UIRect(x: box.x + 11 * s, y: box.y + 7 * s + Float(i) * lineH, width: box.width - 18 * s, height: lineH), pixels: px,
                         color: i == 0 ? ChatLook.dim : ChatLook.fg)
         }
     }
