@@ -499,6 +499,8 @@ final class ChatController {
     var mode = "default"
     /// Context and limits, from Claude Code's status line (when it shows them).
     var usage: ChatLog.Usage?
+    /// A status line's figures for a snapshot (chat-usage), over what the terminal shows.
+    static var devUsage: ChatLog.Usage?
     /// What Claude Code left running in the background (AgentsRunning's scan, or its footer's "1 shell"): shown after the
     /// limits in the bar.
     var shells: [AgentTask] { pane.map { AgentsRunning.shared.tasks(of: $0) } ?? [] }
@@ -539,7 +541,7 @@ final class ChatController {
         let t = pane.terminal
         let rows = (max(0, t.cursorY - 3)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
         // A status line with no limits on it still says the context ("ez581-wt | ▓▓▓ 86% | $100.15").
-        let u = ChatLog.usage(rows) ?? ChatLog.statusContext((min(t.rows, t.cursorY + 1)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() })
+        let u = Self.devUsage ?? ChatLog.usage(rows) ?? ChatLog.statusContext((min(t.rows, t.cursorY + 1)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() })
             .map { ChatLog.Usage(context: $0) }
         if u != usage {
             usage = u
@@ -3906,21 +3908,40 @@ final class ChatInputBar: PageCanvas {
             if let v = u.context { parts.append(("Context", v)) }
             if let v = u.fiveHour { parts.append(("5h", v)) }
             if let v = u.week { parts.append(("Week", v)) }
+            // Every figure fits before any is dropped: in a narrow pane the 5h reset time goes first, then the bars
+            // get shorter, then they go, then the labels shorten, and only then the context (the week's limit was the
+            // one cut off, behind the reset time).
+            func named(_ label: String, _ short: Bool) -> String { short ? ["Context": "Ctx", "Week": "Wk"][label] ?? label : label }
+            func width(_ showReset: Bool, _ barW: CGFloat, _ short: Bool, _ shown: [(String, Int?)]) -> CGFloat {
+                shown.enumerated().reduce(0) { sum, e in
+                    let (i, (label, v)) = e
+                    let pct = v.map { "\($0)%" } ?? "–"
+                    let extra = showReset && label == "5h" ? u.reset.map { " (\($0))" } ?? "" : ""
+                    return sum + PageCanvas.textWidth(named(label, short) + " ", f) + (barW > 0 ? barW + 5 : 0) + PageCanvas.textWidth(pct, f)
+                        + PageCanvas.textWidth(extra, f) + (i > 0 ? 12 : 0)
+                }
+            }
+            let limitsOnly = parts.count > 1 ? parts.filter { $0.0 != "Context" } : parts
+            let fits: [(Bool, CGFloat, Bool, [(String, Int?)])] = [(true, 36, false, parts), (false, 36, false, parts), (false, 20, false, parts),
+                                                                   (false, 0, false, parts), (false, 0, true, parts), (false, 0, true, limitsOnly)]
+            let (showReset, barW, short, shown) = fits.first { width($0.0, $0.1, $0.2, $0.3) <= room } ?? (false, 0, true, limitsOnly)
+            parts = shown
             var ux = x
             for (i, (label, v)) in parts.enumerated() {
                 let pct = v.map { "\($0)%" } ?? "–"
-                let extra = label == "5h" ? u.reset.map { " (\($0))" } ?? "" : ""
-                let barW: CGFloat = 36
-            let w = PageCanvas.textWidth(label + " ", f) + barW + 5 + PageCanvas.textWidth(pct, f) + PageCanvas.textWidth(extra, f) + (i > 0 ? 12 : 0)
+                let extra = showReset && label == "5h" ? u.reset.map { " (\($0))" } ?? "" : ""
+                let w = PageCanvas.textWidth(named(label, short) + " ", f) + (barW > 0 ? barW + 5 : 0) + PageCanvas.textWidth(pct, f) + PageCanvas.textWidth(extra, f) + (i > 0 ? 12 : 0)
                 guard ux + w <= x + room else { break }
                 if i > 0 { ux += 12 }
-                ux += text(label + " ", f, th.dimText, x: ux, y: (bounds.height - 15) / 2, width: 200)
+                ux += text(named(label, short) + " ", f, th.dimText, x: ux, y: (bounds.height - 15) / 2, width: 200)
                 let color = (v ?? 0) >= 90 ? th.ansi[1] : (v ?? 0) >= 70 ? th.ansi[3] : th.ansi[2]
                 // A bar, filled to the percentage.
-                let track = NSRect(x: ux, y: bounds.height / 2 - 2.5, width: barW, height: 5)
-                fill(track, th.foreground.withAlphaComponent(0.12), radius: 2.5)
-                if let v, v > 0 { fill(NSRect(x: track.minX, y: track.minY, width: max(5, barW * CGFloat(min(v, 100)) / 100), height: 5), color, radius: 2.5) }
-                ux += barW + 5
+                if barW > 0 {
+                    let track = NSRect(x: ux, y: bounds.height / 2 - 2.5, width: barW, height: 5)
+                    fill(track, th.foreground.withAlphaComponent(0.12), radius: 2.5)
+                    if let v, v > 0 { fill(NSRect(x: track.minX, y: track.minY, width: max(5, barW * CGFloat(min(v, 100)) / 100), height: 5), color, radius: 2.5) }
+                    ux += barW + 5
+                }
                 ux += text(pct, f, color, x: ux, y: (bounds.height - 15) / 2, width: 60)
                 if !extra.isEmpty { ux += text(extra, f, th.dimText, x: ux, y: (bounds.height - 15) / 2, width: 120) }
             }
