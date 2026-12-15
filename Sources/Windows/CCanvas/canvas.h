@@ -201,6 +201,16 @@ void sol_canvas_draw_image(SolCanvas *canvas, int32_t image, float x, float y, f
 void sol_canvas_image_size(SolCanvas *canvas, int32_t image, int32_t *width, int32_t *height);
 /// Lets go of an image's memory. Its number isn't used again.
 void sol_canvas_free_image(SolCanvas *canvas, int32_t image);
+/// How much the canvas's images take as decoded (each has about as much again on the graphics device once drawn).
+int64_t sol_canvas_image_bytes(SolCanvas *canvas);
+
+/// What this process holds and has used, for the window test's "perf:" steps. `threadMs`: the calling thread's.
+typedef struct {
+    uint64_t privateBytes;
+    uint32_t handles, gdi, user;
+    double processMs, threadMs;
+} SolUsage;
+SolUsage sol_usage(void);
 
 /// Bitmap canvases only. `path` is NUL-terminated UTF-16.
 int32_t sol_canvas_save_png(SolCanvas *canvas, const uint16_t *path);

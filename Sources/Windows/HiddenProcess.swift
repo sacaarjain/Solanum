@@ -17,6 +17,9 @@ final class HiddenProcess {
     private var outputRead: HANDLE?
     private var errorRead: HANDLE?
     private let writeQueue = DispatchQueue(label: "solanum.hidden.write")
+    /// How many have been started, for the window test: each costs far more than anything the window does on a tick.
+    nonisolated(unsafe) private(set) static var started = 0
+    private static let startedLock = NSLock()
 
     /// PROC_THREAD_ATTRIBUTE_HANDLE_LIST, a function-like macro in the SDK.
     private static let handleListAttribute: DWORD_PTR = 0x0002_0002
@@ -63,6 +66,9 @@ final class HiddenProcess {
                 CreateProcessW(app, &command, nil, nil, true, flags, &environment, nil, startup, &created)
             }
         }
+        Self.startedLock.lock()
+        Self.started += 1
+        Self.startedLock.unlock()
         guard started else {
             for var h in [inputWrite, outputRead, errorRead] { Self.close(&h) }
             return nil
