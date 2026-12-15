@@ -6394,9 +6394,9 @@ final class TerminalWindow {
     var extensionsSpotRect: UIRect { chrome(on: canvas, layout: layout).extensionsSpot() }
     /// For tests: a click on the status bar's Extensions button.
     func clickExtensionsForTest() { extensionsClicked(extensionsSpotRect) }
-    /// The pinned sites' icons in the status bar, for tests.
+    /// The icons in the status bar left of its Extensions button (Web Pages' own, then the pinned sites'), for tests.
     var siteTileRects: [(id: String, rect: UIRect)] {
-        chrome(on: canvas, layout: layout).tileSpots().tiles.filter { $0.tile.id.hasPrefix("site.") }.map { ($0.tile.id, $0.rect) }
+        chrome(on: canvas, layout: layout).tileSpots().tiles.map { ($0.tile.id, $0.rect) }
     }
     var keepAwakeButtonRect: UIRect { layout.keepAwakeButton }
 
