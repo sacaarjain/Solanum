@@ -123,6 +123,9 @@ struct SolCanvas {
 
     /// SVG paths made into geometry, by their path data. Geometry belongs to the factory, so it outlives a lost device.
     std::map<std::string, ComPtr<ID2D1PathGeometry>> svgPaths;
+    /// The space around the cards (see `sol_canvas_backdrop_frame`), by where it and they are: the same from frame to
+    /// frame until something's moved.
+    std::map<std::vector<float>, ComPtr<ID2D1Geometry>> frames;
     ComPtr<ID2D1StrokeStyle> roundStroke;
 
     /// Off-screen layers, drawn into once and then drawn as images (see `sol_canvas_layer_make`). Lost with the device.
@@ -605,10 +608,17 @@ void sol_canvas_backdrop_rounded(SolCanvas *canvas, float x, float y, float widt
 }
 
 void sol_canvas_backdrop_frame(SolCanvas *canvas, float x, float y, float width, float height, const float *cards, int32_t count, float radius, uint32_t rgb) {
+    std::vector<float> key = {x, y, width, height, radius};
+    key.insert(key.end(), cards, cards + count * 4);
+    const auto kept = canvas->frames.find(key);
+    ComPtr<ID2D1Geometry> shape;
+    if (kept != canvas->frames.end()) shape = kept->second;
     ComPtr<ID2D1RectangleGeometry> outer;
-    if (FAILED(canvas->d2d->CreateRectangleGeometry(D2D1::RectF(x, y, x + width, y + height), &outer))) return;
-    ComPtr<ID2D1Geometry> shape = outer;
-    for (int32_t i = 0; i < count; i++) {
+    if (!shape) {
+        if (FAILED(canvas->d2d->CreateRectangleGeometry(D2D1::RectF(x, y, x + width, y + height), &outer))) return;
+        shape = outer;
+    }
+    for (int32_t i = 0; outer && i < count; i++) {
         const float *c = cards + i * 4;
         if (c[2] <= 0 || c[3] <= 0) continue;
         ComPtr<ID2D1RoundedRectangleGeometry> card;
@@ -618,6 +628,11 @@ void sol_canvas_backdrop_frame(SolCanvas *canvas, float x, float y, float width,
             FAILED(canvas->d2d->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return;
         if (FAILED(shape->CombineWithGeometry(card.Get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, sink.Get())) || FAILED(sink->Close())) return;
         shape = path;
+    }
+    if (outer) {
+        // A sidebar sliding or the window resized makes one a frame.
+        if (canvas->frames.size() >= 32) canvas->frames.clear();
+        canvas->frames[key] = shape;
     }
     canvas->brush->SetColor(color(rgb, canvas->opacity));
     backdrop(canvas, canvas->brush.Get(), [&](ID2D1Brush *b) {

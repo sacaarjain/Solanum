@@ -425,16 +425,29 @@ struct TerminalRenderer {
         return (fg, bg)
     }
 
-    /// A cell's colors with the selection and find's matches on it; the selection wins, as on the Mac.
-    private func look(_ line: Line, abs: Int, col: Int) -> (fg: UInt32, bg: UInt32) {
-        let selected = selection?.contains(line: abs, col: col) ?? false
-        var cell = line.cell(col)
-        if let plain = plainBackgrounds[abs], cell.bg == plain { cell.bg = 0 }
-        var c = colors(cell, selected: selected)
-        if !selected, let ms = findMatches[abs], let m = ms.first(where: { col >= $0.start && col <= $0.end }) {
-            if m.current { c = (0x000000, 0xFF9F1C) } else { c.bg = TerminalPalette.mix(TerminalPalette.ansi[3], c.bg, 0.35) }
+    /// Each cell's colors with the selection and find's matches on it; the selection wins, as on the Mac. Worked out once
+    /// for the line, a cell like the one before it (most are) taking that one's: they're the most of what a frame costs.
+    private func looks(_ line: Line, abs: Int) -> [(fg: UInt32, bg: UInt32)] {
+        let plain = plainBackgrounds[abs], matches = findMatches[abs], cols = terminal.cols
+        var out: [(fg: UInt32, bg: UInt32)] = []
+        out.reserveCapacity(cols)
+        var last: Cell?, lastSelected = false, shown: (fg: UInt32, bg: UInt32) = (0, 0)
+        for col in 0..<cols {
+            let selected = selection?.contains(line: abs, col: col) ?? false
+            var cell = line.cell(col)
+            if let plain, cell.bg == plain { cell.bg = 0 }
+            if let l = last, l.fg == cell.fg, l.bg == cell.bg, l.flags == cell.flags, lastSelected == selected {} else {
+                shown = colors(cell, selected: selected)
+                last = cell
+                lastSelected = selected
+            }
+            var c = shown
+            if !selected, let m = matches?.first(where: { col >= $0.start && col <= $0.end }) {
+                if m.current { c = (0x000000, 0xFF9F1C) } else { c.bg = TerminalPalette.mix(TerminalPalette.ansi[3], c.bg, 0.35) }
+            }
+            out.append(c)
         }
-        return c
+        return out
     }
 
     private func style(_ flags: CellFlags) -> Int32 {
@@ -444,15 +457,15 @@ struct TerminalRenderer {
     private func draw(_ line: Line, abs: Int, row: Int) {
         let m = canvas.metrics
         let y = canvas.contentY + Float(row) * m.cellHeight
-        let cols = terminal.cols
+        let cols = terminal.cols, looks = self.looks(line, abs: abs)
 
         // Backgrounds first, in runs, so that a glyph overhanging its cell isn't cut off by its neighbor's.
         var col = 0
         while col < cols {
             let start = col
-            let bg = look(line, abs: abs, col: col).bg
+            let bg = looks[col].bg
             col += 1
-            while col < cols, look(line, abs: abs, col: col).bg == bg { col += 1 }
+            while col < cols, looks[col].bg == bg { col += 1 }
             if bg != TerminalPalette.background {
                 sol_canvas_fill_rect(canvas.raw, canvas.contentX + Float(start) * m.cellWidth, y,
                                      Float(col - start) * m.cellWidth, m.cellHeight, bg, 1)
@@ -474,7 +487,7 @@ struct TerminalRenderer {
             let cell = line.cell(col)
             defer { col += 1 }
             if cell.width == 0 { continue }
-            let (fg, _) = look(line, abs: abs, col: col)
+            let fg = looks[col].fg
             let cellStyle = style(cell.flags)
             drawDecorations(cell, col: col, y: y, color: fg)
             let extras = line.extras?[col]
