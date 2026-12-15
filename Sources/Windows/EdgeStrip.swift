@@ -19,7 +19,7 @@ import WinSDK
 final class EdgeStrip {
     /// The room it takes at the window's edge at 100%: the status bar's height, so the cards (which end `cardGap` short of
     /// each) are as far from the window's right edge as from its bottom, as on the Mac.
-    static let frameWidth: Float = 26
+    static let frameWidth: Float = 20
     private static let cardGap: Float = 3
     private static let dot: Float = 8, step: Float = 17
     private static let count: Float = 10.5, countH: Float = 14
@@ -128,7 +128,7 @@ final class EdgeStrip {
     /// The room between two dots, and the extra between runs while the projects are open.
     private static let spotGap: Float = step - dot, runGap: Float = 5
     /// An icon at the foot, the square it's lit in, and the room between two.
-    private static let extIcon: Float = 18, extCell: Float = 24, extGap: Float = 4
+    private static let extIcon: Float = 18, extCell: Float = 22, extGap: Float = 4
     static let extensionsButton = "extensions"
 
     /// The strip in `strip`, and the news over `terminal` (the focused tab's), unless a panel's open. `files`: the focused tab's latest prompt's changes, if they show.
@@ -153,7 +153,7 @@ final class EdgeStrip {
             var y = r.maxY - (3 * s).rounded() - 8 * s - cell
             let button = UIRect(x: cx - cell / 2, y: y, width: cell, height: cell)
             let id = Self.extensionsButton
-            if hover == id { p.fill(UIRect(x: button.x - s, y: button.y - s, width: button.width + 2 * s, height: button.height + 2 * s), fg, 0.12, radius: 5) }
+            if hover == id { p.fill(button, fg, 0.12, radius: 5) }
             p.icon(0xEA86, button, pixels: Self.markSize, color: hover == id ? TerminalPalette.accent : nil, alpha: hover == id ? 1 : 0.6)
             hits.append((UIRect(x: r.x, y: button.y - gap / 2, width: r.width, height: button.height + gap + 4 * s), id, { [weak self] in
                 self?.openExtensions(button)
@@ -162,7 +162,7 @@ final class EdgeStrip {
             let tiles = ExtensionTiles.list()
             for t in tiles {
                 let cellR = UIRect(x: cx - cell / 2, y: y, width: cell, height: cell)
-                if hover == t.id { p.fill(UIRect(x: cellR.x - s, y: cellR.y - s, width: cellR.width + 2 * s, height: cellR.height + 2 * s), fg, 0.12, radius: 5) }
+                if hover == t.id { p.fill(cellR, fg, 0.12, radius: 5) }
                 let icon = Self.extIcon * s
                 ExtensionTiles.draw(t, p, UIRect(x: cellR.x + (cell - icon) / 2, y: cellR.y + (cell - icon) / 2, width: icon, height: icon))
                 hits.append((UIRect(x: r.x, y: cellR.y - gap / 2, width: r.width, height: cell + gap), t.id, { [weak self] in self?.openTile(t.id, here: false) }))

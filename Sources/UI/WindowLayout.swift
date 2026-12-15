@@ -60,7 +60,7 @@ struct WindowLayout {
 
     var isSplit: Bool { splitCount != nil }
     var tabBarHeight: Float { (38 * scale).rounded() }
-    var statusBarHeight: Float { (26 * scale).rounded() }
+    var statusBarHeight: Float { (20 * scale).rounded() }
     private var captionWidth: Float { (46 * scale).rounded() }
 
     var close: UIRect { UIRect(x: width - captionWidth, y: 0, width: captionWidth, height: tabBarHeight) }
@@ -249,7 +249,7 @@ struct WindowLayout {
     /// Inside the edge strip, when there's one.
     var rightSidebar: UIRect { UIRect(x: width - edgeWidth - rightWidth, y: tabBarHeight, width: rightWidth, height: terminal.height) }
     private var toggleSide: Float { (22 * scale).rounded() }
-    var toggleLeft: UIRect { UIRect(x: (8 * scale).rounded(), y: statusBar.y + 2 * scale, width: toggleSide, height: statusBarHeight - 4 * scale) }
+    var toggleLeft: UIRect { UIRect(x: (8 * scale).rounded(), y: statusBar.y + scale, width: toggleSide, height: statusBarHeight - 2 * scale) }
     /// The ssh hosts button, beside the left sidebar's switch, as on the Mac.
     var hostsButton: UIRect { UIRect(x: toggleLeft.maxX + (2 * scale).rounded(), y: toggleLeft.y, width: toggleSide, height: toggleLeft.height) }
     /// Windows only: the tab's shell, beside the ssh hosts button (see Shells). Zero wide where there's none.
@@ -262,7 +262,7 @@ struct WindowLayout {
         let b = hasShellButton ? shellButton : hostsButton
         return UIRect(x: b.maxX + (2 * scale).rounded(), y: toggleLeft.y, width: toggleSide, height: toggleLeft.height)
     }
-    var toggleRight: UIRect { UIRect(x: width - toggleSide - (8 * scale).rounded(), y: statusBar.y + 2 * scale, width: toggleSide, height: statusBarHeight - 4 * scale) }
+    var toggleRight: UIRect { UIRect(x: width - toggleSide - (8 * scale).rounded(), y: statusBar.y + scale, width: toggleSide, height: statusBarHeight - 2 * scale) }
 
     func part(atX x: Float, y: Float) -> WindowPart {
         if statusBar.contains(x, y) {

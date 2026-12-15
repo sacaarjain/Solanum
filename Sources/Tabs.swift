@@ -894,7 +894,9 @@ final class BackgroundView: NSView {
 /// repository, then its folder as clickable breadcrumbs (prefixed with user@host inside an ssh session).
 /// Clicking a folder lists the folders inside it; picking one cds there.
 final class StatusBarView: NSView {
-    static let height: CGFloat = 26
+    static let height: CGFloat = 20
+    /// How tall its buttons' hover boxes are, centered on its line (a little above its middle: see `centerY`).
+    private static let boxH: CGFloat = height - 3
 
     var path: String? { didSet { if path != oldValue { toolTip = path; needsDisplay = true } } }
     /// "user@host" while the pane is in an ssh session.
@@ -947,7 +949,7 @@ final class StatusBarView: NSView {
     private var transfers: [ObjectIdentifier: String] = [:]
     private var transferRect: CGRect = .null
     /// A planet theme's planet, left of the theme name.
-    private static let planetSide: CGFloat = 18
+    private static let planetSide: CGFloat = 16
     /// A theme's own picture as its icon (see `ThemeIcon`), where the planet would be: a view, so a GIF plays.
     private lazy var themeIconView: ThemeIconImageView = {
         let v = ThemeIconImageView(frame: .zero)
@@ -1147,8 +1149,8 @@ final class StatusBarView: NSView {
         let gap: CGFloat = iw > 0 ? 4 : 0
         let w = text == nil ? 22 : 6 + iw + gap + tw + 7
         // Centered on the bar's line, as the icons and text in it are (or on `boxCenter`, for a glyph that sits off it).
-        let h = bounds.height - 6
-        let r = NSRect(x: x, y: (boxCenter ?? centerY) - h / 2, width: w, height: h)
+        let h = Self.boxH
+        let r = NSRect(x: x, y: max(0, (boxCenter ?? centerY) - h / 2), width: w, height: h)
         if measuring { return r.maxX + 2 }
         buttons.append((r, kind))
         if hoverButton == kind {
@@ -1204,7 +1206,7 @@ final class StatusBarView: NSView {
             _ = drawButton(.theme, at: start, icon: "paintpalette", color: hoverButton == .theme ? th.accent : dimIcon,
                            text: name, textAttrs: attrs, maxTextWidth: 200,
                            iconSpace: !showIcon || planet != nil || flower || picture != nil || QuantumMoon.active ? iw : nil)
-            themeRect = CGRect(x: start, y: centerY - (bounds.height - 6) / 2, width: w, height: bounds.height - 6)
+            themeRect = CGRect(x: start, y: centerY - Self.boxH / 2, width: w, height: Self.boxH)
             // Extensions, just left of it (unless the edge strip has it).
             if showsExtensionsButton {
                 let ext = start - 2 - 22
@@ -1252,7 +1254,7 @@ final class StatusBarView: NSView {
             let iconW = (icon?.size.width ?? 0) + 6
             let textW = min((text as NSString).size(withAttributes: attrs).width + 2, bounds.width * 0.4)
             let start = end - textW - iconW
-            transferRect = CGRect(x: start, y: 2, width: end - start, height: bounds.height - 6)
+            transferRect = CGRect(x: start, y: 0, width: end - start, height: Self.boxH)
             if let icon {
                 icon.draw(in: iconFrame(icon, x: start))
             }
@@ -1273,7 +1275,7 @@ final class StatusBarView: NSView {
             if let r = keepAwakeRect {
                 let on = KeepAwake.isOn
                 // Where it was always drawn: centered in its button, which is centered on the cup.
-                CupArt.draw(in: NSRect(x: r.minX, y: r.minY + 0.5, width: r.width, height: r.height - 1),
+                CupArt.draw(in: NSRect(x: r.minX, y: centerY - 1.5 - 9.5, width: r.width, height: 19),
                             color: on ? th.accent : th.foreground, alpha: on ? 1 : hoverButton == .keepAwake ? 0.75 : 0.5,
                             steam: on && steamTimer != nil ? Date.timeIntervalSinceReferenceDate : nil)
             }
@@ -1291,7 +1293,7 @@ final class StatusBarView: NSView {
         } else {
             x = drawInfo(at: x)
             if QuantumMoon.at(.folders) {
-                let r = NSRect(x: x, y: 2, width: Self.planetSide + 4, height: bounds.height - 6)
+                let r = NSRect(x: x, y: 0, width: Self.planetSide + 4, height: Self.boxH)
                 buttons.append((r, .moon))
                 if hoverButton == .moon {
                     th.foreground.withAlphaComponent(0.1).setFill()

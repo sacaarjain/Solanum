@@ -242,7 +242,7 @@ final class EdgeStripView: PageCanvas {
 
     /// An extension's icon, the square it's lit in when pointed at, and the room between two.
     private static let extIcon: CGFloat = 18
-    private static let extCell: CGFloat = 24
+    private static let extCell: CGFloat = 22
     private static let extGap: CGFloat = 4
     /// How far the scrolling part has scrolled down, and how tall it was when last drawn.
     private var scroll: CGFloat = 0
@@ -397,7 +397,7 @@ final class EdgeStripView: PageCanvas {
             let id = Self.extensionsButton
             extensionsButtonRect = button
             if !measuring {
-                if hover == id { fill(button.insetBy(dx: -1, dy: -1), th.foreground.withAlphaComponent(isPressed(id) ? 0.2 : 0.12), radius: 5) }
+                if hover == id { fill(button, th.foreground.withAlphaComponent(isPressed(id) ? 0.2 : 0.12), radius: 5) }
                 symbol("puzzlepiece.extension", button, hover == id ? th.accent : th.dimText, size: Self.markSize, weight: .semibold)
             }
             hit(NSRect(x: 0, y: button.minY - Self.extGap / 2, width: r.width, height: button.height + Self.extGap + 4), id) { [weak self] in self?.showExtensions() }
@@ -406,7 +406,7 @@ final class EdgeStripView: PageCanvas {
                 let cell = NSRect(x: cx - Self.extCell / 2, y: y, width: Self.extCell, height: Self.extCell)
                 let id = ext.id
                 if !measuring {
-                    if hover == id { fill(cell.insetBy(dx: -1, dy: -1), th.foreground.withAlphaComponent(isPressed(id) ? 0.2 : 0.12), radius: 5) }
+                    if hover == id { fill(cell, th.foreground.withAlphaComponent(isPressed(id) ? 0.2 : 0.12), radius: 5) }
                     let icon = NSRect(x: cell.midX - Self.extIcon / 2, y: cell.midY - Self.extIcon / 2, width: Self.extIcon, height: Self.extIcon)
                     NSGraphicsContext.saveGraphicsState()
                     ext.draw(icon)

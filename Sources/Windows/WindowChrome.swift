@@ -672,7 +672,7 @@ struct WindowChrome {
         let host = column == 0 ? sshHost : rightSSHHost, g = column == 0 ? git : rightGit
         let hostW: Float = host.map { (14 * scale).rounded() + 5 * scale + min(width(of: $0, pixels: pixels), 200 * scale) + 10 * scale } ?? 0
         let parts = gitWidths(g)
-        func spot(_ x: Float, _ w: Float) -> UIRect { UIRect(x: x, y: bar.y + 3 * scale, width: w, height: bar.height - 6 * scale) }
+        func spot(_ x: Float, _ w: Float) -> UIRect { UIRect(x: x, y: bar.y + scale, width: w, height: bar.height - 2 * scale) }
         if column == 0 {
             var x = layout.keepAwakeButton.maxX + 6 * scale
             var h = Half(folderX: 0, limit: !layout.isSplit ? rightItemsX - 8 * scale : layout.divider - 10 * scale)
@@ -732,7 +732,7 @@ struct WindowChrome {
             }
         }
         if let d = h.dividerX, (column == 0 ? folder : rightFolder) != nil || !h.mirrored {
-            sol_canvas_fill_rect(canvas.raw, d.rounded(), layout.statusBar.y + 6 * scale, 1, layout.statusBar.height - 12 * scale, fg, 0.14)
+            sol_canvas_fill_rect(canvas.raw, d.rounded(), layout.statusBar.y + 4 * scale, 1, layout.statusBar.height - 8 * scale, fg, 0.14)
         }
     }
 
@@ -788,7 +788,7 @@ struct WindowChrome {
     func moonRect() -> UIRect? {
         guard moonByFolders else { return nil }
         let bar = layout.statusBar, x = folderIconX(0) ?? half(0).folderX + 2 * scale
-        return UIRect(x: x - 3 * scale, y: bar.y + 2 * scale, width: 22 * scale, height: bar.height - 4 * scale)
+        return UIRect(x: x - 3 * scale, y: bar.y + scale, width: 22 * scale, height: bar.height - 2 * scale)
     }
 
     /// Where the folder icon goes: before the first part.
@@ -808,10 +808,10 @@ struct WindowChrome {
         let themeWidth = width(of: themeName, pixels: themePixels, semibold: true)
         let themeX = self.themeX
         if layout.isSplit {
-            sol_canvas_fill_rect(canvas.raw, layout.divider, bar.y + 5 * scale, 1, bar.height - 10 * scale, fg, 0.12)
+            sol_canvas_fill_rect(canvas.raw, layout.divider, bar.y + 4 * scale, 1, bar.height - 8 * scale, fg, 0.12)
         } else {
             let spot = themeSpot()
-            if themeHovered { sol_canvas_fill_rounded(canvas.raw, spot.x, spot.y + 3 * scale, spot.width, spot.height - 6 * scale, 4 * scale, fg, 0.10) }
+            if themeHovered { sol_canvas_fill_rounded(canvas.raw, spot.x, spot.y + scale, spot.width, spot.height - 2 * scale, 4 * scale, fg, 0.10) }
             label(themeName, UIRect(x: themeX, y: bar.y, width: themeWidth + 2, height: bar.height), pixels: themePixels, semibold: true, alpha: themeHovered ? 0.9 : 0.55)
             // Extensions, a puzzle piece, just left of it.
             let ext = extensionsSpot()
@@ -831,7 +831,7 @@ struct WindowChrome {
             if let themeIcon {
                 // The flower is drawn a touch smaller, as its outline fills its square.
                 let flower = themeIcon == .flower
-                let side = ((flower ? 16 : 18) * scale).rounded()
+                let side = ((flower ? 15 : 16) * scale).rounded()
                 canvas.drawThemeIcon(themeIcon, UIRect(x: themeX - side - (flower ? 5 : 4) * scale, y: (bar.midY - side / 2).rounded(), width: side, height: side),
                                      scale: scale, time: iconTime, outline: true)
             }
