@@ -257,23 +257,10 @@ final class EdgeStripView: PageCanvas {
     private static let extensionsButton = "extensions"
     private var extensionsButtonRect: NSRect = .zero
 
-    /// An icon in the block at the bottom: a pinned extension's ("ext.<id>"), or a site saved as an extension
-    /// shortcut ("site.<id>", while Web Pages is installed).
-    private struct Tile {
-        let id: String
-        let name: String
-        let draw: (NSRect) -> Void
-    }
+    private typealias Tile = ExtensionTiles.Tile
 
     /// The pinned extensions first (the first nearest the bottom), then the pinned sites above them, in the sites' order.
-    private var tiles: [Tile] {
-        var out = pinned.map { ext in Tile(id: "ext.\(ext.id)", name: ext.name, draw: ext.drawIcon) }
-        if Extensions.isInstalled(WebPagesExtension.id) {
-            let theme = th
-            out += WebShortcuts.pinned.map { site in Tile(id: "site.\(site.id)", name: site.name) { WebShortcuts.draw(site, in: $0, theme: theme) } }
-        }
-        return out
-    }
+    private var tiles: [Tile] { ExtensionTiles.list(theme: th) }
 
     /// The modifier keys of the click being handled (⌘: open in the active tab).
     private var clickFlags: NSEvent.ModifierFlags = []
@@ -285,17 +272,7 @@ final class EdgeStripView: PageCanvas {
     }
 
     /// Opens an icon's page: in a new tab beside the active one, in its folder (focused), or `here`, in the active tab.
-    private func open(_ id: String, here: Bool) {
-        guard let wc = windowController else { return }
-        if id.hasPrefix("site.") { return WebShortcuts.open(String(id.dropFirst(5)), in: wc, here: here) }
-        guard id.hasPrefix("ext.") else { return }
-        let ext = String(id.dropFirst(4))
-        if here { Extensions.showPage(ext, in: wc.activeTab); return }
-        // A tab of its own: the page alone, its terminal closed until asked for.
-        let tab = wc.openTabBeside()
-        Extensions.showPage(ext, in: tab)
-        tab.hideTerminal()
-    }
+    private func open(_ id: String, here: Bool) { ExtensionTiles.open(id, in: windowController, here: here) }
 
     override func rightMouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
@@ -307,30 +284,7 @@ final class EdgeStripView: PageCanvas {
     /// the block.
     @discardableResult
     private func showMenu(_ id: String) -> Bool {
-        guard let t = tiles.first(where: { $0.id == id }), let h = hits.last(where: { $0.id == id }) else { return false }
-        var items: [DropdownItem] = [
-            .header(t.name),
-            .item("Open in New Tab", symbol: "plus.square.on.square") { [weak self] in self?.open(id, here: false) },
-            .item("Open Here", symbol: "rectangle.portrait.and.arrow.right", detail: "⌘-click") { [weak self] in self?.open(id, here: true) },
-            .separator,
-        ]
-        if id.hasPrefix("site."), let site = WebSiteStore.shared.site(String(id.dropFirst(5))) {
-            items += [
-                .item("Remove Extension Shortcut", symbol: "pin.slash") { WebShortcuts.setPinned(site.id, false) },
-                .item("Copy Address", symbol: "doc.on.doc") {
-                    AgentChats.clipboard.clearContents()
-                    AgentChats.clipboard.setString(site.url, forType: .string)
-                },
-            ]
-        } else {
-            let ext = String(id.dropFirst(4))
-            items += [
-                .item("Unpin from Edge Strip", symbol: "pin.slash") { Extensions.setPinned(ext, false) },
-                .item("Show in Extensions", symbol: "puzzlepiece.extension") { [weak self] in
-                    Extensions.showMarketplace(in: self?.windowController, showing: ext)
-                },
-            ]
-        }
+        guard let h = hits.last(where: { $0.id == id }), let items = ExtensionTiles.menu(id, in: windowController, unpin: "Unpin from Edge Strip") else { return false }
         ThemedDropdown.show(items, under: self, rect: h.rect, minWidth: 220, searchable: false)
         return true
     }
@@ -995,5 +949,65 @@ final class EdgeNoticeLine: PageCanvas {
         _ = text(label, Self.font, th.foreground, x: 34, y: AtlassianHeader.textY(Self.font, in: r), width: r.width - 34 - 10)
         hit(r, "notice") { [weak self] in self?.onClick?() }
         return r.height
+    }
+}
+
+/// The icons of the extensions pinned to show (the edge strip's block at its foot, or the status bar beside the Extensions
+/// button when the pills are used instead): each pinned extension ("ext.<id>"), then each site saved as an extension
+/// shortcut ("site.<id>", while Web Pages is installed). What a click and a right-click on one do, for both.
+enum ExtensionTiles {
+    struct Tile {
+        let id: String
+        let name: String
+        let draw: (NSRect) -> Void
+    }
+
+    static func list(theme: Theme) -> [Tile] {
+        var out = Extensions.catalog.filter { Extensions.isPinned($0.id) }.map { ext in Tile(id: "ext.\(ext.id)", name: ext.name, draw: ext.drawIcon) }
+        if Extensions.isInstalled(WebPagesExtension.id) {
+            out += WebShortcuts.pinned.map { site in Tile(id: "site.\(site.id)", name: site.name) { WebShortcuts.draw(site, in: $0, theme: theme) } }
+        }
+        return out
+    }
+
+    /// Opens an icon's page: in a new tab beside the active one, in its folder (focused), or `here`, in the active tab.
+    static func open(_ id: String, in wc: TerminalWindowController?, here: Bool) {
+        guard let wc else { return }
+        if id.hasPrefix("site.") { return WebShortcuts.open(String(id.dropFirst(5)), in: wc, here: here) }
+        guard id.hasPrefix("ext.") else { return }
+        let ext = String(id.dropFirst(4))
+        if here { Extensions.showPage(ext, in: wc.activeTab); return }
+        // A tab of its own: the page alone, its terminal closed until asked for.
+        let tab = wc.openTabBeside()
+        Extensions.showPage(ext, in: tab)
+        tab.hideTerminal()
+    }
+
+    /// An icon's right-click menu: open in a new tab or here, then Remove Extension Shortcut and Copy Address for a site,
+    /// or `unpin` and Show in Extensions for an extension. Nil when `id` isn't a pinned icon.
+    static func menu(_ id: String, in wc: TerminalWindowController?, unpin: String) -> [DropdownItem]? {
+        guard let t = list(theme: Config.shared.theme).first(where: { $0.id == id }) else { return nil }
+        var items: [DropdownItem] = [
+            .header(t.name),
+            .item("Open in New Tab", symbol: "plus.square.on.square") { [weak wc] in open(id, in: wc, here: false) },
+            .item("Open Here", symbol: "rectangle.portrait.and.arrow.right", detail: "⌘-click") { [weak wc] in open(id, in: wc, here: true) },
+            .separator,
+        ]
+        if id.hasPrefix("site."), let site = WebSiteStore.shared.site(String(id.dropFirst(5))) {
+            items += [
+                .item("Remove Extension Shortcut", symbol: "pin.slash") { WebShortcuts.setPinned(site.id, false) },
+                .item("Copy Address", symbol: "doc.on.doc") {
+                    AgentChats.clipboard.clearContents()
+                    AgentChats.clipboard.setString(site.url, forType: .string)
+                },
+            ]
+        } else {
+            let ext = String(id.dropFirst(4))
+            items += [
+                .item(unpin, symbol: "pin.slash") { Extensions.setPinned(ext, false) },
+                .item("Show in Extensions", symbol: "puzzlepiece.extension") { [weak wc] in Extensions.showMarketplace(in: wc, showing: ext) },
+            ]
+        }
+        return items
     }
 }

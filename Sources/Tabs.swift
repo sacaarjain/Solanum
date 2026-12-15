@@ -1033,7 +1033,10 @@ final class StatusBarView: NSView {
     var onSync: ((NSRect) -> Void)?
     var onChanges: ((NSRect) -> Void)?
 
-    private enum Button { case sidebar, hosts, keepAwake, branch, sync, changes, rightSidebar, theme, moon, extensions, repos }
+    private enum Button: Equatable { case sidebar, hosts, keepAwake, branch, sync, changes, rightSidebar, theme, moon, extensions, repos
+        /// A pinned extension's or site's icon, left of the Extensions button (see ExtensionTiles).
+        case tile(String)
+    }
 
     /// The cup's rect, for its menu to open from.
     var keepAwakeRect: NSRect? { buttons.first { $0.kind == .keepAwake }?.rect }
@@ -1199,6 +1202,27 @@ final class StatusBarView: NSView {
                 let ext = start - 2 - 22
                 _ = drawButton(.extensions, at: ext, icon: "puzzlepiece.extension", color: hoverButton == .extensions ? th.accent : dimIcon)
                 themeRect = themeRect.union(CGRect(x: ext, y: themeRect.minY, width: 22, height: themeRect.height))
+                // The pinned extensions' and sites' icons left of it, the first nearest it (as on the edge strip, from
+                // its foot up), with a line before the leftmost.
+                let tiles = ExtensionTiles.list(theme: th)
+                var tx = ext - 2
+                for t in tiles {
+                    tx -= 22
+                    let s: CGFloat = 14
+                    _ = drawButton(.tile(t.id), at: tx, icon: "", color: dimIcon, iconSpace: 0)
+                    if !measuring {
+                        NSGraphicsContext.saveGraphicsState()
+                        t.draw(NSRect(x: tx + 11 - s / 2, y: (centerY - s / 2).rounded(), width: s, height: s))
+                        NSGraphicsContext.restoreGraphicsState()
+                    }
+                    tx -= 2
+                }
+                if !tiles.isEmpty {
+                    tx -= 4
+                    th.foreground.withAlphaComponent(0.18).setFill()
+                    NSRect(x: tx.rounded(), y: (centerY - 7).rounded(), width: 1, height: 14).fill()
+                    themeRect = themeRect.union(CGRect(x: tx - 4, y: themeRect.minY, width: ext - tx + 4, height: themeRect.height))
+                }
             }
             if let planet { drawPlanet(planet, x: start + 6) }
             if flower { drawFlowerOutline(x: start + 6) }
@@ -1421,6 +1445,7 @@ final class StatusBarView: NSView {
         case .rightSidebar: return rightSidebarVisible ? "Hide Right Sidebar (⌥⌘B)" : "Show Right Sidebar (⌥⌘B)"
         case .theme: return "Theme: \(Config.shared.theme.name) — click to switch"
         case .extensions: return "Extensions"
+        case .tile(let id): return (ExtensionTiles.list(theme: Config.shared.theme).first { $0.id == id }?.name ?? "") + " (⌘-click: open here)"
         case .moon: return "The Quantum Moon?"
         case .hosts: return "SSH Hosts"
         case .keepAwake: return KeepAwake.tip
@@ -1497,6 +1522,7 @@ final class StatusBarView: NSView {
                 hideThemeCard()
                 onThemeMenu?(b.rect)
             case .extensions: onExtensions?(b.rect)
+            case .tile(let id): ExtensionTiles.open(id, in: window?.windowController as? TerminalWindowController, here: e.modifierFlags.contains(.command))
             case .hosts: onShowHosts?(at)
             case .keepAwake: onKeepAwake?(b.rect)
             case .branch: onBranch?()
@@ -1589,9 +1615,15 @@ final class StatusBarView: NSView {
         }
     }
 
-    /// Right-click (or ⌃-click) on a folder in the path: pin the sidebar to it, or copy where it is.
+    /// Right-click (or ⌃-click) on a folder in the path: pin the sidebar to it, or copy where it is. On a pinned
+    /// extension's or site's icon: its menu (open here or in a new tab, unpin).
     override func menu(for event: NSEvent) -> NSMenu? {
         let p = convert(event.locationInWindow, from: nil)
+        if let b = buttons.first(where: { $0.rect.contains(p) }), case .tile(let id) = b.kind,
+           let items = ExtensionTiles.menu(id, in: window?.windowController as? TerminalWindowController, unpin: "Unpin") {
+            ThemedDropdown.show(items, under: self, rect: b.rect, minWidth: 220, searchable: false)
+            return nil
+        }
         guard let crumb = crumbs.first(where: { $0.rect.contains(p) }) else { return nil }
         ThemedDropdown.show(contextMenu(crumb.path), at: p, in: self)
         return nil
