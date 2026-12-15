@@ -72,11 +72,34 @@ extension CoreSelfTest {
             let installed = unpacked.map { ThemePack.installFiles($0, base: "hyper-light", marketplace: "hyper-light") } ?? []
             let ij = installed.last.flatMap { try? JSONSerialization.jsonObject(with: $0.data) as? [String: Any] }
             check("theme file: installing it", installed.map(\.name) == ["hyper-light-background.png", "hyper-light.json"]
-                  && ij?["background-image"] as? String == "hyper-light-background.png" && ij?["marketplace"] as? String == "hyper-light")
+                  && ij?["background-image"] as? String == "hyper-light-background.png" && ij?["marketplace"] as? String == "hyper-light"
+                  && ij?[ThemeBackdrop.versionKey] as? Int == ThemeBackdrop.version)
             do { _ = try ThemePack.link(prepared); check("theme link: none for a theme with a picture", false) } catch {
                 check("theme link: none for a theme with a picture", (error as? ThemePack.Problem)?.message.contains("Share its file") == true)
             }
         }
+        // A picture's numbers mean the same on both (ThemeBackdrop): the key that says so is never shared, is tolerated
+        // when read, and a Windows theme saved before it is converted once (the user's Hyperlight Drifter: 17 and 50%
+        // on Windows looked as 41 and 30% on the Mac).
+        let marked = Data((themeJSON.dropLast() + ",\"\(ThemeBackdrop.versionKey)\":2}").utf8)
+        let markedPack = try? ThemePack.prepare(marked, author: "zoe", picture: read)
+        check("theme picture: the meaning's key isn't shared, and is tolerated", markedPack != nil && markedPack?.json[ThemeBackdrop.versionKey] == nil
+              && ThemeMarketplace.package(marked, author: "zoe").flatMap { try? JSONSerialization.jsonObject(with: $0.json) as? [String: Any] }?[ThemeBackdrop.versionKey] == nil
+              && ThemePack.problem(["name": "x", "background": "#000000", "foreground": "#FFFFFF", "ansi": Array(repeating: "#000000", count: 16),
+                                    ThemeBackdrop.versionKey: 2]) == nil)
+        let old: [String: Any] = ["name": "Hyperlight Drifter", "background-image": "hd-background.png", "background-image-blur": 17, "background-image-tint": 0.5]
+        let upgraded = ThemeBackdrop.upgradedWindowsJSON(old)
+        let drifter = ThemeBackdrop.fromWindows1(ThemeImage(file: "hd.png", blur: 17, tint: 0.5))
+        check("theme picture: Windows' old numbers converted once", upgraded?[ThemeBackdrop.versionKey] as? Int == 2
+              && abs(drifter.blur - 41) <= 1.5 && abs(drifter.tint - 0.3) <= 0.03
+              && (upgraded?["background-image-blur"] as? Double) == drifter.blur && (upgraded?["background-image-tint"] as? Double) == drifter.tint
+              && upgraded.flatMap(ThemeBackdrop.upgradedWindowsJSON) == nil && ThemeBackdrop.upgradedWindowsJSON(["name": "no picture"]) == nil
+              && ThemeBackdrop.fromWindows1(ThemeImage(file: "x", blur: 0, tint: 0)) == ThemeImage(file: "x", blur: 0, tint: 0)
+              && ThemeBackdrop.fromWindows1(ThemeImage(file: "x", blur: 100, tint: 0.95)).blur <= 100
+              && ThemeBackdrop.fromWindows1(ThemeImage(file: "x", blur: 100, tint: 0.95)).tint <= 0.95,
+              "\(drifter)")
+        check("theme picture: its blur's spread", ThemeBackdrop.sigma(blur: 41) == 20.5 && ThemeBackdrop.sigma(blur: 41, scale: 1.5, zoom: 0.75) == 41
+              && ThemeBackdrop.marked(["background-image": "a.png"])[ThemeBackdrop.versionKey] as? Int == 2 && ThemeBackdrop.marked(["name": "x"]).count == 1)
         func fileProblem(_ entries: [ZipArchive.Entry]) -> String? {
             do { _ = try ThemePack.read(ZipArchive.write(entries)); return nil } catch { return (error as? ThemePack.Problem)?.message ?? "?" }
         }

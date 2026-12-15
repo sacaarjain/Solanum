@@ -84,6 +84,9 @@ int32_t sol_canvas_frost_rounded(SolCanvas *canvas, float x, float y, float widt
 /// 0xFFFFFFFF take it away. Negative if the picture couldn't be read (the background color is used).
 int32_t sol_canvas_set_wallpaper(SolCanvas *canvas, const uint16_t *path, int32_t width, int32_t height, int32_t position,
                                  uint32_t background, float blur);
+/// `to` draws the wallpaper `from` has (made once, shared), placed as it is there, and as see-through over it: a
+/// snapshot of a window with a theme's picture or the desktop's.
+void sol_canvas_share_wallpaper(SolCanvas *from, SolCanvas *to);
 /// Where the wallpaper's monitor's top left is in the window, in pixels: changes as the window moves.
 void sol_canvas_set_wallpaper_origin(SolCanvas *canvas, float x, float y);
 /// Drawn `zoom` times the size it was made for: a theme's picture filling the window.

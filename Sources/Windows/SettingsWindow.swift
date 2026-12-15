@@ -838,36 +838,44 @@ final class SettingsWindow {
         draftChanged(d.with(icon: .some(file)))
     }
 
-    /// A photo behind the theme, blurred and tinted with its background color as the wallpaper is.
+    /// A photo behind the theme, blurred and tinted with its background color: the Mac's rows (ThemeEditor), whose
+    /// numbers mean the same here (ThemeBackdrop).
     private func pictureRows() -> [Row] {
         let image = draft?.image
         let name = image.map { URL(fileURLWithPath: $0.file).lastPathComponent }
-        var rows = [Row(glyph: 0xEB9F, title: "Picture",
-                        detail: name.map { "\($0), copied into the themes folder." } ?? "Any photo, behind the terminal, the tabs and the sidebars.",
+        var rows = [Row(glyph: ThemePictureGlyphs.picture, title: "Picture",
+                        detail: name.map { "\($0) · the see-through setting doesn't apply while there's one" }
+                            ?? "A photo behind the terminal, softened so text reads over it.",
                         control: .button(image == nil ? "Choose…" : "Change…", { [weak self] in self?.chooseThemePicture() }))]
         guard image != nil else { return rows }
-        func change(_ edit: @escaping (inout ThemeImage) -> Void) -> (Double) -> Void {
-            { [weak self] value in
-                guard let self, let d = self.draft, var picture = d.image else { return }
-                _ = value
-                edit(&picture)
-                self.draftChanged(d.with(image: .some(picture)))
-            }
-        }
-        rows.append(Row(glyph: 0xE727, title: "Blur", detail: "Softens the picture so text reads over it.",
-                        control: .slider(min: 0, max: 60, get: { [weak self] in self?.draft?.image?.blur ?? 0 },
-                                         set: { v in change { $0.blur = v.rounded() }(v) },
-                                         format: { "\(Int($0.rounded())) px" })))
-        rows.append(Row(glyph: 0xE790, title: "Background color over it", detail: "How much of the theme's background covers the picture.",
-                        control: .slider(min: 0, max: 0.95, get: { [weak self] in self?.draft?.image?.tint ?? 0 },
-                                         set: { v in change { $0.tint = v }(v) },
+        rows.append(Row(glyph: ThemePictureGlyphs.blur, title: "Blur", detail: "Softens the picture so text reads over it.",
+                        control: .slider(min: 0, max: 100, get: { [weak self] in self?.draft?.image?.blur ?? 24 },
+                                         set: { [weak self] v in self?.changePicture { $0.blur = (v * 10).rounded() / 10 } },
+                                         format: { "\(Int($0)) pt" })))
+        rows.append(Row(glyph: ThemePictureGlyphs.tint, title: "Tint", detail: "How much of the background color lies over the picture.",
+                        control: .slider(min: 0, max: 0.95, get: { [weak self] in self?.draft?.image?.tint ?? 0.7 },
+                                         set: { [weak self] v in self?.changePicture { $0.tint = (v * 100).rounded() / 100 } },
                                          format: { "\(Int(($0 * 100).rounded()))%" })))
-        rows.append(Row(glyph: 0xE74D, title: "Remove the picture", detail: "Back to the background color alone. The file stays in the themes folder.",
+        rows.append(Row(glyph: ThemePictureGlyphs.remove, title: "Remove picture", detail: nil,
                         control: .button("Remove", { [weak self] in
                             guard let self, let d = self.draft else { return }
                             self.draftChanged(d.with(image: .some(nil)))
                         })))
         return rows
+    }
+
+    private func changePicture(_ edit: (inout ThemeImage) -> Void) {
+        guard let d = draft, var picture = d.image else { return }
+        edit(&picture)
+        draftChanged(d.with(image: .some(picture)))
+    }
+
+    /// The Mac's icons for those rows (photo, drop, circle.lefthalf.filled, xmark.circle), in Segoe's icons.
+    enum ThemePictureGlyphs {
+        static let picture: UInt16 = 0xEB9F
+        static let blur: UInt16 = 0xEB42
+        static let tint: UInt16 = 0xE7A1
+        static let remove: UInt16 = 0xEA39
     }
 
     private func chooseThemePicture() {

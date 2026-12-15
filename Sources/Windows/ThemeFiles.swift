@@ -17,7 +17,14 @@ enum ThemeFiles {
         var out: [(ThemeSpec, URL)] = []
         for name in names where name.lowercased().hasSuffix(".json") {
             let url = dir.appendingPathComponent(name)
-            guard let data = try? Data(contentsOf: url), let spec = parse(data, fallbackName: String(name.dropLast(5))) else { continue }
+            guard var data = try? Data(contentsOf: url) else { continue }
+            // Saved before a picture's numbers meant what they mean on the Mac: converted, so it looks as it did, and
+            // written back with the key that says so (ThemeBackdrop), so it's done once.
+            if let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let now = ThemeBackdrop.upgradedWindowsJSON(j),
+               let upgraded = try? JSONSerialization.data(withJSONObject: now, options: [.prettyPrinted, .sortedKeys]) {
+                if (try? upgraded.write(to: url, options: .atomic)) != nil { data = upgraded }
+            }
+            guard let spec = parse(data, fallbackName: String(name.dropLast(5))) else { continue }
             // Two files with one name: the first keeps it.
             if out.contains(where: { $0.0.name.caseInsensitiveCompare(spec.name) == .orderedSame }) { continue }
             out.append((spec, url))
@@ -151,6 +158,7 @@ enum ThemeFiles {
             j["background-image"] = image.file
             j["background-image-blur"] = (image.blur * 10).rounded() / 10
             j["background-image-tint"] = (image.tint * 100).rounded() / 100
+            j[ThemeBackdrop.versionKey] = ThemeBackdrop.version
         }
         return (try? JSONSerialization.data(withJSONObject: j, options: [.prettyPrinted, .sortedKeys])) ?? Data()
     }

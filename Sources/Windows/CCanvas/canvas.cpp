@@ -665,29 +665,88 @@ int32_t sol_canvas_frost_rounded(SolCanvas *canvas, float x, float y, float widt
     return step;
 }
 
-/// Three box blurs one way and three the other come close to a Gaussian.
-extern "C++" void boxBlur(std::vector<BYTE> &px, int w, int h, int radius) {
-    if (radius < 1 || w < 2 || h < 2) return;
-    std::vector<BYTE> tmp(px.size());
-    auto pass = [&](const BYTE *src, BYTE *dst, int count, int length, int step, int lineStep) {
-        const int window = radius * 2 + 1;
-        for (int line = 0; line < count; line++) {
-            const BYTE *s = src + static_cast<size_t>(line) * lineStep;
-            BYTE *d = dst + static_cast<size_t>(line) * lineStep;
-            for (int c = 0; c < 4; c++) {
-                int sum = 0;
-                for (int k = -radius; k <= radius; k++) sum += s[static_cast<size_t>((std::min)((std::max)(k, 0), length - 1)) * step + c];
-                for (int i = 0; i < length; i++) {
-                    d[static_cast<size_t>(i) * step + c] = static_cast<BYTE>(sum / window);
-                    int out = (std::max)(i - radius, 0), in = (std::min)(i + radius + 1, length - 1);
-                    sum += s[static_cast<size_t>(in) * step + c] - s[static_cast<size_t>(out) * step + c];
-                }
-            }
+/// sRGB bytes to light (linear) and back. The blur averages light, as Core Image does on the Mac (ThemeBackdrop): fine
+/// bright detail spreads into a glow rather than dimming to grey.
+extern "C++" const float *srgbToLinear() {
+    static const std::vector<float> table = [] {
+        std::vector<float> t(256);
+        for (int i = 0; i < 256; i++) {
+            const float v = i / 255.0f;
+            t[i] = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
         }
+        return t;
+    }();
+    return table.data();
+}
+
+extern "C++" BYTE linearToSrgb(float v) {
+    static const std::vector<BYTE> table = [] {
+        std::vector<BYTE> t(4097);
+        for (int i = 0; i <= 4096; i++) {
+            const float l = i / 4096.0f, s = l <= 0.0031308f ? l * 12.92f : 1.055f * std::pow(l, 1 / 2.4f) - 0.055f;
+            t[i] = static_cast<BYTE>((std::min)(255.0f, (std::max)(0.0f, s * 255 + 0.5f)));
+        }
+        return t;
+    }();
+    return table[(std::min)(4096, (std::max)(0, static_cast<int>(v * 4096 + 0.5f)))];
+}
+
+/// One line of `n` pixels (three floats each, `step` floats apart) averaged down to `m` (no more than `n`): each takes
+/// the part of the line it covers, as a picture made smaller is.
+extern "C++" void shrinkLine(const float *s, int n, size_t sstep, float *d, int m, size_t dstep) {
+    const double ratio = static_cast<double>(n) / m;
+    for (int i = 0; i < m; i++) {
+        const double a = i * ratio, b = (i + 1) * ratio;
+        double sum[3] = {0, 0, 0};
+        for (int j = static_cast<int>(a); j < n && j < b; j++) {
+            const double w = (std::min)(b, j + 1.0) - (std::max)(a, static_cast<double>(j));
+            for (int c = 0; c < 3; c++) sum[c] += w * s[j * sstep + c];
+        }
+        for (int c = 0; c < 3; c++) d[i * dstep + c] = static_cast<float>(sum[c] / ratio);
+    }
+}
+
+/// One box blur along a line, the edge pixels repeated past its ends (as the Mac's clamped picture): `r` pixels each
+/// side, and those at r + 1 taken `alpha` as much, so its spread can be any size rather than whole pixels only.
+extern "C++" void boxLine(const float *s, float *d, int n, size_t step, int r, float alpha) {
+    auto at = [&](int k, int c) { return s[static_cast<size_t>((std::min)((std::max)(k, 0), n - 1)) * step + c]; };
+    const double norm = 1.0 / (2 * r + 1 + 2 * alpha);
+    for (int c = 0; c < 3; c++) {
+        double sum = 0;
+        for (int k = -r; k <= r; k++) sum += at(k, c);
+        for (int i = 0; i < n; i++) {
+            d[static_cast<size_t>(i) * step + c] = static_cast<float>((sum + alpha * (at(i - r - 1, c) + at(i + r + 1, c))) * norm);
+            sum += at(i + r + 1, c) - at(i - r, c);
+        }
+    }
+}
+
+/// A Gaussian blur of standard deviation `sigmaX` by `sigmaY` pixels: three boxes one way, three the other. Each box's
+/// size is worked out from its variance (a third of the Gaussian's), so the spread is the one asked for.
+extern "C++" void gaussianBlur(std::vector<float> &px, int w, int h, float sigmaX, float sigmaY) {
+    auto box = [](float variance, int &r, float &alpha) {
+        // A box r each side has variance r(r + 1) / 3; with its next pixels at alpha, between that and (r + 1)(r + 2) / 3.
+        r = 0;
+        while ((r + 1) * (r + 2) / 3.0f <= variance) r++;
+        const float base = r * (r + 1) * (2 * r + 1) / 3.0f;
+        alpha = (std::max)(0.0f, (std::min)(1.0f, (variance * (2 * r + 1) - base) / (2.0f * (r + 1) * (r + 1) - 2 * variance)));
     };
-    for (int k = 0; k < 3; k++) {
-        pass(px.data(), tmp.data(), h, w, 4, w * 4);
-        pass(tmp.data(), px.data(), w, h, w * 4, 4);
+    std::vector<float> tmp(px.size());
+    int r;
+    float alpha;
+    if (sigmaX > 0 && w > 1) {
+        box(sigmaX * sigmaX / 3, r, alpha);
+        for (int k = 0; k < 3; k++) {
+            for (int y = 0; y < h; y++) boxLine(&px[static_cast<size_t>(y) * w * 3], &tmp[static_cast<size_t>(y) * w * 3], w, 3, r, alpha);
+            px.swap(tmp);
+        }
+    }
+    if (sigmaY > 0 && h > 1) {
+        box(sigmaY * sigmaY / 3, r, alpha);
+        for (int k = 0; k < 3; k++) {
+            for (int x = 0; x < w; x++) boxLine(&px[static_cast<size_t>(x) * 3], &tmp[static_cast<size_t>(x) * 3], h, static_cast<size_t>(w) * 3, r, alpha);
+            px.swap(tmp);
+        }
     }
 }
 
@@ -697,12 +756,9 @@ int32_t sol_canvas_set_wallpaper(SolCanvas *canvas, const uint16_t *path, int32_
     canvas->wallpaperBrush.Reset();
     int32_t result = 0;
     if (width > 0 && height > 0 && (path || background != 0xFFFFFFFF)) {
-        // Blurred, it's made smaller: the blur hides it, and it's quick to make and to draw.
-        const float scale = blur >= 16 ? 0.25f : (blur > 0 ? 0.5f : 1.0f);
-        const int ow = (std::max)(1, static_cast<int>(width * scale + 0.5f)), oh = (std::max)(1, static_cast<int>(height * scale + 0.5f));
-        std::vector<BYTE> px(static_cast<size_t>(ow) * oh * 4);
-        std::wstring key = (path ? std::wstring(reinterpret_cast<const wchar_t *>(path)) : L"") + L"|" + std::to_wstring(ow) + L"x" +
-                           std::to_wstring(oh) + L"|" + std::to_wstring(position) + L"|" + std::to_wstring(background);
+        std::vector<BYTE> px(static_cast<size_t>(width) * height * 4);
+        std::wstring key = (path ? std::wstring(reinterpret_cast<const wchar_t *>(path)) : L"") + L"|" + std::to_wstring(width) + L"x" +
+                           std::to_wstring(height) + L"|" + std::to_wstring(position) + L"|" + std::to_wstring(background);
         const bool cached = key == canvas->wallpaperPlacedKey && canvas->wallpaperPlaced.size() == px.size();
         if (cached) px = canvas->wallpaperPlaced;
         else {
@@ -726,7 +782,7 @@ int32_t sol_canvas_set_wallpaper(SolCanvas *canvas, const uint16_t *path, int32_
             case 3: sx = sy = (std::min)(static_cast<float>(width) / iw, static_cast<float>(height) / ih); break;  // fit
             default: sx = sy = (std::max)(static_cast<float>(width) / iw, static_cast<float>(height) / ih); break;  // fill, span
             }
-            const UINT dw = (std::max)(1u, static_cast<UINT>(iw * sx * scale + 0.5f)), dh = (std::max)(1u, static_cast<UINT>(ih * sy * scale + 0.5f));
+            const UINT dw = (std::max)(1u, static_cast<UINT>(iw * sx + 0.5f)), dh = (std::max)(1u, static_cast<UINT>(ih * sy + 0.5f));
             ComPtr<IWICBitmapScaler> scaler;
             ComPtr<IWICFormatConverter> converter;
             std::vector<BYTE> image(static_cast<size_t>(dw) * dh * 4);
@@ -738,19 +794,19 @@ int32_t sol_canvas_set_wallpaper(SolCanvas *canvas, const uint16_t *path, int32_
                 SUCCEEDED(converter->CopyPixels(nullptr, dw * 4, static_cast<UINT>(image.size()), image.data()))) {
                 // Laid on the background color: centered, or tiled from the top left.
                 auto place = [&](int left, int top) {
-                    for (int y = (std::max)(top, 0); y < (std::min)(top + static_cast<int>(dh), oh); y++) {
-                        for (int x = (std::max)(left, 0); x < (std::min)(left + static_cast<int>(dw), ow); x++) {
+                    for (int y = (std::max)(top, 0); y < (std::min)(top + static_cast<int>(dh), height); y++) {
+                        for (int x = (std::max)(left, 0); x < (std::min)(left + static_cast<int>(dw), width); x++) {
                             const BYTE *s = &image[(static_cast<size_t>(y - top) * dw + (x - left)) * 4];
-                            BYTE *d = &px[(static_cast<size_t>(y) * ow + x) * 4];
+                            BYTE *d = &px[(static_cast<size_t>(y) * width + x) * 4];
                             const int a = s[3];
                             for (int c = 0; c < 3; c++) d[c] = static_cast<BYTE>(s[c] + d[c] * (255 - a) / 255);
                         }
                     }
                 };
                 if (position == 1) {
-                    for (int top = 0; top < oh; top += static_cast<int>(dh)) for (int left = 0; left < ow; left += static_cast<int>(dw)) place(left, top);
+                    for (int top = 0; top < height; top += static_cast<int>(dh)) for (int left = 0; left < width; left += static_cast<int>(dw)) place(left, top);
                 } else {
-                    place((ow - static_cast<int>(dw)) / 2, (oh - static_cast<int>(dh)) / 2);
+                    place((width - static_cast<int>(dw)) / 2, (height - static_cast<int>(dh)) / 2);
                 }
             } else {
                 result = -1;
@@ -763,7 +819,35 @@ int32_t sol_canvas_set_wallpaper(SolCanvas *canvas, const uint16_t *path, int32_
             canvas->wallpaperPlacedKey = key;
         }
         }
-        boxBlur(px, ow, oh, static_cast<int>(blur * scale / 2 + 0.5f));
+        // Blurred, it's made smaller first (quick to make and to draw; the blur hides it): to about three pixels of
+        // spread, the rest of it blurred there, less what the shrinking and the drawing larger again spread it by.
+        int ow = width, oh = height;
+        if (blur > 0) {
+            const float scale = (std::min)(1.0f, 3.0f / blur);
+            ow = (std::max)(1, static_cast<int>(width * scale + 0.5f));
+            oh = (std::max)(1, static_cast<int>(height * scale + 0.5f));
+            const float *light = srgbToLinear();
+            std::vector<float> full(static_cast<size_t>(width) * height * 3);
+            for (size_t i = 0, n = static_cast<size_t>(width) * height; i < n; i++)
+                for (int c = 0; c < 3; c++) full[i * 3 + c] = light[px[i * 4 + c]];
+            std::vector<float> reduced = full;
+            const bool shrunk = ow < width || oh < height;
+            if (shrunk) {
+                std::vector<float> rows(static_cast<size_t>(ow) * height * 3);
+                for (int y = 0; y < height; y++) shrinkLine(&full[static_cast<size_t>(y) * width * 3], width, 3, &rows[static_cast<size_t>(y) * ow * 3], ow, 3);
+                reduced.assign(static_cast<size_t>(ow) * oh * 3, 0);
+                for (int x = 0; x < ow; x++) shrinkLine(&rows[static_cast<size_t>(x) * 3], height, static_cast<size_t>(ow) * 3, &reduced[static_cast<size_t>(x) * 3], oh, static_cast<size_t>(ow) * 3);
+            }
+            full.clear();
+            full.shrink_to_fit();
+            // Averaging into a smaller pixel spreads by a twelfth of one, and drawing it larger (linearly) by a sixth.
+            const float extra = shrunk ? 0.25f : 0.0f;
+            const float kx = static_cast<float>(ow) / width, ky = static_cast<float>(oh) / height;
+            gaussianBlur(reduced, ow, oh, std::sqrt((std::max)(0.0f, blur * kx * blur * kx - extra)), std::sqrt((std::max)(0.0f, blur * ky * blur * ky - extra)));
+            px.assign(static_cast<size_t>(ow) * oh * 4, 255);
+            for (size_t i = 0, n = static_cast<size_t>(ow) * oh; i < n; i++)
+                for (int c = 0; c < 3; c++) px[i * 4 + c] = linearToSrgb(reduced[i * 3 + c]);
+        }
         if (FAILED(canvas->wic->CreateBitmapFromMemory(static_cast<UINT>(ow), static_cast<UINT>(oh), GUID_WICPixelFormat32bppPBGRA,
                                                        static_cast<UINT>(ow) * 4, static_cast<UINT>(px.size()), px.data(), &canvas->wallpaper))) {
             canvas->wallpaper.Reset();
@@ -773,6 +857,15 @@ int32_t sol_canvas_set_wallpaper(SolCanvas *canvas, const uint16_t *path, int32_
     }
     updateTransparency(canvas);
     return result;
+}
+
+void sol_canvas_share_wallpaper(SolCanvas *from, SolCanvas *to) {
+    to->wallpaper = from->wallpaper;
+    to->wallpaperBrush.Reset();
+    to->wallpaperScale = from->wallpaperScale;
+    to->wallpaperOrigin = from->wallpaperOrigin;
+    to->wallpaperZoom = from->wallpaperZoom;
+    if (from->wallpaper) to->opacity = from->opacity;
 }
 
 void sol_canvas_set_wallpaper_origin(SolCanvas *canvas, float x, float y) { canvas->wallpaperOrigin = D2D1::Point2F(x, y); }

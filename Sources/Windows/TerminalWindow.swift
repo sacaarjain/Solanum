@@ -491,6 +491,7 @@ final class TerminalWindow {
         }
         if themeImageSize != nil {
             themeImageSize = nil
+            themeImageShown = nil
             wallpaperKey = nil
             sol_canvas_set_wallpaper_zoom(canvas.raw, 1)
             sol_canvas_set_wallpaper(canvas.raw, nil, 0, 0, 0, 0xFFFFFFFF, 0)
@@ -513,33 +514,60 @@ final class TerminalWindow {
 
     /// The theme's picture's size as it was made, while one is showing (see `showThemeImage`).
     private var themeImageSize: (width: Int32, height: Int32)?
+    /// The picture showing and the blur it was made with, in its own pixels: made again when the window's size (or
+    /// the display's scale) changes that by more than a little.
+    private var themeImageShown: (url: URL, image: ThemeImage, sigma: Float)?
+    /// A picture's size as it's made, by its file and when it changed, so it's read only once.
+    private var themeImageMadeSize: (key: String, size: (width: Int32, height: Int32))?
 
-    /// A theme's picture behind the window, blurred as the theme has it, made again only when it's changed.
+    /// A theme's picture behind the window, blurred as the theme has it, made again only when it's changed. The blur
+    /// is the Mac's (ThemeBackdrop): its spread in points, so in pixels of the picture as it's made, which is drawn
+    /// zoomed to fill the window, it's that times the display's scale over the zoom.
     private func showThemeImage(_ url: URL, _ image: ThemeImage) {
         let modified = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let blur = Float(image.blur) * scale
-        let color = HexColor(AppSettings.shared.theme.background)?.rgb ?? 0
-        let key = "image|\(url.path)|\(modified)|\(blur)|\(color)"
-        if key != wallpaperKey {
-            wallpaperKey = key
-            wallpaperMonitor = nil
-            let made = wide(url.path).withUnsafeBufferPointer { path -> (Int32, Int32) in
+        let file = "\(url.path)|\(modified)"
+        if themeImageMadeSize?.key != file {
+            let size = wide(url.path).withUnsafeBufferPointer { path -> (Int32, Int32) in
                 var w: Int32 = 0, h: Int32 = 0
                 guard sol_image_file_size(canvas.raw, path.baseAddress, &w, &h) >= 0, w > 0, h > 0 else { return (0, 0) }
                 // Big pictures are made no bigger than a large screen: more wouldn't show.
                 let shrink = min(1, 2560 / Float(max(w, h)))
-                let size = (Int32(Float(w) * shrink), Int32(Float(h) * shrink))
-                sol_canvas_set_wallpaper(canvas.raw, path.baseAddress, size.0, size.1, 2, color, blur)
-                return size
+                return (Int32(Float(w) * shrink), Int32(Float(h) * shrink))
             }
-            themeImageSize = made.0 > 0 ? (made.0, made.1) : nil
+            themeImageMadeSize = (file, (size.0, size.1))
         }
-        fitThemeImage()
+        guard let made = themeImageMadeSize?.size, made.width > 0 else {
+            themeImageSize = nil
+            return
+        }
+        let sigma = themeImageSigma(image, made: made)
+        let color = HexColor(AppSettings.shared.theme.background)?.rgb ?? 0
+        let key = "image|\(file)|\(sigma)|\(color)"
+        if key != wallpaperKey {
+            wallpaperKey = key
+            wallpaperMonitor = nil
+            let ok = wide(url.path).withUnsafeBufferPointer { sol_canvas_set_wallpaper(canvas.raw, $0.baseAddress, made.width, made.height, 2, color, sigma) >= 0 }
+            themeImageSize = ok ? made : nil
+        }
+        themeImageShown = (url, image, sigma)
+        fitThemeImage(remake: false)
     }
 
-    /// The theme's picture filling the window, cropped to it, centered.
-    private func fitThemeImage() {
+    /// The blur in pixels of the picture as made, at the window's size now (to a tenth, so a pixel's resize doesn't remake it).
+    private func themeImageSigma(_ image: ThemeImage, made: (width: Int32, height: Int32)) -> Float {
+        let w = Float(clientWidth), h = Float(clientHeight)
+        let zoom = w > 0 && h > 0 ? max(w / Float(made.width), h / Float(made.height)) : 1
+        return (Float(ThemeBackdrop.sigma(blur: image.blur, scale: Double(scale), zoom: Double(zoom))) * 10).rounded() / 10
+    }
+
+    /// The theme's picture filling the window, cropped to it, centered; `remake`: made again first if the window's
+    /// size has changed its blur by more than a twentieth.
+    private func fitThemeImage(remake: Bool = true) {
         guard let size = themeImageSize else { return }
+        if remake, let shown = themeImageShown {
+            let sigma = themeImageSigma(shown.image, made: size)
+            if abs(sigma - shown.sigma) > max(0.2, shown.sigma * 0.05) { return showThemeImage(shown.url, shown.image) }
+        }
         let w = Float(clientWidth), h = Float(clientHeight)
         let zoom = max(w / Float(size.width), h / Float(size.height))
         sol_canvas_set_wallpaper_zoom(canvas.raw, zoom)
@@ -569,7 +597,8 @@ final class TerminalWindow {
             let file = String(decoding: path.prefix { $0 != 0 }, as: UTF16.self)
             // A slideshow changes the picture in the same file.
             let modified = ((try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-            let blur = settings.blur ? (48 * scale).rounded() : 0
+            // As the Mac blurs the desktop's picture (48 points), in pixels of the monitor it's made for.
+            let blur = settings.blur ? (Float(ThemeBackdrop.sigma(blur: 48)) * scale * 10).rounded() / 10 : 0
             let key = "\(file)|\(modified)|\(area)|\(position)|\(color)|\(blur)"
             if key != wallpaperKey {
                 wallpaperKey = key
@@ -1613,6 +1642,8 @@ final class TerminalWindow {
         applyFont(to: bitmap)
         bitmap.padding = canvas.padding
         bitmap.terminalArea = canvas.terminalArea
+        // The theme's picture, or the desktop's, behind it as in the window.
+        sol_canvas_share_wallpaper(canvas.raw, bitmap.raw)
         guard sol_canvas_begin(bitmap.raw, TerminalPalette.background) >= 0 else { return false }
         chrome(on: bitmap, layout: layout).draw()
         for pane in visiblePanes { drawColumn(pane, on: bitmap, snapshot: true) }
