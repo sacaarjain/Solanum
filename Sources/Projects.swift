@@ -238,6 +238,7 @@ enum Projects {
         case "run_in_tab": return runInTab(req)
         case "read_tab": return readTab(req)
         case "rename_tab": return renameTab(req)
+        case "highlight_tab": return highlightTab(req)
         case "close_tab": return closeTab(req)
         case "wait_for": return waitFor(req)
         case "post_note": return postNote(req)

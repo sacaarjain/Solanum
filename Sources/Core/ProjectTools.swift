@@ -231,7 +231,8 @@ enum ProjectTools {
               "command": ["type": "string", "description": "The shell command to run once its shell is ready. Without it, the tab just opens a shell."],
               "cwd": ["type": "string", "description": "The folder it starts in (absolute, or relative to yours). Default: your folder."],
               "group": ["type": "string", "description": "Which tab group it goes in. Left out: yours (beside you, in your group if you're in one). \"none\": outside any group. Any other name: the group with that name in your window, made if there's none."],
-              "focus": ["type": "boolean", "description": "Switch to it (default false: it opens in the background). Only when the user asked to see it."]],
+              "focus": ["type": "boolean", "description": "Switch to it (default false: it opens in the background). Only when the user asked to see it."]
+             ].merging(openTabEngineProperties) { a, _ in a },
              readOnly: false),
         tool("run_in_tab", "Run in a tab",
              "Runs a command in a tab you opened, typed at its prompt as if by the user. Refused while a command is still running there unless it's what that command is waiting for (input: true).",
@@ -261,6 +262,7 @@ enum ProjectTools {
     // Not on Windows yet: the tools and options below, until they're ported.
     static let engineDefinitions: [[String: Any]] = []
     static let workerEngineProperties: [String: Any] = [:]
+    static let openTabEngineProperties: [String: Any] = [:]
     static let projectEngineProperties: [String: Any] = [:]
     static let mergeEngineProperties: [String: Any] = [:]
     static let tellWorkerExtra = ""
@@ -269,6 +271,12 @@ enum ProjectTools {
         "warm": ["type": "boolean", "description": "As start_workers' warm, for this worker."],
         "context_from": ["type": "string", "description": "Start it with another member's context: \"lead\" (yours) or a worker's name. Over warm."],
         "context_depth": ["type": "string", "enum": ContextDigest.depths, "description": "With context_from. summary (default): a digest of that member's session (its task, files changed, commits, latest messages) in the brief. full: a fork of its conversation, whose context every turn re-reads."]]
+
+    /// open_file's, open_tab's: light the tab it opens for the user (highlight_tab's note).
+    static let highlightProperty: [String: Any] = ["type": "string", "description":
+        "Light the tab up for the user, with this short note (why to look, or what to do there), until they go to it: only when they asked to see it or must act on it, not for routine tabs. As highlight_tab."]
+
+    static let openTabEngineProperties: [String: Any] = ["highlight": highlightProperty]
 
     static let projectEngineProperties: [String: Any] = [
         "warm": ["type": "boolean", "description": "Start workers as forks of this conversation (claude --resume --fork-session), knowing what you know, their briefs their first message. Default: warm while your context is under 60k tokens, else cold (every turn of a fork re-reads your context, which then costs more than catching up)."],
@@ -285,8 +293,15 @@ enum ProjectTools {
              "Shows a file to the user in Solanum: an image or PDF as itself, Markdown rendered, other text in its editor. Use it to show an image, a chart or a document instead of printing it (or its bytes) in a terminal. Returns the tab it opened in.",
              ["path": ["type": "string", "description": "The file (absolute, or relative to your folder)."],
               "where": ["type": "string", "enum": ["new_tab", "here"], "description": "new_tab (default): a tab of its own beside yours, without taking focus. here: above your terminal, in your own tab."],
-              "line": ["type": "integer", "description": "For a text file: the line to scroll to (from 1)."]],
+              "line": ["type": "integer", "description": "For a text file: the line to scroll to (from 1)."],
+              "highlight": highlightProperty],
              required: ["path"], readOnly: false),
+        tool("highlight_tab", "Highlight a tab",
+             "Lights a tab up for the user, with a short note, until they go to it: on the tab bar (an outline and a dot, or a ring on its group's chip when the group's collapsed) and on Solanum's Agents side. For a tab with something the user asked to see or must act on (previews to look over, a login or a question waiting there), not for routine tabs (a dev server, a log). The tab: one you opened, or for a project's Lead, one of its workers'. A tab the user's looking at already isn't lit.",
+             ["tab": ["type": "string", "description": "The tab: its id from open_tab or open_file (tab-3), or its name; for a Lead, a worker's name."],
+              "note": ["type": "string", "description": "Shown to the user beside the tab, in a few words: why to look, or what to do there (\"3 design previews to pick from\", \"sign in here\")."],
+              "clear": ["type": "boolean", "description": "Take its highlight away instead (no note needed)."]],
+             required: ["tab"], readOnly: false),
     ] + pageDefinitions + [
         tool("wait_for", "Wait for something",
              "Waits until something happens, instead of sleeping or polling: whichever you name comes first, up to timeout_seconds (default 600, at most 1800). Returns what happened, or that it's still waiting (call again to keep waiting). Your other calls aren't held up.",
@@ -330,7 +345,8 @@ enum ProjectTools {
               "where": ["type": "string", "enum": ["new_tab", "here"], "description": "new_tab (default): a tab of its own beside yours. here: above your terminal, in your own tab."],
               "reuse": ["type": "boolean", "description": "Default true: a tab you opened that's already on this address is used again (and reloaded). false: always a new one."],
               "focus": ["type": "boolean", "description": "Switch to it (default false: it opens in the background). Only when the user asked to see it."],
-              "wait": ["type": "boolean", "description": "Wait until it has loaded, up to 30 seconds, before answering (default true)."]],
+              "wait": ["type": "boolean", "description": "Wait until it has loaded, up to 30 seconds, before answering (default true)."],
+              "highlight": highlightProperty],
              readOnly: false),
         tool("page_screenshot", "Screenshot a page",
              "A PNG of a page you opened (open_page), saved to a file whose path comes back for you to Read: what shows of it (the viewport), the whole page (full_page), or one element (selector).",

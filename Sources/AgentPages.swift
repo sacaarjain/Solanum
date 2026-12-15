@@ -572,6 +572,12 @@ extension Projects {
     // MARK: open_page
 
     static func openPage(_ req: ProjectTools.Request) -> Data {
+        var lightNote: String?
+        switch highlightArg(req) {
+        case .failure(let e)?: return ProjectTools.reply(e.message, error: true)
+        case .success(let n)?: lightNote = n
+        case nil: break
+        }
         let opened: Result<(AgentPageRef, String), Reply> = onMain {
             guard let pane = caller(req) else { return .failure(Reply(notInSolanum)) }
             guard let tab = pane.tab else { return .failure(Reply.reply("This tab can't show pages.", error: true)) }
@@ -673,8 +679,11 @@ extension Projects {
             return .success((AgentPageRef(id: id, tab: new, page: page, web: w),
                              "Opened \(what) in \(id), a tab of its own beside you" + (focus ? ", showing now." : ", in the background; it shows under you in the Agents side.")))
         }
-        let r: AgentPageRef, said: String
+        let r: AgentPageRef
+        var said: String
         switch opened { case .failure(let d): return d.data; case .success(let x): (r, said) = x }
+        // Lit for the user, as asked (highlight_tab's note).
+        if let n = lightNote, let light = onMain({ caller(req).map { highlight(r.tab, .set(n), by: $0) } }) { said += " " + light }
         let loaded = (req.args["wait"] as? Bool ?? true) ? waitLoaded(r.web, timeout: 30) : true
         var text = said + "\n" + status(r)
         if !loaded { text += " It hadn't finished loading after 30 seconds." }

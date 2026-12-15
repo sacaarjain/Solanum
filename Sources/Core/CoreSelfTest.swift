@@ -951,6 +951,35 @@ enum CoreSelfTest {
                   && ClaudeTranscript.lastTurnActed(Data(acted.split(separator: UInt8(ascii: "\n")).prefix(2).joined(separator: [UInt8(ascii: "\n")]))))
             check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["propose_plan", "start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "answer_worker", "tell_worker", "join_project", "leave_project", "tell_lead", "claim_files", "list_agents", "open_tab", "run_in_tab", "read_tab", "rename_tab", "close_tab"]
                   + ProjectTools.engineDefinitions.map { $0["name"] as? String ?? "" })
+            #if !os(Windows)
+            // Agents lighting tabs up for the user (highlight_tab): Mac only, as is open_tab's highlight.
+            func toolProps(_ name: String) -> [String: Any] {
+                ((ProjectTools.definitions.first { $0["name"] as? String == name }?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any]) ?? [:]
+            }
+            check("highlight: the tool and its options", ProjectTools.engineDefinitions.contains { $0["name"] as? String == "highlight_tab" }
+                  && Set(toolProps("highlight_tab").keys) == ["tab", "note", "clear"] && toolProps("open_tab")["highlight"] != nil && toolProps("open_file")["highlight"] != nil)
+            #endif
+            do {
+                typealias A = TabAttention
+                check("highlight: a note, cleaned to one line", (try? A.ask(note: "  look at\n the   previews ", clear: nil).get()) == .set("look at the previews"))
+                check("highlight: clear wins over a note", (try? A.ask(note: "x", clear: true).get()) == .clear)
+                check("highlight: clear: false still needs a note", (try? A.ask(note: nil, clear: false).get()) == nil)
+                check("highlight: no note is an error that says what to give", { if case .failure(let e) = A.ask(note: "  ", clear: nil) { return e.message.contains("note") && e.message.contains("clear: true") }; return false }())
+                check("highlight: wrong types refused", (try? A.ask(note: 3, clear: nil).get()) == nil && (try? A.ask(note: "x", clear: "yes").get()) == nil)
+                let long = A.clean(String(repeating: "word ", count: 60))
+                check("highlight: a long note is cut", long.count == A.maxNote && long.hasSuffix("…"))
+                let t0 = Date(timeIntervalSince1970: 1000)
+                let lit = A.apply(.set("previews"), to: nil, showing: false, by: "p1", byName: "Lead", at: t0)
+                check("highlight: lights a tab", lit == .lit(A(note: "previews", by: "p1", byName: "Lead", at: t0)))
+                let had = A(note: "old", by: "p1", byName: "Lead", at: t0)
+                check("highlight: a new note on a lit tab", { if case .relit(let a) = A.apply(.set("new"), to: had, showing: false, by: "p2", byName: "api") { return a.note == "new" && a.byName == "api" }; return false }())
+                check("highlight: not on the tab the user's looking at", A.apply(.set("x"), to: nil, showing: true, by: "p", byName: "L") == .showing
+                      && A.apply(.set("x"), to: had, showing: true, by: "p", byName: "L") == .showing)
+                check("highlight: cleared, or wasn't lit", A.apply(.clear, to: had, showing: false, by: "p", byName: "L") == .cleared
+                      && A.apply(.clear, to: nil, showing: true, by: "p", byName: "L") == .notLit)
+                check("highlight: beats softly at first, then rests", had.pulse(at: t0) == 0 && (had.pulse(at: t0.addingTimeInterval(0.6)) ?? 0) > 0.9
+                      && had.pulse(at: t0.addingTimeInterval(A.pulse + 0.1)) == nil && had.pulse(at: t0.addingTimeInterval(-1)) == nil)
+            }
             // Workers' worktrees.
             let wtBrief = ProjectTools.brief(name: "docs", task: "x", project: "S", worktree: .init(branch: "solanum/docs", folder: "/r/.claude/worktrees/docs", base: "abc1234"))
             check("projects: a worktree worker's brief", wtBrief.contains("on the branch solanum/docs, made from the Lead's commit abc1234") && wtBrief.contains("Commit your work on your branch")
@@ -1337,6 +1366,15 @@ enum CoreSelfTest {
             check("chat ask: nothing with the prompt back", ChatAsk.read(prompt, waiting: false, fromCommand: true) == nil
                   && ChatAsk.read(["● 1. one", "  2. two", "", across, "❯ ", across], waiting: false, fromCommand: false) == nil)
             let usage = ChatLog.usage(["> hi", "✓ │ Solanum │ ███░░░░ 34% │ $1.20 │ 🤖 Opus 5.5 │ 5h █████████░ 96% 🚨(2h 10m) │ wk ████░░░ 61%"])
+            check("chat: context from a status line without limits",
+                  ChatLog.statusContext(["● │ ez581-wt │ ████████ 86% 🔥 │ $100.15 │ +591"]) == 86
+                  && ChatLog.statusContext(["ctx 41% · opus"]) == 41
+                  && ChatLog.statusContext(["50% done"]) == nil && ChatLog.statusContext(["no percent | here"]) == nil)
+            check("chat: background shells from Claude Code's footer",
+                  ChatLog.backgroundShells(["❯ ", "", "▶▶ auto mode on · 1 shell · ↓ to manage"]) == 1
+                  && ChatLog.backgroundShells(["  ⏵⏵ accept edits on · 3 shells · ↓ to manage"]) == 2 + 1
+                  && ChatLog.backgroundShells(["2 shells"]) == 2
+                  && ChatLog.backgroundShells(["▶▶ auto mode on (shift+tab to cycle)", "the shell script"]) == 0)
             check("chat: usage from the status line", usage == .init(context: 34, fiveHour: 96, week: 61, reset: "2h 10m") && ChatLog.usage(["50% done"]) == nil, "\(String(describing: usage))")
             check("chat: Claude Code's input box", ChatLog.promptBox(["⏺ Hi", "──────", "❯ fix the login", "  and the tests", "──────"], cursorRow: 3) == "fix the login\nand the tests"
                   && ChatLog.promptBox(["╭────╮", "│ >  │", "╰────╯"], cursorRow: 1) == nil)

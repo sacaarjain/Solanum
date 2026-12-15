@@ -371,6 +371,9 @@ final class TabSession: NSObject {
     var isShown: Bool { (owner as? TabColumn).map { $0.activeTab === self } ?? true }
     /// A program rang the bell while the tab was in the background: a bell in the tab until it's next shown.
     var rang = false
+    /// An agent asks the user to look here (highlight_tab, AgentTabs.swift): lit on the tab bar and the Agents side
+    /// until it's next shown, or the agent takes it away.
+    var attention: TabAttention? { didSet { if attention != oldValue { attentionChanged() } } }
 
     func focus() {
         if !showsTerminal, let ed = editor { return ed.focus() }
@@ -3239,6 +3242,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
 
     func windowDidBecomeKey(_ notification: Notification) {
         columns.forEach { $0.tabBar.needsDisplay = true }
+        // A tab lit while it showed in a window in the back (highlight_tab) is seen now.
+        columns.forEach { $0.activeTab?.attention = nil }
         git?.refresh(now: true)
         rightGit?.refresh(now: true)
     }
@@ -3948,7 +3953,9 @@ final class TabBarView: NSView, NSTextFieldDelegate {
 
         NSGraphicsContext.restoreGraphicsState()
         drawMarkOutlines(c, lifted: liftedGroup)
+        drawChipAttention(c, lifted: liftedGroup)
         drawScrollArrows()
+        pulseWhileLit(c)
 
         // "+" new tab button (slides along after the last tab)
         let pr = shownRect(Self.plusKey) ?? plusRect
@@ -4252,6 +4259,17 @@ final class TabBarView: NSView, NSTextFieldDelegate {
             th.surface.withAlphaComponent(0.55).setFill()
             path.fill()
         }
+        // An agent asks the user to look here (highlight_tab): the accent's tint and outline, beating softly at first.
+        let lit = tab.attention != nil && !active
+        if lit {
+            let beat = CGFloat(tab.attention?.pulse(at: Date()) ?? 0)
+            th.accent.withAlphaComponent((th.isDark ? 0.16 : 0.11) + 0.14 * beat).setFill()
+            path.fill()
+            let outline = NSBezierPath(roundedRect: r.insetBy(dx: 0.75, dy: 0.75), xRadius: 6.25, yRadius: 6.25)
+            outline.lineWidth = 1.5
+            th.accent.withAlphaComponent(0.7 + 0.3 * beat).setStroke()
+            outline.stroke()
+        }
         if dropTab == i || tab === sendTarget {
             let dc = groupColor ?? th.accent
             dc.withAlphaComponent(0.18).setFill()
@@ -4265,8 +4283,9 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         let bell = tab.agent == nil && tab.rang
         let dot = tab.agent == nil && !bell && (tab.isRunningCommand || tab.lastCommandFailed)
         let pad = Self.tabPad, closeRoom: CGFloat = 28
-        let showClose = (hovered || active) && !dragging && !dragGroupMoved && r.width >= 60
-        let titleColor = active ? th.foreground : th.foreground.withAlphaComponent(0.55)
+        // A lit tab's dot is in the close button's place, which it takes back on hover (as an unsaved file's dot does).
+        let showClose = (hovered || (active && tab.attention == nil)) && !dragging && !dragGroupMoved && r.width >= 60
+        let titleColor = active || lit ? th.foreground : th.foreground.withAlphaComponent(0.55)
         let font = NSFont.systemFont(ofSize: 12, weight: .medium)
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingMiddle
@@ -4307,6 +4326,10 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         }
         if !isEditing(tab) {
             (title as NSString).draw(in: NSRect(x: titleX, y: r.midY - 8, width: titleW, height: 16), withAttributes: attrs)
+        }
+        if tab.attention != nil && !showClose && r.width >= 44 {
+            th.accent.setFill()
+            NSBezierPath(ovalIn: NSRect(x: r.maxX - 15 - 3.5, y: r.midY - 3.5, width: 7, height: 7)).fill()
         }
 
         if showClose {
@@ -4389,6 +4412,51 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         NSGraphicsContext.restoreGraphicsState()
     }
 
+    /// A collapsed group hiding a tab an agent lit (highlight_tab): a ring in the accent around its chip, and a dot on it.
+    private func drawChipAttention(_ c: TabColumn, lifted: TabGroup?) {
+        let th = Config.shared.theme
+        let now = Date()
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: viewport.insetBy(dx: -4, dy: 0)).addClip()
+        for chip in chips where chip.group !== lifted && chip.group.collapsed {
+            let hidden = c.tabs.filter { $0.group === chip.group && $0.hiddenInGroup && $0.attention != nil }
+            guard !hidden.isEmpty else { continue }
+            let beat = CGFloat(hidden.compactMap { $0.attention?.pulse(at: now) }.max() ?? 0)
+            let r = pixelAligned(shownRect(ObjectIdentifier(chip.group)) ?? chip.rect)
+            th.accent.withAlphaComponent(0.75 + 0.25 * beat).setStroke()
+            let ring = NSBezierPath(roundedRect: r.insetBy(dx: -2.25 - beat, dy: -2.25 - beat), xRadius: 8 + beat, yRadius: 8 + beat)
+            ring.lineWidth = 1.5
+            ring.stroke()
+            // The dot at its top right, on a ring of the bar's own color so it stands off the chip.
+            let d = NSRect(x: r.maxX - 4, y: r.minY - 3, width: 8, height: 8)
+            th.background.setFill()
+            NSBezierPath(ovalIn: d.insetBy(dx: -1.5, dy: -1.5)).fill()
+            th.accent.setFill()
+            NSBezierPath(ovalIn: d).fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// Redraws while a newly lit tab beats (its first few seconds), and only then.
+    private var pulseTimer: Timer?
+    private func pulseWhileLit(_ c: TabColumn) {
+        let now = Date()
+        let beating = c.tabs.contains { $0.attention?.pulse(at: now) != nil }
+        if beating, pulseTimer == nil {
+            let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] t in
+                guard let self else { return t.invalidate() }
+                self.needsDisplay = true
+            }
+            RunLoop.main.add(t, forMode: .common)
+            pulseTimer = t
+        } else if !beating, let t = pulseTimer {
+            t.invalidate()
+            pulseTimer = nil
+            // Once more, at rest.
+            needsDisplay = true
+        }
+    }
+
     /// ‹ and ›, when the tabs scroll: bright when there's more that way, faint at the end.
     private func drawScrollArrows() {
         let th = Config.shared.theme
@@ -4418,6 +4486,7 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         }
         func quiet(_ i: Int) -> Bool {
             i == c.activeIndex || (!dragging && hoverIndex == i) || selectedTabs.contains(c.tabs[i]) || dropTab == i || c.tabs[i] === sendTarget
+                || c.tabs[i].attention != nil
         }
         Config.shared.theme.foreground.withAlphaComponent(0.18).setFill()
         // One before the first tab, too, unless it starts on the card's edge.
@@ -4434,13 +4503,14 @@ final class TabBarView: NSView, NSTextFieldDelegate {
             let x = next.map { ((t.r.maxX + $0.r.minX) / 2).rounded() } ?? t.r.maxX + 2
             NSRect(x: x - 0.5, y: t.r.midY - 8, width: 1, height: 16).fill()
         }
-        // One before each group's chip, unless it starts the strip or a tab beside it (the one before it, or the
-        // group's first) is set apart already: that tab's own edge is the divide.
+        // One before each group's chip, unless it starts the strip or the tab just before it is set apart already:
+        // that tab's own edge is the divide. (The group's own first tab, past the chip, doesn't touch this gap: an
+        // active one there left the line out between the group before and this chip.)
         for chip in chips where chip.group !== lifted {
             guard let i = c.tabs.firstIndex(where: { $0.group === chip.group }), i > 0 else { continue }
-            // The tabs showing either side of it (a collapsed group's hidden tabs don't count).
-            let before = (0..<i).last { !tabRects[$0].isNull }, after = (i..<c.tabs.count).first { !tabRects[$0].isNull && c.tabs[$0].group === chip.group }
-            if before.map(quiet) == true || after.map(quiet) == true { continue }
+            // The tab showing before it (a collapsed group's hidden tabs don't count).
+            let before = (0..<i).last { !tabRects[$0].isNull }
+            if before.map(quiet) == true { continue }
             let r = shownRect(ObjectIdentifier(chip.group)) ?? chip.rect
             NSRect(x: (r.minX - 3).rounded() - 0.5, y: r.midY - 8, width: 1, height: 16).fill()
         }

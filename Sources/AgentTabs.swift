@@ -1,6 +1,6 @@
 import AppKit
 
-// Tabs an agent opens (open_tab, run_in_tab, read_tab, rename_tab, close_tab; their definitions are in
+// Tabs an agent opens (open_tab, run_in_tab, read_tab, rename_tab, close_tab, highlight_tab; their definitions are in
 // ProjectTools.swift): a terminal tab beside the agent's, opened in the background, for what the user should see or
 // what keeps running (a dev server, a watcher, a log tail). Each remembers who opened it (TabOpener), so the Agents
 // side lists it under that agent and the pill's list under its row, and only that agent can type into, read or close it.
@@ -47,6 +47,15 @@ extension TabSession {
         let one = s.replacingOccurrences(of: "\n", with: " ")
         return one.count > 40 ? String(one.prefix(39)) + "…" : one
     }
+
+    /// Its highlight (attention) came or went: the tab bar and the Agents side show it.
+    func attentionChanged() {
+        owner?.tabDidUpdate(self)
+        NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)
+    }
+
+    /// The tab its window shows, in the window in front: the user's looking at it already.
+    var showingInKeyWindow: Bool { isShown && (owner as? TabColumn)?.owner?.window?.isKeyWindow == true }
 }
 
 extension Projects {
@@ -119,6 +128,81 @@ extension Projects {
         return .failure(.init("There's no tab \(k) open." + (list.isEmpty ? " You haven't opened any (open_tab)." : " Yours: " + list.joined(separator: ", ") + ".")))
     }
 
+    // MARK: highlight_tab
+
+    /// A tab `pane`'s agent may light up: one it opened, or for a project's Lead, one of its workers' (by name).
+    private static func highlightable(_ key: String?, of pane: TerminalView) -> Result<TabSession, ProjectTools.ProjectError> {
+        let k = (key ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let mine = ownTab(k, of: pane)
+        if case .success = mine { return mine }
+        if !k.isEmpty, let own = pane.tab, own.worker == nil, let g = own.group, let p = g.project, p.leadPane == pane.paneID,
+           let c = own.owner as? TabColumn,
+           let t = c.tabs(in: g).first(where: { $0.worker?.name == k || ($0.worker != nil && $0.title.caseInsensitiveCompare(k) == .orderedSame) }) {
+            return .success(t)
+        }
+        if case .failure(let e) = mine, !k.isEmpty, allTabs.contains(where: { $0.worker?.name == k }) {
+            return .failure(.init(e.message + " A project's Lead can also light its own workers' tabs."))
+        }
+        return mine
+    }
+
+    /// Who's asking, as the user knows it: a worker's name, "Lead", or its tab's name.
+    private static func askerName(_ pane: TerminalView) -> String {
+        guard let t = pane.tab else { return "an agent" }
+        if let w = t.worker { return w.name }
+        if let p = t.group?.project, p.leadPane == pane.paneID { return "Lead" }
+        return t.title
+    }
+
+    /// How the tools name a tab: its id (and name), a worker's name, or its name.
+    private static func toolName(_ t: TabSession) -> String {
+        if let id = t.opener?.id { return t.customTitle.map { "\(id) (\"\($0)\")" } ?? id }
+        return t.worker?.name ?? t.title
+    }
+
+    /// Lights `t` for the user (or takes its light away), as `pane`'s agent asked. What to tell the agent.
+    static func highlight(_ t: TabSession, _ ask: TabAttention.Ask, by pane: TerminalView) -> String {
+        let name = toolName(t)
+        switch TabAttention.apply(ask, to: t.attention, showing: t.showingInKeyWindow, by: pane.paneID, byName: askerName(pane)) {
+        case .lit(let a):
+            t.attention = a
+            return "\(name) is lit for the user, with your note: \"\(a.note)\". It stays lit until they go to it (or highlight_tab with clear: true)."
+        case .relit(let a):
+            t.attention = a
+            return "\(name)'s highlight now says: \"\(a.note)\"."
+        case .showing:
+            return "\(name) is the tab the user is looking at already, so it isn't lit."
+        case .cleared:
+            t.attention = nil
+            return "\(name) isn't lit any more."
+        case .notLit:
+            return "\(name) wasn't lit."
+        }
+    }
+
+    static func highlightTab(_ req: ProjectTools.Request) -> Data {
+        onMain {
+            guard let pane = caller(req) else { return notInSolanum }
+            let ask: TabAttention.Ask
+            switch TabAttention.ask(note: req.args["note"], clear: req.args["clear"]) {
+            case .failure(let e): return ProjectTools.reply(e.message, error: true)
+            case .success(let a): ask = a
+            }
+            switch highlightable(req.args["tab"] as? String, of: pane) {
+            case .failure(let e): return ProjectTools.reply(e.message, error: true)
+            case .success(let t): return ProjectTools.reply(highlight(t, ask, by: pane))
+            }
+        }
+    }
+
+    /// open_file's and open_tab's `highlight`: its note, or why it's no good. nil: none asked for.
+    static func highlightArg(_ req: ProjectTools.Request) -> Result<String, ProjectTools.ProjectError>? {
+        guard let raw = req.args["highlight"] else { return nil }
+        guard let s = raw as? String else { return .failure(.init("highlight is a short note: why the user should look at it, or what to do there.")) }
+        let note = TabAttention.clean(s)
+        return note.isEmpty ? nil : .success(note)
+    }
+
     // MARK: open_tab
 
     /// Just after the last tab of group `g`.
@@ -155,6 +239,12 @@ extension Projects {
             let title = (req.args["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let command = (req.args["command"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let focus = req.args["focus"] as? Bool ?? false
+            var lightNote: String?
+            switch highlightArg(req) {
+            case .failure(let e)?: return ProjectTools.reply(e.message, error: true)
+            case .success(let n)?: lightNote = n
+            case nil: break
+            }
 
             // Where it goes: after the caller's group (or the caller, and the tabs it opened beside it), or at the end
             // of the group asked for.
@@ -202,6 +292,7 @@ extension Projects {
             text += command.isEmpty ? ", at a shell prompt." : ", running: \(command)"
             text += focus ? " It's showing now." : " It opened in the background; it shows under you in the Agents side."
             text += " read_tab \(id) for its output."
+            if let n = lightNote { text += " " + highlight(new, .set(n), by: pane) }
             return ProjectTools.reply(text)
         }
     }
@@ -230,6 +321,14 @@ extension Projects {
                 return ProjectTools.reply("where is new_tab or here, not \(whereTo).", error: true)
             }
             let line = (req.args["line"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+            var lightNote: String?
+            switch highlightArg(req) {
+            case .failure(let e)?: return ProjectTools.reply(e.message, error: true)
+            case .success(let n)?: lightNote = n
+            case nil: break
+            }
+            /// The tab it's in, lit as asked: what to add to the reply.
+            func light(_ t: TabSession) -> String { lightNote.map { " " + highlight(t, .set($0), by: pane) } ?? "" }
 
             let fs = LocalFileSystem.shared
             let markdown = MarkdownHTML.isMarkdown(path: path)
@@ -251,13 +350,13 @@ extension Projects {
             if whereTo == "here" {
                 tab.openFile(fs, path, mode: mode, focus: false)
                 reveal(tab.editor)
-                return ProjectTools.reply("Opened \(what)\(at) above your terminal, in your own tab.")
+                return ProjectTools.reply("Opened \(what)\(at) above your terminal, in your own tab." + light(tab))
             }
 
             // Already showing in a tab this agent opened for it: that tab again.
             if let t = opened(by: pane).first(where: { !$0.showsTerminal && $0.editors.count == 1 && $0.editors[0].path == path && $0.editors[0].mode == mode }) {
                 reveal(t.editors[0])
-                return ProjectTools.reply("\(name) is already open in \(t.opener?.id ?? t.title), a tab of its own\(at.isEmpty ? "" : "; it's" + at).")
+                return ProjectTools.reply("\(name) is already open in \(t.opener?.id ?? t.title), a tab of its own\(at.isEmpty ? "" : "; it's" + at)." + light(t))
             }
             guard let column = tab.owner as? TabColumn, let mineAt = column.tabs.firstIndex(of: tab) else {
                 return ProjectTools.reply("This tab can't open tabs; open it here instead (where: here).", error: true)
@@ -272,7 +371,7 @@ extension Projects {
             reveal(new.editor)
             column.refreshTabBar()
             changed()
-            return ProjectTools.reply("Opened \(what)\(at) in \(id), a tab of its own beside you, in the background; it shows under you in the Agents side. close_tab \(id) closes it.")
+            return ProjectTools.reply("Opened \(what)\(at) in \(id), a tab of its own beside you, in the background; it shows under you in the Agents side. close_tab \(id) closes it." + light(new))
         }
     }
 

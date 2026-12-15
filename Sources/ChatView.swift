@@ -499,6 +499,9 @@ final class ChatController {
     var mode = "default"
     /// Context and limits, from Claude Code's status line (when it shows them).
     var usage: ChatLog.Usage?
+    /// What Claude Code left running in the background (AgentsRunning's scan, or its footer's "1 shell"): shown after the
+    /// limits in the bar.
+    var shells: [AgentTask] { pane.map { AgentsRunning.shared.tasks(of: $0) } ?? [] }
     private var modeTarget: String?
 
     var modelLabel: String {
@@ -535,11 +538,14 @@ final class ChatController {
         // Its status line is under its input box, by the cursor (at the screen's foot only once output has filled it).
         let t = pane.terminal
         let rows = (max(0, t.cursorY - 3)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
-        let u = ChatLog.usage(rows)
+        // A status line with no limits on it still says the context ("ez581-wt | ▓▓▓ 86% | $100.15").
+        let u = ChatLog.usage(rows) ?? ChatLog.statusContext((min(t.rows, t.cursorY + 1)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() })
+            .map { ChatLog.Usage(context: $0) }
         if u != usage {
             usage = u
             view.bar.needsDisplay = true
         }
+
         let m = ChatLog.permissionMode(rows)
         if m != mode {
             mode = m
@@ -2184,6 +2190,18 @@ final class ChatCanvas: PageCanvas {
     /// click when it's been sent), as tall as the terminal draws them and each its own shape, the row scrolling sideways
     /// when they don't all fit; solid, or greyed and dashed while it's on its way (the same size either way, so it
     /// doesn't move when it turns solid). Where it was drawn, its pictures too.
+    /// "Image #N" on a picture's foot, so it can be matched with the "[Image #N]" in the text.
+    static func drawImageTag(_ n: Int, in r: NSRect) {
+        let f = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        let label = "Image #\(n)"
+        let tw = PageCanvas.textWidth(label, f)
+        guard r.width >= tw + 20, r.height >= 30 else { return }
+        let pill = NSRect(x: r.minX + 6, y: r.maxY - 6 - 18, width: tw + 12, height: 18)
+        NSColor.black.withAlphaComponent(0.62).setFill()
+        NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6).fill()
+        (label as NSString).draw(at: NSPoint(x: pill.minX + 6, y: pill.minY + 2.5), withAttributes: [.font: f, .foregroundColor: NSColor.white.withAlphaComponent(0.92)])
+    }
+
     private func messageBubble(_ t: String, pictures pics: [NSImage], data: [Data], id: String?, x: CGFloat, y: CGFloat, width w: CGFloat, solid: CGFloat) -> NSRect {
         let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground.withAlphaComponent(0.5 + 0.5 * solid))
         let longest = t.split(separator: "\n").map { PageCanvas.textWidth(String($0), Self.bodyFont) }.max() ?? 0
@@ -2204,6 +2222,10 @@ final class ChatCanvas: PageCanvas {
         let shownW = min(CGFloat(laid.width), w - Self.indent)
         let strip = NSRect(x: x + w - shownW, y: hasText ? r.maxY + 6 : y, width: shownW, height: ph)
         let key = id ?? "pending." + t
+        // Each picture's number, as its "[Image #N]" in the text has it (in order).
+        let numbers = (try? NSRegularExpression(pattern: #"\[Image #(\d+)\]"#)).map { re in
+            re.matches(in: t, range: NSRange(t.startIndex..., in: t)).compactMap { Range($0.range(at: 1), in: t).flatMap { Int(t[$0]) } }
+        } ?? []
         let overflow = CGFloat(laid.width) - shownW
         let offset = CGFloat(ImageTokens.clampScroll(Double(stripOffsets[key] ?? 0), content: laid.width, visible: Double(shownW)))
         if !measuring {
@@ -2231,6 +2253,7 @@ final class ChatCanvas: PageCanvas {
                 let edge = NSBezierPath(roundedRect: tr.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
                 th.foreground.withAlphaComponent(hid != nil && hover == hid ? 0.5 : 0.15).setStroke()
                 edge.stroke()
+                if numbers.indices.contains(n) { Self.drawImageTag(numbers[n], in: tr) }
             }
             if let id, let hid {
                 let d = data.indices.contains(n) ? data[n] : nil
@@ -3798,6 +3821,7 @@ final class ChatAttachments: PageCanvas {
                 symbol("exclamationmark.triangle", r, th.ansi[3], size: 16)
             }
             stroke(r, th.foreground.withAlphaComponent(0.2), radius: 8)
+            if visible(r), let tag = c.token(for: path), let n = Int(tag.filter(\.isNumber)) { ChatCanvas.drawImageTag(n, in: r) }
             let id = "image.\(i)", remove = "remove.\(i)"
             if chat?.preview.index == i { stroke(r, th.accent, radius: 8, width: 2) }
             hit(r, id) { [weak self] in self?.chat?.preview.toggle(i) }
@@ -3832,6 +3856,9 @@ final class ChatInputBar: PageCanvas {
         case "send": return "Send (⏎; ⇧⏎ for a new line)"
         case "stop": return "Stop Claude (esc)"
         case "usage": return "From Claude Code's status line: the session's context, and your 5-hour and weekly limits"
+        case "shells":
+            let list = chat?.controller?.shells ?? []
+            return "Still running in the background (↓ in the terminal to manage):\n" + TaskLines.group(list.map { ($0.shown, $0.started) }).map { $0.shown() }.joined(separator: "\n")
         default: return nil
         }
     }
@@ -3892,6 +3919,20 @@ final class ChatInputBar: PageCanvas {
                 if !extra.isEmpty { ux += text(extra, f, th.dimText, x: ux, y: (bounds.height - 15) / 2, width: 120) }
             }
             usageEnd = ux + 10
+        }
+        // What it left running: "1 shell", after the week's limit, its dot in the working orange.
+        if !c.shells.isEmpty {
+            let f = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+            let label = c.shells.count == 1 ? "1 shell" : "\(c.shells.count) shells"
+            let sx = usageEnd + (c.usage == nil ? 0 : 2)
+            let w = 6 + 5 + PageCanvas.textWidth(label, f) + 2
+            if sx + w <= bounds.width - 44 {
+                let r = NSRect(x: sx, y: 0, width: w, height: bounds.height)
+                fill(NSRect(x: sx, y: bounds.height / 2 - 3, width: 6, height: 6), AgentStatus.working.color, radius: 3)
+                text(label, f, th.dimText, x: sx + 11, y: (bounds.height - 15) / 2, width: w)
+                hit(r, "shells") {}
+                usageEnd = r.maxX + 10
+            }
         }
         x = usageEnd
         // Send at the right (stop while Claude works and nothing's typed), and the hint before it.
