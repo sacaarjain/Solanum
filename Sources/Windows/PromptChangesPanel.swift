@@ -7,6 +7,9 @@ import WinSDK
 // clicking it grows it into a frosted panel there listing the files, each unfolding to its diff. ‹ › (or ← →) step back
 // through earlier prompts' changes, Whole chat adds them all up, Ask starts a question to Claude naming the files and
 // where they changed. A click outside, Esc or ✕ shrinks it back into the pill. What changed is PromptChangesTracker's.
+// On a project's Lead with work of its workers not merged yet, the pill counts that work and the panel reviews it, worker
+// by worker: a click on a diff's line leaves a comment for its worker, sent as one message, and Approve & merge merges
+// it (ProjectReviewWindows.swift).
 
 final class PromptChangesPanel {
     /// The window's: redraw, open a file above a tab's terminal, and keep frames coming while something moves.
@@ -23,6 +26,79 @@ final class PromptChangesPanel {
     enum Showing: Equatable { case following, prompt(String), chat }
     private(set) var showing: Showing = .following
     private(set) var expanded = false
+
+    init() { ProjectReview.watch() }
+
+    // MARK: A Lead's review
+
+    /// On a project's Lead: its review of the workers' work (ProjectReviewWindows.swift).
+    var review: LeadReview? { pane.flatMap(review(of:)) }
+
+    private func review(of pane: TerminalPane) -> LeadReview? {
+        guard testTracker == nil, ProjectReview.isLead(pane) else { return nil }
+        let r = ProjectReview.review(for: pane)
+        r.onChange = { [weak self] in self?.leadChanged() }
+        return r
+    }
+
+    /// The Lead's own prompt's changes, asked for in the panel instead of its workers' (until it folds).
+    private var ownChanges = false
+    /// The panel shows the workers' work: on a Lead with some not merged, unless its own changes were asked for.
+    var reviewing: Bool { !ownChanges && pillIsWork }
+    /// On a Lead, its workers' work not yet merged, added up; nil with none.
+    private func workTally(_ pane: TerminalPane?) -> ReviewState.Counts? {
+        guard AppSettings.shared.filesChangedPill, let pane else { return nil }
+        return review(of: pane)?.tally
+    }
+    /// The pill counts the Lead's workers' work.
+    var pillIsWork: Bool { workTally(pane) != nil }
+
+    /// What the pill counts: on a Lead, its workers' work not yet merged; else the latest prompt's changes.
+    var pillCounts: ReviewState.Counts {
+        if let t = workTally(pane) { return t }
+        let f = tracker?.files ?? []
+        return (f.count, f.map(\.added).reduce(0, +), f.map(\.removed).reduce(0, +))
+    }
+
+    /// What the edge strip's files bar counts over `pane` (it stands for the pill): its latest prompt's files, or on a
+    /// Lead its workers' work, as that many files with their lines; nil when the pill wouldn't show.
+    func stripFiles(over pane: TerminalPane) -> [ChangedFile]? {
+        guard shows(over: pane) else { return nil }
+        guard let t = workTally(pane) else { return pane.promptChanges.files }
+        return (0..<max(t.files, 1)).map { i in ChangedFile(path: "\(i)", added: i == 0 ? t.added : 0, removed: i == 0 ? t.removed : 0) }
+    }
+
+    /// The Lead's workers changed (or a diff was read): the pill, and the panel if it's open.
+    func leadChanged() {
+        if expanded {
+            if !(pane.map(shows) ?? false) { collapse(animated: false) } else { changed(); reviewChanged() }
+        }
+        invalidate()
+    }
+
+    /// Opens the panel on the Lead's workers' work, scrolled to `worker` (else the first ready one, else the first).
+    func openReview(on lead: TerminalPane, worker: String?) {
+        follow(lead)
+        guard let r = review else { return }
+        ownChanges = false
+        let listed = r.listed
+        let target = worker.flatMap { n in listed.contains { $0.name == n } ? n : nil } ?? listed.first?.name
+        if expanded { changed() } else { expand(keeping: true) }
+        unfold(worker: target)
+    }
+
+    /// The panel's switch between the workers' work and the Lead's own prompt's changes.
+    func toggleOwn() {
+        ownChanges.toggle()
+        changed()
+    }
+
+    /// Opens a worker's changed file above the Lead's terminal.
+    func openWorkerFile(_ name: String, _ path: String) {
+        guard let pane, let file = review?.absolute(name, path) else { return }
+        collapse()
+        openFile(pane, file)
+    }
 
     // MARK: What's shown
 
@@ -59,9 +135,15 @@ final class PromptChangesPanel {
 
     /// Whether the pill (or panel) shows over `pane`: Claude Code running in it on this PC, a prompt that changed something,
     /// the pill on in Settings, and the terminal showing.
+    /// On a Lead, its workers' work not merged yet is enough.
     func shows(over pane: TerminalPane) -> Bool {
-        AppSettings.shared.filesChangedPill && pane.agent?.kind == .claude && pane.sshArguments == nil
-            && !(pane.promptChanges.files.isEmpty) && (pane.showsTerminal || pane.editors.isEmpty)
+        guard AppSettings.shared.filesChangedPill, pane.showsTerminal || pane.editors.isEmpty else { return false }
+        return ownShows(pane) || workTally(pane) != nil
+    }
+
+    /// The tab's own latest prompt changed something, with Claude Code running in it on this PC.
+    private func ownShows(_ pane: TerminalPane) -> Bool {
+        pane.agent?.kind == .claude && pane.sshArguments == nil && !pane.promptChanges.files.isEmpty
     }
 
     /// The tab whose changes show: the focused one. Another tab focused folds the panel.
@@ -70,6 +152,7 @@ final class PromptChangesPanel {
         if expanded { collapse(animated: false) }
         self.pane = pane
         showing = .following
+        ownChanges = false
         forget(except: [], key: nil)
     }
 
@@ -86,12 +169,14 @@ final class PromptChangesPanel {
     func show(prompt id: String, in pane: TerminalPane) {
         follow(pane)
         showing = id == tracker?.pillEntry?.prompt.id ? .following : .prompt(id)
+        // On a Lead, its own prompt's, not its workers'.
+        ownChanges = review != nil
         if expanded { changed() } else { expand(keeping: true) }
     }
 
     func step(_ by: Int) {
         let list = steps
-        guard showing != .chat, let p = shown.promptID, let i = list.firstIndex(where: { $0.prompt.id == p }) else { return }
+        guard !reviewing, showing != .chat, let p = shown.promptID, let i = list.firstIndex(where: { $0.prompt.id == p }) else { return }
         let j = i + by
         guard list.indices.contains(j) else { return }
         showing = j == list.count - 1 ? .following : .prompt(list[j].prompt.id)
@@ -104,8 +189,13 @@ final class PromptChangesPanel {
     }
 
     private func changed() {
-        let s = shown
-        forget(except: Set(s.files.map(\.path)), key: s.key)
+        if reviewing, let r = review {
+            let keys = r.listed.flatMap { w in (r.files(w.name) ?? []).map { ReviewComments.key(w.name, $0.path) } }
+            forget(except: Set(keys), key: "review")
+        } else {
+            let s = shown
+            forget(except: Set(s.files.map(\.path)), key: s.key)
+        }
         invalidate()
     }
 
@@ -123,11 +213,13 @@ final class PromptChangesPanel {
 
     var onExpand: () -> Void = {}
 
+    /// On a Lead with its workers' work (from the pill or the edge strip), on the first ready worker.
     func expand(keeping: Bool = false) {
         guard !expanded, let pane, shows(over: pane) else { return }
+        if !keeping, pillIsWork { return openReview(on: pane, worker: nil) }
         onExpand()
         expanded = true
-        if !keeping { showing = .following }
+        if !keeping { showing = .following; ownChanges = false }
         changed()
         scrollY = 0
         morph = (Date(), true)
@@ -142,6 +234,10 @@ final class PromptChangesPanel {
         expanded = false
         anchor = nil
         focus = nil
+        review?.watching = false
+        // A comment being written is let go (those kept stay with the review).
+        composing = nil
+        unfoldWorker = nil
         if animated {
             morph = (Date(), false)
             needsPicture = true
@@ -163,14 +259,14 @@ final class PromptChangesPanel {
     private static let foldTime = 0.22
 
     private func forget(except paths: Set<String>, key: String?) {
-        if key != forKey { open = []; forKey = key; anchor = nil; focus = nil; moving = [:]; openOnLoad = []; scrollX = [:]; scrollY = 0 }
+        if key != forKey { open = []; forKey = key; anchor = nil; focus = nil; moving = [:]; openOnLoad = []; scrollX = [:]; scrollY = 0; composing = nil }
         open = open.intersection(paths)
         diffs = diffs.filter { paths.contains($0.key) }
         prefetch()
     }
 
     private func openness(_ path: String) -> Float {
-        guard let m = moving[path] else { return open.contains(path) && diffs[path] != nil ? 1 : 0 }
+        guard let m = moving[path] else { return open.contains(path) && diffFor(path) != nil ? 1 : 0 }
         let t = Float(min(1, max(0, Date().timeIntervalSince(m.start) / Self.foldTime)))
         let eased = 1 - pow(1 - t, 3)
         return m.from + (m.to - m.from) * eased
@@ -180,7 +276,7 @@ final class PromptChangesPanel {
         let from = openness(path)
         if on {
             open.insert(path)
-            guard diffs[path] != nil else {
+            guard diffFor(path) != nil else {
                 openOnLoad.insert(path)
                 return load(path)
             }
@@ -199,7 +295,14 @@ final class PromptChangesPanel {
 
     private var prefetching = false
     private func prefetch() {
-        guard expanded, !prefetching, let t = tracker else { return }
+        guard expanded else { return }
+        // A Lead's review: each worker's whole diff, read again as it changes.
+        if reviewing, let r = review {
+            r.watching = true
+            r.refresh()
+            return
+        }
+        guard !prefetching, let t = tracker else { return }
         prefetching = true
         let key = shown.key
         t.diffs(prompt: shown.promptID) { [weak self] all in
@@ -214,6 +317,7 @@ final class PromptChangesPanel {
     }
 
     private func load(_ path: String) {
+        if let (name, _) = reviewKey(path) { return review?.loadDiff(name) ?? () }
         guard let t = tracker, !loading.contains(path) else { return }
         loading.insert(path)
         t.diff(path, prompt: shown.promptID) { [weak self] f in
@@ -292,12 +396,12 @@ final class PromptChangesPanel {
             + 6 * p.scale + p.width(c.1, pixels: 11.5, semibold: true) + 14 * p.scale
     }
     private var pillLabel: String {
-        let n = tracker?.files.count ?? 0
+        let n = pillCounts.files
         return n == 1 ? "1 file changed" : "\(n) files changed"
     }
     private var counts: (String, String) {
-        let f = tracker?.files ?? []
-        return ("+\(f.map(\.added).reduce(0, +))", "−\(f.map(\.removed).reduce(0, +))")
+        let c = pillCounts
+        return ("+\(c.added)", "−\(c.removed)")
     }
 
     /// How far down the terminal the pill starts: under the window's agents pill when that's over the same terminal.
@@ -311,7 +415,8 @@ final class PromptChangesPanel {
 
     private func panelFrame(in area: UIRect, _ p: PanelPaint) -> UIRect {
         let s = p.scale, inset = 10 * s + below, right = Self.barStrip * s
-        let w = min(560 * s, max(320 * s, area.width * 0.5), area.width - inset - right)
+        // The workers' work is wider: a worker's name, branch and buttons on one line, and its diffs.
+        let w = min((reviewing ? 580 : 560) * s, max(320 * s, area.width * 0.5), area.width - inset - right)
         let content = render(p, width: w, top: 0, measuring: true)
         let h = max(120 * s, min(content, area.height - inset - 10 * s))
         return UIRect(x: (area.maxX - w - right).rounded(), y: (area.y + inset).rounded(), width: w.rounded(), height: h.rounded())
@@ -387,6 +492,18 @@ final class PromptChangesPanel {
             let full = render(p, width: panel.width, top: panel.y - scrollY, x0: panel.x, measuring: false, clip: panel)
             sol_canvas_pop_clip(canvas.raw)
             scrollMaxY = max(0, full - panel.height)
+            // Opened on a worker: its group at the top, once its diff's here. A comment being started: its box in view.
+            if let name = scrollToGroup, let top = groupTops[name] {
+                scrollToGroup = nil
+                scrollY = min(max(0, top - 6 * s), scrollMaxY)
+                invalidate()
+            } else if revealComposer, let (top, bottom) = composerSpan {
+                revealComposer = false
+                let margin = 40 * s
+                if bottom + margin > scrollY + panel.height { scrollY = min(scrollMaxY, bottom + margin - panel.height) }
+                if top - margin < scrollY { scrollY = max(0, top - margin) }
+                invalidate()
+            }
             drawHoverTip(p, within: area)
             if scrollY > scrollMaxY { scrollY = scrollMaxY }
             if scrollMaxY > 0 {
@@ -400,6 +517,7 @@ final class PromptChangesPanel {
             pillRect = pill
             card(p, pill)
             drawPill(p, pill: pill, alpha: 1)
+            // On a Lead with its workers' work, on the first ready worker (expand does that).
             hits.append((pill, "pill", { [weak self] in self?.expand() }))
             drawHoverTip(p, within: area)
         }
@@ -409,13 +527,20 @@ final class PromptChangesPanel {
     private func tip(_ id: String) -> String? {
         let name = { (prefix: String) in String(id.dropFirst(prefix.count)).split(separator: "/").last.map(String.init) ?? "" }
         switch id {
-        case "pill": return "Files your prompts changed: click to see them, and step back through earlier prompts"
+        case "pill": return pillIsWork ? "Your workers' changes not merged yet: click to review them, comment and merge"
+            : "Files your prompts changed: click to see them, and step back through earlier prompts"
+        case "own": return reviewing ? "The Lead's own latest prompt's changes" : "Back to the workers' changes"
         case "close": return "Close (Esc)"
         case "prev": return "An earlier prompt's changes (←)"
         case "next": return "A later prompt's changes (→)"
         case "chat": return showing == .chat ? "Back to the prompt's changes" : "Everything changed in this chat"
         case "askall": return "Start a question to \(agentName) about these changes"
         default:
+            if id.hasPrefix("merge.") { return "Merge \(id.dropFirst(6))'s branch into the Lead's checkout, after the project's checks" }
+            if id.hasPrefix("send.") { return "Send the comments to \(id.dropFirst(5)) as one message" }
+            if id.hasPrefix("note.") { return review?.note(String(id.dropFirst(5))) }
+            if id.hasPrefix("c.edit.") { return "Change this comment" }
+            if id.hasPrefix("c.delete.") { return "Delete this comment" }
             if id.hasPrefix("askfile.") { return "Ask \(agentName) about the change to \(name("askfile."))" }
             if id.hasPrefix("openfile.") { return "Open \(name("openfile.")) above the terminal" }
             if id.hasPrefix("file.") { return open.contains(String(id.dropFirst(5))) ? "Hide the changes" : "Show the changes" }
@@ -524,65 +649,251 @@ final class PromptChangesPanel {
     }
 
     private static let lineH: Float = 18
+    /// The box a comment's typed in, and the field in it.
+    private static let composerH: Float = 98, fieldH: Float = 48
+    private static let commentPixels: Float = 12.5
+
+    /// What a pass of `render` draws on, and whether it only measures.
+    private struct Pass {
+        let p: PanelPaint
+        let measuring: Bool
+        let clip: UIRect?
+    }
+
+    private func visible(_ c: Pass, _ r: UIRect) -> Bool { !c.measuring && (c.clip.map { r.maxY >= $0.y && r.y <= $0.maxY } ?? true) }
+
+    private func hit(_ c: Pass, _ r: UIRect, _ id: String, _ run: (() -> Void)?) {
+        guard !c.measuring else { return }
+        let shown = c.clip.map { r.intersection($0) } ?? r
+        if let shown, shown.width > 0, shown.height > 0 { hits.append((shown, id, run)) }
+    }
+
+    /// A glyph's button, 26 square, ending at `rightEdge`. Its width.
+    private func button(_ c: Pass, _ glyph: UInt16, id: String, rightEdge: Float, y: Float, enabled: Bool = true, _ run: @escaping () -> Void) -> Float {
+        let s = c.p.scale, r = UIRect(x: rightEdge - 26 * s, y: y, width: 26 * s, height: 26 * s)
+        if visible(c, r) {
+            if hover == id && enabled { c.p.fill(r, TerminalPalette.foreground, 0.07, radius: Self.radius) }
+            c.p.icon(glyph, r, pixels: 11, color: enabled ? TerminalPalette.accent : TerminalPalette.foreground, alpha: enabled ? 1 : 0.4)
+        }
+        if enabled { hit(c, r, id, run) }
+        return 26 * s
+    }
+
+    /// `primary`: filled with the accent, its words light (Approve & merge, Comment); `secondary`: on a light fill with an
+    /// edge, in the text's color (Ask, Send); `plain`: in the accent (Whole chat).
+    private enum Style { case primary, secondary, plain }
+
+    /// A button with words (and a glyph before them), ending at `rightEdge`. Its width.
+    private func textButton(_ c: Pass, _ title: String, id: String, rightEdge: Float, y: Float, style: Style, enabled: Bool = true,
+                            icon: ((UIRect, UInt32, Float) -> Void)? = nil, _ run: @escaping () -> Void) -> Float {
+        let p = c.p, s = p.scale, fg = TerminalPalette.foreground
+        let tw = p.width(title, pixels: 12, semibold: true)
+        let bw = tw + (icon == nil ? 24 : 40) * s
+        let r = UIRect(x: rightEdge - bw, y: y, width: bw, height: 26 * s)
+        if visible(c, r) {
+            let hot = hover == id && enabled
+            switch style {
+            case .primary:
+                p.fill(r, TerminalPalette.accent, enabled ? (hot ? 0.85 : 1) : 0.4, radius: Self.radius)
+            case .secondary:
+                p.fill(r, fg, hot ? 0.12 : 0.07, radius: Self.radius)
+                sol_canvas_stroke_rounded(p.canvas.raw, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, Self.radius * s, fg, TerminalPalette.isDark ? 0.1 : 0.14, 1)
+            case .plain:
+                if hot { p.fill(r, fg, 0.07, radius: Self.radius) }
+            }
+            let color: UInt32 = style == .primary ? 0xFFFFFF : style == .secondary ? fg : TerminalPalette.accent
+            let a: Float = enabled ? 1 : 0.55
+            var tx = r.x + 12 * s
+            if let icon {
+                icon(UIRect(x: r.x + 12 * s, y: r.y, width: 14 * s, height: r.height), enabled ? color : fg, a)
+                tx = r.x + 30 * s
+            }
+            p.label(title, UIRect(x: tx, y: r.y, width: tw + 2 * s, height: r.height), pixels: 12, semibold: true, color: enabled ? color : fg, alpha: a)
+        }
+        if enabled { hit(c, r, id, run) }
+        return bw
+    }
+
+    /// Wrapped text from (`x`, `y`): its height. Measuring draws nothing.
+    @discardableResult
+    private func paragraph(_ p: PanelPaint, _ text: String, x: Float, y: Float, width: Float, pixels: Float, color: UInt32? = nil, alpha: Float = 1,
+                           semibold: Bool = false, measuring: Bool = false) -> Float {
+        let units = Array(text.utf16)
+        guard !units.isEmpty else { return 0 }
+        return sol_canvas_paragraph(p.canvas.raw, x, y, max(width, 1), units, Int32(units.count), pixels * p.scale, semibold ? 1 : 0,
+                                    color ?? TerminalPalette.foreground, alpha, measuring ? 1 : 0)
+    }
 
     /// The panel's contents, from `top`: its height. Measuring draws nothing and records nothing.
     @discardableResult
     private func render(_ p: PanelPaint, width: Float, top: Float, x0: Float = 0, measuring: Bool, clip: UIRect? = nil) -> Float {
         let s = p.scale, fg = TerminalPalette.foreground
-        let t = shown
+        let c = Pass(p: p, measuring: measuring, clip: clip)
         let pad = 16 * s
         let w = width - pad * 2
         var y = top + 12 * s
-        func visible(_ r: UIRect) -> Bool { !measuring && (clip.map { r.maxY >= $0.y && r.y <= $0.maxY } ?? true) }
-        func hit(_ r: UIRect, _ id: String, _ run: (() -> Void)?) {
-            guard !measuring else { return }
-            let shown = clip.map { r.intersection($0) } ?? r
-            if let shown, shown.width > 0, shown.height > 0 { hits.append((shown, id, run)) }
-        }
-        func button(_ glyph: UInt16, id: String, rightEdge: Float, y: Float, enabled: Bool = true, _ run: @escaping () -> Void) -> Float {
-            let r = UIRect(x: rightEdge - 26 * s, y: y, width: 26 * s, height: 26 * s)
+        if !measuring { fileOrder = [:]; groupTops = [:]; composerSpan = nil }
+        func visible(_ r: UIRect) -> Bool { self.visible(c, r) }
+        func hit(_ r: UIRect, _ id: String, _ run: (() -> Void)?) { self.hit(c, r, id, run) }
+        let lineH = (Self.lineH * s).rounded()
+
+        /// One changed file's row, and under it its diff as far as it's unfolded. `key` names it among the files listed (its
+        /// path; in a Lead's review, its worker's name and its path), and `worker` is whose it is in a review: its diff's
+        /// lines then take comments.
+        func drawFile(_ f: ChangedFile, key: String, worker: String?) {
+            if !measuring { fileOrder[key] = fileOrder.count }
+            let unfolded = open.contains(key)
+            let shownPart = openness(key)
+            let r = UIRect(x: x0 + pad, y: y, width: w, height: 32 * s)
+            let id = "file." + key
+            let rowHot = hover == id || hover == "openfile." + key || hover == "askfile." + key
+            // Its own click first, so the buttons drawn on it (registered after) take theirs.
+            hit(r, id) { [weak self] in self?.setOpen(key, !unfolded) }
             if visible(r) {
-                if hover == id && enabled { p.fill(r, fg, 0.07, radius: Self.radius) }
-                p.icon(glyph, r, pixels: 11, color: enabled ? TerminalPalette.accent : fg, alpha: enabled ? 1 : 0.4)
-            }
-            if enabled { hit(r, id, run) }
-            return 26 * s
-        }
-        /// `secondary`: on a light fill with an edge, in the text's color (Ask); else plain, in the accent (Whole chat).
-        func textButton(_ title: String, id: String, rightEdge: Float, y: Float, secondary: Bool, enabled: Bool = true,
-                        icon: (UIRect, UInt32, Float) -> Void, _ run: @escaping () -> Void) -> Float {
-            let tw = p.width(title, pixels: 12, semibold: true)
-            let bw = tw + 40 * s
-            let r = UIRect(x: rightEdge - bw, y: y, width: bw, height: 26 * s)
-            if visible(r) {
-                let hot = hover == id && enabled
-                if secondary {
-                    p.fill(r, fg, hot ? 0.12 : 0.07, radius: Self.radius)
-                    sol_canvas_stroke_rounded(p.canvas.raw, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, Self.radius * s, fg, TerminalPalette.isDark ? 0.1 : 0.14, 1)
-                } else if hot {
-                    p.fill(r, fg, 0.07, radius: Self.radius)
+                if rowHot { p.fill(r, fg, 0.08, radius: Self.radius) } else { p.fill(r, TerminalPalette.surface, 0.6, radius: Self.radius) }
+                p.icon(shownPart > 0.5 ? 0xE70D : 0xE76C, UIRect(x: r.x + 8 * s, y: r.y, width: 12 * s, height: r.height), pixels: 8.5, alpha: 0.55)
+                let name = f.path.split(separator: "/").last.map(String.init) ?? f.path
+                let dir = f.path.contains("/") ? String(f.path[..<f.path.lastIndex(of: "/")!]) : ""
+                let stat = f.binary ? "binary" : "+\(f.added) −\(f.removed)"
+                let sw = p.width(stat, pixels: 11.5, semibold: true)
+                var x = r.x + 26 * s
+                if f.change != .modified {
+                    let word = f.change == .added ? "new" : "deleted"
+                    let color = f.change == .added ? TerminalPalette.ansi[2] : TerminalPalette.ansi[1]
+                    let tw = p.width(word, pixels: 10, semibold: true) + 12 * s
+                    let chip = UIRect(x: x, y: r.y + 7 * s, width: tw, height: 18 * s)
+                    p.fill(chip, color, 0.2, radius: 9)
+                    p.label(word, UIRect(x: chip.x + 6 * s, y: chip.y, width: tw, height: chip.height), pixels: 10, semibold: true, color: color)
+                    x += tw + 6 * s
                 }
-                let color = secondary ? fg : TerminalPalette.accent
-                let a: Float = enabled ? 1 : 0.55
-                icon(UIRect(x: r.x + 12 * s, y: r.y, width: 14 * s, height: r.height), enabled ? color : fg, a)
-                p.label(title, UIRect(x: r.x + 30 * s, y: r.y, width: tw + 2 * s, height: r.height), pixels: 12, semibold: true, color: enabled ? color : fg, alpha: a)
+                let rightLimit = r.maxX - sw - 12 * s - (rowHot ? (worker == nil ? 60 : 32) * s : 0)
+                let nw = min(p.width(name, pixels: 12.5, semibold: true) + 2 * s, max(0, rightLimit - x - 8 * s))
+                p.label(name, UIRect(x: x, y: r.y, width: nw, height: r.height), pixels: 12.5, semibold: true, alpha: f.change == .deleted ? 0.6 : 1)
+                if !dir.isEmpty, nw + 30 * s < rightLimit - x {
+                    p.label(dir, UIRect(x: x + nw + 6 * s, y: r.y, width: rightLimit - x - nw - 6 * s, height: r.height), pixels: 11.5, alpha: 0.55)
+                }
+                if f.binary {
+                    p.label(stat, UIRect(x: r.maxX - sw - 12 * s, y: r.y, width: sw + 2 * s, height: r.height), pixels: 11.5, semibold: true, alpha: 0.6)
+                } else {
+                    let a = "+\(f.added)", d = "−\(f.removed)"
+                    p.label(a, UIRect(x: r.maxX - sw - 12 * s, y: r.y, width: sw, height: r.height), pixels: 11.5, semibold: true, color: TerminalPalette.ansi[2])
+                    let dw = p.width(d, pixels: 11.5, semibold: true)
+                    p.label(d, UIRect(x: r.maxX - 12 * s - dw, y: r.y, width: dw + 2 * s, height: r.height), pixels: 11.5, semibold: true, color: TerminalPalette.ansi[1])
+                }
+                // On the row while the pointer's on it: open the file, and (for a prompt's changes) ask the agent about it.
+                if rowHot {
+                    var bx = r.maxX - sw - 40 * s
+                    if f.change != .deleted {
+                        let o = UIRect(x: bx, y: r.y + 3 * s, width: 26 * s, height: 26 * s)
+                        if hover == "openfile." + key { p.fill(o, fg, 0.1, radius: Self.radius) }
+                        p.icon(0xE8A7, o, pixels: 10.5, color: TerminalPalette.accent)
+                        hit(o, "openfile." + key) { [weak self] in
+                            if let worker { self?.openWorkerFile(worker, f.path) } else { self?.openFile(f.path) }
+                        }
+                        bx -= 28 * s
+                    }
+                    if worker == nil {
+                        let a = UIRect(x: bx, y: r.y + 3 * s, width: 26 * s, height: 26 * s)
+                        if hover == "askfile." + key { p.fill(a, fg, 0.1, radius: Self.radius) }
+                        Self.sparkles(p, a.insetBy(7 * s), color: TerminalPalette.accent)
+                        hit(a, "askfile." + key) { [weak self] in self?.ask(about: [f.path]) }
+                    }
+                }
             }
-            if enabled { hit(r, id, run) }
-            return bw
+            y += 36 * s
+            guard shownPart > 0 else { return }
+            if let d = diffFor(key), !d.isBinary {
+                // Its whole height (with the comments under its lines and the box for one being written), and as much of it
+                // as shows: it unfolds from the top, under its row (or folds up).
+                let draft = composing?.key == key ? composing : nil
+                let notes = worker.flatMap { wk in review.map { $0.state.comments(wk, on: d, skipping: draft?.editing) } } ?? [:]
+                let room = notes.values.flatMap { $0 }.map { commentHeight(p, $0.1, width: w) + 10 * s }.reduce(0, +) + (draft != nil ? (Self.composerH + 10) * s : 0)
+                let full = Float(d.lines.count) * lineH + 10 * s + room
+                let part = (full * shownPart).rounded()
+                let area = UIRect(x: x0 + pad, y: y, width: w, height: part)
+                if !measuring {
+                    diffAreas.append((key, area))
+                    if visible(area) {
+                        let visibleArea = clip.flatMap { area.intersection($0) } ?? area
+                        sol_canvas_push_clip(p.canvas.raw, visibleArea.x, visibleArea.y, visibleArea.width, visibleArea.height)
+                        let box = drawDiff(d, path: key, c, area: area, lineH: lineH, selectable: shownPart >= 1, clip: visibleArea, worker: worker, notes: notes, draft: draft)
+                        sol_canvas_pop_clip(p.canvas.raw)
+                        if let box { composerSpan = (box.y - top, box.maxY - top) }
+                    }
+                }
+                y += part
+            } else if unfolded {
+                let reading = worker.map { review?.isReading($0) == true } ?? loading.contains(key)
+                let note = reading ? "Loading…" : f.binary ? "Binary file." : "No changes to show."
+                if visible(UIRect(x: x0 + pad + 26 * s, y: y, width: w, height: 18 * s)) {
+                    p.label(note, UIRect(x: x0 + pad + 26 * s, y: y, width: w - 26 * s, height: 18 * s), pixels: 12, alpha: 0.6)
+                }
+                y += 28 * s
+            }
         }
 
+        if reviewing, let r = review {
+            // A Lead's review: the workers' work, worker by worker, ready ones first, each under its header, then its files.
+            let listed = r.listed
+            var right = x0 + width - pad + 6 * s
+            right -= button(c, 0xE711, id: "close", rightEdge: right, y: y - 2 * s) { [weak self] in self?.collapse() } + 2 * s
+            // The Lead's own latest prompt's changes, when it has some.
+            if let pane, ownShows(pane) {
+                right -= textButton(c, "Lead's prompt", id: "own", rightEdge: right, y: y - 2 * s, style: .plain,
+                                    icon: { r, color, a in p.icon(0xE8BD, r, pixels: 11.5, color: color, alpha: a) }) { [weak self] in self?.toggleOwn() } + 4 * s
+            }
+            if visible(UIRect(x: x0 + pad, y: y, width: w, height: 22 * s)) {
+                p.label("Workers' changes", UIRect(x: x0 + pad, y: y, width: max(0, right - x0 - pad - 4 * s), height: 22 * s), pixels: 13.5, semibold: true)
+            }
+            y += 28 * s
+            let files = listed.map(\.files).reduce(0, +), added = listed.map(\.added).reduce(0, +), removed = listed.map(\.removed).reduce(0, +)
+            let workers = listed.count == 1 ? "1 worker" : "\(listed.count) workers"
+            let summary = "\(files) file\(files == 1 ? "" : "s") · +\(added) −\(removed) across \(workers), not merged yet · click a line to comment on it, Shift-click for the lines between"
+            y += paragraph(p, summary, x: x0 + pad, y: y, width: w, pixels: 11.5, alpha: 0.55, semibold: true, measuring: !visible(UIRect(x: x0 + pad, y: y, width: w, height: 40 * s))) + 12 * s
+            for wk in listed {
+                if !measuring { groupTops[wk.name] = y - top }
+                drawWorker(c, wk, r, x: x0 + pad, y: &y, width: w)
+                if let diff = r.files(wk.name) {
+                    if diff.isEmpty {
+                        if visible(UIRect(x: x0 + pad, y: y, width: w, height: 18 * s)) {
+                            p.label("Nothing to show.", UIRect(x: x0 + pad + 12 * s, y: y, width: w - 12 * s, height: 18 * s), pixels: 12, alpha: 0.6)
+                        }
+                        y += 28 * s
+                    }
+                    for d in diff {
+                        let f = ChangedFile(path: d.path, change: d.oldPath == nil ? .added : d.newPath == nil ? .deleted : .modified,
+                                            added: d.added, removed: d.removed, binary: d.isBinary)
+                        drawFile(f, key: ReviewComments.key(wk.name, d.path), worker: wk.name)
+                    }
+                } else {
+                    if visible(UIRect(x: x0 + pad, y: y, width: w, height: 18 * s)) {
+                        p.label("Reading \(wk.name)'s changes…", UIRect(x: x0 + pad + 12 * s, y: y, width: w - 12 * s, height: 18 * s), pixels: 12, alpha: 0.6)
+                    }
+                    y += 28 * s
+                }
+                y += 10 * s
+            }
+            return y + 6 * s - top
+        }
+
+        let t = shown
         // Title; ‹ › through the prompts that changed something; ✕.
         var right = x0 + width - pad + 6 * s
-        right -= button(0xE711, id: "close", rightEdge: right, y: y - 2 * s) { [weak self] in self?.collapse() } + 2 * s
+        right -= button(c, 0xE711, id: "close", rightEdge: right, y: y - 2 * s) { [weak self] in self?.collapse() } + 2 * s
         if let (i, n) = t.step, n > 1 {
-            right -= button(0xE76C, id: "next", rightEdge: right, y: y - 2 * s, enabled: i < n) { [weak self] in self?.step(1) }
-            right -= button(0xE76B, id: "prev", rightEdge: right, y: y - 2 * s, enabled: i > 1) { [weak self] in self?.step(-1) }
+            right -= button(c, 0xE76C, id: "next", rightEdge: right, y: y - 2 * s, enabled: i < n) { [weak self] in self?.step(1) }
+            right -= button(c, 0xE76B, id: "prev", rightEdge: right, y: y - 2 * s, enabled: i > 1) { [weak self] in self?.step(-1) }
             let place = "\(i)/\(n)"
             let pw = p.width(place, pixels: 11.5, semibold: true)
             right -= pw + 6 * s
             if visible(UIRect(x: right, y: y, width: pw, height: 22 * s)) {
                 p.label(place, UIRect(x: right, y: y, width: pw + 2 * s, height: 22 * s), pixels: 11.5, semibold: true, alpha: 0.55)
             }
+        }
+        // On a Lead with its workers' work, back to it.
+        if pillIsWork {
+            right -= textButton(c, "Workers", id: "own", rightEdge: right, y: y - 2 * s, style: .plain,
+                                icon: { r, color, a in p.icon(0xE716, r, pixels: 11.5, color: color, alpha: a) }) { [weak self] in self?.toggleOwn() } + 4 * s
         }
         if visible(UIRect(x: x0 + pad, y: y, width: w, height: 22 * s)) {
             p.label(t.title, UIRect(x: x0 + pad, y: y, width: max(0, right - x0 - pad - 4 * s), height: 22 * s), pixels: 13.5, semibold: true)
@@ -601,11 +912,11 @@ final class PromptChangesPanel {
         }
         let added = t.files.map(\.added).reduce(0, +), removed = t.files.map(\.removed).reduce(0, +)
         let summary = "\(t.files.count) file\(t.files.count == 1 ? "" : "s") · +\(added) −\(removed)" + (t.fromGit || t.promptID == nil ? "" : " · from Claude's edits")
-        let askW = textButton(width < 400 * s ? "Ask" : "Ask " + agentName, id: "askall", rightEdge: x0 + width - pad, y: y - 4 * s, secondary: true,
+        let askW = textButton(c, width < 400 * s ? "Ask" : "Ask " + agentName, id: "askall", rightEdge: x0 + width - pad, y: y - 4 * s, style: .secondary,
                               enabled: !t.files.isEmpty, icon: { r, color, a in Self.sparkles(p, r.insetBy(1.5 * s), color: color, alpha: a) }) { [weak self] in self?.ask() }
         let chatGlyph: UInt16 = showing == .chat ? 0xE72B : 0xE8F1
-        let chatW = textButton(showing == .chat ? "This prompt" : "Whole chat", id: "chat", rightEdge: x0 + width - pad - askW - 6 * s, y: y - 4 * s,
-                               secondary: false, icon: { r, color, a in p.icon(chatGlyph, r, pixels: 11.5, color: color, alpha: a) }) { [weak self] in self?.toggleChat() }
+        let chatW = textButton(c, showing == .chat ? "This prompt" : "Whole chat", id: "chat", rightEdge: x0 + width - pad - askW - 6 * s, y: y - 4 * s,
+                               style: .plain, icon: { r, color, a in p.icon(chatGlyph, r, pixels: 11.5, color: color, alpha: a) }) { [weak self] in self?.toggleChat() }
         if visible(UIRect(x: x0 + pad, y: y, width: w, height: 18 * s)) {
             p.label(summary, UIRect(x: x0 + pad, y: y - 1 * s, width: max(0, w - askW - chatW - 14 * s), height: 20 * s), pixels: 11.5, semibold: true, alpha: 0.55)
         }
@@ -616,87 +927,284 @@ final class PromptChangesPanel {
             }
             y += 28 * s
         }
-        let lineH = (Self.lineH * s).rounded()
-        for f in t.files {
-            let unfolded = open.contains(f.path)
-            let shownPart = openness(f.path)
-            let r = UIRect(x: x0 + pad, y: y, width: w, height: 32 * s)
-            let id = "file." + f.path
-            let rowHot = hover == id || hover == "openfile." + f.path || hover == "askfile." + f.path
-            // Its own click first, so the buttons drawn on it (registered after) take theirs.
-            hit(r, id) { [weak self] in self?.setOpen(f.path, !unfolded) }
-            if visible(r) {
-                if rowHot { p.fill(r, fg, 0.08, radius: Self.radius) } else { p.fill(r, TerminalPalette.surface, 0.6, radius: Self.radius) }
-                p.icon(shownPart > 0.5 ? 0xE70D : 0xE76C, UIRect(x: r.x + 8 * s, y: r.y, width: 12 * s, height: r.height), pixels: 8.5, alpha: 0.55)
-                let name = f.path.split(separator: "/").last.map(String.init) ?? f.path
-                let dir = f.path.contains("/") ? String(f.path[..<f.path.lastIndex(of: "/")!]) : ""
-                let stat = f.binary ? "binary" : "+\(f.added) −\(f.removed)"
-                let sw = p.width(stat, pixels: 11.5, semibold: true)
-                var x = r.x + 26 * s
-                if f.change != .modified {
-                    let word = f.change == .added ? "new" : "deleted"
-                    let color = f.change == .added ? TerminalPalette.ansi[2] : TerminalPalette.ansi[1]
-                    let tw = p.width(word, pixels: 10, semibold: true) + 12 * s
-                    let chip = UIRect(x: x, y: r.y + 7 * s, width: tw, height: 18 * s)
-                    p.fill(chip, color, 0.2, radius: 9)
-                    p.label(word, UIRect(x: chip.x + 6 * s, y: chip.y, width: tw, height: chip.height), pixels: 10, semibold: true, color: color)
-                    x += tw + 6 * s
-                }
-                let rightLimit = r.maxX - sw - 12 * s - (rowHot ? 60 * s : 0)
-                let nw = min(p.width(name, pixels: 12.5, semibold: true) + 2 * s, max(0, rightLimit - x - 8 * s))
-                p.label(name, UIRect(x: x, y: r.y, width: nw, height: r.height), pixels: 12.5, semibold: true, alpha: f.change == .deleted ? 0.6 : 1)
-                if !dir.isEmpty, nw + 30 * s < rightLimit - x {
-                    p.label(dir, UIRect(x: x + nw + 6 * s, y: r.y, width: rightLimit - x - nw - 6 * s, height: r.height), pixels: 11.5, alpha: 0.55)
-                }
-                if f.binary {
-                    p.label(stat, UIRect(x: r.maxX - sw - 12 * s, y: r.y, width: sw + 2 * s, height: r.height), pixels: 11.5, semibold: true, alpha: 0.6)
-                } else {
-                    let a = "+\(f.added)", d = "−\(f.removed)"
-                    p.label(a, UIRect(x: r.maxX - sw - 12 * s, y: r.y, width: sw, height: r.height), pixels: 11.5, semibold: true, color: TerminalPalette.ansi[2])
-                    let dw = p.width(d, pixels: 11.5, semibold: true)
-                    p.label(d, UIRect(x: r.maxX - 12 * s - dw, y: r.y, width: dw + 2 * s, height: r.height), pixels: 11.5, semibold: true, color: TerminalPalette.ansi[1])
-                }
-                if rowHot {
-                    var bx = r.maxX - sw - 40 * s
-                    if f.change != .deleted {
-                        let o = UIRect(x: bx, y: r.y + 3 * s, width: 26 * s, height: 26 * s)
-                        if hover == "openfile." + f.path { p.fill(o, fg, 0.1, radius: Self.radius) }
-                        p.icon(0xE8A7, o, pixels: 10.5, color: TerminalPalette.accent)
-                        hit(o, "openfile." + f.path) { [weak self] in self?.openFile(f.path) }
-                        bx -= 28 * s
-                    }
-                    let a = UIRect(x: bx, y: r.y + 3 * s, width: 26 * s, height: 26 * s)
-                    if hover == "askfile." + f.path { p.fill(a, fg, 0.1, radius: Self.radius) }
-                    Self.sparkles(p, a.insetBy(7 * s), color: TerminalPalette.accent)
-                    hit(a, "askfile." + f.path) { [weak self] in self?.ask(about: [f.path]) }
-                }
-            }
-            y += 36 * s
-            guard shownPart > 0 else { continue }
-            if let d = diffs[f.path], !d.isBinary {
-                let full = Float(d.lines.count) * lineH + 10 * s
-                let part = (full * shownPart).rounded()
-                let area = UIRect(x: x0 + pad, y: y, width: w, height: part)
-                if !measuring {
-                    diffAreas.append((f.path, area))
-                    if visible(area) {
-                        let visibleArea = clip.flatMap { area.intersection($0) } ?? area
-                        sol_canvas_push_clip(p.canvas.raw, visibleArea.x, visibleArea.y, visibleArea.width, visibleArea.height)
-                        drawDiff(d, path: f.path, p, area: area, lineH: lineH, selectable: shownPart >= 1, clip: visibleArea)
-                        sol_canvas_pop_clip(p.canvas.raw)
-                    }
-                }
-                y += part
-            } else if unfolded {
-                let note = loading.contains(f.path) ? "Loading…" : f.binary ? "Binary file." : "No changes to show."
-                if visible(UIRect(x: x0 + pad + 26 * s, y: y, width: w, height: 18 * s)) {
-                    p.label(note, UIRect(x: x0 + pad + 26 * s, y: y, width: w - 26 * s, height: 18 * s), pixels: 12, alpha: 0.6)
-                }
-                y += 28 * s
-            }
-        }
+        for f in t.files { drawFile(f, key: f.path, worker: nil) }
         return y + 6 * s - top
     }
+
+    // MARK: A Lead's review
+
+    /// Where each worker's group starts in the list, and each listed file's place in it, as last drawn.
+    private var groupTops: [String: Float] = [:]
+    private var fileOrder: [String: Int] = [:]
+    /// The worker to bring into view once its diff is here (the review was opened on it), and the one to bring now.
+    private var unfoldWorker: String?
+    private var scrollToGroup: String?
+
+    /// The worker and path a review's key names; nil outside a review.
+    private func reviewKey(_ key: String) -> (worker: String, path: String)? { reviewing ? ReviewComments.split(key) : nil }
+
+    /// A listed file's diff, once it's here.
+    private func diffFor(_ key: String) -> DiffFile? {
+        if let (name, path) = reviewKey(key) { return review?.files(name)?.first { $0.path == path } }
+        return diffs[key]
+    }
+
+    /// The panel opens on a worker: its group's brought into view once its diff is here (its files stay folded).
+    private func unfold(worker: String?) {
+        unfoldWorker = worker
+        if let worker, review?.files(worker) == nil { review?.loadDiff(worker) }
+        reviewChanged()
+    }
+
+    /// The workers' diffs or facts changed: what was waiting for a diff unfolds.
+    private func reviewChanged() {
+        guard reviewing, let r = review else { return }
+        for key in openOnLoad where open.contains(key) && diffFor(key) != nil {
+            openOnLoad.remove(key)
+            move(key, from: 0, to: 1)
+        }
+        if let name = unfoldWorker, r.files(name) != nil {
+            unfoldWorker = nil
+            scrollToGroup = name
+            invalidate()
+        }
+    }
+
+    /// A worker's header: its chip in its state's color, its state, Send N comments and Approve & merge; under it, its
+    /// branch, +N −M and what just happened. `y` moves on to where its files go.
+    private func drawWorker(_ c: Pass, _ wk: LeadReview.Worker, _ r: LeadReview, x x0: Float, y: inout Float, width w: Float) {
+        let p = c.p, s = p.scale, fg = TerminalPalette.foreground, dark = TerminalPalette.isDark
+        let name = wk.name
+        let n = r.comments[name]?.count ?? 0
+        let state = wk.ready ? "Ready to review" : "Working"
+        let send = "Send \(n) comment\(n == 1 ? "" : "s")"
+        // The buttons on the name's line when they fit beside it and its state, else on a line of their own under them.
+        let buttonsW = p.width("Approve & merge", pixels: 12, semibold: true) + 24 * s + (n > 0 ? p.width(send, pixels: 12, semibold: true) + 46 * s : 0)
+        let inline = 12 * s + p.width(name, pixels: 11.5, semibold: true) + 26 * s + p.width(state, pixels: 12, semibold: true) + 16 * s + buttonsW + 8 * s <= w
+        let box = UIRect(x: x0, y: y, width: w, height: (inline ? 54 : 86) * s)
+        let tint = wk.color
+        let shows = visible(c, box)
+        if shows {
+            p.fill(box, tint, dark ? 0.08 : 0.06, radius: Self.radius)
+            p.fill(UIRect(x: box.x, y: box.y + 6 * s, width: 3 * s, height: box.height - 12 * s), tint, 1, radius: 1.5)
+        }
+        // Right to left: Approve & merge, then Send N comments when there are some.
+        var right = box.maxX - 8 * s
+        let by = inline ? box.y + 7 * s : box.y + 54 * s
+        right -= textButton(c, "Approve & merge", id: "merge." + name, rightEdge: right, y: by, style: .primary) { [weak r] in r?.merge(name) } + 6 * s
+        if n > 0 {
+            right -= textButton(c, send, id: "send." + name, rightEdge: right, y: by, style: .secondary,
+                                icon: { r, color, a in p.icon(0xE724, r, pixels: 11.5, color: color, alpha: a) }) { [weak r] in r?.sendComments(name) } + 6 * s
+        }
+        if !inline { right = box.maxX - 8 * s }
+        y = box.maxY + 6 * s
+        guard shows else { return }
+        // The worker, in its state's color (a ready one's green).
+        var x = box.x + 12 * s
+        let cw = min(p.width(name, pixels: 11.5, semibold: true) + 16 * s, max(40 * s, right - x - 40 * s))
+        let chip = UIRect(x: x, y: box.y + 10 * s, width: cw, height: 20 * s)
+        p.fill(chip, tint, dark ? 0.24 : 0.16, radius: 5)
+        p.label(name, UIRect(x: chip.x + 8 * s, y: chip.y, width: cw - 14 * s, height: chip.height), pixels: 11.5, semibold: true,
+                color: Self.mix(tint, dark ? 0xFFFFFF : 0x000000, dark ? 0.55 : 0.4))
+        x = chip.maxX + 10 * s
+        if right - x > 30 * s {
+            p.label(state, UIRect(x: x, y: box.y + 10 * s, width: right - x - 8 * s, height: 20 * s), pixels: 12, semibold: true,
+                    color: wk.ready ? (dark ? tint : Self.mix(tint, 0x000000, 0.25)) : fg, alpha: wk.ready ? 1 : 0.55)
+        }
+        // Its branch, dim, its lines added and removed, and what just happened ("Merging…", "Not merged: …").
+        let branch = wk.info.worktree?.branch ?? "the Lead's folder"
+        var bx = box.x + 12 * s
+        let ly = box.y + 32 * s, lh = 18 * s
+        let bw = min(mono(p, branch, x: 0, y: 0, color: fg, measure: true), min(260 * s, (box.maxX - bx) * 0.45))
+        sol_canvas_push_clip(p.canvas.raw, bx, ly, bw, lh)
+        mono(p, branch, x: bx, y: ly + 1 * s, color: fg, alpha: 0.55)
+        sol_canvas_pop_clip(p.canvas.raw)
+        bx += bw + 10 * s
+        if wk.added + wk.removed > 0 {
+            let a = "+\(wk.added)", d = "−\(wk.removed)"
+            p.label(a, UIRect(x: bx, y: ly, width: p.width(a, pixels: 11.5, semibold: true) + 2 * s, height: lh), pixels: 11.5, semibold: true, color: TerminalPalette.ansi[2])
+            bx += p.width(a, pixels: 11.5, semibold: true) + 5 * s
+            p.label(d, UIRect(x: bx, y: ly, width: p.width(d, pixels: 11.5, semibold: true) + 2 * s, height: lh), pixels: 11.5, semibold: true, color: TerminalPalette.ansi[1])
+            bx += p.width(d, pixels: 11.5, semibold: true) + 12 * s
+        }
+        let room = max(0, box.maxX - bx - 10 * s)
+        if let note = r.note(name) {
+            let bad = note.hasPrefix("Not ")
+            p.label(note, UIRect(x: bx, y: ly, width: room, height: lh), pixels: 11.5, semibold: true, color: bad ? TerminalPalette.ansi[1] : fg, alpha: bad ? 1 : 0.55)
+            // All of it under the pointer, when it's cut off.
+            hit(c, UIRect(x: bx, y: ly, width: min(room, p.width(note, pixels: 11.5, semibold: true)), height: lh), "note." + name, nil)
+        } else if n > 0 {
+            p.label("\(n) comment\(n == 1 ? "" : "s") waiting", UIRect(x: bx, y: ly, width: room, height: lh), pixels: 11.5, alpha: 0.55)
+        }
+    }
+
+    // MARK: Comments
+
+    /// The lines a comment's being written on (in a review), which comment when one's being changed, and what's typed.
+    private var composing: ReviewDraft?
+    private var draftText = ChatInputText()
+    /// The comment box's lines as last wrapped (for ↑ ↓ Home End), and where the box is in the list.
+    private var composerLines: [ChatText.Line] = []
+    private var composerSpan: (Float, Float)?
+    private var revealComposer = false
+
+    /// A comment's being written: the keyboard's characters go to it (TerminalWindow routes them, WM_CHAR).
+    var takesCharacters: Bool { expanded && composing != nil }
+
+    private func commentHeight(_ p: PanelPaint, _ c: ReviewComment, width: Float) -> Float {
+        paragraph(p, c.text, x: 0, y: 0, width: width - 116 * p.scale, pixels: Self.commentPixels, measuring: true) + 30 * p.scale
+    }
+
+    /// A comment waiting to be sent, under its line: where, its words, Edit and ×.
+    private func drawComment(_ c: Pass, _ cm: ReviewComment, worker: String, index: Int, box: UIRect, live: Bool) {
+        let p = c.p, s = p.scale, fg = TerminalPalette.foreground, accent = TerminalPalette.accent
+        let textW = box.width - 74 * s
+        p.fill(box, accent, TerminalPalette.isDark ? 0.12 : 0.08, radius: 7)
+        sol_canvas_stroke_rounded(p.canvas.raw, box.x + 0.5, box.y + 0.5, box.width - 1, box.height - 1, 7 * s, accent, 0.45, 1)
+        p.label(ReviewComments.lines(cm) + " · not sent yet", UIRect(x: box.x + 10 * s, y: box.y + 4 * s, width: textW, height: 16 * s), pixels: 11, semibold: true, alpha: 0.55)
+        paragraph(p, cm.text, x: box.x + 10 * s, y: box.y + 22 * s, width: textW, pixels: Self.commentPixels)
+        let id = "\(worker).\(index)"
+        let del = UIRect(x: box.maxX - 24 * s, y: box.y + 4 * s, width: 18 * s, height: 18 * s)
+        if hover == "c.delete." + id { p.fill(del, fg, 0.1, radius: 4) }
+        p.icon(0xE711, del, pixels: 8, alpha: 0.6)
+        let ew = p.width("Edit", pixels: 11.5, semibold: true) + 10 * s
+        let edit = UIRect(x: del.x - ew - 2 * s, y: box.y + 4 * s, width: ew, height: 18 * s)
+        if hover == "c.edit." + id { p.fill(edit, fg, 0.1, radius: 4) }
+        p.label("Edit", UIRect(x: edit.x + 5 * s, y: edit.y, width: ew, height: edit.height), pixels: 11.5, semibold: true, color: accent)
+        guard live else { return }
+        hit(c, edit, "c.edit." + id) { [weak self] in self?.editComment(worker, index) }
+        hit(c, del, "c.delete." + id) { [weak self] in self?.deleteComment(worker, index) }
+    }
+
+    /// The box a comment's typed in, with Comment and Cancel under it.
+    private func drawComposer(_ c: Pass, box: UIRect, rows: ClosedRange<Int>) {
+        let p = c.p, s = p.scale, dark = TerminalPalette.isDark, accent = TerminalPalette.accent
+        p.fill(box, dark ? 0x000000 : TerminalPalette.background, dark ? 0.25 : 1, radius: 7)
+        sol_canvas_stroke_rounded(p.canvas.raw, box.x + 0.5, box.y + 0.5, box.width - 1, box.height - 1, 7 * s, accent, 0.7, 1)
+        let field = UIRect(x: box.x + 10 * s, y: box.y + 8 * s, width: box.width - 20 * s, height: Self.fieldH * s)
+        hit(c, field, "comment.field", nil)
+        // What's typed, wrapped, the caret's line kept in view; the placeholder while it's empty.
+        let px = Self.commentPixels
+        let lines = ChatText.wrap(draftText.text, width: field.width - 4 * s, measure: { p.width($0, pixels: px) })
+        composerLines = lines
+        let lh = (px * 1.4 * s).rounded()
+        let fits = max(1, Int(field.height / lh))
+        let k = ChatText.line(of: draftText.caret, in: lines)
+        let first = max(0, k - fits + 1)
+        if draftText.isEmpty {
+            p.label(ReviewComments.placeholder(rows), UIRect(x: field.x, y: field.y, width: field.width, height: lh), pixels: px, alpha: 0.45)
+        }
+        let chars = Array(draftText.text)
+        func x(_ l: ChatText.Line, _ at: Int) -> Float { p.width(String(chars[l.start..<max(l.start, min(at, l.end))]), pixels: px) }
+        sol_canvas_push_clip(p.canvas.raw, field.x - 2 * s, field.y, field.width + 4 * s, field.height)
+        for i in first..<min(lines.count, first + fits) {
+            let l = lines[i], ly = field.y + Float(i - first) * lh
+            if let sel = draftText.selection, sel.lowerBound <= l.end, sel.upperBound >= l.start {
+                let x0 = x(l, max(sel.lowerBound, l.start)), x1 = sel.upperBound > l.end ? x(l, l.end) + 6 * s : x(l, sel.upperBound)
+                p.fill(UIRect(x: field.x + x0, y: ly + 1 * s, width: max(x1 - x0, 2 * s), height: lh - 2 * s), accent, 0.35)
+            }
+            if l.end > l.start { p.label(String(chars[l.start..<l.end]), UIRect(x: field.x, y: ly, width: field.width + 2 * s, height: lh), pixels: px) }
+            if draftText.selection == nil, i == k {
+                p.fill(UIRect(x: field.x + x(l, draftText.caret), y: ly + 2 * s, width: max(1.5 * s, 1), height: lh - 4 * s), accent, 1)
+            }
+        }
+        sol_canvas_pop_clip(p.canvas.raw)
+        let by = box.maxY - 34 * s
+        var right = box.maxX - 8 * s
+        right -= textButton(c, "Comment", id: "comment.save", rightEdge: right, y: by, style: .primary) { [weak self] in self?.saveComment() } + 6 * s
+        right -= textButton(c, "Cancel", id: "comment.cancel", rightEdge: right, y: by, style: .plain) { [weak self] in self?.cancelComment() } + 6 * s
+        let hint = "Enter keeps it · Shift+Enter for a new line · Esc lets it go"
+        let room = right - box.x - 16 * s
+        p.label(p.width(hint, pixels: 11) <= room ? hint : "Enter keeps it", UIRect(x: box.x + 10 * s, y: by, width: max(0, room), height: 26 * s), pixels: 11, alpha: 0.55)
+    }
+
+    /// A click on row `row` of a review's diff `key` (Shift: taking in the rows from the comment being started).
+    private func clickRow(_ key: String, _ row: Int, extend: Bool) {
+        guard let d = diffFor(key), let next = ReviewComments.click(key, row: row, of: d, extend: extend, current: composing) else { return }
+        // Taking in more lines keeps what's typed.
+        let extending = extend && composing?.key == key
+        compose(next, text: extending ? draftText.text : "")
+    }
+
+    /// Starts a comment on the draft's lines, or changes the comment it's editing.
+    private func compose(_ draft: ReviewDraft, text: String) {
+        anchor = nil
+        focus = nil
+        composing = draft
+        draftText = ChatInputText(text)
+        revealComposer = true
+        invalidate()
+    }
+
+    /// Keeps what's typed as a comment for the worker.
+    func saveComment() {
+        guard let c = composing, let (name, _) = reviewKey(c.key), let d = diffFor(c.key), let r = review else { return }
+        let words = draftText.trimmed
+        guard !words.isEmpty, let cm = ReviewComments.comment(on: c.rows, of: d, text: words) else { return cancelComment() }
+        r.state.keep(cm, for: name, replacing: c.editing)
+        composing = nil
+        invalidate()
+    }
+
+    func cancelComment() {
+        composing = nil
+        invalidate()
+    }
+
+    private func editComment(_ worker: String, _ index: Int) {
+        guard let list = review?.comments[worker], list.indices.contains(index) else { return }
+        let cm = list[index]
+        let key = ReviewComments.key(worker, cm.path)
+        guard let d = diffFor(key), let rows = ReviewComments.rows(of: cm, in: d) else { return }
+        compose(ReviewDraft(key: key, rows: rows, editing: index), text: cm.text)
+    }
+
+    private func deleteComment(_ worker: String, _ index: Int) {
+        guard let r = review, r.state.deleteComment(worker, index) else { return }
+        if let c = composing, reviewKey(c.key)?.worker == worker, c.editing != nil { composing = nil }
+        invalidate()
+    }
+
+    /// A key while a comment's being written: Enter keeps it (Shift+Enter a new line), Esc lets it go, and the keys of
+    /// any text box. Characters come as WM_CHAR (false lets them through).
+    private func composerKey(_ key: Int32, ctrl: Bool, copy: (String) -> Void) -> Bool {
+        let shift = testShift ?? (GetKeyState(Win.VK_SHIFT) < 0)
+        switch key {
+        case Win.VK_ESCAPE: cancelComment()
+        case Win.VK_RETURN: if shift { draftText.insert("\n") } else { saveComment() }
+        case Win.VK_BACK: draftText.deleteBackward(word: ctrl)
+        case Win.VK_DELETE: draftText.deleteForward(word: ctrl)
+        case Win.VK_LEFT: draftText.move(by: -1, extend: shift, word: ctrl)
+        case Win.VK_RIGHT: draftText.move(by: 1, extend: shift, word: ctrl)
+        case Win.VK_UP: _ = draftText.moveLine(-1, lines: composerLines, extend: shift)
+        case Win.VK_DOWN: _ = draftText.moveLine(1, lines: composerLines, extend: shift)
+        case Win.VK_HOME: draftText.moveToLineEdge(end: false, lines: composerLines, extend: shift)
+        case Win.VK_END: draftText.moveToLineEdge(end: true, lines: composerLines, extend: shift)
+        case 0x41 where ctrl: draftText.selectAll()
+        case 0x43 where ctrl: if let t = draftText.selectedText { copy(t.replacingOccurrences(of: "\n", with: "\r\n")) }
+        case 0x58 where ctrl:
+            if let t = draftText.selectedText { copy(t.replacingOccurrences(of: "\n", with: "\r\n")); draftText.insert("") }
+        case 0x56 where ctrl: if let t = pane?.clipboardText() { draftText.insert(t) }
+        case 0x5A where ctrl: _ = draftText.undo()
+        case 0x59 where ctrl: _ = draftText.redo()
+        default:
+            // Other keys with Ctrl are kept from the terminal meanwhile.
+            return ctrl
+        }
+        invalidate()
+        return true
+    }
+
+    /// A character typed while a comment's being written. Whether it took it.
+    func typed(_ unit: UInt16) -> Bool {
+        guard takesCharacters, unit >= 0x20, unit != 0x7F, let scalar = Unicode.Scalar(unit) else { return false }
+        draftText.insert(String(Character(scalar)))
+        invalidate()
+        return true
+    }
+
+    /// For tests: Shift held, whatever the keyboard says.
+    var testShift: Bool?
 
     /// The diffs' monospaced font, at the Mac's size.
     private static let monoFamily = wide("Cascadia Mono")
@@ -721,9 +1229,11 @@ final class PromptChangesPanel {
     }
 
     /// A file's diff, as the Mac's: old and new line numbers, then the text on its color (green added, red removed, the
-    /// hunk's header tinted). Long lines scroll sideways, the numbers staying put.
-    private func drawDiff(_ d: DiffFile, path: String, _ p: PanelPaint, area: UIRect, lineH: Float, selectable: Bool, clip: UIRect) {
-        let s = p.scale, fg = TerminalPalette.foreground, dark = TerminalPalette.isDark
+    /// hunk's header tinted). Long lines scroll sideways, the numbers staying put. In a review, the comments waiting on its
+    /// lines show under them, and the box for one being written under the lines it's on: where that box is.
+    private func drawDiff(_ d: DiffFile, path: String, _ c: Pass, area: UIRect, lineH: Float, selectable: Bool, clip: UIRect, worker: String?,
+                          notes: [Int: [(Int, ReviewComment)]], draft: ReviewDraft?) -> UIRect? {
+        let p = c.p, s = p.scale, fg = TerminalPalette.foreground, dark = TerminalPalette.isDark
         let biggest = d.lines.compactMap { max($0.old ?? 0, $0.new ?? 0) }.max() ?? 0
         let numW = max(28 * s, mono(p, String(biggest), x: 0, y: 0, color: fg, measure: true) + 10 * s)
         let textX = area.x + numW * 2 + 12 * s
@@ -733,40 +1243,59 @@ final class PromptChangesPanel {
         diffScrollMax[path] = max(0, widest + 12 * s - column)
         let dx = min(scrollX[path] ?? 0, diffScrollMax[path] ?? 0)
         var y = area.y
+        var composer: UIRect?
+        func onScreen(_ top: Float, _ h: Float) -> Bool { top + h >= clip.y && top <= clip.maxY }
         for (n, l) in d.lines.enumerated() {
-            defer { y += lineH }
             let r = UIRect(x: area.x, y: y, width: area.width, height: lineH)
-            guard y + lineH >= clip.y, y <= clip.maxY else {
-                if l.kind != .hunk && selectable { rows.append(Row(key: "\(path)#\(n)", rect: r, text: l.text)) }
-                continue
+            let here = onScreen(y, lineH)
+            if here {
+                let ty = y + 1 * s
+                switch l.kind {
+                case .added: p.fill(r, TerminalPalette.ansi[2], dark ? 0.16 : 0.14)
+                case .removed: p.fill(r, TerminalPalette.ansi[1], dark ? 0.16 : 0.12)
+                case .hunk: p.fill(r, TerminalPalette.accent, 0.08)
+                default: break
+                }
+                if l.kind == .hunk {
+                    mono(p, l.text, x: area.x + numW * 2 + 10 * s, y: ty, color: fg, alpha: 0.55)
+                } else {
+                    if let o = l.old { mono(p, "\(o)", x: area.x + numW - 6 * s, y: ty, color: fg, alpha: 0.33, right: true) }
+                    if let nn = l.new { mono(p, "\(nn)", x: area.x + numW * 2 - 6 * s, y: ty, color: fg, alpha: 0.33, right: true) }
+                    let mark = l.kind == .added ? "+" : l.kind == .removed ? "−" : " "
+                    mono(p, mark, x: area.x + numW * 2, y: ty, color: l.kind == .added ? TerminalPalette.ansi[2] : l.kind == .removed ? TerminalPalette.ansi[1] : fg,
+                         alpha: l.kind == .context ? 0.55 : 1)
+                    let text = l.text.replacingOccurrences(of: "\t", with: "    ")
+                    if let lc = UIRect(x: textX, y: y, width: column, height: lineH).intersection(clip) {
+                        sol_canvas_push_clip(p.canvas.raw, lc.x, lc.y, lc.width, lc.height)
+                        mono(p, text, x: textX - dx, y: ty, color: fg, alpha: l.kind == .note ? 0.55 : 1)
+                        sol_canvas_pop_clip(p.canvas.raw)
+                    }
+                }
+                // The lines a comment's being written on, marked.
+                if let draft, draft.rows.contains(n) {
+                    p.fill(r, TerminalPalette.accent, 0.16)
+                    p.fill(UIRect(x: r.x, y: r.y, width: 2 * s, height: r.height), TerminalPalette.accent, 1)
+                }
             }
-            let ty = y + 1 * s
-            switch l.kind {
-            case .added: p.fill(r, TerminalPalette.ansi[2], dark ? 0.16 : 0.14)
-            case .removed: p.fill(r, TerminalPalette.ansi[1], dark ? 0.16 : 0.12)
-            case .hunk: p.fill(r, TerminalPalette.accent, 0.08)
-            default: break
-            }
-            if l.kind == .hunk {
-                mono(p, l.text, x: area.x + numW * 2 + 10 * s, y: ty, color: fg, alpha: 0.55)
-                continue
-            }
-            if let o = l.old { mono(p, "\(o)", x: area.x + numW - 6 * s, y: ty, color: fg, alpha: 0.33, right: true) }
-            if let nn = l.new { mono(p, "\(nn)", x: area.x + numW * 2 - 6 * s, y: ty, color: fg, alpha: 0.33, right: true) }
-            let mark = l.kind == .added ? "+" : l.kind == .removed ? "−" : " "
-            mono(p, mark, x: area.x + numW * 2, y: ty, color: l.kind == .added ? TerminalPalette.ansi[2] : l.kind == .removed ? TerminalPalette.ansi[1] : fg,
-                 alpha: l.kind == .context ? 0.55 : 1)
-            let text = l.text.replacingOccurrences(of: "\t", with: "    ")
-            if let lc = UIRect(x: textX, y: y, width: column, height: lineH).intersection(clip) {
-                sol_canvas_push_clip(p.canvas.raw, lc.x, lc.y, lc.width, lc.height)
-                mono(p, text, x: textX - dx, y: ty, color: fg, alpha: l.kind == .note ? 0.55 : 1)
-                sol_canvas_pop_clip(p.canvas.raw)
-            }
-            if selectable {
+            if l.kind != .hunk && selectable {
                 rows.append(Row(key: "\(path)#\(n)", rect: r, text: l.text))
-                if isSelected(rows.count - 1) { p.fill(r, TerminalPalette.accent, 0.25) }
+                if here && isSelected(rows.count - 1) { p.fill(r, TerminalPalette.accent, 0.25) }
+            }
+            y += lineH
+            guard let worker else { continue }
+            for (i, cm) in notes[n] ?? [] {
+                let box = UIRect(x: area.x + 30 * s, y: y + 4 * s, width: area.width - 42 * s, height: commentHeight(p, cm, width: area.width))
+                if onScreen(box.y, box.height) { drawComment(c, cm, worker: worker, index: i, box: box, live: selectable) }
+                y = box.maxY + 6 * s
+            }
+            if let draft, draft.rows.upperBound == n {
+                let box = UIRect(x: area.x + 30 * s, y: y + 4 * s, width: area.width - 42 * s, height: Self.composerH * s)
+                if onScreen(box.y, box.height) { drawComposer(c, box: box, rows: draft.rows) }
+                composer = box
+                y = box.maxY + 6 * s
             }
         }
+        return composer
     }
 
     // MARK: Scrolling long lines sideways
@@ -789,8 +1318,7 @@ final class PromptChangesPanel {
 
     /// A row's place among every diff line shown: its file's place, then its line's.
     private func order(_ key: String) -> Int? {
-        guard let hash = key.lastIndex(of: "#"), let n = Int(key[key.index(after: hash)...]),
-              let f = shown.files.firstIndex(where: { $0.path == key[..<hash] }) else { return nil }
+        guard let hash = key.lastIndex(of: "#"), let n = Int(key[key.index(after: hash)...]), let f = fileOrder[String(key[..<hash])] else { return nil }
         return f * 1_000_000 + n
     }
 
@@ -846,8 +1374,16 @@ final class PromptChangesPanel {
             }
             return inside
         case Win.WM_LBUTTONUP:
-            if selecting { selecting = false; return true }
-            return inside
+            guard selecting else { return inside }
+            selecting = false
+            // A click on a line of a Lead's review, without a drag: a comment on it (Shift: on the lines from the one begun).
+            if reviewing, let a = anchor, a == focus, let hash = a.lastIndex(of: "#"), let n = Int(a[a.index(after: hash)...]) {
+                anchor = nil
+                focus = nil
+                clickRow(String(a[..<hash]), n, extend: testShift ?? (GetKeyState(Win.VK_SHIFT) < 0))
+            }
+            invalidate()
+            return true
         default:
             return inside
         }
@@ -868,6 +1404,7 @@ final class PromptChangesPanel {
     /// A key while the panel's open. True if used: Esc (a selection first), ← →, Ctrl+C, Ctrl+A.
     func key(_ key: Int32, ctrl: Bool, copy: (String) -> Void) -> Bool {
         guard expanded else { return false }
+        if composing != nil { return composerKey(key, ctrl: ctrl, copy: copy) }
         switch key {
         case Win.VK_ESCAPE:
             if anchor != nil { anchor = nil; focus = nil; invalidate() } else { collapse() }
@@ -920,6 +1457,11 @@ final class PromptChangesPanel {
     var testHits: [String] { hits.map(\.id) }
     func testRect(_ id: String) -> UIRect? { hits.last { $0.id == id }?.rect }
     var testOpen: Set<String> { open }
+    /// The diff lines that take a click, as last drawn.
+    var testRows: [UIRect] { rows.map(\.rect) }
+    /// The comment being written: its file's key, its rows, and what's typed.
+    var testComposing: String? { composing.map { "\($0.key) \($0.rows.lowerBound)...\($0.rows.upperBound) " + draftText.text } }
+    var testReview: String { review?.devState ?? "-" }
     var testDiffsLoaded: Set<String> { Set(diffs.keys) }
 }
 

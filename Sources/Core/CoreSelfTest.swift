@@ -1430,6 +1430,7 @@ enum CoreSelfTest {
             markdownDocs(results)
             gitPages(results)
             projectReview(results)
+            reviewState(results)
             themeSharing(results)
             snippetsAndPaste(results)
             spreadsheets(results)

@@ -543,11 +543,11 @@ enum Projects {
                     var f = ProjectReports.Facts(name: info.name)
                     ProjectReports.parseFacts(sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 10).out, into: &f)
                     let n = ProjectReports.lineCounts(f.shortstat)
-                    (live.added, live.removed, live.commits, live.uncommitted) = (n.added, n.removed, f.commits, f.uncommitted)
+                    (live.added, live.removed, live.commits, live.uncommitted, live.files) = (n.added, n.removed, f.commits, f.uncommitted, n.files)
                 } else if let dir = shared, !info.claims.isEmpty {
                     let paths = info.claims.map { "'" + (":(glob)" + $0).replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
                     let n = ProjectReports.lineCounts(sh("git diff --shortstat HEAD -- \(paths) 2>/dev/null", in: dir, timeout: 10).out)
-                    (live.added, live.removed) = (n.added, n.removed)
+                    (live.added, live.removed, live.files) = (n.added, n.removed, n.files)
                 }
                 if let id = session, let path = PromptChangesTracker.transcript(id), let data = ClaudeTranscript.tail(of: path, bytes: 1 << 20) {
                     live.activity = ClaudeTranscript.activity(data).lastTool

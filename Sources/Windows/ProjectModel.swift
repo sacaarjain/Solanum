@@ -95,6 +95,8 @@ final class WorkerInfo {
         var commits = 0
         var uncommitted = 0
         var activity: String?
+        /// The files its lines changed are in (the review's pill on the Lead counts them).
+        var files = 0
     }
 
     init(name: String, task: String, worktree: ProjectTools.Worktree? = nil, pane: TerminalPane? = nil) {
