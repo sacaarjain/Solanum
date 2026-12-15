@@ -1000,7 +1000,7 @@ final class TerminalView: NSView, TerminalDelegate {
                 terminal.resize(cols: c, rows: r)
                 selection = nil
                 clearSearchMatches()
-                updatePTYSize()
+                ptySizeChanged()
                 needsDisplay = true
             }
         }
@@ -1045,6 +1045,21 @@ final class TerminalView: NSView, TerminalDelegate {
             self?.updatePTYSize()
             self?.needsDisplay = true
         }
+    }
+
+    /// While the sidebars slide, a terminal re-flows to its width every frame, but what runs in it (Claude Code, a
+    /// shell, vim) is told its size once, when the slide ends, rather than redrawing for every column on the way.
+    static var holdingPTYSize = false
+    private static let heldPTYSize = NSHashTable<TerminalView>.weakObjects()
+
+    static func releasePTYSize() {
+        holdingPTYSize = false
+        for v in heldPTYSize.allObjects { v.updatePTYSize() }
+        heldPTYSize.removeAllObjects()
+    }
+
+    private func ptySizeChanged() {
+        if Self.holdingPTYSize { Self.heldPTYSize.add(self) } else { updatePTYSize() }
     }
 
     private func updatePTYSize() {

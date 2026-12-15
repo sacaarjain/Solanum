@@ -1870,6 +1870,7 @@ final class WindowRootView: NSView {
         guard leftShown != leftTarget || rightShown != rightTarget else { return }
         slideFrom = (leftShown, rightShown)
         slideStart = CACurrentMediaTime()
+        TerminalView.holdingPTYSize = true
         guard slideLink == nil else { return }
         let link = displayLink(target: self, selector: #selector(slideStep(_:)))
         link.add(to: .main, forMode: .common)
@@ -1891,6 +1892,7 @@ final class WindowRootView: NSView {
         }
         needsLayout = true
         layoutSubtreeIfNeeded()
+        if done { TerminalView.releasePTYSize() }
     }
     var rightSidebarWidth: CGFloat = 240 {
         didSet { rightSidebarWidth = min(max(rightSidebarWidth, 160), 640).rounded() }
@@ -2105,8 +2107,6 @@ final class WindowRootView: NSView {
         let fullRW = min(rightSidebarWidth, max(160, bounds.width - fullW * leftTarget - 300)).rounded()
         let sw = (fullW * leftShown).rounded()
         let rsw = (fullRW * rightShown).rounded()
-        let contentSW = leftShown > 0 || leftTarget > 0 ? fullW : 0
-        let contentRSW = rightShown > 0 || rightTarget > 0 ? fullRW : 0
         let settled = slideLink == nil
         sidebar.isHidden = sw == 0
         sidebarHandle.isHidden = sw == 0 || !settled
@@ -2124,8 +2124,10 @@ final class WindowRootView: NSView {
         rightSidebarClip.frame = NSRect(x: 0, y: 0, width: bounds.width - ew - (ew > 0 ? g : 0), height: bounds.height)
         rightSidebar.frame = NSRect(x: bounds.width - rsw - ew, y: barH, width: fullRW - g, height: h)
         rightSidebarHandle.frame = NSRect(x: bounds.width - rsw - ew - g - 4, y: barH, width: g + 8, height: h)
-        // The terminals keep their settled width while the left sidebar slides, and ride along with its edge.
-        columnArea = NSRect(x: sw + g, y: barH, width: bounds.width - contentSW - contentRSW - 2 * g, height: h)
+        // The terminals' edges follow the sidebars' as they slide, widening or narrowing with them frame by frame (as a
+        // window's live resize does): no moving over first and resizing after. What runs in them hears the new size
+        // once, when the slide ends (see TerminalView.holdingPTYSize).
+        columnArea = NSRect(x: sw + g, y: barH, width: bounds.width - sw - rsw - 2 * g, height: h)
         // The edge strip: the terminals give it its width, and it sits at the window's right edge (in the gap at the
         // terminals' right, or past a right sidebar).
         edgeStrip.isHidden = !edge
