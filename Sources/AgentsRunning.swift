@@ -809,8 +809,10 @@ final class AgentsPill: PageCanvas {
                 return Spot(entry: e, panes: under.union([ObjectIdentifier(lead)]))
             }))
         }
-        // At most maxDots, the rest counted ("+3").
-        var left = Self.maxDots, total = 0
+        // As many as fit the pill's widest (420pt) after its label, mark, arrow and badge, the rest counted ("+3"):
+        // a fixed 10 cut off a whole project opened out when there was room for it.
+        let room = 420 - 32 - PageCanvas.textWidth(label, Self.font) - 8 - 60 - (badge.map { PageCanvas.textWidth($0, Self.badgeFont) + 24 } ?? 0)
+        var left = max(Self.maxDots, Int(room / (Self.dotSize + Self.dotGap))), total = 0
         var cut: [(group: TabGroup?, spots: [Spot])] = []
         for run in out {
             total += run.spots.count
