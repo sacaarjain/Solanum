@@ -112,6 +112,11 @@ struct WindowChrome {
     var iconTime: Double = 0
     /// The pointer's on the Extensions button.
     var extensionsHovered = false
+    /// The Extensions button shows (not while the edge strip has it), with the pinned sites' icons left of it (see
+    /// ExtensionTiles), and the one the pointer's on.
+    var showsExtensionsButton = true
+    var siteTiles: [ExtensionTiles.Tile] = []
+    var tileHovered: String?
     /// The theme's own name, as typed (the status bar shows it in capitals), for the card hovering it.
     var themeTitle = ThemeSpecs.defaultName
     /// The Quantum Moon, wandered off from beside the theme name (see QuantumMoon): into the flower's corner, or by the
@@ -552,11 +557,35 @@ struct WindowChrome {
         return UIRect(x: left, y: layout.statusBar.y, width: right - left + 4 * scale, height: layout.statusBar.height)
     }
 
-    /// The Extensions button, just left of the theme's name, as on the Mac. Not while split, as the theme isn't.
+    /// The Extensions button, just left of the theme's name, as on the Mac. Not while split, as the theme isn't, nor
+    /// while the edge strip has it.
     func extensionsSpot() -> UIRect {
-        guard !layout.isSplit else { return UIRect(x: 0, y: 0, width: 0, height: 0) }
+        guard !layout.isSplit, showsExtensionsButton else { return UIRect(x: 0, y: 0, width: 0, height: 0) }
         let spot = themeSpot(), side = layout.keepAwakeButton.width
         return UIRect(x: (spot.x - 2 * scale - side).rounded(), y: layout.keepAwakeButton.y, width: side, height: layout.keepAwakeButton.height)
+    }
+
+    /// The pinned sites' icons left of the Extensions button, the first nearest it (as on the edge strip, from its foot
+    /// up), and where the line before the leftmost goes. None while split, as the button isn't there.
+    func tileSpots() -> (tiles: [(tile: ExtensionTiles.Tile, rect: UIRect)], divider: Float?) {
+        let ext = extensionsSpot()
+        guard ext.width > 0, !siteTiles.isEmpty else { return ([], nil) }
+        var x = ext.x - 2 * scale
+        var out: [(tile: ExtensionTiles.Tile, rect: UIRect)] = []
+        for t in siteTiles {
+            x -= ext.width
+            out.append((t, UIRect(x: x, y: ext.y, width: ext.width, height: ext.height)))
+            x -= 2 * scale
+        }
+        return (out, (x - 4 * scale).rounded())
+    }
+
+    /// Where the things at the status bar's right start (the sites' line, the Extensions button, the theme), for the
+    /// folder to stop before.
+    private var rightItemsX: Float {
+        let ext = extensionsSpot()
+        if let d = tileSpots().divider { return d - 4 * scale }
+        return ext.width > 0 ? ext.x : themeSpot().x
     }
 
     /// Where the folder's parts go in the status bar, and what each stands for. For drawing them and for clicks.
@@ -597,7 +626,7 @@ struct WindowChrome {
         func spot(_ x: Float, _ w: Float) -> UIRect { UIRect(x: x, y: bar.y + 3 * scale, width: w, height: bar.height - 6 * scale) }
         if column == 0 {
             var x = layout.keepAwakeButton.maxX + 6 * scale
-            var h = Half(folderX: 0, limit: !layout.isSplit ? extensionsSpot().x - 8 * scale : layout.divider - 10 * scale)
+            var h = Half(folderX: 0, limit: !layout.isSplit ? rightItemsX - 8 * scale : layout.divider - 10 * scale)
             if host != nil { h.hostX = x + 4 * scale; x += 4 * scale + hostW }
             // The branch's mark as far from the cup as the bar's icons are from each other (no host between them).
             if host == nil, g != nil { x -= 4 * scale }
@@ -738,8 +767,19 @@ struct WindowChrome {
             label(themeName, UIRect(x: themeX, y: bar.y, width: themeWidth + 2, height: bar.height), pixels: themePixels, semibold: true, alpha: themeHovered ? 0.9 : 0.55)
             // Extensions, a puzzle piece, just left of it.
             let ext = extensionsSpot()
-            if extensionsHovered { sol_canvas_fill_rounded(canvas.raw, ext.x, ext.y, ext.width, ext.height, 4 * scale, fg, 0.10) }
-            icon(0xEA86, ext, pixels: 12 * scale, color: extensionsHovered ? TerminalPalette.accent : nil, alpha: extensionsHovered ? 1 : 0.75)
+            if ext.width > 0 {
+                if extensionsHovered { sol_canvas_fill_rounded(canvas.raw, ext.x, ext.y, ext.width, ext.height, 4 * scale, fg, 0.10) }
+                icon(0xEA86, ext, pixels: 12 * scale, color: extensionsHovered ? TerminalPalette.accent : nil, alpha: extensionsHovered ? 1 : 0.75)
+            }
+            // The pinned sites' icons left of it, with a line before the leftmost.
+            let tiles = tileSpots()
+            for (t, r) in tiles.tiles {
+                if tileHovered == t.id { sol_canvas_fill_rounded(canvas.raw, r.x, r.y, r.width, r.height, 4 * scale, fg, 0.10) }
+                let side = (14 * scale).rounded()
+                ExtensionTiles.draw(t, PanelPaint(canvas: canvas, scale: scale),
+                                    UIRect(x: (r.x + (r.width - side) / 2).rounded(), y: (bar.midY - side / 2).rounded(), width: side, height: side))
+            }
+            if let d = tiles.divider { sol_canvas_fill_rect(canvas.raw, d, (bar.midY - 7 * scale).rounded(), 1, (14 * scale).rounded(), fg, 0.18) }
             if let themeIcon {
                 // The flower is drawn a touch smaller, as its outline fills its square.
                 let flower = themeIcon == .flower

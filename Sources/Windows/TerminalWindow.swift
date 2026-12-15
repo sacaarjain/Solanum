@@ -114,6 +114,8 @@ final class TerminalWindow {
     private var hoveredGit: (column: Int, part: GitPart)?
     private var themeHovered = false
     private var extensionsHovered = false
+    /// The pinned site's icon in the status bar the pointer's on (see ExtensionTiles).
+    private var tileHovered: String?
     /// The tab whose place the left sidebar shows (see `syncLeftSidebar`).
     private weak var leftOwner: TerminalPane?
     /// While split, the active tab of the column that doesn't have the keyboard.
@@ -1242,6 +1244,10 @@ final class TerminalWindow {
         chrome.moonHovered = moonHovered
         chrome.themeHovered = themeHovered
         chrome.extensionsHovered = extensionsHovered
+        // The Extensions button and the pinned sites' icons: on the edge strip instead while it shows.
+        chrome.showsExtensionsButton = !showsEdgeStrip
+        chrome.siteTiles = showsEdgeStrip ? [] : ExtensionTiles.list()
+        chrome.tileHovered = tileHovered
         if let press = tabPress, press.dragging {
             chrome.draggedTab = press.index
             chrome.draggedX = draggedX
@@ -2409,11 +2415,12 @@ final class TerminalWindow {
         if part == .statusBar && !terminalHasMouse && statusBarMouse(message, x: x, y: y) { return }
         // Off the status bar, nothing on it is hovered any more; and whatever was (a button there, a tab) lets go as the
         // pointer moves on, before the sidebar or a page takes the move and returns, as they do.
-        if part != .statusBar && (hoveredCrumb != nil || hoveredGit != nil || themeHovered || extensionsHovered) {
+        if part != .statusBar && (hoveredCrumb != nil || hoveredGit != nil || themeHovered || extensionsHovered || tileHovered != nil) {
             hoveredCrumb = nil
             hoveredGit = nil
             themeHovered = false
             extensionsHovered = false
+            tileHovered = nil
             invalidate()
         }
         if message == Win.WM_MOUSEMOVE {
@@ -3564,6 +3571,23 @@ final class TerminalWindow {
         openMenu(items, x: r.x, y: r.y - 4 * scale, above: true, minWidth: 240 * scale)
     }
 
+    /// A pinned site's icon (the edge strip's or the status bar's, see ExtensionTiles): its page in a new tab beside the
+    /// active one, that tab's terminal tucked away under it, or `here`, in the active tab.
+    func openSiteShortcut(_ id: String, here: Bool) {
+        guard id.hasPrefix("site.") else { return }
+        let site = String(id.dropFirst(5))
+        if here { return showWebPages(site: site) }
+        newTab()
+        let pane = activePane
+        showWebPages(site: site, in: pane)
+        becomeFileTab(pane)
+    }
+
+    /// The edge strip's Extensions button and its icons' menus open just left of the strip.
+    private func edgeMenu(_ items: [MenuItem], beside r: UIRect, width: Float) {
+        openMenu(items, x: r.x - width - 8 * scale, y: r.maxY, above: true, minWidth: width)
+    }
+
     /// For tests: what a tab's saved session keeps of its pages (a page's kind, else its path).
     func savedPagesForTest(of tab: Int) -> [String] {
         let tabs = currentSession().tabs
@@ -4485,18 +4509,22 @@ final class TerminalWindow {
             // edge just left of the strip, their top level with its top.
             let beside = UIRect(x: terminal.x, y: strip.y - 4 * scale, width: max(0, strip.x - 6 * scale + PromptChangesPanel.barStrip * scale - terminal.x),
                                 height: strip.height + 4 * scale)
-            if promptPanel.expanded || promptPanel.isAnimating { promptPanel.draw(over: pane, area: beside, canvas: target, scale: scale) }
-            if agentsPill.expanded || agentsPill.isAnimating { agentsPill.draw(over: pane, area: beside, canvas: target, scale: scale) }
+            // Their pills aren't drawn here: nothing of them is left to click (switched to the strip, they're gone at once).
+            if promptPanel.expanded || promptPanel.isAnimating { promptPanel.draw(over: pane, area: beside, canvas: target, scale: scale) } else { promptPanel.notShown() }
+            if agentsPill.expanded || agentsPill.isAnimating { agentsPill.draw(over: pane, area: beside, canvas: target, scale: scale) } else { agentsPill.notShown() }
             return
         }
         agentsPill.onEdge = false
-        // The agents pill, top right of the focused terminal; its files-changed pill under it.
+        // The agents pill, top right of the focused terminal; its files-changed pill under it. A tab showing only a page
+        // or a file has it over that page instead, under the page's sub-tabs, as the edge strip shows on every tab.
         agentsPill.follow(showsAgentsPill ? pane : nil)
         let agentsShown = showsAgentsPill && !AgentsRunning.shared.entries.isEmpty
-        promptPanel.below = agentsShown ? agentsPill.pillFrame(in: terminal, PanelPaint(canvas: target, scale: scale)).maxY - terminal.y - 2 * scale : 0
+        let pillArea = !pane.showsTerminal ? editorSplit(for: pane).page ?? terminal : terminal
+        promptPanel.below = agentsShown && pane.showsTerminal
+            ? agentsPill.pillFrame(in: terminal, PanelPaint(canvas: target, scale: scale)).maxY - terminal.y - 2 * scale : 0
         promptPanel.follow(pane)
         promptPanel.draw(over: pane, area: terminal, canvas: target, scale: scale)
-        if agentsShown || agentsPill.isAnimating { agentsPill.draw(over: pane, area: terminal, canvas: target, scale: scale) }
+        if agentsShown || agentsPill.isAnimating { agentsPill.draw(over: pane, area: pillArea, canvas: target, scale: scale) }
     }
 
     /// The edge strip, when the pills go there, with the card beside it or the news over the focused terminal: after the
@@ -4516,11 +4544,10 @@ final class TerminalWindow {
 
     // MARK: - Agents running
 
-    /// Over the focused terminal: the pill on in Settings, and the tab showing its terminal.
-    /// Not in a window showing the Agents side, which lists them itself, as on the Mac.
+    /// Over the focused terminal (or a tab's page, when it shows only that): the pill on in Settings. Not in a window
+    /// showing the Agents side, which lists them itself.
     var showsAgentsPill: Bool {
-        AppSettings.shared.agentsPill && !panes.isEmpty && (activePane.showsTerminal || activePane.editors.isEmpty)
-            && (!showsAgentsSide || AppSettings.shared.pillsOnEdge)
+        AppSettings.shared.agentsPill && !panes.isEmpty && (!showsAgentsSide || AppSettings.shared.pillsOnEdge)
     }
 
     /// The pills go down the window's right edge instead (Settings › Pills go › Edge strip), while either is on.
@@ -4538,6 +4565,18 @@ final class TerminalWindow {
         }
         e.openAgents = { [weak self] in self?.agentsPill.expand() }
         e.openFiles = { [weak self] in self?.promptPanel.expand() }
+        e.openSite = { [weak self] id, here in self?.openSiteShortcut(id, here: here) }
+        e.showExtensions = { [weak self] r in
+            guard let self else { return }
+            let installed = self.installedExtensionItems()
+            var items: [MenuItem] = installed.isEmpty ? [.header("No extensions yet")] : installed
+            items += [.separator, MenuItem(title: "Add More\u{2026}", icon: 0xE719, shortcut: "Ctrl+Shift+X", run: { [weak self] in self?.showExtensions() })]
+            self.edgeMenu(items, beside: r, width: 240 * self.scale)
+        }
+        e.showTileMenu = { [weak self] id, r in
+            guard let self, let items = ExtensionTiles.menu(id, in: self) else { return }
+            self.edgeMenu(items, beside: r, width: 220 * self.scale)
+        }
         return e
     }()
 
@@ -5820,6 +5859,19 @@ final class TerminalWindow {
         let leftSpots = bar.crumbSpots(), spots = leftSpots + (isSplit ? bar.crumbSpots(column: 1) : [])
         let hit = spots.firstIndex { $0.hit.contains(x, y) }
         let onTheme = bar.themeSpot().contains(x, y), onExtensions = bar.extensionsSpot().contains(x, y)
+        let tile = bar.tileSpots().tiles.first { $0.rect.contains(x, y) }
+        if message == Win.WM_MOUSEMOVE, tile?.tile.id != tileHovered {
+            tileHovered = tile?.tile.id
+            invalidate()
+        }
+        if let tile {
+            // A click opens its page in a new tab (Ctrl-click: here), a right-click shows its menu.
+            if message == Win.WM_LBUTTONUP { openSiteShortcut(tile.tile.id, here: GetKeyState(Win.VK_CONTROL) < 0) }
+            if message == Win.WM_RBUTTONUP, let items = ExtensionTiles.menu(tile.tile.id, in: self) {
+                openMenu(items, x: tile.rect.x, y: tile.rect.y - 4 * scale, above: true, minWidth: 220 * scale)
+            }
+            return message != Win.WM_MOUSEMOVE
+        }
         var git: (column: Int, part: GitPart, rect: UIRect)?
         for column in isSplit ? [0, 1] : [0] {
             if let g = bar.gitSpots(column: column).first(where: { $0.rect.contains(x, y) }) { git = (column, g.part, g.rect) }
@@ -5984,6 +6036,8 @@ final class TerminalWindow {
 
     var themeSpotRect: UIRect { chrome(on: canvas, layout: layout).themeSpot() }
     var extensionsSpotRect: UIRect { chrome(on: canvas, layout: layout).extensionsSpot() }
+    /// The pinned sites' icons in the status bar, for tests.
+    var siteTileRects: [(id: String, rect: UIRect)] { chrome(on: canvas, layout: layout).tileSpots().tiles.map { ($0.tile.id, $0.rect) } }
     var keepAwakeButtonRect: UIRect { layout.keepAwakeButton }
 
     // MARK: - Dragging tabs
