@@ -511,8 +511,11 @@ extension Projects {
         guard let out = FileHandle(forWritingAtPath: log) else { return .failure(.init("Couldn't keep the command's output (\(log)).")) }
         let job = Job(id: id, what: what, log: log)
         let p = job.process
-        p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", script]
+        // In the user's login shell, as a Solanum tab runs things, so commands are found where they were installed
+        // (gh in a Homebrew of its own, ~/homebrew/bin, wasn't on the app's PATH).
+        let shell = ShellIntegration.userShell()
+        p.executableURL = URL(fileURLWithPath: shell)
+        p.arguments = [(shell as NSString).lastPathComponent == "zsh" ? "-lic" : "-lc", script]
         p.currentDirectoryURL = URL(fileURLWithPath: folder)
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
