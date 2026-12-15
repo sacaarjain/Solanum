@@ -335,6 +335,15 @@ final class PromptChangesPanel {
         drawContents(area: area, p)
     }
 
+    /// Not drawn this frame (its pill is on the edge strip, the panel closed): no spot of it takes the mouse.
+    func notShown() {
+        hits = []
+        diffAreas = []
+        rows = []
+        pillRect = nil
+        panelRect = nil
+    }
+
     /// Off screen, with `testTracker`: the pill, or the panel with `open` unfolded.
     func drawForTest(area: UIRect, canvas: Canvas, scale s: Float, expand: Bool, open paths: [String] = []) {
         hits = []

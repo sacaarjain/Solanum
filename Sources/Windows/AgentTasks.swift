@@ -8,9 +8,10 @@ import WinSDK
 // agent has stopped working is a background task (see AgentsRunning). Its other children (MCP servers, its status line)
 // have no wrapper and aren't counted. On this PC only: over ssh, the agent's processes are on the host.
 
-/// A command an agent started that's still running.
+/// A command an agent started that's still running. Its process's id, or below 0 for one Claude Code's footer counts
+/// ("· 1 shell ·") that the scan didn't find (out of its reach, or started some other way), as on the Mac.
 struct AgentTask: Equatable {
-    let pid: DWORD
+    let pid: Int
     let command: String
     let started: Date
 
@@ -85,7 +86,7 @@ enum AgentTasks {
             while let c = stack.popLast(), looked < 500 {
                 looked += 1
                 if c.name == "bash", let cmd = command(fromWrapper: arguments(of: c.pid)) {
-                    found.append(AgentTask(pid: c.pid, command: cmd, started: startTime(of: c.pid) ?? Date()))
+                    found.append(AgentTask(pid: Int(c.pid), command: cmd, started: startTime(of: c.pid) ?? Date()))
                 } else {
                     stack += children[c.pid] ?? []
                 }

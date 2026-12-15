@@ -4,13 +4,17 @@ import WinSDK
 
 // The agents and files-changed pills as a thin strip down the window's right edge (Settings › Pills go › Edge strip), as
 // on the Mac (EdgeStrip.swift there), taking 14 points from the terminals instead of covering their top right: a dot for
-// each agent running in Solanum (in its state's color, a ring while it's stopped but still waiting, ringed again when it
-// has news, half orange while what it left running runs), and under a rule, a bar for what the focused tab's latest
-// prompt changed (green and red in proportion to the lines added and removed) with how many files and, sideways under it,
-// the lines added and removed. Clicking the dots opens the agents' list, as the pill did, and clicking the bar opens the
-// files-changed panel, each just left of the strip; pointing at it shows nothing, as on the Mac. News (an
-// agent finishing in another tab) shows as the pill said it, one line each at the top right of the focused terminal,
-// for a few seconds.
+// each agent running in Solanum, in tab order, a group's together beside a line in its chip's color (in the color of the
+// state it shows, ringed when it has news, half orange while what it left running runs), a short bar at the left of the
+// dot of this tab's agent, gliding as you go from tab to tab; a project with workers folds into its Lead's dot unless the
+// chevron under the dots (shared with the pill's arrow) opens every project out. Under a rule, a bar for what the
+// focused tab's latest prompt changed (green and red in proportion to the lines added and removed) with how many files
+// and, sideways under it, the lines added and removed. Clicking the dots opens the agents' list, as the pill did, and
+// clicking the bar opens the files-changed panel, each just left of the strip; pointing at it shows nothing, as on the
+// Mac. News (an agent finishing in another tab) shows as the pill said it, one line each at the top right of the focused
+// terminal, for a few seconds. At the bottom, under a line, the icons of the sites saved as extension shortcuts (Web
+// Pages), each opening its page in a new tab (Ctrl-click: in the active one), with a right-click menu; under them all,
+// the Extensions button.
 
 final class EdgeStrip {
     /// The strip's width at 100%.
@@ -47,55 +51,189 @@ final class EdgeStrip {
         invalidate()
     }
 
-    /// From the window's animation timer: true while a line is sliding in.
-    func tick() -> Bool {
-        let now = Date()
-        return notices.contains { now.timeIntervalSince($0.since) < Self.slideTime }
-    }
-
     private var entries: [AgentsRunning.Entry] { AppSettings.shared.agentsPill ? AgentsRunning.shared.entries.filter { $0.pane != nil } : [] }
 
+    // MARK: Folding
+
+    /// Every project opened out into its Lead and workers (the handle under the dots, or the pill's arrow), for as long
+    /// as Solanum runs; folded, each project with workers is its Lead's dot.
+    static var allOpen = false
+    /// The projects opening out or folding, all together, and since when: the dots slide, the arrows morph.
+    private(set) static var folding: (opening: Bool, start: Date)?
+    private static let foldTime: TimeInterval = 0.24
+
+    /// The projects opening out or folding right now (the pill's arrow morphs along).
+    static var isFolding: Bool { folding.map { Date().timeIntervalSince($0.start) < foldTime } ?? false }
+
+    /// How far open the projects are drawn (1 open, 0 folded), easing while they move.
+    static func openness() -> Float {
+        guard let f = folding else { return allOpen ? 1 : 0 }
+        let t = Float(min(1, Date().timeIntervalSince(f.start) / foldTime))
+        let eased = 1 - pow(1 - t, 3)
+        return f.opening ? eased : 1 - eased
+    }
+
+    /// Opens every project out, or folds them all, on every window's strip and pill (at once with animations off).
+    static func toggleFold() {
+        allOpen.toggle()
+        folding = AgentsPill.reduceMotion ? nil : (allOpen, Date())
+        for w in TerminalWindow.allWindows {
+            w.edgeStrip.animate()
+            w.agentsPill.animate()
+        }
+        AgentsRunning.shared.relayoutPills()
+    }
+
+    /// From the window's animation timer: true while a line is sliding in, the bar gliding or the projects folding.
+    func tick() -> Bool {
+        let now = Date()
+        if let f = Self.folding, now.timeIntervalSince(f.start) >= Self.foldTime { Self.folding = nil }
+        if let m = barMove, now.timeIntervalSince(m.start) >= Self.barTime { barMove = nil }
+        return notices.contains { now.timeIntervalSince($0.since) < Self.slideTime } || barMove != nil || Self.folding != nil
+    }
+
+    // MARK: The bar marking this tab's agent
+
+    /// Where the bar at the left of this tab's agent's dot is (its top, from the strip's top), and where it's gliding from.
+    private var barAt: Float?
+    private var barMove: (from: Float, start: Date)?
+    private static let barTime: TimeInterval = 0.2
+
+    private var barNow: Float? {
+        guard let to = barAt else { return nil }
+        guard let m = barMove else { return to }
+        let t = Float(min(1, Date().timeIntervalSince(m.start) / Self.barTime))
+        return t >= 1 ? to : m.from + (to - m.from) * (1 - pow(1 - t, 3))
+    }
+
+    private func moveBar(to y: Float?) {
+        guard y != barAt else { return }
+        let from = barNow
+        barAt = y
+        guard let from, y != nil, !AgentsPill.reduceMotion else {
+            barMove = nil
+            return
+        }
+        barMove = (from, Date())
+        animate()
+    }
+
     // MARK: Drawing
+
+    /// The room between two dots, and the extra between runs while the projects are open.
+    private static let spotGap: Float = step - dot, runGap: Float = 5
+    /// An icon at the foot, the square it's lit in, and the room between two.
+    private static let extIcon: Float = 12, extCell: Float = 16, extGap: Float = 4
+    static let extensionsButton = "extensions"
 
     /// The strip in `strip`, and the news over `terminal` (the focused tab's), unless a panel's open. `files`: the focused tab's latest prompt's changes, if they show.
     func draw(on canvas: Canvas, strip r: UIRect, terminal: UIRect, scale s: Float, here: TerminalPane?, files: [ChangedFile]?, panelOpen: Bool) {
         hits = []
         strip = r
         let p = PanelPaint(canvas: canvas, scale: s), c = canvas.raw, fg = TerminalPalette.foreground
-        let list = entries
+        let agents = AppSettings.shared.agentsPill && !entries.isEmpty
         let cx = (r.x + r.width / 2).rounded()
-        var y = r.y + 8 * s
         // A count across the strip, its middle on the dots' and the bar's (labels start at their rectangle's left).
         func centered(_ text: String, _ top: Float, _ alpha: Float) {
             let u = Array(text.utf16), w = sol_canvas_measure_label(c, u, Int32(u.count), 9 * s, 1)
             sol_canvas_draw_label(c, cx - w / 2, top, w + 2, 12 * s, u, Int32(u.count), 9 * s, 1, fg, alpha)
         }
-        // The agents pill's mark over the dots, as the pill had it.
-        if !list.isEmpty {
+        // At the very bottom, the Extensions button; over it the pinned sites' icons (Web Pages' shortcuts), the first
+        // nearest it, with a line over the topmost.
+        var roomEnd = r.maxY
+        do {
+            let cell = Self.extCell * s, gap = Self.extGap * s
+            var y = r.maxY - 8 * s - cell
+            let button = UIRect(x: cx - cell / 2, y: y, width: cell, height: cell)
+            let id = Self.extensionsButton
+            if hover == id { p.fill(UIRect(x: button.x - s, y: button.y - s, width: button.width + 2 * s, height: button.height + 2 * s), fg, 0.12, radius: 5) }
+            p.icon(0xEA86, button, pixels: 10, color: hover == id ? TerminalPalette.accent : nil, alpha: hover == id ? 1 : 0.6)
+            hits.append((UIRect(x: r.x, y: button.y - gap / 2, width: r.width, height: button.height + gap + 4 * s), id, { [weak self] in
+                self?.openExtensions(button)
+            }))
+            y -= cell + gap
+            let tiles = ExtensionTiles.list()
+            for t in tiles {
+                let cellR = UIRect(x: cx - cell / 2, y: y, width: cell, height: cell)
+                if hover == t.id { p.fill(UIRect(x: cellR.x - s, y: cellR.y - s, width: cellR.width + 2 * s, height: cellR.height + 2 * s), fg, 0.12, radius: 5) }
+                let icon = Self.extIcon * s
+                ExtensionTiles.draw(t, p, UIRect(x: cellR.x + (cell - icon) / 2, y: cellR.y + (cell - icon) / 2, width: icon, height: icon))
+                hits.append((UIRect(x: r.x, y: cellR.y - gap / 2, width: r.width, height: cell + gap), t.id, { [weak self] in self?.openTile(t.id, here: false) }))
+                y -= cell + gap
+            }
+            let line = y + cell + gap - 7 * s
+            p.fill(UIRect(x: cx - 5 * s, y: line, width: 10 * s, height: max(1, s.rounded())), fg, 0.25)
+            roomEnd = line - 3 * s
+        }
+        var y = r.y + 8 * s
+        // The agents' mark over the dots, as the pill has it.
+        if agents {
             PromptChangesPanel.sparkles(p, UIRect(x: cx - 6 * s, y: y, width: 12 * s, height: 12 * s), color: TerminalPalette.accent)
             y += 20 * s
         }
-        // Room for the dots above the files' bar (and its mark).
-        let room = max(0, Int((r.maxY - y - (files == nil ? 100 : 170) * s) / (Self.step * s)))
-        let shown = list.count > room ? max(0, room - 1) : list.count
-        for e in list.prefix(shown) {
-            let cy = y + Self.dot * s / 2
-            dot(e, on: canvas, x: cx, y: cy, s: s)
-            // This tab's agent: a short tick at its left.
-            if e.pane === here { p.fill(UIRect(x: cx - Self.dot * s / 2 - 5 * s, y: y, width: 2 * s, height: Self.dot * s), TerminalPalette.accent, 1, radius: 1) }
-            y += Self.step * s
+        // Room for the dots above the files' bar (and its mark) and the icons at the foot.
+        let budget = max(0, roomEnd - y - (files == nil ? 24 : 150) * s)
+        let runs = agents ? AgentsRunning.runs(open: Self.allOpen || Self.folding.map { !$0.opening } == true) : []
+        let open = Self.openness()
+        let mine = here.map(ObjectIdentifier.init)
+        var barY: Float?
+        var anyFold = false, cut = 0, drawn = 0
+        // As many dots as there's room for; past that, the last place says how many more ("+3").
+        let total = runs.reduce(0) { $0 + $1.spots.count }, fits = Int(budget / (Self.step * s))
+        let limit = total > fits ? max(0, fits - 1) : total
+        for (k, run) in runs.enumerated() {
+            // Apart while the projects are open; folded, their dots sit evenly, one under another.
+            if k > 0 { y += Self.runGap * s * open }
+            let top = y
+            var end = y
+            // Opening out or folding: the spots after the Lead's slide from it (and fade in), or back into it.
+            let slide = run.fold != nil ? open : 1
+            for (i, spot) in run.spots.enumerated() {
+                guard drawn < limit else { cut += 1; continue }
+                drawn += 1
+                let at = i == 0 ? y : top + (y - top) * slide
+                let cy = at + Self.dot * s / 2
+                if i > 0, slide < 1 { sol_canvas_push_opacity(c, slide) }
+                dot(spot.entry, on: canvas, x: cx, y: cy, s: s)
+                if i > 0, slide < 1 { sol_canvas_pop_opacity(c) }
+                if let mine, spot.panes.contains(mine), barY == nil { barY = at - r.y }
+                end = at + Self.dot * s
+                y = (i == 0 ? at + Self.dot * s : top + (y - top) + Self.dot * s) + Self.spotGap * s
+            }
+            if run.fold != nil, run.spots.count > 1 { y = end + Self.spotGap * s }
+            if let g = run.group, end > top { p.fill(UIRect(x: cx + Self.dot * s / 2 + 3 * s, y: top, width: 2 * s, height: end - top), g.color.rgb, 0.9, radius: 1) }
+            if run.fold != nil { anyFold = true }
         }
-        if shown < list.count {
+        dotsDrawn = drawn
+        if cut > 0 {
             // The rest, as a count.
-            centered("+\(list.count - shown)", y - 4 * s, 0.55)
+            centered("+\(cut)", y - 4 * s, 0.55)
             y += Self.step * s
         }
-        // The dots, together: a click opens the agents' list (as the pill did), to pick one there.
-        if !list.isEmpty {
-            hits.append((UIRect(x: r.x, y: r.y, width: r.width, height: y - r.y), "agents", { [weak self] in self?.openAgents() }))
+        // One handle under all the dots when a project is folded into one: a chevron in the accent, pointing down to
+        // open every project out to its Lead and workers, up to fold them back. It morphs as they move: down, flat, up.
+        let dotsEnd = y
+        var handle: UIRect?
+        if anyFold {
+            let a = UIRect(x: cx - 4 * s, y: y - Self.spotGap * s + 6 * s, width: 8 * s, height: 4 * s)
+            let flip = 1 - 2 * open       // 1 pointing down, 0 flat, -1 pointing up
+            let half = a.height / 2 * flip, mid = a.y + a.height / 2
+            let xy: [Float] = [a.x, mid - half, a.x + a.width / 2, mid + half, a.maxX, mid - half]
+            xy.withUnsafeBufferPointer { sol_canvas_stroke_polyline(c, $0.baseAddress, 3, 0, TerminalPalette.accent, hover == "fold" ? 1 : 0.85, 1.5 * s) }
+            handle = UIRect(x: r.x, y: a.y - 5 * s, width: r.width, height: a.height + 10 * s)
+            y = a.maxY + Self.spotGap * s
         }
+        // This tab's agent: a short bar at its left, gliding to another as you go from tab to tab.
+        moveBar(to: barY)
+        if let b = barNow { p.fill(UIRect(x: cx - Self.dot * s / 2 - 5 * s, y: r.y + b, width: 2 * s, height: Self.dot * s), TerminalPalette.accent, 1, radius: 1) }
+        // The dots, together: a click opens the agents' list (as the pill did), to pick one there; the handle under them
+        // folds the projects or opens them out.
+        if agents {
+            hits.append((UIRect(x: r.x, y: r.y, width: r.width, height: dotsEnd - Self.spotGap * s / 2 - r.y), "agents", { [weak self] in self?.openAgents() }))
+        }
+        if let handle { hits.append((handle, "fold", { Self.toggleFold() })) }
         if let files {
-            if !list.isEmpty {
+            if agents {
                 p.fill(UIRect(x: cx - 3 * s, y: y + 2 * s, width: 6 * s, height: max(1, s.rounded())), fg, 0.3)
                 y += 11 * s
             }
@@ -126,25 +264,28 @@ final class EdgeStrip {
         if !panelOpen { drawNotices(p, over: terminal) }
     }
 
-    /// An agent's dot centered on (`x`, `y`): filled in its state's color, a ring while it waits on something, its right
-    /// half in the working color while what it left running runs; ringed again, wider, with news.
+    /// An agent's dot centered on (`x`, `y`): in the state it shows, half orange while what it left running runs; ringed
+    /// with news.
     private func dot(_ e: AgentsRunning.Entry, on canvas: Canvas, x: Float, y: Float, s: Float) {
-        let c = canvas.raw, r = Self.dot * s / 2
-        if let hold = e.hold {
-            hold.drawRing(on: canvas, x: x, y: y, d: Self.dot * s, scale: s)
-        } else {
-            sol_canvas_fill_ellipse(c, x, y, r, r, e.info.status.rgb, 1)
-            if !e.tasks.isEmpty, e.info.status != .working {
-                sol_canvas_push_clip(c, x, y - r, r, r * 2)
-                sol_canvas_fill_ellipse(c, x, y, r, r, AgentStatus.working.rgb, 1)
-                sol_canvas_pop_clip(c)
-            }
-        }
+        let r = Self.dot * s / 2
+        e.drawDot(on: canvas, x: x, y: y, r: r)
         if e.note != nil {
             let ring = r + 2.5 * s
-            sol_canvas_stroke_rounded(c, x - ring, y - ring, ring * 2, ring * 2, ring, e.rgb, 0.45, 1.5 * s)
+            sol_canvas_stroke_rounded(canvas.raw, x - ring, y - ring, ring * 2, ring * 2, ring, e.rgb, 0.45, 1.5 * s)
         }
     }
+
+    // MARK: The icons at the foot
+
+    /// Opens a pinned site's page: in a new tab beside the active one, or `here`, in the active tab.
+    var openSite: (_ id: String, _ here: Bool) -> Void = { _, _ in }
+    /// The Extensions button's menu, beside the strip at `r`.
+    var showExtensions: (_ r: UIRect) -> Void = { _ in }
+    /// A pinned site's right-click menu, beside the strip at `r`.
+    var showTileMenu: (_ id: String, _ r: UIRect) -> Void = { _, _ in }
+
+    private func openTile(_ id: String, here: Bool) { openSite(id, here) }
+    private func openExtensions(_ r: UIRect) { showExtensions(r) }
 
     // MARK: News
 
@@ -196,7 +337,13 @@ final class EdgeStrip {
         guard contains(x: x, y: y) else { return false }
         if message == Win.WM_LBUTTONUP, let h = hits.last(where: { $0.rect.contains(x, y) }), let run = h.run {
             hover = nil
-            run()
+            // Ctrl-click on a site's icon opens it in the active tab (the Mac's ⌘-click).
+            if h.id.hasPrefix("site."), GetKeyState(Win.VK_CONTROL) < 0 { openSite(h.id, true) } else { run() }
+            invalidate()
+        }
+        if message == Win.WM_RBUTTONUP, let h = hits.last(where: { $0.rect.contains(x, y) }), h.id.hasPrefix("site.") {
+            hover = nil
+            showTileMenu(h.id, h.rect)
             invalidate()
         }
         return true
@@ -216,4 +363,57 @@ final class EdgeStrip {
     /// The window test's stand-in for the focused tab's changed files (a stand-in agent has no tracker).
     var filesForTest: [ChangedFile]?
     var noticeCount: Int { notices.count }
+    /// How many dots it last drew, and where the bar marking this tab's agent is (from the strip's top).
+    private(set) var dotsDrawn = 0
+    var testBarAt: Float? { barAt }
+}
+
+/// The icons of the sites saved as extension shortcuts (Web Pages' pinned sites, while it's installed), as the Mac's
+/// ExtensionTiles: the edge strip's block at its foot, or the status bar's left of its Extensions button while the pills
+/// are used instead. Each is "site.<id>"; a click opens its page in a new tab beside the active one (Ctrl-click: in the
+/// active tab), a right-click shows its menu. Web Pages is the only extension on Windows, so there are no extensions'
+/// own icons to pin.
+enum ExtensionTiles {
+    struct Tile: Equatable {
+        let id: String
+        let name: String
+        let url: String
+    }
+
+    /// In the sites' order: the first nearest the Extensions button.
+    static func list() -> [Tile] {
+        guard WindowsExtensions.isInstalled(WindowsExtensions.webPages.id) else { return [] }
+        return WebPagesStore.sites.filter(\.pinned).map { Tile(id: "site.\($0.id)", name: $0.name, url: $0.url) }
+    }
+
+    /// Its icon in `r`: its first letter on a rounded square in the theme's accent (the Mac's, when it has no favicon).
+    static func draw(_ t: Tile, _ p: PanelPaint, _ r: UIRect) {
+        let accent = TerminalPalette.accent
+        p.fill(r, accent, 1, radius: 3)
+        let letter = t.name.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "?"
+        let lum = (0.2126 * Float((accent >> 16) & 0xFF) + 0.7152 * Float((accent >> 8) & 0xFF) + 0.0722 * Float(accent & 0xFF)) / 255
+        let px: Float = 8.5, w = p.width(letter, pixels: px, semibold: true)
+        p.label(letter, UIRect(x: (r.x + (r.width - w) / 2).rounded(), y: r.y, width: w + 2, height: r.height), pixels: px, semibold: true,
+                color: lum > 0.6 ? 0x1A1A1A : 0xFFFFFF)
+    }
+
+    /// A tile's right-click menu: open it in a new tab or here, then Remove Extension Shortcut and Copy Address. Nil when
+    /// `id` isn't a pinned site.
+    static func menu(_ id: String, in window: TerminalWindow) -> [MenuItem]? {
+        guard let t = list().first(where: { $0.id == id }) else { return nil }
+        let site = String(id.dropFirst(5))
+        return [
+            .header(t.name),
+            MenuItem(title: "Open in New Tab", icon: 0xE8A7) { [weak window] in window?.openSiteShortcut(id, here: false) },
+            MenuItem(title: "Open Here", icon: 0xE8AD, shortcut: "Ctrl+Click") { [weak window] in window?.openSiteShortcut(id, here: true) },
+            .separator,
+            MenuItem(title: "Remove Extension Shortcut", icon: 0xE77A) {
+                _ = WebPagesStore.update { sites in
+                    if let i = sites.firstIndex(where: { $0.id == site }) { sites[i].pinned = false }
+                }
+                TerminalWindow.allWindows.forEach { $0.agentsChanged() }
+            },
+            MenuItem(title: "Copy Address", icon: 0xE8C8) { [weak window] in window?.activePane.setClipboard(t.url) },
+        ]
+    }
 }

@@ -37,14 +37,81 @@ final class AgentsRunning {
         let window: Int
         /// What it left running (background tasks), oldest first.
         var tasks: [AgentTask] = []
+        /// The state it shows (TerminalPane.shownStatus: still waiting on something is working), when it differs.
+        var shownState: AgentStatus? = nil
+        /// Its tab's group (a project's, or one of the user's): the pill and the edge strip keep a group's dots together.
+        weak var cluster: TabGroup? = nil
 
         /// What it's still waiting on, stopped (see AgentHold): a project's entry is its Lead's.
         var hold: AgentHold? { info.status == .done ? pane?.hold : nil }
-        var rgb: UInt32 { hold?.rgb ?? info.status.rgb }
+        var shown: AgentStatus { shownState ?? info.status }
+        var rgb: UInt32 { shown.rgb }
         var label: String { hold?.label ?? info.status.label }
+
+        /// Its dot centered on (`x`, `y`), `r` across half: in the state it shows, half orange while what it left
+        /// running runs (see AgentDot).
+        func drawDot(on canvas: Canvas, x: Float, y: Float, r: Float) {
+            AgentDot.draw(on: canvas, x: x, y: y, r: r, status: shown, tasks: !tasks.isEmpty)
+        }
     }
 
+    /// One dot on the pill or the edge strip: an agent's, or a folded project's (its Lead's, in the project's state),
+    /// with the panes it stands for (the line or bar marking the tab you're on goes under it when it's one of them).
+    struct Spot {
+        let entry: Entry
+        let panes: Set<ObjectIdentifier>
+        /// How many agents it stands for (a folded project's Lead and workers).
+        var count: Int { panes.count }
+    }
+
+    /// A run of dots sharing a group (a project's, or one of the user's), with a line in its chip's color by them; a
+    /// project's folds into its Lead's dot unless every project is opened out (EdgeStrip.allOpen). `fold`: there's a
+    /// project here to fold, and whether it shows open.
+    struct Run {
+        weak var group: TabGroup?
+        let spots: [Spot]
+        let fold: Bool?
+    }
+
+    /// The agents in tab order (`inTabOrder`) cut into runs by group, each project with workers folded into its Lead's
+    /// dot unless `open`: the pill's dots and the edge strip's.
+    static func runs(open: Bool) -> [Run] {
+        var cut: [(group: TabGroup?, entries: [Entry])] = []
+        for e in shared.inTabOrder {
+            if let last = cut.last, last.group === e.cluster { cut[cut.count - 1].entries.append(e) } else { cut.append((e.cluster, [e])) }
+        }
+        return cut.map { run in
+            let one = { (e: Entry) in Spot(entry: e, panes: Set(e.pane.map { [ObjectIdentifier($0)] } ?? [])) }
+            let folded = foldProjects(run.entries)
+            guard run.group != nil, folded.count < run.entries.count else { return Run(group: run.group, spots: run.entries.map(one), fold: nil) }
+            if open { return Run(group: run.group, spots: run.entries.map(one), fold: true) }
+            let kept = Set(folded.compactMap { $0.pane.map(ObjectIdentifier.init) })
+            let under = Set(run.entries.compactMap { $0.pane.map(ObjectIdentifier.init) }.filter { !kept.contains($0) })
+            return Run(group: run.group, spots: folded.map { e in
+                guard let lead = e.pane, ProjectBook.led(by: lead) != nil else { return one(e) }
+                return Spot(entry: e, panes: under.union([ObjectIdentifier(lead)]))
+            }, fold: false)
+        }
+    }
+
+    /// The order of agents in tab order (`clusters`: each one's group, nil for none) with each group's together where
+    /// its first tab is: as indices into `clusters`. (The Mac's AgentsRunning.tabOrder.)
+    static func tabOrder<G: Hashable>(_ clusters: [G?]) -> [Int] {
+        var firstAt: [G: Int] = [:]
+        for (i, g) in clusters.enumerated() { if let g, firstAt[g] == nil { firstAt[g] = i } }
+        return clusters.indices.sorted { a, b in
+            let ka = clusters[a].flatMap { firstAt[$0] } ?? a, kb = clusters[b].flatMap { firstAt[$0] } ?? b
+            return ka != kb ? ka < kb : a < b
+        }
+    }
+
+    /// One for each tab running an agent, a project folded into its Lead's (the agents list's rows).
     private(set) var entries: [Entry] = []
+    /// Every agent, a project's workers each on their own (the pill's count).
+    private(set) var all: [Entry] = []
+    /// Every agent as `all` has them, each group's together, in tab order across the windows: the pill's and the edge
+    /// strip's dots, which stay put as you go from tab to tab.
+    private(set) var inTabOrder: [Entry] = []
     /// The news the pills are announcing now, and whose, until when.
     private(set) var announcing: (pane: TerminalPane, note: Note, until: Date)?
     static let announceTime: TimeInterval = 6
@@ -61,7 +128,7 @@ final class AgentsRunning {
     /// working (those are the background ones; one it runs while working is its own command, until it's still there
     /// once the agent stops).
     private var tasks: [ObjectIdentifier: [AgentTask]] = [:]
-    private var background: [ObjectIdentifier: Set<DWORD>] = [:]
+    private var background: [ObjectIdentifier: Set<Int>] = [:]
     private var lastScan = Date.distantPast
     private var scanning = false
 
@@ -94,10 +161,21 @@ final class AgentsRunning {
             var bg = background[id, default: []].intersection(running)
             if idle { bg.formUnion(running) }
             background[id] = bg
-            let shown = now.filter { bg.contains($0.pid) }
+            var shown = now.filter { bg.contains($0.pid) }
             let before = tasks[id] ?? []
+            // Claude Code's own footer says how many background shells it has ("· 1 shell ·"): ones the scan didn't
+            // find (out of its reach, or started some other way) still count, as "a background shell" (pids below 0).
+            if idle {
+                let missing = ChatLog.backgroundShells(Self.footer(of: pane)) - shown.count
+                if missing > 0 {
+                    for i in 1...missing {
+                        shown.append(before.first { $0.pid == -i } ?? AgentTask(pid: -i, command: "a background shell", started: Date()))
+                    }
+                }
+            }
             // One that's finished while the agent's stopped, in a tab you're not looking at: news.
-            if idle, pane.host?.isWatching(pane) == false, let done = before.first(where: { !running.contains($0.pid) }), let status = pane.agentShown?.status {
+            if idle, pane.host?.isWatching(pane) == false, let done = before.first(where: { t in !shown.contains { $0.pid == t.pid } }),
+               let status = pane.agentShown?.status {
                 announce(Note(status: status, prompt: nil, reply: nil, worked: Date().timeIntervalSince(done.started), task: done.shown), from: pane)
             }
             if shown != before { tasks[id] = shown; changed = true }
@@ -107,6 +185,13 @@ final class AgentsRunning {
             refresh()
             TerminalWindow.allWindows.forEach { $0.agentsChanged() }
         }
+    }
+
+    /// The rows from the cursor down, where Claude Code's footer is (under its input box).
+    static func footer(of pane: TerminalPane) -> [String] {
+        let t = pane.terminal
+        guard t.rows > 0 else { return [] }
+        return (max(0, t.cursorY)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
     }
 
     /// For tests: a tab's background tasks, as if scanned (and kept, whatever the scans find, until set again; empty
@@ -152,13 +237,16 @@ final class AgentsRunning {
                 // Seen once you're looking at it; stale once it's working again.
                 if p.agentNote != nil, window.isWatching(p) || info.status == .working { p.agentNote = nil }
                 list.append(Entry(pane: p, info: info, note: p.agentNote, title: p.tabTitle,
-                                  group: p.group.map { ($0.name, $0.color.rgb) }, window: w + 1, tasks: tasks(of: p)))
+                                  group: p.group.map { ($0.name, $0.color.rgb) }, window: w + 1, tasks: tasks(of: p),
+                                  shownState: p.shownStatus, cluster: p.group))
             }
         }
         // (A worker's state, which folding hides, still shows on the Agents side and its tab: their holds are in the signature.)
-        let holds = list.map { $0.pane?.hold?.label ?? "" }.joined(separator: ",")
+        let holds = list.map { "\($0.pane?.hold?.label ?? "")\($0.shown)\($0.tasks.count)" }.joined(separator: ",")
         // Every agent's background tasks are looked for, workers' too (folded into their Lead's entry below).
-        let all = list.compactMap(\.pane)
+        let panes = list.compactMap(\.pane)
+        all = list
+        inTabOrder = Self.tabOrder(list.map { $0.cluster.map(ObjectIdentifier.init) }).map { list[$0] }
         list = Self.foldProjects(list)
         let ids = Set(list.compactMap { $0.pane.map(ObjectIdentifier.init) })
         ownOrder.removeAll { !ids.contains($0) }
@@ -167,19 +255,26 @@ final class AgentsRunning {
             let pa = a.element.pane.flatMap { placed[ObjectIdentifier($0)] } ?? Int.max
             let pb = b.element.pane.flatMap { placed[ObjectIdentifier($0)] } ?? Int.max
             if pa != pb { return pa < pb }
-            let ua = AgentSummary.order(a.element.info.status), ub = AgentSummary.order(b.element.info.status)
+            let ua = AgentSummary.order(a.element.shown), ub = AgentSummary.order(b.element.shown)
             return ua != ub ? ua < ub : a.offset < b.offset
         }.map(\.element)
-        if let a = announcing, Date() >= a.until || a.pane.agentNote == nil || !all.contains(where: { $0 === a.pane }) { announcing = nil }
-        scanTasks(all)
-        // (Each task by its minutes running too, so the list's "12m" moves on.)
-        let sig = list.map { e in "\(e.pane.map { ObjectIdentifier($0).hashValue } ?? 0) \(e.info.kind.command) \(e.info.status) \(e.title) \(e.group?.name ?? "-") \(e.note != nil) \(e.window) "
+        if let a = announcing, Date() >= a.until || a.pane.agentNote == nil || !panes.contains(where: { $0 === a.pane }) { announcing = nil }
+        scanTasks(panes)
+        // (Each task by its minutes running too, so the list's "12m" moves on; the dots' order, as tabs move.)
+        let sig = list.map { e in "\(e.pane.map { ObjectIdentifier($0).hashValue } ?? 0) \(e.info.kind.command) \(e.shown) \(e.title) \(e.group?.name ?? "-") \(e.note != nil) \(e.window) "
             + e.tasks.map { "\($0.pid):\(Int(-$0.started.timeIntervalSinceNow / 60))" }.joined(separator: ",") }
             .joined(separator: "|") + (announcing.map { " announcing \($0.note.at.timeIntervalSince1970)" } ?? "") + " \(ownOrder.count) " + holds
+            + " " + inTabOrder.map { "\($0.pane.map { ObjectIdentifier($0).hashValue } ?? 0)\($0.note != nil)" }.joined(separator: ",")
         entries = list
         let changed = sig != signature
         signature = sig
         return changed
+    }
+
+    /// The pills laid out again now (projects folded or opened out, so their widths change), every window drawn again.
+    func relayoutPills() {
+        refresh()
+        TerminalWindow.allWindows.forEach { $0.agentsChanged() }
     }
 
     /// A project is one entry, its Lead's (see Core's ProjectFold): the most pressing state among its Lead and workers
@@ -199,12 +294,13 @@ final class AgentsRunning {
             guard !kept.workers.isEmpty else { return e }
             let all = [e] + kept.workers.map { list[$0] }
             let status = ProjectFold.status(all.map(\.info.status)) ?? e.info.status
+            let shown = all.map(\.shown).min { AgentSummary.order($0) < AgentSummary.order($1) } ?? e.shown
             let name = e.pane.flatMap { ProjectBook.led(by: $0)?.name } ?? e.title
             let n = kept.workers.count
             // Its group's chip says the project's name; without one, its name is said here.
             let title = e.group.map { !$0.name.isEmpty } == true ? "Lead + \(n) worker\(n == 1 ? "" : "s")" : ProjectFold.place(name, workers: n)
             return Entry(pane: e.pane, info: AgentInfo(kind: e.info.kind, status: status), note: all.compactMap(\.note).first, title: title,
-                         group: e.group, window: e.window, tasks: all.flatMap(\.tasks))
+                         group: e.group, window: e.window, tasks: all.flatMap(\.tasks), shownState: shown, cluster: e.cluster)
         }
     }
 
@@ -237,7 +333,7 @@ final class AgentsRunning {
 
     /// As that, but stopped ones still waiting (see AgentHold) aren't counted done: "1 running a command", "1 agent
     /// waiting on workers".
-    static func label(_ entries: [Entry]) -> String { AgentSummary.label(entries.map(\.info.status), holds: entries.map(\.hold)) }
+    static func label(_ entries: [Entry]) -> String { AgentSummary.label(entries.map(\.shown), holds: entries.map { _ in nil }) }
 
     /// "T1 finished · 4m 23s", "T2 needs you".
     static func announcement(_ n: Note, _ pane: TerminalPane) -> String {
@@ -254,8 +350,16 @@ final class AgentsPill {
 
     private(set) weak var pane: TerminalPane?
     private(set) var expanded = false
-    /// On the edge strip instead (Settings › Pills go): only its list shows, grown from the strip's top.
-    var onEdge = false
+    /// On the edge strip instead (Settings › Pills go): only its list shows, grown from the strip's top. Switched there,
+    /// the pill is gone at once, and nothing of its slide is left for when it comes back.
+    var onEdge = false {
+        didSet {
+            guard onEdge, !oldValue else { return }
+            widthFrom = nil
+            lastWidth = 0
+            lineMove = nil
+        }
+    }
     private var entries: [AgentsRunning.Entry] { AgentsRunning.shared.entries }
 
     private var hits: [(rect: UIRect, id: String, run: (() -> Void)?)] = []
@@ -274,11 +378,12 @@ final class AgentsPill {
     private var widthFrom: (width: Float, start: Date)?
     private var lastWidth: Float = 0
 
-    var isAnimating: Bool { morph != nil || pulseStart != nil || widthFrom != nil }
+    var isAnimating: Bool { morph != nil || pulseStart != nil || widthFrom != nil || lineMove != nil || EdgeStrip.isFolding }
 
     /// From the window's animation timer. True while there's more to show.
     func tick() -> Bool {
         let now = Date()
+        if let m = lineMove, now.timeIntervalSince(m.start) >= Self.lineTime { lineMove = nil }
         if let m = morph, now.timeIntervalSince(m.start) >= (m.opening ? Self.growTime : Self.shrinkTime) { morph = nil }
         if let p = pulseStart, now.timeIntervalSince(p) >= Self.pulseTime { pulseStart = nil }
         if let w = widthFrom, now.timeIntervalSince(w.start) >= 0.25 {
@@ -287,6 +392,13 @@ final class AgentsPill {
             lastWidth = 0
         }
         return isAnimating
+    }
+
+    /// Not drawn this frame (on the edge strip, closed): no spot of it takes the mouse.
+    func notShown() {
+        hits = []
+        pillRect = nil
+        panelRect = nil
     }
 
     /// The pill shows over `pane`, or nowhere (nil). New news pulses.
@@ -331,31 +443,71 @@ final class AgentsPill {
 
     private static let pillHeight: Float = 30, maxDots = 10, rowHeight: Float = 38, lineH: Float = 17
 
+    /// The pill's words: the news while it announces it, else what every agent is doing (each worker on its own).
     private var label: String {
         if let a = AgentsRunning.shared.announcing { return AgentsRunning.announcement(a.note, a.pane) }
-        return AgentsRunning.label(entries)
+        return AgentsRunning.label(AgentsRunning.shared.all)
     }
     private var badge: String? {
         let n = AgentsRunning.shared.unseen
         return n > 0 && AgentsRunning.shared.announcing == nil ? "\(n) new" : nil
     }
-    private var more: String? { entries.count > Self.maxDots ? "+\(entries.count - Self.maxDots)" : nil }
-    private static func slot(_ e: AgentsRunning.Entry) -> Float { e.note != nil ? 15 : 10 }
 
+    // The dots as on the Mac's pill and the edge strip: 7 points with 7 between, a ringed one (unseen news) 12 wide so its
+    // ring keeps clear of the dots beside it; between runs (projects, groups) 5 more only while projects are opened out.
+    private static let dotSize: Float = 7, dotGap: Float = 7, runGap: Float = 5, afterDots: Float = 4
+    private static func slot(_ e: AgentsRunning.Entry) -> Float { e.note != nil ? 12 : dotSize }
+    private static var runSpace: Float { dotGap + (EdgeStrip.allOpen ? runGap : 0) }
+    // The fold arrow: 4 wide, 4 after what's before it, its end 13 from the pill's edge (as far as the sparkles are from
+    // the other), or `badgeGap` before the badge, which sits `badgeEnd` from the edge.
+    private static let arrowW: Float = 8, endPad: Float = 13, badgeGap: Float = 6, badgeEnd: Float = 8
+
+    /// The runs of dots (folded unless every project is opened out), as many as fit the pill's widest (420) after its
+    /// label, mark, arrow and badge, the rest counted ("+3"); whether there's a project to fold; how many there are.
+    private func spots(_ p: PanelPaint) -> (runs: [AgentsRunning.Run], canFold: Bool, total: Int) {
+        let all = AgentsRunning.runs(open: EdgeStrip.allOpen)
+        let canFold = all.contains { $0.fold != nil }
+        let s = p.scale
+        let room = 420 - 32 - p.width(label, pixels: 12, semibold: true) / s - 8 - 60 - (badge.map { p.width($0, pixels: 10, semibold: true) / s + 24 } ?? 0)
+        var left = max(Self.maxDots, Int(room / (Self.dotSize + Self.dotGap))), total = 0
+        var cut: [AgentsRunning.Run] = []
+        for run in all {
+            total += run.spots.count
+            guard left > 0 else { continue }
+            cut.append(AgentsRunning.Run(group: run.group, spots: Array(run.spots.prefix(left)), fold: run.fold))
+            left -= min(left, run.spots.count)
+        }
+        return (cut, canFold, total)
+    }
+
+    /// Its width at rest, in pixels.
     private func pillWidth(_ p: PanelPaint) -> Float {
         let s = p.scale
         if AgentsRunning.shared.announcing != nil { return 34 * s + p.width(label, pixels: 12, semibold: true) + 14 * s }
-        let dots = entries.prefix(Self.maxDots).reduce(Float(0)) { $0 + Self.slot($1) } * s
-        var w = 32 * s + p.width(label, pixels: 12, semibold: true) + (dots > 0 ? 8 * s + dots : 0) + 12 * s
-        if let m = more { w += 4 * s + p.width(m, pixels: 11, semibold: true) }
-        if let b = badge { w += 6 * s + p.width(b, pixels: 10, semibold: true) + 12 * s }
+        let sp = spots(p)
+        let shown = sp.runs.flatMap(\.spots)
+        let dots = shown.reduce(Float(0)) { $0 + Self.slot($1.entry) } + Float(max(0, shown.count - sp.runs.count)) * Self.dotGap
+            + Float(max(0, sp.runs.count - 1)) * Self.runSpace
+        var w = 32 * s + p.width(label, pixels: 12, semibold: true) + (dots > 0 ? (8 + dots + Self.afterDots) * s : 0)
+        if sp.total > shown.count { w += 4 * s + p.width("+\(sp.total - shown.count)", pixels: 11, semibold: true) }
+        if sp.canFold { w += Self.arrowW * s }
+        if let b = badge {
+            w += ((sp.canFold ? Self.badgeGap : 4) + 12 + Self.badgeEnd) * s + p.width(b, pixels: 10, semibold: true)
+        } else {
+            w += (sp.canFold ? Self.endPad : 12) * s
+        }
         return w
     }
+
+    /// The width its contents are laid out at: where it's going, while it slides there (its card grows or shrinks to the
+    /// left, the contents held against its right edge, so the arrow and dots stay put).
+    private var contentWidth: Float = 0
 
     /// Where the pill would go over `area`: its bottom is where the files-changed pill starts.
     func pillFrame(in area: UIRect, _ p: PanelPaint) -> UIRect {
         let s = p.scale, inset = 10 * s, right = PromptChangesPanel.barStrip * s
         var w = min(pillWidth(p), 420 * s, area.width - inset - right)
+        contentWidth = w.rounded()
         if abs(w - lastWidth) > 1, lastWidth > 0, widthFrom == nil, !expanded { widthFrom = (lastWidth, Date()); animate() }
         if let f = widthFrom {
             let t = Float(min(1, Date().timeIntervalSince(f.start) / 0.25))
@@ -379,6 +531,40 @@ final class AgentsPill {
     /// How far down the list is scrolled.
     private var scrollY: Float = 0
     private var scrollMaxY: Float = 0
+
+    // MARK: The line under this tab's agent
+
+    /// Where the line under the dot of the agent in the tab it's drawn over is (its middle, from the pill's right edge),
+    /// and where it's gliding from as you go from tab to tab.
+    private var lineAt: Float?
+    private var lineMove: (from: Float, start: Date)?
+    private static let lineTime: TimeInterval = 0.2
+
+    private var lineNow: Float? {
+        guard let to = lineAt else { return nil }
+        guard let m = lineMove else { return to }
+        let t = Float(min(1, Date().timeIntervalSince(m.start) / Self.lineTime))
+        return t >= 1 ? to : m.from + (to - m.from) * (1 - pow(1 - t, 3))
+    }
+
+    private func moveLine(to x: Float?) {
+        guard x != lineAt else { return }
+        let from = lineNow
+        lineAt = x
+        guard let from, x != nil, !Self.reduceMotion else {
+            lineMove = nil
+            return
+        }
+        lineMove = (from, Date())
+        animate()
+    }
+
+    /// Windows' own "Animation effects" setting is off (SPI_GETCLIENTAREAANIMATION), which turns off motion like this.
+    static var reduceMotion: Bool {
+        var on: WindowsBool = true
+        _ = SystemParametersInfoW(UINT(0x1042), 0, &on, 0)
+        return !on.boolValue
+    }
 
     // MARK: Drawing
 
@@ -407,7 +593,7 @@ final class AgentsPill {
             sol_canvas_push_clip(canvas.raw, r.x, r.y, r.width, r.height)
             if k < 0.35 {
                 sol_canvas_push_opacity(canvas.raw, 1 - k / 0.35)
-                drawPill(p, UIRect(x: r.x, y: r.y, width: pill.width, height: pill.height))
+                drawPill(p, UIRect(x: r.x, y: r.y, width: pill.width, height: pill.height), recording: false)
                 sol_canvas_pop_opacity(canvas.raw)
             } else {
                 sol_canvas_push_opacity(canvas.raw, min(1, (k - 0.35) / 0.4))
@@ -431,24 +617,29 @@ final class AgentsPill {
         }
         pillRect = pill
         PromptChangesPanel.card(p, pill)
-        drawPill(p, pill)
+        // The whole pill first: the fold arrow's spot, recorded after, is over it.
         hits.append((pill, "agents", { [weak self] in
             guard let self else { return }
             // While it announces news, a click goes to that agent; otherwise it opens the list.
             if let a = AgentsRunning.shared.announcing { self.go(to: a.pane) } else { self.expand() }
         }))
+        sol_canvas_push_clip(canvas.raw, pill.x, pill.y, pill.width, pill.height)
+        drawPill(p, pill, recording: true)
+        sol_canvas_pop_clip(canvas.raw)
         drawHoverTip(p, within: area)
         return bottom
     }
 
-    private func drawPill(_ p: PanelPaint, _ r: UIRect) {
+    /// The pill's contents in its card `card`: laid out at `contentWidth`, against the card's right edge.
+    private func drawPill(_ p: PanelPaint, _ card: UIRect, recording: Bool) {
         let s = p.scale, fg = TerminalPalette.foreground, c = p.canvas.raw
+        let r = UIRect(x: card.maxX - contentWidth, y: card.y, width: contentWidth, height: card.height)
         if let a = AgentsRunning.shared.announcing {
             // The news, on its state's color, pulsing as it comes.
             let tint = a.note.status.rgb
             let pulse: Float = pulseStart.map { Float(sin(Date().timeIntervalSince($0) / Self.pulseTime * 2 * .pi * 2 - .pi / 2) * 0.5 + 0.5) } ?? 0
-            p.fill(r, tint, 0.14 + 0.22 * pulse, radius: PromptChangesPanel.radius)
-            if hover == "agents" { p.fill(r, fg, 0.08, radius: PromptChangesPanel.radius) }
+            p.fill(card, tint, 0.14 + 0.22 * pulse, radius: PromptChangesPanel.radius)
+            if hover == "agents" { p.fill(card, fg, 0.08, radius: PromptChangesPanel.radius) }
             let cx = r.x + 19 * s, cy = r.y + r.height / 2, rad = 8 * s
             sol_canvas_fill_ellipse(c, cx, cy, rad, rad, tint, 1)
             if a.note.status == .waiting {
@@ -460,45 +651,72 @@ final class AgentsPill {
             p.label(label, UIRect(x: r.x + 34 * s, y: r.y, width: max(0, r.width - 44 * s), height: r.height), pixels: 12, semibold: true)
             return
         }
-        if hover == "agents" { p.fill(r, fg, 0.08, radius: PromptChangesPanel.radius) }
+        if hover == "agents" { p.fill(card, fg, 0.08, radius: PromptChangesPanel.radius) }
+        // The agents' mark (whichever agents they are), the sparkles, as on the edge strip, and a frame in the accent.
+        sol_canvas_stroke_rounded(c, card.x + 0.5, card.y + 0.5, card.width - 1, card.height - 1, PromptChangesPanel.radius * s, TerminalPalette.accent, 0.35, 1)
         PromptChangesPanel.sparkles(p, UIRect(x: r.x + 11 * s, y: r.y + (r.height - 14 * s) / 2, width: 14 * s, height: 14 * s), color: TerminalPalette.accent)
         p.label(label, UIRect(x: r.x + 32 * s, y: r.y, width: max(0, r.width - 40 * s), height: r.height), pixels: 12, semibold: true)
         var x = r.x + 32 * s + p.width(label, pixels: 12, semibold: true) + 8 * s
-        for e in entries.prefix(Self.maxDots) {
-            guard x < r.maxX - 6 * s else { break }
-            let slot = Self.slot(e) * s
-            let cx = x + slot / 2, cy = r.y + r.height / 2
-            // Stopped but still waiting on something: a ring in the hold's color, in place of the dot.
-            if let hold = e.hold {
-                hold.drawRing(on: p.canvas, x: cx, y: cy, d: 6 * s, scale: s)
-            } else {
-                sol_canvas_fill_ellipse(c, cx, cy, 3 * s, 3 * s, e.info.status.rgb, 1)
-            }
-            // Stopped, but with background tasks running: its right half in the working color.
-            if !e.tasks.isEmpty, e.info.status != .working, e.hold == nil {
-                sol_canvas_push_clip(c, cx, cy - 4 * s, 4 * s, 8 * s)
-                sol_canvas_fill_ellipse(c, cx, cy, 3 * s, 3 * s, AgentStatus.working.rgb, 1)
-                sol_canvas_pop_clip(c)
-            }
-            // Unseen news: a ring around its dot.
-            if e.note != nil {
-                let ring = 5.5 * s
-                var xy: [Float] = []
-                for k in 0...24 {
-                    let a = Float(k) / 24 * 2 * .pi
-                    xy += [cx + cos(a) * ring, cy + sin(a) * ring]
+        let sp = spots(p)
+        let mine = pane.map(ObjectIdentifier.init)
+        var mineAt: Float?
+        let cy = r.y + r.height / 2
+        // Each agent's dot (or a folded project's), a group's together under a short line in its chip's color, so other
+        // projects' agents read as theirs.
+        for (k, run) in sp.runs.enumerated() {
+            if k > 0 { x += Self.runSpace * s }
+            let start = x
+            for (i, spot) in run.spots.enumerated() {
+                if i > 0 { x += Self.dotGap * s }
+                let e = spot.entry
+                let slot = Self.slot(e) * s
+                let cx = x + slot / 2
+                if mineAt == nil, let mine, spot.panes.contains(mine) { mineAt = r.maxX - cx }
+                e.drawDot(on: p.canvas, x: cx, y: cy, r: Self.dotSize * s / 2)
+                // Unseen news: a ring round its dot.
+                if e.note != nil {
+                    let ring = Self.dotSize * s / 2 + 2.5 * s
+                    sol_canvas_stroke_rounded(c, cx - ring, cy - ring, ring * 2, ring * 2, ring, e.rgb, 1, 1.2 * s)
                 }
-                xy.withUnsafeBufferPointer { sol_canvas_stroke_polyline(c, $0.baseAddress, Int32(xy.count / 2), 1, e.rgb, 1, 1.2 * s) }
+                x += slot
             }
-            x += slot
+            if let g = run.group { p.fill(UIRect(x: start, y: (cy - 9 * s).rounded(), width: x - start, height: 2 * s), g.color.rgb, 0.9, radius: 1) }
         }
-        if let m = more {
+        if !sp.runs.isEmpty { x += Self.afterDots * s }
+        // The line under the dot of the agent in this tab, gliding to another's as you go from tab to tab (kept from the
+        // right edge, which stays put as the pill grows or shrinks).
+        if recording {
+            moveLine(to: mineAt)
+            spotsDrawn = sp.runs.reduce(0) { $0 + $1.spots.count }
+        }
+        if let lx = lineNow { p.fill(UIRect(x: (r.maxX - lx - 4 * s).rounded(), y: (cy + 6 * s).rounded(), width: 8 * s, height: 2 * s), TerminalPalette.accent, 1, radius: 1) }
+        let shownCount = sp.runs.reduce(0) { $0 + $1.spots.count }
+        if sp.total > shownCount {
+            let m = "+\(sp.total - shownCount)"
             x += 2 * s
             p.label(m, UIRect(x: x, y: r.y, width: 40 * s, height: r.height), pixels: 11, semibold: true, alpha: 0.55)
             x += p.width(m, pixels: 11, semibold: true) + 2 * s
         }
+        if sp.canFold {
+            // The arrow that opens every project out into its Lead and workers (or folds them back), as the edge strip's
+            // handle does: pointing right while folded, left while open, morphing through a line (› | ‹) as they move.
+            let ax = x + 4 * s, aw = 4 * s, ah = 8 * s
+            let flip = 1 - 2 * EdgeStrip.openness()      // 1 pointing right, 0 a line, -1 pointing left
+            let half = aw / 2 * flip, mid = ax + aw / 2
+            let xy: [Float] = [mid - half, cy - ah / 2, mid + half, cy, mid - half, cy + ah / 2]
+            xy.withUnsafeBufferPointer {
+                sol_canvas_stroke_polyline(c, $0.baseAddress, 3, 0, TerminalPalette.accent, hover == "fold" ? 1 : 0.85, 1.5 * s)
+            }
+            // The whole arrow's area, full height: from just after the dots to the pill's edge (or halfway to the badge).
+            let end = badge == nil ? card.maxX : x + (Self.arrowW + Self.badgeGap / 2) * s
+            if recording {
+                let spot = UIRect(x: x - 2 * s, y: card.y, width: end - (x - 2 * s), height: card.height)
+                hits.append((spot, "fold", { EdgeStrip.toggleFold() }))
+            }
+            x += Self.arrowW * s
+        }
         if let b = badge {
-            x += 4 * s
+            x += (sp.canFold ? Self.badgeGap : 4) * s
             let bw = p.width(b, pixels: 10, semibold: true) + 12 * s
             let chip = UIRect(x: x, y: r.y + (r.height - 18 * s) / 2, width: bw, height: 18 * s)
             p.fill(chip, TerminalPalette.accent, TerminalPalette.isDark ? 0.2 : 0.14, radius: 9)
@@ -574,7 +792,7 @@ final class AgentsPill {
             right -= tw + 4 * s
         }
         if !measuring {
-            p.label(AgentsRunning.label(list), UIRect(x: x0 + pad, y: y, width: max(0, right - x0 - pad), height: 22 * s), pixels: 13.5, semibold: true)
+            p.label(AgentsRunning.label(AgentsRunning.shared.all), UIRect(x: x0 + pad, y: y, width: max(0, right - x0 - pad), height: 22 * s), pixels: 13.5, semibold: true)
         }
         y += 32 * s
         listTop = y
@@ -633,7 +851,7 @@ final class AgentsPill {
         let r = UIRect(x: full.x, y: full.y, width: full.width, height: (Self.rowHeight - 4) * s)
         if lifted { p.fill(full, PromptChangesPanel.mix(TerminalPalette.background, TerminalPalette.surface, 0.5), 1, radius: PromptChangesPanel.radius) }
         if e.note != nil {
-            p.fill(full, e.info.status.rgb, TerminalPalette.isDark ? 0.16 : 0.12, radius: PromptChangesPanel.radius)
+            p.fill(full, e.rgb, TerminalPalette.isDark ? 0.16 : 0.12, radius: PromptChangesPanel.radius)
         } else {
             p.fill(full, TerminalPalette.surface, 0.5, radius: PromptChangesPanel.radius)
         }
@@ -641,11 +859,7 @@ final class AgentsPill {
         // Its mark and its state's dot, as on its tab.
         let mark = 16 * s
         AgentMarks.draw(e.info.kind, on: p.canvas, in: UIRect(x: r.x + 10 * s, y: r.y + (r.height - mark) / 2, width: mark, height: mark), scale: s)
-        if let hold = e.hold {
-            hold.drawRing(on: p.canvas, x: r.x + 10 * s + mark + 6 * s, y: r.y + r.height / 2, d: 6 * s, scale: s)
-        } else {
-            sol_canvas_fill_ellipse(c, r.x + 10 * s + mark + 6 * s, r.y + r.height / 2, 3 * s, 3 * s, e.info.status.rgb, 1)
-        }
+        e.drawDot(on: p.canvas, x: r.x + 10 * s + mark + 6 * s, y: r.y + r.height / 2, r: 3.5 * s)
         let nameX = r.x + 10 * s + mark + 16 * s
         // Stopped but not idle: what it left running (said already when it's what it waits on).
         let running = !e.tasks.isEmpty && e.hold == nil ? " · \(e.tasks.count) task\(e.tasks.count == 1 ? "" : "s") running" : ""
@@ -692,6 +906,7 @@ final class AgentsPill {
         if id == "agents" {
             return AgentsRunning.shared.announcing != nil ? "Go to this agent's tab" : "Tabs running agents, in every window: click to see them and go to one"
         }
+        if id == "fold" { return EdgeStrip.allOpen ? "Fold each project into one" : "Show each project's Lead and workers" }
         if id == "close" { return "Close (Esc)" }
         if id == "reset" { return "Back to the agents that need you first" }
         if id.hasPrefix("agent.") { return "Go to this tab (drag to reorder)" }
@@ -788,4 +1003,7 @@ final class AgentsPill {
 
     var testHits: [String] { hits.map(\.id) }
     func testRect(_ id: String) -> UIRect? { hits.last { $0.id == id }?.rect }
+    /// How many dots the pill last drew, and where the line under this tab's agent's is (from its right edge).
+    private(set) var spotsDrawn = 0
+    var testLineAt: Float? { lineAt }
 }
