@@ -749,8 +749,10 @@ final class AgentsPill: PageCanvas {
         return n.status == .waiting ? "\(name) asks" : "\(name) finished · \(TerminalView.formatDuration(n.worked))"
     }
 
-    /// The room an agent's dot takes: 10 points, or 15 with a ring round it (11 across) for unseen news.
-    private static func slot(_ e: AgentsRunning.Entry) -> CGFloat { e.note != nil ? 15 : 10 }
+    /// The room an agent's dot takes: the dot, 7 points (as on the edge strip), or 12 with a ring round it for unseen
+    /// news, so the ring keeps clear of the dots beside it. `dotGap` goes between two.
+    private static func slot(_ e: AgentsRunning.Entry) -> CGFloat { e.note != nil ? 12 : dotSize }
+    private static let dotSize: CGFloat = 7, dotGap: CGFloat = 7
 
     /// The dots shown, cut into runs that share a project (or group): each run's group (nil for tabs in none) and its
     /// entries, in order.
@@ -761,8 +763,11 @@ final class AgentsPill: PageCanvas {
         }
         return out
     }
-    /// The room between two runs of dots.
+    /// The room between two runs of dots, besides `dotGap`: only while projects are opened out, as on the edge strip.
     private static let runGap: CGFloat = 5
+    private static var runSpace: CGFloat { dotGap + (EdgeStripView.allOpen ? runGap : 0) }
+    /// After the last dot, before the "+N", the fold arrow or the badge.
+    private static let afterDots: CGFloat = 4
 
     /// One dot: an agent's, or a folded project's (its Lead's, in the project's state), with the panes it stands for.
     private struct Spot {
@@ -806,17 +811,26 @@ final class AgentsPill: PageCanvas {
         return (cut, canFold, total)
     }
     private static let moreFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
-    private static let arrowW: CGFloat = 16
+    // The fold arrow: 4 wide, 4 after what's before it. Its drawn right end (the 1.5 stroke's round cap reaching 0.75
+    // past it) as far from the pill's edge as the sparkles' glyph is from the other, 12 (`endPad`); or `badgeGap` before
+    // the badge, which sits `badgeEnd` from the edge.
+    private static let arrowW: CGFloat = 8
+    private static let endPad: CGFloat = 13, badgeGap: CGFloat = 6, badgeEnd: CGFloat = 8
 
     var preferredWidth: CGFloat {
         if AgentsRunning.shared.announcing != nil { return 34 + PageCanvas.textWidth(label, Self.font) + 14 }
         let s = spots
         let shown = s.runs.flatMap(\.spots)
-        let dots = shown.reduce(CGFloat(0)) { $0 + Self.slot($1.entry) } + CGFloat(max(0, s.runs.count - 1)) * Self.runGap
-        var w = 32 + PageCanvas.textWidth(label, Self.font) + (dots > 0 ? 8 + dots : 0) + 12
+        let dots = shown.reduce(CGFloat(0)) { $0 + Self.slot($1.entry) } + CGFloat(max(0, shown.count - s.runs.count)) * Self.dotGap
+            + CGFloat(max(0, s.runs.count - 1)) * Self.runSpace
+        var w = 32 + PageCanvas.textWidth(label, Self.font) + (dots > 0 ? 8 + dots + Self.afterDots : 0)
         if s.total > shown.count { w += 2 + PageCanvas.textWidth("+\(s.total - shown.count)", Self.moreFont) + 2 }
         if s.canFold { w += Self.arrowW }
-        if let b = badge { w += 6 + PageCanvas.textWidth(b, Self.badgeFont) + 12 }
+        if let b = badge {
+            w += (s.canFold ? Self.badgeGap : 4) + PageCanvas.textWidth(b, Self.badgeFont) + 12 + Self.badgeEnd
+        } else {
+            w += s.canFold ? Self.endPad : 12
+        }
         return w
     }
 
@@ -882,13 +896,15 @@ final class AgentsPill: PageCanvas {
         // Each agent's dot (or a folded project's), a project's (or group's) together under a short line in its chip's
         // color, so other projects' agents read as theirs.
         for (k, run) in s.runs.enumerated() {
-            if k > 0 { x += Self.runGap }
+            if k > 0 { x += Self.runSpace }
             let start = x
-            for spot in run.spots {
+            for (i, spot) in run.spots.enumerated() {
+                if i > 0 { x += Self.dotGap }
                 let e = spot.entry
                 // Centered in its slot: a ringed one's wider, so its ring keeps clear of the dots beside it.
                 let slot = Self.slot(e)
-                let dot = NSRect(x: (x + (slot - 10) / 2).rounded(), y: (r.midY - 3).rounded(), width: 6, height: 6)
+                let dot = NSRect(x: (x + (slot - Self.dotSize) / 2).rounded(), y: r.midY - Self.dotSize / 2,
+                                 width: Self.dotSize, height: Self.dotSize)
                 if mineAt == nil, mine.contains(where: spot.panes.contains) { mineAt = dot.midX }
                 if !measuring {
                     e.drawDot(in: dot)
@@ -902,8 +918,9 @@ final class AgentsPill: PageCanvas {
                 }
                 x += slot
             }
-            if let g = run.group { fill(NSRect(x: start, y: (r.midY - 9).rounded(), width: x - start - 4, height: 2), g.color.color.withAlphaComponent(0.9), radius: 1) }
+            if let g = run.group { fill(NSRect(x: start, y: (r.midY - 9).rounded(), width: x - start, height: 2), g.color.color.withAlphaComponent(0.9), radius: 1) }
         }
+        if !s.runs.isEmpty { x += Self.afterDots }
         if !measuring {
             moveLine(to: mineAt)
             if let lx = lineNow { fill(NSRect(x: (lx - 4).rounded(), y: (r.midY + 6).rounded(), width: 8, height: 2), th.accent, radius: 1) }
@@ -932,7 +949,9 @@ final class AgentsPill: PageCanvas {
                 th.accent.withAlphaComponent(hover == "fold" ? 1 : 0.85).setStroke()
                 path.stroke()
             }
-            hit(NSRect(x: x - 2, y: 0, width: Self.arrowW + 2, height: r.height), "fold") {
+            // The whole arrow's area, full height: from just after the dots to the pill's edge (or halfway to the badge).
+            let end = badge == nil ? r.maxX : x + Self.arrowW + Self.badgeGap / 2
+            hit(NSRect(x: x - 2, y: 0, width: end - (x - 2), height: r.height), "fold") {
                 if let strip = ((NSApp.delegate as? AppDelegate)?.windows ?? []).first?.rootView.edgeStrip {
                     strip.toggleFold()
                 } else {
@@ -943,7 +962,7 @@ final class AgentsPill: PageCanvas {
             x += Self.arrowW
         }
         if let b = badge {
-            x += 4
+            x += s.canFold ? Self.badgeGap : 4
             pill(b, x: x, y: (r.midY - 9).rounded(), height: 18, color: th.accent, font: Self.badgeFont)
         }
         return r.height
