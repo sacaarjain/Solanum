@@ -286,6 +286,7 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         chat.devStatus = .waiting
         (chat.devRows, chat.devCursor) = (askRows, askRows.count - 1)
         chat.refreshScreen()
+        chat.readMode()
     }, done: {
         window.redrawNowForTest()
         guard let chat else { return false }

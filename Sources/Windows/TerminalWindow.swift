@@ -620,10 +620,11 @@ final class TerminalWindow {
         return layout(leftWidth: s.width(to: l.leftWidth).rounded())
     }
 
-    /// Where the left sidebar is drawn: its full width, slid partly off the window's edge while it comes and goes.
+    /// Where the left sidebar is drawn: its full width, slid partly off the window's edge while it comes and goes, down to
+    /// the foot its Files | Agents switch is in (SidebarModeSwitch).
     private var leftSidebarArea: UIRect {
         let l = layout, full = sidebarWidth(left)
-        return UIRect(x: l.leftWidth - full, y: l.leftSidebar.y, width: full, height: l.leftSidebar.height)
+        return UIRect(x: l.leftWidth - full, y: l.leftSidebar.y, width: full, height: max(l.leftSidebar.height - SidebarModeSwitch.foot(scale), 0))
     }
 
     // MARK: - Sliding the sidebars

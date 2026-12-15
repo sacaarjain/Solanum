@@ -3,8 +3,7 @@ import Foundation
 import WinSDK
 
 // The Agents side of the left sidebar, as on the Mac (AgentRail.swift there, whose measures and words it keeps): its
-// Files | Agents switch is on the sidebar's title row (the Mac's is along its foot: on Windows it stays at the top, by
-// the user's choice). It follows the tab shown, as the file tree follows its terminal. A project's tab shows the
+// Files | Agents switch is along the sidebar's foot. It follows the tab shown, as the file tree follows its terminal. A project's tab shows the
 // project: its Lead and what it's waiting on, each worker with what it has changed (or how long it's been going), what
 // it's doing (its latest tool call, or ready to review and whether it merges cleanly, or waiting for you), what it left
 // running, and the project's other tabs. Any other tab shows its own agent and offers to

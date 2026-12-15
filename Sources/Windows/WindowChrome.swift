@@ -721,10 +721,7 @@ struct WindowChrome {
                     // Not on a remote yet: the cloud publishes it.
                     GitIcons.draw(.publish, in: iconRect, on: canvas, scale: scale, color: fg, alpha: dim)
                 }
-            case .split:
-            // A rectangle split down the middle, as the Mac's rectangle.split.2x1 (a worker sharing the Lead's folder).
-            return (["M3 3.5 H13 A1.5 1.5 0 0 1 14.5 5 V11 A1.5 1.5 0 0 1 13 12.5 H3 A1.5 1.5 0 0 1 1.5 11 V5 A1.5 1.5 0 0 1 3 3.5 Z", "M8 3.5 V12.5"], [])
-        case .changes:
+            case .changes:
                 GitIcons.draw(.changes, in: iconRect, on: canvas, scale: scale, color: fg, alpha: dim)
                 label("\(g.changes)", text, pixels: pixels, semibold: true, alpha: dim)
             }

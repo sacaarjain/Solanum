@@ -22,6 +22,9 @@ final class EditorItem {
         return nil
     }
 
+    /// What its sub-tab says: Web Pages' is named after the site it shows, as on the Mac.
+    var shownTitle: String { (panel as? WebPagesPanel)?.site?.name ?? title }
+
     /// Its file's gone from disk (saving puts it back): its sub-tab is struck through in red, as the Mac's and VS Code's.
     var isDeleted: Bool { (panel as? FileEditorPanel)?.deletedOnDisk == true }
 
@@ -145,7 +148,7 @@ struct EditorStrip {
 
     private var widths: [Float] {
         items.map { item in
-            let units = Array(item.title.utf16)
+            let units = Array(item.shownTitle.utf16)
             let text = sol_canvas_measure_label(canvas.raw, units, Int32(units.count), Self.pixels * scale, 0)
             return min(max(text + 56 * scale, 90 * scale), 260 * scale).rounded()
         }
@@ -259,7 +262,7 @@ struct EditorStrip {
             if !(item.fileName.map { FileIcons.draw(name: $0, directory: false, x: r.x + 8 * scale, y: (r.midY - side / 2).rounded(), size: side, on: canvas, alpha: faint) } ?? false) {
                 sol_canvas_draw_icon(c, r.x + 6 * scale, r.y, 18 * scale, r.height, item.glyph, 10.5 * scale, isActive ? TerminalPalette.accent : fg, (isActive ? 0.95 : 0.55) * faint)
             }
-            let units = Array(item.title.utf16)
+            let units = Array(item.shownTitle.utf16)
             let gone = item.isDeleted, ink = gone ? TerminalPalette.ansi[1] : fg, inkAlpha: Float = (gone ? (isActive ? 1 : 0.75) : (isActive ? 1 : 0.6)) * faint
             sol_canvas_draw_label(c, r.x + 28 * scale, r.y, r.width - 52 * scale, r.height, units, Int32(units.count), Self.pixels * scale, 0, ink, inkAlpha)
             if gone {

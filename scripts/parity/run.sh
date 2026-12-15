@@ -94,7 +94,7 @@ project_states="pretend-claude:done,worker-pretend:w1:working:120:14:0:Edit Sour
 # Each sets: session, placement (edge | over), actions, and optionally theme and delay.
 
 scene() {
-  side=files project=0 placement=edge actions="" theme="" delay=7
+  side=files project=0 placement=edge actions="" theme="" delay=7 chat=false
   case "$1" in
     agents-empty) side=agents ;;
     agents-project) side=agents project=1; actions="$project_states" ;;
@@ -109,10 +109,10 @@ scene() {
     edge-folded) project=1; actions="$project_states" ;;
     edge-open) project=1; actions="$project_states,pill-fold" ;;
     review) project=1 placement=over; actions="$project_states,review-open" ;;
-    chat) actions="chat-transcript:$scratch/chat.jsonl,pane-feed:$status_screen,chat-read-mode,chat-attach:$picture,chat-type:[Image #1] see this" ;;
+    chat) chat=true; actions="chat-transcript:$scratch/chat.jsonl,pane-feed:$status_screen,chat-read-mode,chat-attach:$picture,chat-type:[Image #1] see this" ;;
     # (The shell's prompt is in first: drawn after the question, it would be what the screen ends with.)
-    chat-question) delay=10; actions="sleep:2,chat-transcript:$scratch/chat.jsonl,chat-question,sleep:1,pane-feed:$ask_screen,chat-question" ;;
-    chat-picture) theme="Parity Picture"; actions="chat-transcript:$scratch/chat.jsonl,pane-feed:$status_screen,chat-read-mode" ;;
+    chat-question) chat=true delay=10; actions="sleep:2,chat-transcript:$scratch/chat.jsonl,chat-question,sleep:1,pane-feed:$ask_screen,chat-question" ;;
+    chat-picture) chat=true theme="Parity Picture"; actions="chat-transcript:$scratch/chat.jsonl,pane-feed:$status_screen,chat-read-mode" ;;
     web) actions="ext-page:web-pages,web-open:Docs" ;;
     web-add) actions="ext-page:web-pages,web-sheet" ;;
     new-project) side=agents; actions="new-project-sheet" ;;
@@ -128,7 +128,8 @@ for name in ${SCENES:-$all}; do
   scene "$name"
   cfg="$work/mac/$name.config"
   rm -rf "$cfg" && mkdir -p "$cfg/extensions/web-pages" "$cfg/themes"
-  printf 'pill-placement = %s\nclaude-chat = true\n' "$placement" > "$cfg/config"
+  # Claude Code shows as its chat only in the chat scenes (the project's Lead shows its terminal, under its header).
+  printf 'pill-placement = %s\nclaude-chat = %s\n' "$placement" "$chat" > "$cfg/config"
   [ -n "$theme" ] && printf 'theme = %s\n' "$theme" >> "$cfg/config"
   echo '{"installed":["web-pages"]}' > "$cfg/extensions.json"
   echo '{"sites":[{"id":"parity-docs","name":"Docs","pinned":true,"pins":{},"url":"http://127.0.0.1:9/"}]}' > "$cfg/extensions/web-pages/sites.json"

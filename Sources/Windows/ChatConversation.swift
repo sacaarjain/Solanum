@@ -591,18 +591,19 @@ extension ChatController {
             let bw = badge()
             b.text(reason, x: x + 20 * s + nameW + bw + 12 * s, y: y, width: max(0, inner - nameW - bw - 12 * s), pixels: ChatLook.small * s, color: ChatLook.dim)
         }
+        // Each worker on a line, as the Mac's: where it works (its own worktree and branch, or the Lead's folder and its
+        // files, Core's words) and why it's a worker of its own.
         for wk in plan.workers {
+            let chip = ChatText.planChip(wk, in: plan)
             row(wk.name, badge: {
-                plan.worktrees
-                    ? b.badge("own worktree", glyph: 0xE8CB, color: ChatLook.yellow, x: x + 20 * s + nameW, y: y)
-                    : b.badge("same folder" + (wk.files.isEmpty ? "" : " · " + wk.files.joined(separator: ", ")), glyph: 0xF57C, color: ChatLook.blue,
-                              x: x + 20 * s + nameW, y: y, maxWidth: inner - nameW - 80 * s)
+                b.badge(chip.text, glyph: chip.own ? 0xE8CB : 0xF57C, color: chip.own ? 0xE8B93C : 0x78AAFF, x: x + 20 * s + nameW, y: y,
+                        maxWidth: max(120 * s, (inner - nameW) * 0.55))
             }, reason: ChatText.why(wk))
-            y += 32 * s
+            y += 30 * s
         }
         if !plan.keep.isEmpty {
             row("Lead", badge: { b.badge("kept here", color: nil, x: x + 20 * s + nameW, y: y) }, reason: plan.keep.replacingOccurrences(of: "\n", with: " "))
-            y += 32 * s
+            y += 30 * s
         }
         y += 4 * s
         if let state {
@@ -684,9 +685,9 @@ extension ChatController {
             var nx = x + 34 * s
             nx += b.text(wk.name, x: nx, y: y, width: inner * 0.4, pixels: ChatLook.body * s, flags: 1) + 10 * s
             if let br = wk.branch {
-                nx += b.badge(br, glyph: 0xE8CB, color: ChatLook.yellow, x: nx, y: y, maxWidth: inner * 0.45) + 10 * s
+                nx += b.badge(br, glyph: 0xE8CB, color: 0xE8B93C, x: nx, y: y, maxWidth: inner * 0.45) + 10 * s
             } else if wk.shared {
-                nx += b.badge("same folder", glyph: 0xF57C, color: ChatLook.blue, x: nx, y: y) + 10 * s
+                nx += b.badge("Lead's folder", glyph: 0xF57C, color: 0x78AAFF, x: nx, y: y) + 10 * s
             }
             if wk.added + wk.removed > 0 {
                 let a = "+\(wk.added)", d = " −\(wk.removed)"
