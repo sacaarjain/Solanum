@@ -3596,6 +3596,19 @@ final class TerminalWindow {
         wireWebPages(panel)
         openEditor(EditorItem(key: ext.id, title: ext.pageTitle, glyph: ext.glyph, panel: panel), in: pane, focus: focus)
     }
+    /// A page an agent opened (AgentPagesWindows.swift) in a tab of its own: the page alone, as a file's tab shows,
+    /// left where it is (in the background unless the agent asked to show it).
+    func showAgentWebPage(_ use: AgentPageUse, in pane: TerminalPane, focus: Bool) -> WebPagesPanel? {
+        WebPagesPanel.starting = use
+        showWebPages(site: use.site, in: pane, focus: focus)
+        WebPagesPanel.starting = nil
+        guard let panel = pane.editors.first(where: { $0.key == WindowsExtensions.webPages.id })?.panel as? WebPagesPanel else { return nil }
+        pane.showsTerminal = false
+        if focus { setEditorFocus(true, in: pane) }
+        layoutChanged()
+        detailsChanged()
+        return panel
+    }
     func invalidateForWebPages() { invalidate() }
     func showMenuForWebPages(_ items: [MenuItem], x: Float, y: Float) { openMenu(items, x: x, y: y, above: false) }
     func askForWebPages(placeholder: String, text: String, live: @escaping (String) -> [PaletteItem]) {

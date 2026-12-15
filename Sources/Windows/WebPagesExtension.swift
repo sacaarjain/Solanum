@@ -90,7 +90,8 @@ enum WebPagesStore {
     /// Where each site was last, by its id, so going back to it goes back there.
     nonisolated(unsafe) static var lastURL: [String: String] = [:]
 
-    static func site(_ id: String?) -> WebSite? { id.flatMap { id in sites.first { $0.id == id } } }
+    /// A saved site, or a page an agent opened by address (AgentPagesWindows.swift).
+    static func site(_ id: String?) -> WebSite? { id.flatMap { id in sites.first { $0.id == id } ?? agentSites[id]?.site } }
 
     /// Saves them; a problem writing the file is the message, else nil.
     @discardableResult
