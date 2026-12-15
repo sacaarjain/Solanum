@@ -30,6 +30,7 @@ enum TerminalSearch {
         let caseSensitive = query.contains { $0.isUppercase }
         let opts: NSString.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
         let (commandCols, promptLines) = scope == .all ? ([:], []) : commandAndPromptLines(terminal)
+        let ascii = query.utf8.allSatisfy { $0 >= 0x20 && $0 < 0x7F } ? query.utf8.map { caseSensitive ? UInt32($0) : lowercased(UInt32($0)) } : nil
         var out: [SearchMatch] = []
         var a = terminal.firstAbs
         while a <= terminal.lastAbs {
@@ -45,6 +46,10 @@ enum TerminalSearch {
                 minCol = 0
             }
             guard let l = terminal.line(abs: a) else { continue }
+            if let ascii, let found = plainMatches(ascii, caseSensitive: caseSensitive, in: l) {
+                for x in found where x >= minCol { out.append(SearchMatch(line: a, start: x, end: x + ascii.count - 1)) }
+                continue
+            }
             var s = ""
             var map: [Int] = []
             for x in 0..<l.cells.count {
@@ -66,6 +71,29 @@ enum TerminalSearch {
             }
         }
         return out
+    }
+
+    @inline(__always) private static func lowercased(_ c: UInt32) -> UInt32 { c >= 0x41 && c <= 0x5A ? c + 32 : c }
+
+    /// Where plain ASCII `query` (lowercased unless case matters) is on a line that's all plain ASCII too, which is
+    /// nearly all of them: compared cell by cell, without making a string of each. Nil for any other line.
+    private static func plainMatches(_ query: [UInt32], caseSensitive: Bool, in l: Line) -> [Int]? {
+        l.cells.withUnsafeBufferPointer { cells in
+            var out: [Int] = []
+            for c in cells where c.ch >= 0x7F || c.width != 1 || (c.ch < 0x20 && c.ch != 0) { return nil }
+            @inline(__always) func at(_ x: Int) -> UInt32 {
+                let c = cells[x].ch == 0 ? 0x20 : cells[x].ch
+                return caseSensitive ? c : lowercased(c)
+            }
+            let n = query.count
+            var x = 0
+            scan: while x + n <= cells.count {
+                for k in 0..<n where at(x + k) != query[k] { x += 1; continue scan }
+                out.append(x)
+                x += n
+            }
+            return out
+        }
     }
 
     /// As `matches(_:in:scope:)`, with VS Code's toggles (Windows' bar has them): case as asked rather than by the
