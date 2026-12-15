@@ -1810,8 +1810,9 @@ final class WindowRootView: NSView {
     private(set) var columns: [TabColumn] = []
     let sidebar = FileSidebarView()
     let sidebarHandle = SidebarResizeHandle()
-    /// Holds the right sidebar (see init).
-    let rightSidebarClip = FlippedView()
+    /// Holds the right sidebar (see init). Only the sidebar in it takes the pointer: the clip covers the window, and
+    /// as a view of its own it took every click and pointer move over the terminals and chat.
+    let rightSidebarClip = PassThroughView()
     let rightSidebar: FileSidebarView = {
         let s = FileSidebarView()
         s.showsModeSwitch = false
@@ -5341,5 +5342,14 @@ final class TabBarView: NSView, NSTextFieldDelegate {
     override func otherMouseUp(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         if let i = tabIndex(at: p) { controller?.closeTab(at: i) }
+    }
+}
+
+/// A flipped view that holds others without being hit itself: points not on a subview go on to the views under it.
+final class PassThroughView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === self ? nil : hit
     }
 }

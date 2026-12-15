@@ -491,7 +491,7 @@ final class AgentsPillController {
         }
         self.shown = shown
         // Over another tab: its line goes to that tab's agent.
-        if moved { pill.needsDisplay = true }
+        pill.hostTab = host?.tab
         card.isHidden = !shown || expanded || Config.shared.pillsOnEdge
         // The terminal it's over places it (and moves its files-changed pill under it); the one it left moves its own back up.
         if moved { old?.needsLayout = true }
@@ -719,6 +719,8 @@ final class AgentsPill: PageCanvas {
     private static let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
     private static let maxDots = 10
     var onClick: (() -> Void)?
+    /// The tab it's drawn over (its host terminal's, or the page's): the line goes under that tab's agent's dot.
+    weak var hostTab: TabSession? { didSet { if hostTab !== oldValue { needsDisplay = true } } }
 
     /// How lit the pulse is (0 to 1), as news comes.
     var pulse: CGFloat = 0
@@ -875,7 +877,7 @@ final class AgentsPill: PageCanvas {
         text(label, Self.font, th.foreground, x: 32, y: ty, width: r.width - 32)
         var x = 32 + PageCanvas.textWidth(label, Self.font) + 8
         let s = spots
-        let mine = (window?.windowController as? TerminalWindowController)?.activeTab?.panes.map(ObjectIdentifier.init) ?? []
+        let mine = hostTab?.panes.map(ObjectIdentifier.init) ?? []
         var mineAt: CGFloat?
         // Each agent's dot (or a folded project's), a project's (or group's) together under a short line in its chip's
         // color, so other projects' agents read as theirs.
