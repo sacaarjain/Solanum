@@ -164,15 +164,12 @@ extension Projects {
     /// Tells the Lead when the workers pass 80% of the project's budget, and at 100% tells those working to commit and
     /// stop, interrupting any still working a little later.
     static func keepBudget(_ p: ProjectInfo) {
-        guard p.budgetTokens > 0 else { return }
         let workers = projectWorkers(p)
         let used = usage(of: p).total
-        let level = ProjectUsage.level(used: used, budget: p.budgetTokens)
-        guard level > p.budgetLevel else { return }
-        p.budgetLevel = level
-        if level == .warned {
-            let top = workers.map { ($0.info.name, $0.info.usage.sum.total) }.sorted { $0.1 > $1.1 }.prefix(4).map { (name: $0.0, tokens: $0.1) }
-            p.pending.append(ProjectUsage.warning(used: used, budget: p.budgetTokens, top: Array(top)))
+        guard let step = ProjectUsage.step(used: used, budget: p.budgetTokens, level: &p.budgetLevel,
+                                           workers: workers.map { (name: $0.info.name, tokens: $0.info.usage.sum.total) }) else { return }
+        if case .warn(let warning) = step {
+            p.pending.append(warning)
             deliverSoon()
             return
         }
@@ -197,87 +194,24 @@ extension Projects {
 
     // MARK: Collisions
 
-    /// Each worker's changed files and lines (against the commit it started from), and the Lead's uncommitted ones, compared
-    /// (off the main thread).
-    /// Nil while the Lead's folder is partway through a merge, rebase, cherry-pick or revert: what git has put in its working
-    /// tree then isn't the Lead's own work, and would read as every merged file colliding.
-    /// Also each worker's base as it is now (where its branch meets the nearest of the repository's own branches), for the
-    /// worker to take when it's moved (reset or rebased onto another branch), so its diff, line counts and report do too.
+    /// Workers' changes compared (off the main thread): ProjectCollisions.compare, with this app's shell.
     static func compareChanges(workers: [(name: String, folder: String, base: String)], lead: String?) -> (collisions: [ProjectCollisions.Collision]?, bases: [String: String]) {
-        var bases: [String: String] = [:]
-        if let lead {
-            let busy = "g=$(git rev-parse --git-dir 2>/dev/null) || exit 1; for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do [ -e \"$g/$f\" ] && exit 0; done; exit 1"
-            if sh(busy, in: lead, timeout: 5).ok { return (nil, bases) }
-        }
-        func changes(_ script: String, in dir: String, worker: String? = nil) -> [String: [ProjectCollisions.Hunk]] {
-            var out = sh(script, in: dir, timeout: 20).out
-            if let worker, let cut = out.firstIndex(of: "\u{1F}") {
-                let b = out[..<cut].trimmingCharacters(in: .whitespacesAndNewlines)
-                if b.count >= 7, b.allSatisfy(\.isHexDigit) { bases[worker] = b }
-                out = String(out[out.index(after: cut)...])
-            }
-            let parts = out.components(separatedBy: "\u{1E}")
-            let new = parts.count > 1 ? parts[1].split(separator: "\n").map(String.init) : []
-            return ProjectCollisions.hunks(parts[0], new: new)
-        }
-        var all: [(who: String, files: [String: [ProjectCollisions.Hunk]])] = []
-        for w in workers where FileManager.default.fileExists(atPath: w.folder) {
-            // Its own work: from where its branch meets the nearest of the repository's own branches (its start, unless it
-            // was reset or rebased onto another, like main), so a worker moved onto another base isn't taken to have
-            // changed everything between the two.
-            let base = "b=\(shellQuote(w.base)); best=$(git merge-base HEAD \"$b\" 2>/dev/null || echo \"$b\"); n=$(git rev-list --count \"$best\"..HEAD 2>/dev/null || echo 999999); "
-                + "for r in $(git for-each-ref --format='%(refname:short)' refs/heads | grep -v '^solanum/'); do m=$(git merge-base HEAD \"$r\" 2>/dev/null) || continue; "
-                + "c=$(git rev-list --count \"$m\"..HEAD 2>/dev/null) || continue; if [ \"$c\" -lt \"$n\" ]; then n=$c; best=$m; fi; done; "
-            let script = base + "printf '%s\\037' \"$best\"; git diff -U0 --no-color --no-ext-diff \"$best\" 2>/dev/null; printf '\\036'; git ls-files --others --exclude-standard"
-            let files = changes(script, in: w.folder, worker: w.name)
-            if !files.isEmpty { all.append((w.name, files)) }
-        }
-        guard all.count + (lead == nil ? 0 : 1) >= 2 else { return ([], bases) }
-        if let lead {
-            let script = "cd \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\" && git diff -U0 --no-color --no-ext-diff HEAD 2>/dev/null; printf '\\036'; git ls-files --others --exclude-standard 2>/dev/null"
-            let files = changes(script, in: lead)
-            if !files.isEmpty { all.append((ProjectCollisions.lead, files)) }
-        }
-        // A file that's the same on both sides (one took the other's commit, say) merges without a word from git: left out.
-        let folders = Dictionary(workers.map { ($0.name, $0.folder) }, uniquingKeysWith: { a, _ in a })
-        func blob(_ who: String, _ file: String) -> String? {
-            guard let dir = who == ProjectCollisions.lead ? lead.map({ sh("git rev-parse --show-toplevel", in: $0, timeout: 5).out.trimmingCharacters(in: .whitespacesAndNewlines) }) : folders[who],
-                  !dir.isEmpty else { return nil }
-            let r = sh("git hash-object -- \(shellQuote(file)) 2>/dev/null", in: dir, timeout: 5)
-            let h = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
-            return r.ok && !h.isEmpty ? h : nil
-        }
-        let found = ProjectCollisions.find(all).filter { c in
-            guard let a = blob(c.a, c.file), let b = blob(c.b, c.file) else { return true }
-            return a != b
-        }
-        return (found, bases)
+        ProjectCollisions.compare(workers: workers, lead: lead, sh: shell)
+    }
+
+    /// `sh` as Core's shared code takes it.
+    static let shell: ProjectShell = { script, folder, timeout in
+        let r = sh(script, in: folder, timeout: timeout)
+        return (r.ok, r.out)
     }
 
     /// The collisions found, kept for the UI; each pair and file the Lead hasn't been told of, told.
     static func noteCollisions(_ found: [ProjectCollisions.Collision], in p: ProjectInfo) {
-        // Only workers still in the project (one merged or closed while this was being read is gone).
         let here = Set(projectWorkers(p).map(\.info.name) + [ProjectCollisions.lead])
-        var found = found.filter { here.contains($0.a) && here.contains($0.b) }
-        var told = false
-        // A pair overlapping in that many files isn't two workers' work meeting (one's branch moved, or the Lead's checkout
-        // is mid-way through something): one line about it, not a warning for each file.
-        let pairs = Dictionary(grouping: found) { "\($0.a)\u{0}\($0.b)" }
-        for (key, list) in pairs where list.count > 40 {
-            found.removeAll { "\($0.a)\u{0}\($0.b)" == key }
-            guard p.collisionsTold.insert("bulk:" + key).inserted, let c = list.first else { continue }
-            let who = c.b == ProjectCollisions.lead ? "\(c.a) and your checkout" : "\(c.a) and \(c.b)"
-            p.pending.append("[Solanum] \(who) seem to overlap in \(list.count) files, too many to be their own work meeting (a branch reset or rebased onto another, or a checkout partway through a merge); left out of the collision warnings.")
-            told = true
-        }
-        p.collisions = found
-        for c in found where p.collisionsTold.insert(c.key).inserted {
-            // Told it overlaps, there's no need to say again that they're apart.
-            if c.lines == nil, p.collisionsTold.contains(ProjectCollisions.Collision(a: c.a, b: c.b, file: c.file, lines: 1...1).key) { continue }
-            p.pending.append(ProjectCollisions.message(c))
-            told = true
-        }
-        if told { deliverSoon() }
+        let sifted = ProjectCollisions.sift(found, here: here, told: &p.collisionsTold)
+        p.collisions = sifted.kept
+        p.pending += sifted.messages
+        if !sifted.messages.isEmpty { deliverSoon() }
     }
 
     // MARK: Notes and messages
@@ -314,17 +248,15 @@ extension Projects {
 
     /// Notes a worker hasn't seen, put before a message for it (and so seen).
     static func withNotes(_ message: String, for w: WorkerInfo) -> String {
-        guard !w.unreadNotes.isEmpty else { return message }
-        let notes = ProjectNotes.message(w.unreadNotes)
+        let text = ProjectNotes.withNotes(message, unread: w.unreadNotes)
         w.unreadNotes = []
-        return notes + "\n\n" + message
+        return text
     }
 
     /// post_note: a fact for the whole project, from the Lead or a worker.
     static func postNote(_ req: ProjectTools.Request) -> Data {
         let text = (req.args["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return ProjectTools.reply("Say what the note is (text).", error: true) }
-        guard text.count <= ProjectNotes.maxLength else { return ProjectTools.reply("Notes are for short facts (at most \(ProjectNotes.maxLength) characters); tell_worker or tell_lead for more.", error: true) }
+        if let why = ProjectNotes.refusal(text) { return ProjectTools.reply(why, error: true) }
         return onMain {
             guard let pane = caller(req) else { return notInSolanum }
             guard let tab = pane.tab, let p = tab.group?.project, tab.worker != nil || pane.paneID == p.leadPane else {
@@ -332,18 +264,16 @@ extension Projects {
             }
             let from = tab.worker?.name ?? "the Lead"
             let note = ProjectNotes.Note(from: from, text: text, at: Date())
-            p.notes.append(note)
-            if p.notes.count > ProjectNotes.maxNotes { p.notes.removeFirst(p.notes.count - ProjectNotes.maxNotes) }
+            p.notes = ProjectNotes.adding(note, to: p.notes)
             let others = projectWorkers(p).filter { $0.info !== tab.worker }
             for w in others { w.info.unreadNotes.append(note) }
             if tab.worker != nil {
-                p.pending.append("[Solanum] Note from \"\(from)\" on the project's board: \(text)")
+                p.pending.append(ProjectNotes.leadCopy(from: from, text: text))
                 deliverSoon()
             }
             deliverNotes()
             startEngine()
-            let who = others.isEmpty ? "no other workers yet" : others.map(\.info.name).joined(separator: ", ")
-            return ProjectTools.reply("Posted. It goes to \(who)\(tab.worker != nil ? " and the Lead" : ""): those working get it as they go, the rest with their next message.")
+            return ProjectTools.reply(ProjectNotes.posted(to: others.map(\.info.name), lead: tab.worker != nil))
         }
     }
 
@@ -373,9 +303,10 @@ extension Projects {
 
     /// start_workers', propose_plan's or project_settings' checks and budget_tokens, kept in the project.
     static func applySettings(_ args: [String: Any], to p: ProjectInfo) {
-        if let c = args["checks"] as? String { p.checks = c.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if let b = ProjectWaits.number(args["budget_tokens"]).map({ Int($0) }) {
-            p.budgetTokens = max(0, b)
+        let set = ProjectSettings.parse(args)
+        if let c = set.checks { p.checks = c }
+        if let b = set.budget {
+            p.budgetTokens = b
             // Raised or lowered, it's told (and kept) again from where it stands now.
             p.budgetLevel = .under
             keepBudget(p)
@@ -384,16 +315,7 @@ extension Projects {
     }
 
     static func settingsText(_ p: ProjectInfo) -> String {
-        var lines = ["Project \"\(p.name)\":"]
-        lines.append(p.checks.isEmpty ? "- Checks: none (checks sets a command run in each worker's folder when it reports)." : "- Checks: \(p.checks), run in each worker's folder when it reports.")
-        let used = usage(of: p)
-        if p.budgetTokens > 0 {
-            let pct = Int((Double(used.total) / Double(p.budgetTokens) * 100).rounded())
-            lines.append("- Budget: \(ProjectReports.tokens(p.budgetTokens)) tokens; the workers have used \(ProjectReports.tokens(used.total)) (\(pct)%)" + (p.budgetLevel == .spent ? ", so it's spent: new workers won't start until it's raised." : "."))
-        } else {
-            lines.append("- Budget: none; the workers have used \(ProjectReports.tokens(used.total)) tokens.")
-        }
-        return lines.joined(separator: "\n")
+        ProjectSettings.text(project: p.name, checks: p.checks, budget: p.budgetTokens, used: usage(of: p).total, spent: p.budgetLevel == .spent)
     }
 
     // MARK: Warm start
@@ -503,7 +425,7 @@ extension Projects {
         jobCount += 1
         let id = "job-\(jobCount)"
         jobLock.unlock()
-        guard running < 12 else { return .failure(.init("12 of wait_for's jobs are still running; wait on those (job) before starting more.")) }
+        guard running < ProjectWaits.maxJobs else { return .failure(.init(ProjectWaits.tooManyJobs)) }
         let dir = (tempFolder as NSString).appendingPathComponent("solanum-jobs")
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let log = (dir as NSString).appendingPathComponent("\(id)-\(getpid()).log")
@@ -540,10 +462,7 @@ extension Projects {
     /// A finished job, for Claude.
     static func jobResult(_ j: Job) -> String {
         let output = (try? String(contentsOfFile: j.log, encoding: .utf8)) ?? ""
-        let took = ProjectChecks.short((j.ended ?? Date()).timeIntervalSince(j.started))
-        let tail = ProjectChecks.tail(output, lines: 30)
-        let status = j.exit == 0 ? "succeeded (exit 0)" : "failed (exit \(j.exit ?? -1))"
-        return "\(j.what) \(status) after \(took) (\(j.id)).\n" + (tail.isEmpty ? "(It printed nothing.)" : "Its last lines:\n" + tail) + "\n(All of its output: \(j.log))"
+        return ProjectWaits.jobResult(id: j.id, what: j.what, exit: j.exit, seconds: (j.ended ?? Date()).timeIntervalSince(j.started), output: output, log: j.log)
     }
 
     /// Whether the MCP process that made the call on this thread has gone (Claude Code ended, or gave up on the call).
@@ -605,63 +524,42 @@ extension Projects {
             var env: [String: String] = [:]
             if let w = me.worker, let p = me.project { env = WorkerLaunch.environment(name: w.name, index: w.index, env: p.env) }
             let script = ask.command ?? ProjectWaits.githubScript(ask.githubRun ?? "latest")
-            let what = ask.command.map { "`\($0.count > 80 ? String($0.prefix(80)) + "…" : $0)`" } ?? "GitHub Actions run \(ask.githubRun ?? "latest")"
+            let what = ProjectWaits.jobName(ask)
             switch startJob(script, what: what, in: me.folder, env: env) {
             case .failure(let e): return ProjectTools.reply(e.message, error: true)
             case .success(let j): job = j
             }
         }
 
-        let path = ask.path.map { $0.hasPrefix("/") ? $0 : (me.folder as NSString).appendingPathComponent($0) }
-        var pathWas = path.map { ProjectWaits.signature($0) }
-        let branchScript = ask.branch.map { "git rev-parse -q --verify \(shellQuote($0 + "^{commit}")) || echo none" }
-        var branchWas = branchScript.map { sh($0, in: me.folder, timeout: 10).out.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if branchWas == "none", let b = ask.branch, !sh("git rev-parse --git-dir", in: me.folder, timeout: 10).ok {
-            return ProjectTools.reply("Your folder isn't in a git repository, so there's no branch \(b) to watch.", error: true)
-        }
         if ask.messages { onMain { waiters[me.pane] = waiters[me.pane] ?? [] } }
         defer { if ask.messages { onMain { waiters[me.pane] = nil } } }
         if ask.messages || ask.worker != nil { onMain { startEngine() } }
 
-        let start = Date()
-        let deadline = start.addingTimeInterval(ask.timeout)
-        var tick = 0
-        while Date() < deadline {
-            Thread.sleep(forTimeInterval: 1)
-            tick += 1
-            if callerGone() { return ProjectTools.reply("(The call was given up.)", error: true) }
-            if let r = takeReports() { return ProjectTools.reply(r) }
-            if let w = ask.worker, w != "any", let p = me.project {
-                let gone: String? = onMain {
+        var watch = ProjectWaits.Watch()
+        watch.gone = callerGone
+        watch.folder = me.folder
+        watch.sh = shell
+        watch.path = ask.path.map { ($0, $0.hasPrefix("/") ? $0 : (me.folder as NSString).appendingPathComponent($0)) }
+        if ask.worker != nil { watch.reports = takeReports }
+        if let w = ask.worker, w != "any", let p = me.project {
+            watch.workerGone = {
+                onMain {
                     guard let t = projectWorkers(p).first(where: { $0.info.name == w })?.tab else { return "\(w) isn't in the project any more (merged, discarded or its tab closed)." }
                     return t.focusedPane.exited ? "\(w)'s tab's shell has ended." : nil
                 }
-                if let g = gone { return ProjectTools.reply(g) }
             }
-            if let j = job, j.exit != nil { return ProjectTools.reply(jobResult(j)) }
-            if ask.messages {
-                let got: [String] = onMain {
+        }
+        if let j = job { watch.job = { j.exit != nil ? jobResult(j) : nil } }
+        if ask.messages {
+            watch.messages = {
+                onMain {
                     let m = waiters[me.pane] ?? []
                     if !m.isEmpty { waiters[me.pane] = [] }
                     return m
                 }
-                if !got.isEmpty { return ProjectTools.reply(got.joined(separator: "\n\n")) }
-            }
-            if let p = path, tick % 2 == 0, let was = pathWas {
-                let now = ProjectWaits.signature(p)
-                if now != was { return ProjectTools.reply("\(ask.path ?? p) \(ProjectWaits.change(from: was, to: now)).") }
-                pathWas = now
-            }
-            if let s = branchScript, let b = ask.branch, tick % 5 == 0, let was = branchWas {
-                let now = sh(s, in: me.folder, timeout: 10).out.trimmingCharacters(in: .whitespacesAndNewlines)
-                if now != was {
-                    if now == "none" { return ProjectTools.reply("Branch \(b) is gone (it was at \(was.prefix(10))).") }
-                    let log = sh("git log --oneline -5 \(was == "none" ? "" : shellQuote(was) + "..")\(shellQuote(now))", in: me.folder, timeout: 10).out.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return ProjectTools.reply("Branch \(b) " + (was == "none" ? "appeared, at \(now.prefix(10))" : "moved from \(was.prefix(10)) to \(now.prefix(10))") + (log.isEmpty ? "." : ":\n" + log))
-                }
-                branchWas = now
             }
         }
-        return ProjectTools.reply(ProjectWaits.stillWaiting(ask, after: Date().timeIntervalSince(start), job: job?.id))
+        let r = ProjectWaits.watch(ask, watch, job: job?.id)
+        return ProjectTools.reply(r.text, error: r.error)
     }
 }

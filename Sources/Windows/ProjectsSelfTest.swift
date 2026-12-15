@@ -40,6 +40,17 @@ enum ProjectsSelfTest {
         var worker: TerminalPane?
         var tabsBefore = 0
         let probe = Probe()
+        // A second caller, for a call that waits (wait_for) while the first makes another.
+        let waiting = Probe()
+        var jobID = ""
+        var budgetSaid: [String] = []
+        var reportText = ""
+        var collided = false
+        let devHome = NSTemporaryDirectory() + "solanum-claude-home-\(GetCurrentProcessId())"
+        let leadSession = "0f0e0d0c-1111-2222-3333-444455556666"
+        var forkCopy = ""
+        func project(_ pane: TerminalPane?) -> ProjectInfo? { pane.flatMap { ProjectBook.led(by: $0) } }
+        func info(_ name: String, of pane: TerminalPane?) -> WorkerInfo? { project(pane)?.workers.first { $0.name == name } }
         // The relay: Solanum-test --mcp solanum, as Claude Code runs it, its answers as they come.
         var relay: HiddenProcess?
         let lock = NSLock()
@@ -156,6 +167,128 @@ enum ProjectsSelfTest {
             ("projects: list_agents answers", {
                 probe.ask("list_agents", [:], for: lead)
             }, { probe.reply?.error == false }),
+
+            // The coordination engine: notes, settings, the budget, wait_for, messages between members, context.
+            ("projects: post_note from the Lead goes to the worker's unread notes", {
+                probe.ask("post_note", ["text": "The API returns ISO dates now."], for: lead)
+            }, { probe.says("Posted. It goes to w1") && info("w1", of: lead)?.unreadNotes.count == 1 && project(lead)?.notes.count == 1 }),
+            ("projects: read_notes from the worker shows the board, and it's seen", {
+                probe.ask("read_notes", [:], for: worker)
+            }, { probe.says("- the Lead (just now): The API returns ISO dates now.") && info("w1", of: lead)?.unreadNotes.isEmpty == true }),
+            ("projects: a worker's note goes to the Lead too", {
+                probe.ask("post_note", ["text": "Renamed load to restore."], for: worker)
+            }, { probe.says("Posted. It goes to no other workers yet and the Lead") && project(lead)?.pending.contains("[Solanum] Note from \"w1\" on the project's board: Renamed load to restore.") == true }),
+            ("projects: project_settings sets the checks and the budget, and says so", {
+                probe.ask("project_settings", ["checks": "echo checked", "budget_tokens": 1_000_000], for: lead)
+            }, {
+                probe.says("- Checks: echo checked, run in each worker's folder") && probe.says("- Budget: 1.0M tokens")
+                    && project(lead)?.checks == "echo checked" && project(lead)?.budgetTokens == 1_000_000
+            }),
+            ("projects: project_settings is only the Lead's", {
+                probe.ask("project_settings", [:], for: worker)
+            }, { probe.says("Only a project's Lead has its settings", error: true) }),
+            ("projects: the budget warns the Lead at 80%, and at 100% says it's spent", {
+                guard let p = project(lead), let w = info("w1", of: lead) else { return }
+                p.budgetTokens = 1000
+                p.budgetLevel = .under
+                func used(_ id: String, _ n: Int) {
+                    w.usage.feed(Data("{\"type\":\"assistant\",\"message\":{\"id\":\"\(id)\",\"usage\":{\"input_tokens\":\(n),\"output_tokens\":0}}}\n".utf8))
+                    Projects.keepBudget(p)
+                }
+                let before = p.pending.count
+                used("m1", 850)
+                used("m2", 200)
+                budgetSaid = Array(p.pending.dropFirst(before))
+            }, {
+                budgetSaid.count == 2 && budgetSaid[0].contains("Your workers have used 850 of the project's 1k-token budget (85%): w1 850")
+                    && budgetSaid[1].contains("whole budget") && budgetSaid[1].contains("None was working") && project(lead)?.budgetLevel == .spent
+            }),
+            ("projects: with the budget spent, start_workers starts none", {
+                probe.ask("start_workers", ["workers": [["name": "w9", "task": "More."]], "worktrees": false], for: lead)
+            }, { probe.says("The project's token budget is spent", error: true) && info("w9", of: lead) == nil }),
+            ("projects: project_settings takes the budget off", {
+                probe.ask("project_settings", ["budget_tokens": 0, "checks": ""], for: lead)
+            }, { probe.says("- Budget: none") && probe.says("- Checks: none") && project(lead)?.budgetLevel == .under }),
+            ("projects: wait_for runs a command and says how it ended", {
+                probe.ask("wait_for", ["command": "echo waited-ok", "timeout_seconds": 60], for: lead)
+            }, { probe.says("`echo waited-ok` succeeded (exit 0)") && probe.says("waited-ok\n(All of its output:") }),
+            ("projects: a command still running at the timeout keeps running as a job", {
+                probe.ask("wait_for", ["command": "sleep 8; echo late-ok; exit 4", "timeout_seconds": 5], for: lead)
+            }, {
+                guard probe.says("keeps running: wait_for job"), let text = probe.reply?.text,
+                      let r = text.range(of: #"job-\d+"#, options: .regularExpression) else { return false }
+                jobID = String(text[r])
+                return true
+            }),
+            ("projects: wait_for job waits on it to the end", {
+                probe.ask("wait_for", ["job": jobID], for: lead)
+            }, { probe.says("failed (exit 4)") && probe.says("late-ok") && probe.says("(\(jobID))") }),
+            ("projects: wait_for a path returns when it appears", {
+                guard let folder = lead?.terminal.cwd else { return }
+                let file = WindowsPath.join(folder, "solanum-waited-\(GetCurrentProcessId()).txt")
+                probe.ask("wait_for", ["path": "solanum-waited-\(GetCurrentProcessId()).txt", "timeout_seconds": 30], for: lead)
+                Projects.later(2.5) { FileManager.default.createFile(atPath: file, contents: Data("x".utf8)) }
+                Projects.later(8) { try? FileManager.default.removeItem(atPath: file) }
+            }, { probe.says("solanum-waited-\(GetCurrentProcessId()).txt appeared.") }),
+            ("projects: tell_lead from the worker, for the Lead to wait for", {
+                probe.ask("tell_lead", ["message": "ready for review"], for: worker)
+            }, { probe.says("Sent: the Lead gets it once it's free") }),
+            ("projects: wait_for worker returns what it sent, at once", {
+                probe.ask("wait_for", ["worker": "w1", "timeout_seconds": 30], for: lead)
+            }, { probe.says("From \"w1\": ready for review") && project(lead)?.pending.contains { $0.contains("ready for review") } == false }),
+            ("projects: a worker waits for messages", {
+                waiting.ask("wait_for", ["messages": true, "timeout_seconds": 60], for: worker)
+            }, { worker.map { Projects.waiters[$0.paneID] != nil } == true }),
+            ("projects: and the Lead's tell_worker comes back in its wait_for", {
+                probe.ask("tell_worker", ["name": "w1", "message": "use the v2 API"], for: lead)
+            }, { probe.says("which was waiting for messages (wait_for) and has it now") && waiting.says("[From the Lead] use the v2 API") }),
+            ("projects: read_context reads a worker's context for the Lead", {
+                probe.ask("read_context", ["name": "w1"], for: lead)
+            }, { probe.says("<<< context of worker \"w1\"") && probe.says("Its task:\nSay hello.") }),
+            ("projects: a worker's own name in read_context is itself", {
+                probe.ask("read_context", ["name": "w1"], for: worker)
+            }, { probe.says("That's you", error: true) }),
+            ("projects: workers start warm (a fork of the Lead) and with a member's context", {
+                guard let folder = lead?.terminal.cwd else { return }
+                let projects = WindowsPath.join(WindowsPath.join(WindowsPath.join(devHome, ".claude"), "projects"), "lead-folder")
+                try? FileManager.default.createDirectory(atPath: projects, withIntermediateDirectories: true)
+                let line = #"{"type":"user","message":{"role":"user","content":"Split the docs."}}"# + "\n"
+                try? line.write(toFile: WindowsPath.join(projects, leadSession + ".jsonl"), atomically: true, encoding: .utf8)
+                Projects.devClaudeHome = devHome
+                Projects.devLeadSession = leadSession
+                forkCopy = ProjectWorktrees.claudeProjectFolder(for: ProjectPaths.normalize(folder), home: ProjectPaths.normalize(devHome)) + "/" + leadSession + ".jsonl"
+                probe.ask("start_workers", ["workers": [["name": "w2", "task": "Second.", "files": ["two/**"], "context_from": "w1"],
+                                                        ["name": "w3", "task": "Third.", "files": ["three/**"], "warm": true]], "worktrees": false], for: lead)
+            }, {
+                guard probe.says("Warm (forks of your conversation): w3.") && probe.says("w2 starts with a digest of w1's context."),
+                      let w3 = info("w3", of: lead), let p = project(lead) else { return false }
+                let brief = WindowsPath.join(WindowsPath.join(Projects.tempFolder, "solanum-briefs"), "\(ProjectTools.cleanName(p.name) ?? "project")-w2.md")
+                let text = (try? String(contentsOfFile: brief, encoding: .utf8)) ?? ""
+                return w3.forkedFrom == leadSession && FileManager.default.fileExists(atPath: forkCopy)
+                    && w3.pane?.logicalText.contains("--resume \(leadSession) --fork-session") == true
+                    && text.contains("Context from another member of the project") && text.contains("worker \"w1\"")
+            }),
+            ("projects: a worker waits for messages from another", {
+                waiting.ask("wait_for", ["messages": true, "timeout_seconds": 60], for: info("w2", of: lead)?.pane)
+            }, { info("w2", of: lead)?.pane.map { Projects.waiters[$0.paneID] != nil } == true }),
+            ("projects: a worker tells another, and the Lead gets a copy", {
+                probe.ask("tell_worker", ["name": "w2", "message": "the schema is in two/schema.json"], for: worker)
+            }, {
+                probe.says("Sent to w2, which was waiting for messages and has it now. The Lead gets a copy.")
+                    && waiting.says("[From w1, another worker in the project] the schema is in two/schema.json")
+                    && project(lead)?.pending.contains("[Solanum] \"w1\" told \"w2\": the schema is in two/schema.json") == true
+            }),
+            ("projects: discarding them closes their tabs, the fork's copied transcript too", {
+                probe.ask("discard_worker", ["name": "w2"], for: lead)
+            }, { probe.says("Closed w2's tab") }),
+            ("projects: (the warm one)", {
+                probe.ask("discard_worker", ["name": "w3"], for: lead)
+            }, {
+                guard probe.says("Closed w3's tab") else { return false }
+                Projects.devClaudeHome = nil
+                Projects.devLeadSession = nil
+                return !FileManager.default.fileExists(atPath: forkCopy)
+            }),
             ("projects: close_tab closes the tab it opened", {
                 probe.ask("close_tab", ["tab": "probe"], for: lead)
             }, { probe.says("Closed tab-") && window.panes.count == tabsBefore + 1 && ProjectBook.openers.isEmpty }),
@@ -213,6 +346,27 @@ enum ProjectsSelfTest {
             ("projects: worker_diff shows it", {
                 probe.ask("worker_diff", ["name": "login-fix"], for: repoLead)
             }, { probe.says("login-fix, branch solanum/login-fix") && probe.says("fix.txt") }),
+            ("projects: the project gets checks", {
+                probe.ask("project_settings", ["checks": "echo checking in $SOLANUM_WORKER; exit 3"], for: repoLead)
+            }, { probe.says("- Checks: echo checking in $SOLANUM_WORKER; exit 3") }),
+            ("projects: a worker's report runs them, and says they failed", {
+                reportText = ""
+                guard let p = project(repoLead), let w = info("login-fix", of: repoLead), let pane = w.pane else { return }
+                Projects.report(w, pane: pane, project: p, worked: 1) { reportText = $0 }
+            }, {
+                reportText.contains("Checks FAILED ✗ (exit 3") && reportText.contains("checking in login-fix")
+                    && { if case .failed? = info("login-fix", of: repoLead)?.check { return true } else { return false } }()
+            }),
+            ("projects: merge_worker refuses a branch whose checks failed", {
+                probe.ask("merge_worker", ["name": "login-fix"], for: repoLead)
+            }, { probe.says("login-fix's checks failed on", error: true) && probe.says("merge anyway with force: true", error: true) }),
+            ("projects: fixed checks pass on its next report", {
+                reportText = ""
+                probe.ask("project_settings", ["checks": "echo checks-ok"], for: repoLead)
+                guard let p = project(repoLead), let w = info("login-fix", of: repoLead), let pane = w.pane else { return }
+                p.checks = "echo checks-ok"
+                Projects.report(w, pane: pane, project: p, worked: 1) { reportText = $0 }
+            }, { reportText.contains("Checks passed ✓") && reportText.contains("echo checks-ok") }),
             ("projects: merge_worker merges it, closing its tab and removing its worktree", {
                 probe.ask("merge_worker", ["name": "login-fix"], for: repoLead)
             }, {
@@ -226,9 +380,32 @@ enum ProjectsSelfTest {
                 guard let l = repoLead, probe.says("removed its worktree and branch solanum/docs") else { return false }
                 return ProjectBook.led(by: l)?.workers.isEmpty == true && l.group != nil && !FileManager.default.fileExists(atPath: repo + "\\.claude\\worktrees\\docs")
             }),
-            ("projects: two more workers start in the same project", {
-                probe.ask("start_workers", ["workers": [["name": "idle", "task": "Nothing."], ["name": "busy", "task": "Something."]]], for: repoLead)
-            }, { repoLead.flatMap { ProjectBook.led(by: $0) }?.workers.filter { $0.pane != nil && $0.worktree != nil }.count == 2 }),
+            ("projects: three more start in the same project, one in the Lead's folder on its own files", {
+                probe.ask("start_workers", ["workers": [["name": "idle", "task": "Nothing."], ["name": "busy", "task": "Something."],
+                                                        ["name": "notes", "task": "Notes.", "worktree": false, "files": ["notes/**"]]]], for: repoLead)
+            }, {
+                guard probe.says("those with worktrees of their own"), probe.says("- notes: in your folder, on notes/**") else { return false }
+                return repoLead.flatMap { ProjectBook.led(by: $0) }?.workers.filter { $0.pane != nil && $0.worktree != nil }.count == 2
+                    && info("notes", of: repoLead).map { $0.worktree == nil && $0.claims == ["notes/**"] } == true
+            }),
+            ("projects: two workers changing the same file, the Lead's told", {
+                collided = false
+                guard let p = project(repoLead), let a = info("idle", of: repoLead)?.worktree, let b = info("busy", of: repoLead)?.worktree else { return }
+                let lead = repoLead.flatMap(Projects.folder(of:))
+                startThread {
+                    _ = Projects.sh("echo one > same.txt", in: a.folder)
+                    _ = Projects.sh("echo two > same.txt", in: b.folder)
+                    let r = ProjectCollisions.compare(workers: [("idle", a.folder, a.base), ("busy", b.folder, b.base)], lead: lead, sh: Projects.shell)
+                    _ = Projects.sh("rm -f same.txt", in: a.folder)
+                    _ = Projects.sh("rm -f same.txt", in: b.folder)
+                    TerminalWindow.onAnyWindowThread {
+                        if let c = r.collisions { Projects.noteCollisions(c, in: p) }
+                        collided = true
+                    }
+                }
+            }, {
+                collided && project(repoLead)?.pending.contains("[Solanum] busy and idle both changed same.txt (line 1 overlap). Merging the second will stop there: tell one to leave that part to the other (tell_worker), or plan to resolve it when you merge.") == true
+            }),
             ("projects: Stop Project says what isn't merged", {
                 guard let l = repoLead, let p = ProjectBook.led(by: l), let wt = p.workers.first(where: { $0.name == "busy" })?.worktree else { return }
                 startThread {
@@ -246,6 +423,9 @@ enum ProjectsSelfTest {
             }),
             ("projects: (done)", {
                 Projects.devWorkerCommand = nil
+                Projects.devClaudeHome = nil
+                Projects.devLeadSession = nil
+                try? FileManager.default.removeItem(atPath: devHome)
                 repoLead?.chat.devPath = nil
                 if let l = repoLead { window.closePane(l) }
                 try? FileManager.default.removeItem(atPath: chatFile)

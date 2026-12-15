@@ -30,6 +30,19 @@ final class ProjectInfo {
     var env: [String: String] = [:]
     /// Its workers, in the order they started.
     var workers: [WorkerInfo] = []
+    /// The command run in a worker's folder when it reports (ProjectChecks; empty: none), one worker's at a time.
+    var checks = ""
+    let checkQueue = DispatchQueue(label: "solanum.project-checks")
+    /// The most tokens its workers may use (ProjectUsage; 0: no limit), and how far they've got, as last told.
+    var budgetTokens = 0
+    var budgetLevel = ProjectUsage.Level.under
+    /// Tokens of its workers that have gone (merged, discarded, closed), still counted.
+    var pastUsage = ProjectUsage.Tokens()
+    /// Its notes board (post_note).
+    var notes: [ProjectNotes.Note] = []
+    /// Files two of its workers (or one and the Lead) have both changed, as last compared, and those the Lead's been told of.
+    var collisions: [ProjectCollisions.Collision] = []
+    var collisionsTold: Set<String> = []
 
     init(lead: TerminalPane, name: String, folder: String, group: TabGroup?, ownsGroup: Bool) {
         self.lead = lead
@@ -44,7 +57,8 @@ final class ProjectInfo {
 final class WorkerInfo {
     let name: String
     let task: String
-    let worktree: ProjectTools.Worktree?
+    /// Its base follows its branch when it's reset or rebased onto another (the collision pass sees it).
+    var worktree: ProjectTools.Worktree?
     weak var pane: TerminalPane?
     let started = Date()
     /// Its Claude Code session, once seen (kept after Claude Code ends, for its transcript).
@@ -62,6 +76,21 @@ final class WorkerInfo {
     var lastMerge: ProjectReports.MergeCheck?
     /// A session of its own that joined the project (join_project): merging or discarding it only lets it go.
     var joined = false
+    /// Its results and questions go to the Lead (start_workers' reports, the New worker sheet's "Reports to the Lead");
+    /// false, they stay in its own tab, as on the Mac.
+    var reports = true
+    /// The folder it started in (in its worktree, where the Lead's folder is in the Lead's checkout): checks run there.
+    var cwd: String?
+    /// How the project's checks went on it, last time they ran (ProjectChecks).
+    var check: ProjectChecks.State?
+    /// Its session's tokens, counted as its transcript grows (ProjectUsage).
+    var usage = ProjectUsage.Counter()
+    /// Notes posted on the project's board since it last had a message (post_note).
+    var unreadNotes: [ProjectNotes.Note] = []
+    /// Started as a fork of this session (WarmStart), and the copies of that session's transcript made for it, removed
+    /// once it runs.
+    var forkedFrom: String?
+    var forkCopies: [String] = []
 
     struct Live: Equatable {
         var added = 0
@@ -69,6 +98,8 @@ final class WorkerInfo {
         var commits = 0
         var uncommitted = 0
         var activity: String?
+        /// The files its lines changed are in (the review's pill on the Lead counts them).
+        var files = 0
     }
 
     init(name: String, task: String, worktree: ProjectTools.Worktree? = nil, pane: TerminalPane? = nil) {

@@ -144,22 +144,26 @@ extension TerminalWindowController {
 
 // MARK: A Lead's review
 
-/// A Lead's review: its workers' diffs as last read, the comments waiting to go to each, and what just happened to each
-/// ("Merging…", "Sent 2 comments").
+/// A Lead's review: its workers found in their tabs, their diffs read and the tools called for it. What's kept (the diffs,
+/// the comments waiting to go to each, what just happened to each) is Core's ReviewState, as on Windows.
 final class LeadReview {
     let leadPane: String
+    let state = ReviewState()
     /// Comments waiting to be sent, by worker (kept while the panel's folded).
-    var comments: [String: [ReviewComment]] = [:]
-    /// Each worker's diff as last read, with its live facts then (read again when they change).
-    private(set) var diffs: [String: (live: WorkerInfo.Live, files: [DiffFile])] = [:]
-    /// What just happened, by worker, shown under its name.
-    private(set) var notes: [String: String] = [:]
-    /// Diffs being read now.
-    private var reading: Set<String> = []
+    var comments: [String: [ReviewComment]] {
+        get { state.comments }
+        set { state.comments = newValue }
+    }
     /// Whether the panel's open on it (its diffs are read then, and read again as the workers change).
-    var watching = false
+    var watching: Bool {
+        get { state.watching }
+        set { state.watching = newValue }
+    }
     /// Something changed: the pill and panel redraw.
-    var onChange: (() -> Void)?
+    var onChange: (() -> Void)? {
+        get { state.onChange }
+        set { state.onChange = newValue }
+    }
 
     init(leadPane: String) { self.leadPane = leadPane }
 
@@ -179,6 +183,11 @@ final class LeadReview {
         let removed: Int
     }
 
+    /// A worker's work, as the review compares it.
+    private static func facts(_ l: WorkerInfo.Live) -> ReviewState.Facts {
+        ReviewState.Facts(added: l.added, removed: l.removed, commits: l.commits, uncommitted: l.uncommitted, files: l.files)
+    }
+
     /// The project's workers, in their tabs' order, across the windows.
     var workers: [Worker] {
         guard let g = pane?.tab?.group else { return [] }
@@ -186,72 +195,46 @@ final class LeadReview {
             guard let w = t.worker else { return nil }
             let said = AgentWords.worker(w, t.focusedPane)
             // Its diff once read (and still current), else what the rail counts.
-            let (files, added, removed): (Int, Int, Int)
-            if let d = diffs[w.name], Self.same(d.live, w.live) {
-                let c = ReviewComments.counts(d.files)
-                (files, added, removed) = (d.files.count, c.added, c.removed)
-            } else {
-                let l = w.live
-                (files, added, removed) = (l.added + l.removed > 0 ? max(l.files, 1) : l.files, l.added, l.removed)
-            }
-            return Worker(tab: t, info: w, ready: said.ready, color: said.ready ? AgentStatus.done.color : said.color, files: files, added: added, removed: removed)
+            let c = state.counts(w.name, Self.facts(w.live))
+            return Worker(tab: t, info: w, ready: said.ready, color: said.ready ? AgentStatus.done.color : said.color, files: c.files, added: c.added, removed: c.removed)
         }
     }
 
     /// The workers listed: ready ones first, then working ones; none that hasn't changed anything.
-    var listed: [Worker] { ReviewComments.listed(workers, ready: \.ready, changed: { $0.files > 0 || $0.added + $0.removed > 0 }) }
+    var listed: [Worker] { Self.listed(workers) }
+
+    private static func listed(_ all: [Worker]) -> [Worker] {
+        ReviewComments.listed(all, ready: \.ready, changed: { ReviewState.changed(($0.files, $0.added, $0.removed)) })
+    }
 
     /// What the pill and the edge strip's bar count: the listed workers' files and lines, added up; nil with none.
-    var tally: (files: Int, added: Int, removed: Int)? {
-        let l = listed
-        guard !l.isEmpty else { return nil }
-        return (l.map(\.files).reduce(0, +), l.map(\.added).reduce(0, +), l.map(\.removed).reduce(0, +))
-    }
-
-    /// Whether a worker's work is as it was (what it's doing now aside, which changes with every tool call).
-    private static func same(_ a: WorkerInfo.Live, _ b: WorkerInfo.Live) -> Bool {
-        (a.added, a.removed, a.commits, a.uncommitted, a.files) == (b.added, b.removed, b.commits, b.uncommitted, b.files)
-    }
+    var tally: (files: Int, added: Int, removed: Int)? { ReviewState.tally(listed.map { ($0.files, $0.added, $0.removed) }) }
 
     /// A worker's diff, once read.
-    func files(_ name: String) -> [DiffFile]? { diffs[name]?.files }
+    func files(_ name: String) -> [DiffFile]? { state.files(name) }
 
-    func isReading(_ name: String) -> Bool { reading.contains(name) }
+    func isReading(_ name: String) -> Bool { state.isReading(name) }
 
-    func note(_ name: String) -> String? { notes[name] }
+    func note(_ name: String) -> String? { state.note(name) }
 
     /// The workers changed: comments for one gone are let go, and while the panel's open, each listed worker's diff is
     /// read again if it may have changed.
     func refresh() {
         let all = workers
-        let names = Set(all.map(\.name))
-        for k in comments.keys where !names.contains(k) { comments[k] = nil }
-        for k in diffs.keys where !names.contains(k) { diffs[k] = nil }
-        for k in notes.keys where !names.contains(k) { notes[k] = nil }
-        if watching {
-            for w in ReviewComments.listed(all, ready: \.ready, changed: { $0.files > 0 || $0.added + $0.removed > 0 })
-            where diffs[w.name].map({ !Self.same($0.live, w.info.live) }) ?? true {
-                loadDiff(w.name)
-            }
-        }
+        state.keep(only: Set(all.map(\.name)))
+        for w in Self.listed(all) where state.wantsRead(w.name, Self.facts(w.info.live)) { loadDiff(w.name) }
     }
 
     /// Reads a worker's whole diff (its worktree since its base, or what it changed in the Lead's folder).
     func loadDiff(_ name: String) {
-        guard let w = workers.first(where: { $0.name == name })?.info, !reading.contains(name) else { return }
+        guard let w = workers.first(where: { $0.name == name })?.info, !state.isReading(name) else { return }
         let (script, dir): (String, String?) = w.worktree.map { (ReviewComments.diffScript(base: $0.base), $0.folder) }
             ?? (ReviewComments.sharedDiffScript(claims: w.claims), pane?.currentDirectory)
-        guard let dir else { return }
-        reading.insert(name)
-        let live = w.live
+        guard let dir, state.beginReading(name) else { return }
+        let facts = Self.facts(w.live)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let files = ReviewComments.files(Projects.sh(script, in: dir, timeout: 30).out)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.reading.remove(name)
-                self.diffs[name] = (live, files)
-                self.onChange?()
-            }
+            DispatchQueue.main.async { self?.state.read(name, facts: facts, files: files) }
         }
     }
 
@@ -265,14 +248,10 @@ final class LeadReview {
     /// Approve & merge: merges a worker (merge_worker, as the Lead would, with its checks), telling the Lead how it went.
     func merge(_ name: String) {
         guard let pane else { return }
-        notes[name] = "Merging…"
-        onChange?()
+        state.merging(name)
         Projects.call("merge_worker", ["name": name], for: pane) { [weak self] text, failed in
             guard let self else { return }
-            self.notes[name] = failed ? "Not merged: " + text : nil
-            // Merged: what was waiting to be said about it has nowhere to go.
-            if !failed { self.comments[name] = nil }
-            Projects.tell(pane, "[Solanum] The user pressed Approve & merge on \(name)'s changes in the files-changed panel. " + (failed ? "It couldn't be merged: " : "") + text)
+            Projects.tell(pane, self.state.merged(name, text: text, failed: failed))
             self.refresh()
             self.onChange?()
         }
@@ -280,27 +259,16 @@ final class LeadReview {
 
     /// Sends the comments waiting for `name` as one message (tell_worker, as the Lead would), and tells the Lead.
     func sendComments(_ name: String) {
-        guard let pane, let list = comments[name], !list.isEmpty else { return }
-        let n = "\(list.count) comment\(list.count == 1 ? "" : "s")"
-        notes[name] = "Sending \(n)…"
-        onChange?()
-        Projects.call("tell_worker", ["name": name, "message": ReviewComments.message(list)], for: pane) { [weak self] text, failed in
-            guard let self else { return }
-            if failed {
-                self.notes[name] = "Not sent: " + text
-            } else {
-                self.comments[name] = nil
-                self.notes[name] = "Sent \(n)"
-                Projects.tell(pane, "[Solanum] The user sent \(name) \(n) on its changes from the files-changed panel; it's working on them.")
-            }
-            self.onChange?()
+        guard let pane, let s = state.sending(name) else { return }
+        Projects.call("tell_worker", ["name": name, "message": s.message], for: pane) { [weak self] text, failed in
+            guard let self, let told = self.state.sent(name, count: s.count, text: text, failed: failed) else { return }
+            Projects.tell(pane, told)
         }
     }
 
     var devState: String {
         "listed=\(listed.map { "\($0.name)(\($0.ready ? "ready" : "working") \($0.files)f +\($0.added) −\($0.removed))" }) "
-            + "tally=\(tally.map { "\($0.files)f +\($0.added) −\($0.removed)" } ?? "-") read=\(diffs.mapValues { $0.files.map(\.path) }) "
-            + "comments=\(comments.mapValues(\.count)) notes=\(notes)"
+            + "tally=\(tally.map { "\($0.files)f +\($0.added) −\($0.removed)" } ?? "-") " + state.devState
     }
 }
 

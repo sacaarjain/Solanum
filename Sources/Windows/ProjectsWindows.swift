@@ -60,7 +60,10 @@ enum Projects {
         guard let data = readLine(pipe) else { return }
         let reply: Data
         if let line = data.split(separator: 10).first, let req = ProjectTools.Request(Data(line)) {
+            // A long call (wait_for) looks at its pipe to see its caller's still there.
+            answering(on: pipe)
             reply = handle(req)
+            answering(on: nil)
         } else {
             reply = ProjectTools.reply("Solanum couldn't read that call.", error: true)
         }
@@ -115,7 +118,23 @@ enum Projects {
         case "run_in_tab": return runInTab(req)
         case "read_tab": return readTab(req)
         case "rename_tab": return renameTab(req)
-        case "close_tab": return closeTab(req)
+        case "close_tab": return closePage(req) ?? closeTab(req)
+        case "wait_for": return waitFor(req)
+        case "post_note": return postNote(req)
+        case "read_notes": return readNotes(req)
+        case "project_settings": return projectSettings(req)
+        case "read_context": return readContext(req)
+        case "open_file": return openFile(req)
+        case "highlight_tab": return highlightTab(req)
+        // Web pages an agent opens and drives (AgentPagesWindows.swift).
+        case "open_page": return openPage(req)
+        case "page_screenshot": return pageScreenshot(req)
+        case "page_read": return pageRead(req)
+        case "page_console": return pageConsole(req)
+        case "page_eval": return pageEval(req)
+        case "page_act": return pageAct(req)
+        case "page_network": return pageNetwork(req)
+        case "page_perf": return pagePerf(req)
         case "list_agents": return onMain { caller(req) == nil ? notInSolanum : ProjectTools.reply(listAgents()) }
         default: return ProjectTools.reply("Solanum has no tool named \(req.tool).", error: true)
         }
@@ -243,6 +262,7 @@ enum Projects {
             liveAt = now
             refreshLive()
         }
+        engineTickIfDue(now)
     }
 
     // MARK: Agents stopping
@@ -302,7 +322,7 @@ enum Projects {
                     .filter { !$0.isEmpty && !$0.allSatisfy { "─│╭╮╰╯ ".contains($0) } }.suffix(6).map { $0 }
             }
             let asked = text + (q?.options.map(\.label) ?? [])
-            guard asked != w.askedAbout else { return }
+            guard asked != w.askedAbout, w.reports else { return }
             w.askedAbout = asked
             p.pending.append(ProjectReports.question(worker: w.name, text: text, options: q?.options.map { ($0.key, $0.label) } ?? []))
             deliverSoon()
@@ -327,6 +347,9 @@ enum Projects {
         let sharedFolder = folder(of: pane)
         // An agent other than Claude Code keeps no transcript Solanum reads: its summary is the end of its screen.
         let screenSummary = pane.agent.map { $0.kind != .claude } == true ? lastLines(of: pane) : nil
+        // The project's checks, run in its folder before the report goes (ProjectChecks), and its tokens so far.
+        let checks = w.worktree == nil ? nil : p.checks.isEmpty ? nil : (command: p.checks, project: p.name, env: environment(of: w, in: p), queue: p.checkQueue)
+        let counter = w.usage
         startThread {
             var f = ProjectReports.Facts(name: w.name, worked: worked)
             if let wt = w.worktree {
@@ -350,10 +373,18 @@ enum Projects {
                 f.rampUp = ClaudeTranscript.rampUp(data)
                 f.summary = last.reply
             }
+            if let id = session {
+                let c = count(counter, transcript: id)
+                if c.offset > 0 { f.tokens = c.sum }
+            }
+            if let c = checks, let state = runChecks(w, command: c.command, project: c.project, env: c.env, queue: c.queue) {
+                f.checks = ProjectChecks.reportLine(state, command: c.command)
+            }
             let text = ProjectReports.text(f)
             TerminalWindow.onAnyWindowThread {
                 if f.branch != nil { w.lastMerge = f.merge }
-                p.pending.append(text)
+                // A worker of the user's own (not reporting to the Lead) keeps its result in its tab.
+                if w.reports { p.pending.append(text) }
                 then?(text)
                 deliverSoon()
                 changed()
@@ -402,8 +433,9 @@ enum Projects {
         // Not one of Claude's tools: the Agents side's New Project Here, for a plain tab.
         if tool == "new_project_here" {
             guard let window = pane.host, ProjectBook.project(of: pane) == nil else { return done("This tab is already in a project.", true) }
+            // The New project sheet asks first; its Start project makes the tab a project.
             newProjectHere(window, pane: pane)
-            return done("This tab is becoming a project, with its Claude Code as the Lead.", false)
+            return done("", false)
         }
         guard let req = ProjectTools.Request(ProjectTools.request(tool: tool, args: args, pane: pane.paneID, ancestors: []).dropLast()) else {
             return done("Solanum couldn't do that.", true)
@@ -426,7 +458,7 @@ enum Projects {
 
     /// Makes `lead` a project's Lead (once): in its own group if it has one, else in a new purple group named for its folder.
     @discardableResult
-    static func promote(_ lead: TerminalPane, folder: String) -> ProjectInfo {
+    static func promote(_ lead: TerminalPane, folder: String, name chosen: String? = nil) -> ProjectInfo {
         if let p = ProjectBook.led(by: lead) {
             // One left with no workers whose Lead has since gone to another group, or out of them: begun again where it is.
             guard p.workers.isEmpty, p.group == nil || p.group !== lead.group else { return p }
@@ -434,9 +466,11 @@ enum Projects {
         }
         if let p = ProjectBook.project(for: lead.group) { return p }
         let last = ProjectPaths.normalize(folder).split(separator: "/").last.map(String.init) ?? ""
-        let name = last.isEmpty || last.hasSuffix(":") ? "Project" : last
+        // The name the New project sheet was given, else the folder's.
+        let picked = chosen.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        let name = picked ?? (last.isEmpty || last.hasSuffix(":") ? "Project" : last)
         if let g = lead.group {
-            let p = ProjectInfo(lead: lead, name: g.name.isEmpty ? name : g.name, folder: folder, group: g, ownsGroup: false)
+            let p = ProjectInfo(lead: lead, name: picked ?? (g.name.isEmpty ? name : g.name), folder: folder, group: g, ownsGroup: false)
             ProjectBook.add(p)
             return p
         }
@@ -466,8 +500,10 @@ enum Projects {
         ProjectBook.plans[pane.paneID] = nil
         workingSince[pane.paneID] = nil
         stopChecks[pane.paneID] = nil
+        waiters[pane.paneID] = nil
         if let found = ProjectBook.worker(pane) {
             // Its last one too: the Lead stays one.
+            workerGone(found.worker, from: found.project)
             found.project.workers.removeAll { $0 === found.worker }
         } else if let p = ProjectBook.led(by: pane) {
             // Its workers stay as tabs of their own.
@@ -511,11 +547,11 @@ enum Projects {
                     var f = ProjectReports.Facts(name: info.name)
                     ProjectReports.parseFacts(sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 10).out, into: &f)
                     let n = ProjectReports.lineCounts(f.shortstat)
-                    (live.added, live.removed, live.commits, live.uncommitted) = (n.added, n.removed, f.commits, f.uncommitted)
+                    (live.added, live.removed, live.commits, live.uncommitted, live.files) = (n.added, n.removed, f.commits, f.uncommitted, n.files)
                 } else if let dir = shared, !info.claims.isEmpty {
                     let paths = info.claims.map { "'" + (":(glob)" + $0).replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
                     let n = ProjectReports.lineCounts(sh("git diff --shortstat HEAD -- \(paths) 2>/dev/null", in: dir, timeout: 10).out)
-                    (live.added, live.removed) = (n.added, n.removed)
+                    (live.added, live.removed, live.files) = (n.added, n.removed, n.files)
                 }
                 if let id = session, let path = PromptChangesTracker.transcript(id), let data = ClaudeTranscript.tail(of: path, bytes: 1 << 20) {
                     live.activity = ClaudeTranscript.activity(data).lastTool

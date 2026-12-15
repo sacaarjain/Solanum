@@ -21,7 +21,9 @@ extension ChatController {
             let more = fullSummaries.filter { $0.hasPrefix(item.id + ".") }.sorted().joined()
             return notices + more + workerState.sorted { $0.key < $1.key }.map { $0.key + $0.value }.joined() + (arming ?? "") + liveWorkers.sorted().joined()
         case .user:
-            return "\(sentPictures[item.id]?.count ?? 0)|\(solidness(item.id))" + (item.id == editingID ? "|\(resending ?? "")|\(input.isEmpty)" : "")
+            // Its row of pictures scrolled sideways, and the bar shown while it moves, lay it out again (only it).
+            let strip = sentPictures[item.id].map { "|\($0.count)|\(stripOffsets[item.id] ?? 0)|\(stripScrolledAt[item.id] != nil)" } ?? ""
+            return "\(solidness(item.id))" + strip + (item.id == editingID ? "|\(resending ?? "")|\(input.isEmpty)" : "")
         case .started:
             return liveWorkers.sorted().joined() + (startedState[item.id] ?? "") + (arming ?? "")
         case .notice:
@@ -47,7 +49,8 @@ extension ChatController {
     /// The conversation in `view` (the part of the tab over the box).
     func drawConversation(_ paint: ChatPaint, in view: UIRect) {
         let s = paint.s
-        let w = view.width - 32 * s, x0 = view.x + 16 * s
+        let w = layoutWidth(view.width) - 32 * s, x0 = view.x + 16 * s
+        strips = []
         // Kept layouts for items that have gone (a /clear) go too.
         if layouts.count > items.count + 50 {
             let ids = Set(items.map(\.id))
@@ -107,6 +110,13 @@ extension ChatController {
             bottom = y
             y += 14 * s
             previous = item.kind
+            // A question answered from the chat, settled into a line where it was asked.
+            for st in settled where st.after == item.id && st.id != answering?.settled {
+                let b = ChatBuilder(paint)
+                let h = settledLine(st, b: b, x: ChatLook.indent * s, y: 0, width: w - ChatLook.indent * s)
+                placed.append(ChatPlaced(id: "settled.\(st.id)", ops: b.ops, y: y - 4 * s, h: h))
+                y += h - 4 * s + 10 * s
+            }
         }
         endTurn()
         // What changes from moment to moment: laid out each frame (there's little of it).
@@ -123,6 +133,9 @@ extension ChatController {
             }
         }
         place(way.sending, "sending")
+        for st in settled where st.id != answering?.settled && (st.after == nil || !items.contains(where: { $0.id == st.after })) {
+            ty = settledLine(st, b: tail, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s) + 10 * s
+        }
         if let q = question { ty = drawQuestion(q, b: tail, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s) + 14 * s }
         if let b = busy {
             spinnerAt = y + ty
@@ -170,7 +183,9 @@ extension ChatController {
             for op in piece.ops {
                 guard case let .hit(id, r) = op else { continue }
                 let abs = UIRect(x: r.x + x0, y: r.y + py, width: r.width, height: r.height)
-                if abs.maxY > view.y, abs.y < view.maxY { hits.append((id, abs)) }
+                guard abs.maxY > view.y, abs.y < view.maxY else { continue }
+                // A row of pictures that scrolls sideways isn't something to click: kept for the wheel.
+                if id.hasPrefix("strip.") { strips.append((String(id.dropFirst("strip.".count)), abs)) } else { hits.append((id, abs)) }
             }
         }
         // The flower turning by the busy line, which the window draws again by itself between frames (drawSpinners).
@@ -284,57 +299,123 @@ extension ChatController {
         return y + b.markdown(t, x: indent, y: y, width: w - indent)
     }
 
-    /// A message of yours, as the Mac's: its text in a bubble at the right, its pictures in rows under it (a click on a
-    /// sent one shows it larger). `solid` is 1 once sent (the accent's tint, a solid line), 0 while it's on its way
-    /// (greyed and dashed, with what's happening to it under it), and between as it turns from one to the other.
+    /// A message of yours, as the Mac's: its text in a bubble at the right, its pictures in a row under it (a click on a
+    /// sent one shows it larger), as tall as the terminal draws them and each its own shape, the row scrolling sideways
+    /// (Shift and the wheel) when they don't all fit. Each picture has its "Image #N" on it, Claude Code's number for it
+    /// from the "[Image #N]" in the text, so the two can be matched. `solid` is 1 once sent (the accent's tint, a solid
+    /// line), 0 while it's on its way (greyed and dashed, with what's happening to it under it), and between as it turns
+    /// from one to the other; the same size either way, so it doesn't move when it turns solid.
     @discardableResult
     func userBubble(_ t: String, pictures: [String] = [], id: String? = nil, b: ChatBuilder, y: Float, width w: Float, solid: Float, label: String? = nil) -> Float {
-        let s = b.s, px = ChatLook.body * s, thumbH = 84 * s, gap = 6 * s
+        let s = b.s, px = ChatLook.body * s
         let longest = t.split(separator: "\n").map { b.p.width(String($0), pixels: px) }.max() ?? 0
-        let widths = tileWidths(pictures, b.p)
-        let picturesWidth = widths.isEmpty ? 0 : widths.reduce(0, +) + gap * Float(widths.count - 1)
-        let tw = min(w * 0.72 - 28 * s, max(longest + 2, picturesWidth))
-        let mark = b.mark
-        let h = b.flow(MarkdownDoc.inline(t), x0: 0, width: tw, y: 0, pixels: px,
-                       color: ChatLook.fg, alpha: 0.5 + 0.5 * solid)
-        // The text was flowed at 0; moved into the bubble.
-        let textOps = Array(b.ops[mark...])
-        // The pictures' tiles, from the text's bottom left.
-        var tiles: [UIRect] = [], tx: Float = 0, ty: Float = 0
-        for tile in widths {
-            let across = min(tile, tw)
-            if tx > 0, tx + across > tw + 0.5 { tx = 0; ty += thumbH + gap }
-            tiles.append(UIRect(x: tx, y: ty, width: across, height: thumbH))
-            tx += across + gap
+        let tw = min(w * 0.72 - 28 * s, longest + 2)
+        let hasText = !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var whole = UIRect(x: w, y: y, width: 0, height: 0)
+        if hasText {
+            let mark = b.mark
+            let h = b.flow(MarkdownDoc.inline(t), x0: 0, width: tw, y: 0, pixels: px, color: ChatLook.fg, alpha: 0.5 + 0.5 * solid)
+            // The text was flowed at 0; moved into the bubble.
+            let textOps = Array(b.ops[mark...])
+            let r = UIRect(x: w - tw - 28 * s, y: y, width: tw + 28 * s, height: h + 20 * s)
+            func between(_ a: Float, _ b: Float) -> Float { a + (b - a) * solid }
+            let ink = TerminalPalette.mix(TerminalPalette.accent, ChatLook.fg, solid)
+            // Once sent, its corner by the edge it comes from is all but square; on its way, dashed, the dashes closing up as
+            // it turns solid.
+            let bubble: [ChatOp] = [.bubble(r, color: ink, fill: between(0.05, TerminalPalette.isDark ? 0.2 : 0.13), line: between(0.4, 0.35), radius: 14 * s,
+                                            corner: between(14, 4) * s, dash: (4 + 18 * solid) * s, gap: 3 * (1 - solid) * s)]
+            let dx = r.x + 14 * s, dy = r.y + 10 * s
+            let moved = textOps.map { op -> ChatOp in
+                switch op {
+                case let .text(t, q, px, f, c, a): return .text(t, UIRect(x: q.x + dx, y: q.y + dy, width: q.width, height: q.height), pixels: px, flags: f, color: c, alpha: a)
+                case let .mono(t, x, y, c, a, bold): return .mono(t, x: x + dx, y: y + dy, color: c, alpha: a, bold: bold)
+                case let .fill(q, c, a, rad, hv, ha): return .fill(UIRect(x: q.x + dx, y: q.y + dy, width: q.width, height: q.height), color: c, alpha: a, radius: rad, hover: hv, hoverAlpha: ha)
+                default: return op
+                }
+            }
+            b.replace(from: mark, with: bubble + moved)
+            whole = r
         }
-        let picturesHeight = tiles.isEmpty ? 0 : ty + thumbH + 10 * s
-        let r = UIRect(x: w - tw - 28 * s, y: y, width: tw + 28 * s, height: h + 20 * s + picturesHeight)
-        func between(_ a: Float, _ b: Float) -> Float { a + (b - a) * solid }
-        let ink = TerminalPalette.mix(TerminalPalette.accent, ChatLook.fg, solid)
-        // Once sent, its corner by the edge it comes from is all but square; on its way, dashed, the dashes closing up as
-        // it turns solid.
-        let bubble: [ChatOp] = [.bubble(r, color: ink, fill: between(0.05, TerminalPalette.isDark ? 0.2 : 0.13), line: between(0.4, 0.35), radius: 14 * s,
-                                        corner: between(14, 4) * s, dash: (4 + 18 * solid) * s, gap: 3 * (1 - solid) * s)]
-        let dx = r.x + 14 * s, dy = r.y + 10 * s
-        let moved = textOps.map { op -> ChatOp in
-            switch op {
-            case let .text(t, q, px, f, c, a): return .text(t, UIRect(x: q.x + dx, y: q.y + dy, width: q.width, height: q.height), pixels: px, flags: f, color: c, alpha: a)
-            case let .mono(t, x, y, c, a, bold): return .mono(t, x: x + dx, y: y + dy, color: c, alpha: a, bold: bold)
-            case let .fill(q, c, a, rad, hv, ha): return .fill(UIRect(x: q.x + dx, y: q.y + dy, width: q.width, height: q.height), color: c, alpha: a, radius: rad, hover: hv, hoverAlpha: ha)
-            default: return op
+        if !pictures.isEmpty {
+            // The pictures' row, at the right like the bubble, as wide as they need up to most of the width.
+            let ph = pictureRowHeight(pictures, b.p), gap = 6 * s
+            let laid = ImageTokens.row(pictures.map { p -> (width: Double, height: Double) in
+                let z = pictureSize(p, on: b.p.canvas)
+                return (Double(z?.w ?? 0), Double(z?.h ?? 0))
+            }, height: Double(ph), gap: Double(gap))
+            let shownW = min(Float(laid.width), w - ChatLook.indent * s)
+            let strip = UIRect(x: w - shownW, y: hasText ? whole.maxY + 6 * s : y, width: shownW, height: ph)
+            let key = id ?? "pending." + t
+            let numbers = ChatPictures.numbers(in: t)
+            let overflow = Float(laid.width) - shownW
+            let offset = Float(ImageTokens.clampScroll(Double(stripOffsets[key] ?? 0), content: laid.width, visible: Double(shownW)))
+            stripOverflow[key] = overflow > 0.5 ? overflow : nil
+            if overflow > 0.5 { b.hit("strip." + key, strip) }
+            b.add(.clip(UIRect(x: strip.x, y: strip.y - 1, width: strip.width, height: strip.height + 2)))
+            for (n, (path, place)) in zip(pictures, laid.xs).enumerated() {
+                let tile = UIRect(x: strip.x + Float(place.x) - offset, y: strip.y, width: Float(place.width), height: ph)
+                let seenX = max(tile.x, strip.x), seenMaxX = min(tile.maxX, strip.maxX)
+                guard seenMaxX > seenX else { continue }
+                let hid = id.map { "pic.\($0).\(n)" }
+                b.add(.picture(path, tile, alpha: 0.5 + 0.5 * solid, hover: hid))
+                if numbers.indices.contains(n) { b.add(.imageTag(numbers[n], tile)) }
+                if let hid { b.hit(hid, UIRect(x: seenX, y: tile.y, width: seenMaxX - seenX, height: tile.height)) }
+            }
+            // While it scrolls: a thin bar along its foot, where the row's shown part is.
+            if overflow > 0.5, stripScrolledAt[key] != nil {
+                let knob = max(24 * s, shownW * shownW / Float(laid.width))
+                let kx = strip.x + (shownW - knob) * offset / overflow
+                let bar = UIRect(x: kx + 2 * s, y: strip.maxY - 8 * s, width: knob - 4 * s, height: 5 * s)
+                b.fill(bar, 0x000000, TerminalPalette.isDark ? 0.55 : 0.4, radius: 2.5 * s)
+                b.stroke(bar, 0xFFFFFF, 0.35, radius: 2.5 * s)
+            }
+            b.add(.clip(nil))
+            whole = hasText ? UIRect(x: min(whole.x, strip.x), y: whole.y, width: w - min(whole.x, strip.x), height: strip.maxY - whole.y) : strip
+        }
+        guard let label else { return whole.maxY }
+        let lw = min(w, b.p.width(label, pixels: 12 * s) + 2)
+        b.text(label, x: whole.maxX - lw, y: whole.maxY + 3 * s, width: lw, pixels: 12 * s, color: ChatLook.dim)
+        return whole.maxY + 20 * s
+    }
+
+    /// How tall the chat draws a row of pictures: as the terminal in this tab does (eight of its rows), no taller than the
+    /// tallest of them, so a small one isn't blown up and the two views match (Core's ImageTokens).
+    func pictureRowHeight(_ paths: [String], _ p: ChatPaint) -> Float {
+        let tallest = paths.compactMap { pictureSize($0, on: p.canvas)?.h }.max().map { Double($0 * p.s) } ?? .infinity
+        return Float(ImageTokens.thumbnailHeight(cell: Double(p.cellHeight), tallest: tallest)).rounded()
+    }
+
+    /// A row of pictures moved sideways by `dx` (within its ends), its bar shown, then faded.
+    func scrollStrip(_ key: String, by dx: Float) {
+        guard let most = stripOverflow[key] else { return }
+        stripOffsets[key] = max(0, min(most, (stripOffsets[key] ?? 0) + dx))
+        let at = Date()
+        stripScrolledAt[key] = at
+        invalidate()
+        later(1) { [weak self] in
+            guard let self, self.stripScrolledAt[key] == at else { return }
+            self.stripScrolledAt[key] = nil
+            self.invalidate()
+        }
+    }
+
+    /// The width the conversation is laid out at. While the tab's width keeps changing (the window dragged to a new size)
+    /// it follows only every 48 points, and exactly once the width has been still a moment; in between, the conversation
+    /// is clipped or a little short of the edge. Laid out at each step, a long one (Markdown, code, pictures) made the drag
+    /// drop frames, as it did on the Mac. A change on its own is followed at once.
+    func layoutWidth(_ width: Float) -> Float {
+        let now = Date(), settle = 0.3
+        if width != widthSeen {
+            if laidWidth == 0 || now.timeIntervalSince(widthChangedAt) > settle { laidWidth = width }
+            widthSeen = width
+            widthChangedAt = now
+            later(settle) { [weak self] in
+                guard let self, Date().timeIntervalSince(self.widthChangedAt) >= settle - 0.01, self.laidWidth != self.widthSeen else { return }
+                self.invalidate()
             }
         }
-        b.replace(from: mark, with: bubble + moved)
-        for (i, (path, tile)) in zip(pictures, tiles).enumerated() {
-            let at = UIRect(x: dx + tile.x, y: dy + h + 8 * s + tile.y, width: tile.width, height: tile.height)
-            let hid = id.map { "pic.\($0).\(i)" }
-            b.add(.picture(path, at, alpha: 0.5 + 0.5 * solid, hover: hid))
-            if let hid { b.hit(hid, at) }
-        }
-        guard let label else { return r.maxY }
-        let lw = min(w, b.p.width(label, pixels: 12 * s) + 2)
-        b.text(label, x: r.maxX - lw, y: r.maxY + 3 * s, width: lw, pixels: 12 * s, color: ChatLook.dim)
-        return r.maxY + 20 * s
+        if abs(width - laidWidth) >= 48 * scale || now.timeIntervalSince(widthChangedAt) >= settle - 0.01 { laidWidth = width }
+        return laidWidth
     }
 
     /// Where Claude Code compacted the conversation, as on the Mac: a line across with a pill in it that opens what it kept
@@ -650,24 +731,68 @@ extension ChatController {
         return r.maxY
     }
 
-    /// A question Claude Code is asking on its screen. A permission is its action, the command in a box, and its options
-    /// in a row in a few words; another menu, its text and an option a row; no options, Answer in the Terminal.
-    private func drawQuestion(_ q: (text: [String], options: [(key: String, label: String)]), b: ChatBuilder, x: Float, y y0: Float, width w: Float) -> Float {
+    /// A question Claude Code is asking on its screen, as the Mac's card (Core's ChatAsk reads it). A permission is what
+    /// Claude wants to do, the command or file in a box, and its options in a row in a few words; AskUserQuestion is its
+    /// header chip, the question, and an option a row, each with what it means under it; another menu, its text and an
+    /// option a row; nothing to read, Answer in the Terminal. Answered from here, the answer shows in place of the options
+    /// until Claude Code moves on.
+    private func drawQuestion(_ q: ChatAsk.Question, b: ChatBuilder, x: Float, y y0: Float, width w: Float) -> Float {
         let s = b.s, inner = w - 40 * s, mark = b.mark
-        let perm = q.options.isEmpty ? nil : ChatCards.permission(q.text)
         let who = workerName ?? "Claude"
+        let answer = answering.flatMap { $0.question == q ? $0.answer : nil }
+        func card(_ bottom: Float) -> Float {
+            let r = UIRect(x: x, y: y0, width: w, height: bottom - y0)
+            b.insert(b.tintedCard(r, AgentStatus.waiting.rgb), at: mark)
+            return r.maxY
+        }
         var y = y0 + 16 * s
-        let title = perm.map { "\(who) wants to \($0.action)" } ?? (q.options.isEmpty ? "Claude Code is waiting for you in the terminal" : "\(who) is asking")
-        b.dot(AgentStatus.waiting.rgb, x: x + 20 * s, midY: y + 10 * s)
-        b.text(title, x: x + 34 * s, y: y, width: inner - 14 * s, pixels: ChatLook.body * s, flags: 1)
-        y += 30 * s
-        if let perm {
+        // What it's about: a permission's sentence, the question's own words, or "Claude is asking".
+        let title: String
+        if q.kind == .permission, let action = q.action { title = "\(who) wants to \(action)" }
+        else if !q.title.isEmpty { title = q.title }
+        else { title = q.options.isEmpty ? "Claude Code is waiting for you in the terminal" : "\(who) is asking" }
+        if q.kind == .choice {
+            // AskUserQuestion: who's asking, and its header chip, over the question.
+            b.dot(AgentStatus.waiting.rgb, x: x + 20 * s, midY: y + 10 * s)
+            let lw = b.text("\(who) asks", x: x + 34 * s, y: y, width: inner - 14 * s, pixels: ChatLook.small * s, color: ChatLook.dim)
+            if !q.header.isEmpty {
+                b.badge(q.header, color: AgentStatus.waiting.rgb, x: x + 44 * s + lw, y: y, maxWidth: max(0, inner - lw - 30 * s))
+            }
+            y += 28 * s
+            y += b.wrapped(title, x: x + 20 * s, y: y, width: inner, pixels: ChatLook.body * s, flags: 1) + 10 * s
+        } else {
+            b.dot(AgentStatus.waiting.rgb, x: x + 20 * s, midY: y + 10 * s)
+            y += max(20 * s, b.wrapped(title, x: x + 34 * s, y: y, width: inner - 14 * s, pixels: ChatLook.body * s, flags: 1)) + 10 * s
+        }
+        if !q.code.isEmpty {
             let codeMark = b.mark
-            let ch = b.mono(perm.code.joined(separator: "\n"), x: x + 34 * s, y: y + 11 * s, width: inner - 28 * s)
+            let ch = b.mono(q.code.joined(separator: "\n"), x: x + 34 * s, y: y + 11 * s, width: inner - 28 * s)
             let box = UIRect(x: x + 20 * s, y: y, width: inner, height: ch + 22 * s)
             b.insert([.fill(box, color: TerminalPalette.isDark ? 0x000000 : ChatLook.fg, alpha: TerminalPalette.isDark ? 0.3 : 0.06, radius: 8 * s, hover: nil, hoverAlpha: 0)], at: codeMark)
             y = box.maxY + 12 * s
-            if !perm.context.isEmpty { y += b.wrapped(perm.context, x: x + 20 * s, y: y, width: inner, pixels: ChatLook.small * s, color: ChatLook.dim) + 12 * s }
+        }
+        if !q.context.isEmpty { y += b.wrapped(q.context, x: x + 20 * s, y: y, width: inner, pixels: ChatLook.small * s, color: ChatLook.dim) + 12 * s }
+        if q.kind == .other, q.title.isEmpty || q.options.isEmpty {
+            // Read no other way: what's on screen above it.
+            for l in q.text where l != q.title {
+                if l.isEmpty { y += 8 * s; continue }
+                y += b.mono(l, x: x + 20 * s, y: y, width: inner, alpha: 0.85) + 2 * s
+            }
+            y += 8 * s
+        }
+        if let answer {
+            // Answered: what was picked, in place of the options, until Claude Code moves on.
+            let bw = b.badge(answer, glyph: 0xE73E, color: TerminalPalette.accent, x: x + 20 * s, y: y + 2 * s, maxWidth: inner)
+            b.text("Sent to Claude Code", x: x + 30 * s + bw, y: y + 2 * s, width: max(0, inner - bw - 10 * s), pixels: ChatLook.small * s, color: ChatLook.dim)
+            return card(y + 40 * s)
+        }
+        if q.options.isEmpty {
+            // Nothing to press here: the way to answer, as a button.
+            b.button("Answer in the Terminal", id: "terminal", x: x + 20 * s, y: y, height: 30 * s, style: .primary)
+            return card(y + 46 * s)
+        }
+        if q.kind == .permission {
+            // Its options in a row (onto another when they don't fit), the first the main one.
             var bx = x + 20 * s
             for (i, o) in q.options.enumerated() {
                 let short = ChatCards.shortLabel(o.label)
@@ -675,38 +800,72 @@ extension ChatController {
                 if bx + bw > x + w - 20 * s, bx > x + 20 * s { bx = x + 20 * s; y += 36 * s }
                 bx += b.button(short, id: "answer." + o.key, x: bx, y: y, height: 30 * s, style: i == 0 ? .primary : .secondary) + 8 * s
             }
-            y += 40 * s
+            y += 42 * s
         } else {
-            for l in q.text {
-                if l.isEmpty { y += 8 * s; continue }
-                y += b.mono(l, x: x + 20 * s, y: y, width: inner, alpha: 0.85) + 2 * s
-            }
-            y += 8 * s
+            // An option a row: its number, its words, and under them what it means.
+            let labelPx = (q.kind == .choice ? 13.5 : ChatLook.body) * s, labelH = b.lineHeight(labelPx)
             for o in q.options {
-                let id = "answer." + o.key, br = UIRect(x: x + 20 * s, y: y, width: inner, height: 30 * s)
-                b.fill(br, ChatLook.fg, 0.07, radius: 7 * s, hover: id, hoverAlpha: 0.14)
-                b.stroke(br, ChatLook.fg, 0.1, radius: 7 * s)
-                let shownKey = o.key.hasPrefix("nav:") ? "" : o.key
-                if !shownKey.isEmpty { b.add(.mono(shownKey, x: br.x + 10 * s, y: br.y + (br.height - b.p.cellHeight) / 2, color: ChatLook.dim, alpha: 1, bold: false)) }
-                b.text(o.label, x: br.x + (shownKey.isEmpty ? 12 : 30) * s, y: br.y + (br.height - b.lineHeight(ChatLook.body * s)) / 2, width: br.width - 40 * s, pixels: ChatLook.body * s)
+                let id = "answer." + o.key, row = b.mark
+                let shown = o.key.hasPrefix("nav:") ? "" : o.key
+                let lx: Float = (shown.isEmpty ? 12 : 34) * s
+                b.text(o.label, x: x + 20 * s + lx, y: y + (32 * s - labelH) / 2, width: inner - lx - 12 * s, pixels: labelPx, flags: q.kind == .choice ? 1 : 0)
+                var dh: Float = 0
+                if !o.detail.isEmpty {
+                    dh = b.wrapped(o.detail, x: x + 20 * s + lx, y: y + 25 * s, width: inner - lx - 12 * s, pixels: ChatLook.small * s, color: ChatLook.dim) + 4 * s
+                }
+                let br = UIRect(x: x + 20 * s, y: y, width: inner, height: 32 * s + dh)
+                var under: [ChatOp] = [.fill(br, color: ChatLook.fg, alpha: 0.07, radius: 7 * s, hover: id, hoverAlpha: 0.14),
+                                       .stroke(br, color: ChatLook.fg, alpha: 0.1, radius: 7 * s)]
+                if !shown.isEmpty {
+                    let nr = UIRect(x: br.x + 8 * s, y: br.y + 7 * s, width: 18 * s, height: 18 * s)
+                    under.append(.fill(nr, color: ChatLook.fg, alpha: 0.08, radius: 5 * s, hover: nil, hoverAlpha: 0))
+                    under.append(.mono(shown, x: nr.x + (nr.width - Float(shown.count) * b.p.cellWidth) / 2, y: nr.y + (nr.height - b.p.cellHeight) / 2,
+                                       color: ChatLook.dim, alpha: 1, bold: true))
+                }
+                b.insert(under, at: row)
                 b.hit(id, br)
-                y += 34 * s
+                y += br.height + 6 * s
             }
-            if q.options.isEmpty {
-                b.button("Answer in the Terminal", id: "terminal", x: x + 20 * s, y: y, height: 30 * s, style: .primary)
-                let r = UIRect(x: x, y: y0, width: w, height: y + 30 * s + 16 * s - y0)
-                b.insert(b.tintedCard(r, AgentStatus.waiting.rgb), at: mark)
-                return r.maxY
-            }
-            y += 4 * s
+            y += 6 * s
         }
-        // Words of your own go in where the question takes them (typed in the box below and sent).
-        let ownWords = ProjectTools.pick("\u{1}", from: q.options.map { ($0.key, $0.label) })?.typeIn != nil
-        let lead = ownWords ? "Or type your own answer below, or " : "Or "
+        // The other ways to answer: a number, words of your own where it takes them, the terminal.
+        let numbers = q.options.count > 1 && q.options.allSatisfy({ Int($0.key) != nil }) ? "Press 1–\(q.options.count), " : ""
+        let words = q.takesWords ? "type your own answer below, " : ""
+        var lead = numbers + words + "or "
+        lead = lead.prefix(1).uppercased() + lead.dropFirst()
         let lw = b.text(lead, x: x + 20 * s, y: y - 4 * s, width: inner, pixels: 12 * s, color: ChatLook.dim)
         b.link("answer in the terminal", id: "terminal", x: x + 20 * s + lw, y: y - 4 * s, pixels: 12 * s)
-        let r = UIRect(x: x, y: y0, width: w, height: y + 26 * s - y0)
-        b.insert(b.tintedCard(r, AgentStatus.waiting.rgb), at: mark)
-        return r.maxY
+        return card(y + 26 * s)
     }
+
+    /// A question answered from the chat, settled into a line where it was asked: what was picked, and what about.
+    private func settledLine(_ st: ChatSettled, b: ChatBuilder, x: Float, y: Float, width w: Float) -> Float {
+        let s = b.s
+        b.icon(0xEC61, UIRect(x: x, y: y + 2 * s, width: 16 * s, height: 20 * s), pixels: 12 * s, color: AgentStatus.waiting.rgb, alpha: 0.8)
+        let aw = b.text(st.answer, x: x + 20 * s, y: y + 2 * s, width: w - 20 * s, pixels: 12.5 * s, flags: 1, color: ChatLook.fg, alpha: 0.85)
+        b.text("· " + st.about, x: x + 26 * s + aw, y: y + 2 * s, width: max(0, w - aw - 26 * s), pixels: ChatLook.small * s, color: ChatLook.dim)
+        return y + 24 * s
+    }
+
+    /// An option of the question on screen picked (a button, its number, words typed): its card shows the answer, and
+    /// once it's gone a line stays where it was asked.
+    func answered(_ key: String) {
+        guard let q = question, let o = q.options.first(where: { $0.key == key }) else { return }
+        let picked = q.kind == .permission ? ChatCards.shortLabel(o.label) : o.label
+        let who = workerName ?? "Claude"
+        var about = q.kind == .permission ? q.action.map { "\(who) wanted to \($0)" } ?? q.title : q.title.isEmpty ? "\(who) asked" : q.title
+        if let code = q.code.first, q.kind == .permission { about += ": " + code }
+        let line = ChatSettled(id: (settled.last?.id ?? 0) + 1, answer: picked, about: about, after: items.last?.id)
+        settled.append(line)
+        answering = (q, picked, line.id)
+        invalidate()
+    }
+}
+
+/// A question answered from the chat, as a line where it was asked (after the item `after`).
+struct ChatSettled {
+    let id: Int
+    let answer: String
+    let about: String
+    let after: String?
 }

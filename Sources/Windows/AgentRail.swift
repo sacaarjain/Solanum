@@ -29,6 +29,8 @@ final class AgentRail {
 
     /// For tests: each row's status, by its id, as last drawn.
     private(set) var statuses: [String: String] = [:]
+    /// Rows lit for the user (highlight_tab), by id, as last drawn: their tips say the whole note, and who asked.
+    private(set) var litNotes: [String: TabAttention] = [:]
 
     // MARK: Drawing
 
@@ -48,6 +50,7 @@ final class AgentRail {
     func draw(on canvas: Canvas, area: UIRect, scale: Float, window: TerminalWindow, active: TerminalPane?) {
         hits = []
         statuses = [:]
+        litNotes = [:]
         showsOpened = false
         self.area = area
         let paint = Paint(p: PanelPaint(canvas: canvas, scale: scale), measuring: false)
@@ -70,7 +73,8 @@ final class AgentRail {
         var y = top + 8 * s
         guard let active else { return 0 }
         if let p = ProjectBook.project(of: active) ?? ProjectBook.project(for: active.group) {
-            return project(d, p, y: y, area: area, window: window, active: active) + 8 * s - top
+            let end = project(d, p, y: y, area: area, window: window, active: active)
+            return newWorkerButton(d, p, y: end, top: top, area: area, window: window) + 8 * s - top
         }
 
         // Not a project's tab: its own agent, if one's running, and the offer to make it a project.
@@ -91,7 +95,8 @@ final class AgentRail {
             y = section(d, "THIS TAB", y: y, area: area)
             let hold = active.hold
             let status = hold?.label ?? agent.status.label
-            y = row(d, id: "agent", name: active.tabTitle, right: nil, status: status, tint: hold.map { .hold($0) } ?? .status(agent.status),
+            y = row(d, id: "agent", name: active.tabTitle, right: nil, context: context(of: active, session: nil), status: status,
+                    tint: hold.map { .hold($0) } ?? .status(agent.status),
                     mark: agent.kind, tasks: AgentsRunning.shared.tasks(of: active), y: y, area: area, current: true) { [weak self] in self?.go(active) }
             y = openedRows(d, active, y: y, area: area, active: active)
             y += 6 * s
@@ -113,13 +118,20 @@ final class AgentRail {
             PromptChangesPanel.sparkles(d.p, UIRect(x: b.x + 10 * s, y: b.y + 6 * s, width: 14 * s, height: 14 * s), color: TerminalPalette.accent)
             d.text(label, UIRect(x: b.x + 30 * s, y: b.y, width: bw - 34 * s, height: b.height), pixels: 12, semibold: true, color: TerminalPalette.accent)
         }
-        hit(b, "new") { [weak self] in self?.call(AgentRail.newProjectTool, [:], for: active, key: "new") }
+        // The New project sheet first (its folder, name and the workers' settings), as on the Mac; it starts the project.
+        hit(b, "new") { [weak window, weak active] in
+            guard let window, let active else { return }
+            Projects.newProjectHere(window, pane: active)
+        }
         y += 26 * s + 8 * s
         y = replyLines(d, "new", x: area.x + pad + 4 * s, y: y, width: area.width - pad * 2 - 8 * s) + 6 * s
         let elsewhere = AgentsRunning.shared.entries.filter { $0.pane !== active }.count
         if elsewhere > 0 {
             y += paragraph(d, "\(elsewhere) more running in other tabs: the agents pill lists them.", x: area.x + pad + 4 * s, y: y,
                            width: area.width - pad * 2 - 8 * s) + 4 * s
+        }
+        if active.sshArguments == nil, let folder = Projects.folder(of: active) {
+            y = oldWorktreesLine(d, folder: folder, y: y + 4 * s, area: area, window: window)
         }
         return y + 8 * s - top
     }
@@ -156,7 +168,8 @@ final class AgentRail {
         if let lead = p.lead {
             let asking = workers.compactMap { w in w.pane?.agentShown?.status == .waiting ? w.name : nil }
             let (text, tint) = AgentRailStatus.lead(status: lead.agentShown?.status, asking: asking, hold: lead.hold, pending: p.pending.count)
-            y = row(d, id: "lead", name: "Lead", right: nil, status: text, tint: tint, mark: lead.agentShown?.kind,
+            y = row(d, id: "lead", name: "Lead", right: nil, context: context(of: lead, session: p.leadSession), status: text, tint: tint,
+                    mark: lead.agentShown?.kind,
                     tasks: AgentsRunning.shared.tasks(of: lead), y: y, area: area, current: lead === active) { [weak self] in self?.go(lead) }
             y = openedRows(d, lead, y: y, area: area, active: active)
         }
@@ -171,8 +184,12 @@ final class AgentRail {
                 let right: [(String, UInt32)] = w.live.added + w.live.removed > 0
                     ? [("+\(w.live.added)", TerminalPalette.ansi[2]), (" −\(w.live.removed)", TerminalPalette.ansi[1])]
                     : [(AgentRailStatus.elapsed(w.started), TerminalPalette.mix(TerminalPalette.foreground, TerminalPalette.background, 0.5))]
-                y = row(d, id: "worker.\(w.name)", name: w.name, right: right, status: text, tint: tint, mark: pane?.agentShown?.kind,
-                        tasks: pane.map { AgentsRunning.shared.tasks(of: $0) } ?? [], y: y, area: area, current: pane === active) { [weak self] in
+                // Its branch (yellow): its own worktree's; else it works in the Lead's folder (blue), on the files it keeps to.
+                let chip: Chip = w.worktree.map { Chip(label: $0.branch, tint: Self.branchTint, glyph: 0xE8D4) }
+                    ?? Chip(label: "Lead's folder" + (w.claims.isEmpty ? "" : " · " + w.claims.joined(separator: ", ")), tint: Self.sharedTint, glyph: 0xE8A9)
+                y = row(d, id: "worker.\(w.name)", name: w.name, right: right, context: context(of: pane, session: w.session), chip: chip,
+                        status: text, tint: tint, mark: pane?.agentShown?.kind,
+                        tasks: pane.map { AgentsRunning.shared.tasks(of: $0) } ?? [], y: y, area: area, current: pane === active, lit: pane?.attention) { [weak self] in
                     if let pane { self?.go(pane) }
                 }
                 if let pane { y = openedRows(d, pane, y: y, area: area, active: active) }
@@ -200,8 +217,103 @@ final class AgentRail {
                 y += 26 * s
             }
         }
+        if p.lead?.sshArguments == nil { y = oldWorktreesLine(d, folder: p.folder, y: y + 4 * s, area: area, window: window) }
         return y
     }
+
+    /// "+ New worker", at the foot of what shows (or under the rows, when they're longer), as on the Mac: the New worker
+    /// sheet for the project. The y after it.
+    private func newWorkerButton(_ d: Paint, _ p: ProjectInfo, y y0: Float, top: Float, area: UIRect, window: TerminalWindow) -> Float {
+        guard let lead = p.lead, lead.sshArguments == nil else { return y0 }
+        let s = d.s, h = (28 * s).rounded(), x = area.x + 10 * s
+        // Kept at the bottom of the rail while the rows above leave room.
+        let y = max(y0 + 16 * s, area.maxY - h - 10 * s)
+        let r = UIRect(x: x, y: y, width: area.width - 20 * s, height: h)
+        if !d.measuring {
+            d.p.fill(r, d.fg, hover == "addWorker" ? 0.13 : 0.07, radius: 6)
+            sol_canvas_stroke_rounded(d.p.canvas.raw, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, 6 * s, d.fg, 0.12, 1)
+            let label = "+ New worker", w = d.p.width(label, pixels: 12, semibold: true)
+            d.text(label, UIRect(x: r.x + (r.width - w) / 2, y: r.y, width: w + 2, height: r.height), pixels: 12, semibold: true)
+        }
+        hit(r, "addWorker") { [weak window, weak lead] in
+            guard let window, let lead else { return }
+            ProjectSheetsWindows.addWorker(to: lead, in: window)
+        }
+        return y + h + 2 * s
+    }
+
+    // MARK: Old worktrees
+
+    /// The repository's worktrees no one's in: no worker has it, no tab's shell is in it, and it isn't the main checkout
+    /// (left by a project that ended, or made by hand). Read in the background as the rail's drawn, when the last read
+    /// is a minute old or another folder's (or at once after a clean-up). `main` is the main checkout; paths are git's.
+    private var worktreesRead: (folder: String, main: String, old: [GitWorktree], at: Date)?
+    private var readingWorktrees = false
+
+    private func readWorktrees(_ folder: String, fresh: Bool = false) {
+        guard !readingWorktrees else { return }
+        if !fresh, let r = worktreesRead, r.folder == folder, Date().timeIntervalSince(r.at) < 60 { return }
+        readingWorktrees = true
+        let script = "git rev-parse --show-toplevel >/dev/null 2>&1 || exit 3\n\(GitWorktree.script)"
+        GitPlace(dir: folder, remote: nil).run(script, timeout: 30) { [weak self] status, out, _ in
+            let all = status == 0 ? GitWorktree.parse(out) : []
+            TerminalWindow.onAnyWindowThread {
+                guard let self else { return }
+                self.readingWorktrees = false
+                func key(_ p: String) -> String { ProjectPaths.normalize(p).lowercased() }
+                let main = all.first(where: \.isMain)?.path ?? ""
+                let paths = all.map { key($0.path) }
+                let workers = Set(ProjectBook.projects.flatMap(\.workers).compactMap { $0.worktree.map { key($0.folder) } })
+                // The deepest worktree holding each tab's folder.
+                let held = Set(TerminalWindow.allWindows.flatMap(\.allPanes).compactMap { pane -> String? in
+                    guard let dir = Projects.folder(of: pane).map(key) else { return nil }
+                    return paths.filter { dir == $0 || dir.hasPrefix($0 + "/") }.max { $0.count < $1.count }
+                })
+                let old = all.filter { !$0.isMain && !workers.contains(key($0.path)) && !held.contains(key($0.path)) }
+                let changed = self.worktreesRead.map { $0.main != main || $0.old != old } ?? true
+                self.worktreesRead = (folder, main, old, Date())
+                if changed { self.invalidate() }
+                if let then = self.afterRead { self.afterRead = nil; then() }
+            }
+        }
+    }
+
+    /// "3 old worktrees · Clean up…": opens the Clean up sheet (ProjectSheetsWindows), which lists them with what removing
+    /// each loses and removes the ones ticked. Nothing with none. The y after it.
+    private func oldWorktreesLine(_ d: Paint, folder: String, y y0: Float, area: UIRect, window: TerminalWindow) -> Float {
+        if !d.measuring { readWorktrees(folder) }
+        guard let r = worktreesRead, r.folder == folder, !r.old.isEmpty, !r.main.isEmpty else { return y0 }
+        let s = d.s, n = r.old.count, id = "oldWorktrees"
+        let lead = "\(n) old worktree\(n == 1 ? "" : "s") · ", link = "Clean up…"
+        let x = area.x + 14 * s, y = y0 + 4 * s, h = 18 * s
+        let lw = d.p.width(lead, pixels: 11.5), kw = d.p.width(link, pixels: 11.5)
+        if !d.measuring { d.p.icon(0xE8D4, UIRect(x: x, y: y, width: 13 * s, height: h), pixels: 10, alpha: 0.55) }
+        d.text(lead, UIRect(x: x + 20 * s, y: y, width: lw + 1, height: h), pixels: 11.5, alpha: 0.55)
+        d.text(link, UIRect(x: x + 20 * s + lw, y: y, width: kw + 2, height: h), pixels: 11.5, color: hover == id ? d.fg : TerminalPalette.accent)
+        statuses[id] = lead + link
+        hit(UIRect(x: x, y: y - 2 * s, width: 20 * s + lw + kw + 4 * s, height: h + 4 * s), id) { [weak self, weak window] in
+            guard let self, let window else { return }
+            self.cleanUpWorktrees(folder: folder, in: window)
+        }
+        return y + h + 4 * s
+    }
+
+    /// The Clean up sheet, from the worktrees just read again (some may have gone or been taken since the line was drawn).
+    func cleanUpWorktrees(folder: String, in window: TerminalWindow) {
+        let show = { [weak self, weak window] in
+            guard let self, let window, let r = self.worktreesRead, r.folder == folder, !r.old.isEmpty else { return }
+            ProjectSheetsWindows.cleanUpWorktrees(r.old, main: r.main, in: window, removed: { [weak self] in
+                self?.readWorktrees(folder, fresh: true)
+            }, openGitChanges: { [weak window] main in
+                guard let window, !window.panes.isEmpty else { return }
+                window.showGitChanges(in: window.activePane, place: GitPlace(dir: Projects.windowsPath(main), remote: nil))
+            })
+        }
+        // Shown once the read's back (it's quick); the line keeps the last read meanwhile.
+        afterRead = show
+        readWorktrees(folder, fresh: true)
+    }
+    private var afterRead: (() -> Void)?
 
     /// The tab the window shows: its row lit.
     private func markCurrent(_ d: Paint, _ r: UIRect, current: Bool, hovered: Bool) {
@@ -228,15 +340,17 @@ final class AgentRail {
     private func openedRows(_ d: Paint, _ pane: TerminalPane, y y0: Float, area: UIRect, active: TerminalPane) -> Float {
         let list = ProjectBook.opened(by: pane)
         guard !list.isEmpty else { return y0 }
-        let s = d.s, x = area.x + 12 * s + 5.5 * s, r = 6 * s, h = 26 * s
+        let s = d.s, x = area.x + 12 * s + 5.5 * s, r = 6 * s
         var y = y0 + 2 * s
+        // Into each row's name line: a lit one (highlight_tab) is taller, its note under its name.
+        let tops = list.indices.map { i in y + list[..<i].reduce(Float(0)) { $0 + Self.openedHeight($1) * s } }
         if !d.measuring {
             let c = d.p.canvas.raw, color = d.fg
-            let lastMid = y + Float(list.count - 1) * h + h / 2
+            let lastMid = tops[tops.count - 1] + 13 * s
             let down: [Float] = [x, lastDot + 12 * s, x, lastMid - r]
             down.withUnsafeBufferPointer { sol_canvas_stroke_polyline(c, $0.baseAddress, 2, 0, color, 0.3, 1.25 * s) }
             for i in list.indices {
-                let mid = y + Float(i) * h + h / 2
+                let mid = tops[i] + 13 * s
                 // A quarter circle from the line into the row, then on to its icon.
                 var xy: [Float] = []
                 for k in 0...6 {
@@ -257,9 +371,12 @@ final class AgentRail {
         showsOpened = true
         let s = d.s, pad = 12 * s
         let id = "opened.\(t.id)"
-        let r = UIRect(x: area.x + pad - 4 * s + indent, y: y, width: area.width - pad * 2 + 8 * s - indent, height: 24 * s)
+        let r = UIRect(x: area.x + pad - 4 * s + indent, y: y, width: area.width - pad * 2 + 8 * s - indent, height: (Self.openedHeight(t) - 2) * s)
         markCurrent(d, r, current: t === active, hovered: hover == id)
+        markLit(d, r, t.attention)
+        litNotes[id] = t.attention
         let said: String, dot: UInt32, dotAlpha: Float, saidColor: UInt32?
+        var shownAlone: String?
         if let a = t.agentShown {
             switch a.status {
             case .working: said = "working"
@@ -275,7 +392,10 @@ final class AgentRail {
             let last = t.terminal.blocks.last { $0.state == .finished && !$0.command.isEmpty && !$0.restored }
             let state = OpenedTabState.of(pending: t.pendingCommand != nil, running: running != nil, runningFor: running?.duration,
                                           lastExit: last.map { $0.exitCode ?? 0 })
-            said = state.said
+            // A page shown alone (open_page) says so, with a globe; a file shown alone, "file".
+            let page = !t.showsTerminal && t.editors.indices.contains(t.activeEditor) ? t.editors[t.activeEditor].key : nil
+            shownAlone = page.map { $0 == WindowsExtensions.webPages.id ? "page" : "file" }
+            said = state == .idle ? shownAlone ?? state.said : state.said
             switch state {
             case .running, .starting: dot = AgentStatus.working.rgb; dotAlpha = 1
             case .ok: dot = TerminalPalette.ansi[2]; dotAlpha = 1
@@ -292,38 +412,90 @@ final class AgentRail {
             if let a = t.agentShown {
                 AgentMarks.draw(a.kind, on: d.p.canvas, in: UIRect(x: r.x + 5 * s, y: y + 5.5 * s, width: 13 * s, height: 13 * s), scale: s)
             } else {
-                d.p.icon(EditorItem.Glyph.terminal, UIRect(x: r.x + 5 * s, y: y, width: 14 * s, height: r.height), pixels: 10, alpha: 0.55)
+                let glyph: UInt16 = shownAlone == "page" ? 0xE774 : shownAlone == "file" ? 0xE8A5 : EditorItem.Glyph.terminal
+                d.p.icon(glyph, UIRect(x: r.x + 5 * s, y: y, width: 14 * s, height: 24 * s), pixels: 10, alpha: 0.55)
             }
             sol_canvas_fill_ellipse(d.p.canvas.raw, sx - 8 * s, y + 12 * s, 3 * s, 3 * s, dot, dotAlpha)
         }
-        d.text(t.tabTitle, UIRect(x: nameX, y: y, width: max(0, sx - 14 * s - nameX), height: r.height), pixels: 11.5)
-        d.text(said, UIRect(x: sx, y: y, width: sw, height: r.height), pixels: 11, semibold: true, color: saidColor, alpha: saidColor == nil ? 0.55 : 1)
+        d.text(t.tabTitle, UIRect(x: nameX, y: y, width: max(0, sx - 14 * s - nameX), height: 24 * s), pixels: 11.5)
+        d.text(said, UIRect(x: sx, y: y, width: sw, height: 24 * s), pixels: 11, semibold: true, color: saidColor, alpha: saidColor == nil ? 0.55 : 1)
+        if let lit = t.attention { litNote(d, lit, UIRect(x: nameX, y: y + 19 * s, width: max(0, r.maxX - 8 * s - nameX), height: 16 * s)) }
         hit(r, id) { [weak self] in self?.go(t) }
-        return y + 26 * s
+        return y + Self.openedHeight(t) * s
     }
 
-    /// A row: its dot (a ring while it waits on something) and its agent's mark and name, what's on the right (lines
-    /// changed, or how long), its state under them, then what it left running. The y after it.
-    private func row(_ d: Paint, id: String, name: String, right: [(String, UInt32)]?, status: String, tint: AgentRailStatus.Tint, mark: AgentKind?,
-                     tasks: [AgentTask], y y0: Float, area: UIRect, current: Bool, go: @escaping () -> Void) -> Float {
+    /// How far an opened tab's row takes (with the gap after it), before scaling: taller when it's lit, for its note.
+    private static func openedHeight(_ t: TerminalPane) -> Float { t.attention == nil ? 26 : 42 }
+
+    /// A row an agent asked the user to look at (highlight_tab), as on the Mac: lit in the accent.
+    private func markLit(_ d: Paint, _ r: UIRect, _ lit: TabAttention?) {
+        guard lit != nil, !d.measuring else { return }
+        d.p.fill(r, TerminalPalette.accent, TerminalPalette.isDark ? 0.16 : 0.10, radius: 6)
+        sol_canvas_stroke_rounded(d.p.canvas.raw, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, 6 * d.s, TerminalPalette.accent, 0.65, 1)
+    }
+
+    /// A lit row's note, in the accent, on one line (the whole of it, and who asked, on hover).
+    private func litNote(_ d: Paint, _ a: TabAttention, _ r: UIRect) {
+        let ink = TerminalPalette.isDark ? TerminalPalette.mix(0xFFFFFF, TerminalPalette.accent, 0.25) : TerminalPalette.mix(0x000000, TerminalPalette.accent, 0.15)
+        d.text(a.note, r, pixels: 11.5, color: ink)
+    }
+
+    /// A worker's branch line: its branch (yellow), or the Lead's folder and the files it keeps to (blue).
+    private struct Chip {
+        let label: String
+        let tint: UInt32
+        let glyph: UInt16
+    }
+    private static let branchTint: UInt32 = 0xE8B93C, sharedTint: UInt32 = 0x78AAFF
+
+    /// A row: its dot and its agent's mark and name, what's on the right (lines changed, or how long, and how full its
+    /// context is), its state under them, a worker's branch line, then what it left running. The y after it.
+    private func row(_ d: Paint, id: String, name: String, right: [(String, UInt32)]?, context: (String, UInt32)? = nil, chip: Chip? = nil,
+                     status: String, tint: AgentRailStatus.Tint, mark: AgentKind?,
+                     tasks: [AgentTask], y y0: Float, area: UIRect, current: Bool, lit: TabAttention? = nil, go: @escaping () -> Void) -> Float {
         let s = d.s, pad = 12 * s, x0 = area.x, w = area.width
         // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
         let lines = TaskLines.group(tasks.map { ($0.shown, $0.started) }).map { $0.shown() }
-        let h = (40 + Float(lines.count) * 15) * s
+        let chipH: Float = chip == nil ? 0 : 20
+        // Lit (its tab asks the user to look, highlight_tab): the note under its name.
+        let noteH: Float = lit == nil ? 0 : 16
+        let h = (40 + noteH + chipH + Float(lines.count) * 15) * s
         let r = UIRect(x: x0 + pad - 4 * s, y: y0, width: w - pad * 2 + 8 * s, height: h)
         markCurrent(d, r, current: current, hovered: hover == id)
+        markLit(d, r, lit)
+        litNotes[id] = lit
         statuses[id] = status
         lastDot = y0 + 10 * s
+        // Its dot in the state it shows (Core's AgentShown: still waiting on something it started is working, a full
+        // orange dot); stopped otherwise with something it left running (a server, a watcher), its right half orange.
+        let shown: AgentStatus?
+        switch tint {
+        case .hold: shown = .working
+        case .status(let st): shown = st
+        case .dim: shown = nil
+        }
+        let half = !tasks.isEmpty && shown != nil && shown != .working
+        statuses[id + ".dot"] = (shown.map { "\($0)" } ?? "none") + (half ? " half" : "")
         if !d.measuring {
             let cx = x0 + pad + 5.5 * s, cy = y0 + 13.5 * s
-            switch tint {
-            case .hold(let hold): hold.drawRing(on: d.p.canvas, x: cx, y: cy, d: 7 * s, scale: s)
-            case .status(let st): sol_canvas_fill_ellipse(d.p.canvas.raw, cx, cy, 3.5 * s, 3.5 * s, st.rgb, 1)
-            case .dim: sol_canvas_fill_ellipse(d.p.canvas.raw, cx, cy, 3.5 * s, 3.5 * s, d.fg, 0.35)
+            if let shown {
+                AgentDot.draw(on: d.p.canvas, x: cx, y: cy, r: 3.5 * s, status: shown, tasks: !tasks.isEmpty)
+            } else {
+                sol_canvas_fill_ellipse(d.p.canvas.raw, cx, cy, 3.5 * s, 3.5 * s, d.fg, 0.35)
             }
         }
+        // Its agent's mark (Claude, Codex, Antigravity…) after the dot, the name after it.
+        var nameX = x0 + pad + 16 * s
+        // What goes on the right is short (+42 −7, 38s): its context after the rest ("48m · 34% ctx"), left out when that
+        // would take more than two fifths of the row, and said on the branch line instead.
+        let fits: ([(String, UInt32)]) -> Bool = { $0.reduce(0) { $0 + d.p.width($1.0, pixels: 11, semibold: true) } <= (w - pad - nameX + x0) * 0.4 }
+        let dim = TerminalPalette.mix(TerminalPalette.foreground, TerminalPalette.background, 0.5)
+        let withContext = context.map { (right.map { $0 + [(" · ", dim)] } ?? []) + [$0] }
+        let shownRight = withContext.flatMap { fits($0) ? $0 : nil } ?? right
+        let contextBelow = withContext.map { !fits($0) } ?? false ? context : nil
+        if let context { statuses[id + ".ctx"] = context.0 + (contextBelow != nil ? " (below)" : "") }
         var rightW: Float = 0
-        if let right {
+        if let right = shownRight {
             rightW = right.reduce(0) { $0 + d.p.width($1.0, pixels: 11, semibold: true) }
             var x = x0 + w - pad - rightW
             for (t, c) in right {
@@ -332,8 +504,6 @@ final class AgentRail {
                 x += tw
             }
         }
-        // Its agent's mark (Claude, Codex, Antigravity…) after the dot, the name after it.
-        var nameX = x0 + pad + 16 * s
         if let mark {
             if !d.measuring { AgentMarks.draw(mark, on: d.p.canvas, in: UIRect(x: nameX, y: y0 + 7 * s, width: 13 * s, height: 13 * s), scale: s) }
             nameX += 18 * s
@@ -345,15 +515,84 @@ final class AgentRail {
             default: return nil
             }
         }()
-        d.text(status, UIRect(x: x0 + pad + 16 * s, y: y0 + 20 * s, width: w - pad * 2 - 16 * s, height: 17 * s), pixels: 11.5,
+        if let lit { litNote(d, lit, UIRect(x: x0 + pad + 16 * s, y: y0 + 20 * s, width: w - pad * 2 - 16 * s, height: 16 * s)) }
+        d.text(status, UIRect(x: x0 + pad + 16 * s, y: y0 + (20 + noteH) * s, width: w - pad * 2 - 16 * s, height: 17 * s), pixels: 11.5,
                color: tintColor, alpha: tintColor == nil ? 0.55 : 0.95)
-        var ty = y0 + 37 * s
+        var ty = y0 + (37 + noteH) * s
+        if let chip {
+            // The context it had no room for on the right, at this line's end.
+            let below = contextBelow.map { ($0.0, $0.1, d.p.width($0.0, pixels: 11, semibold: true)) }
+            let room = w - pad * 2 - 16 * s - (below.map { $0.2 + 8 * s } ?? 0)
+            let cw = min(room, d.p.width(chip.label, pixels: 11, semibold: true) + 30 * s)
+            let c = UIRect(x: x0 + pad + 16 * s, y: ty + 1 * s, width: max(0, cw), height: 16 * s)
+            if !d.measuring {
+                d.p.fill(c, chip.tint, TerminalPalette.isDark ? 0.16 : 0.18, radius: 5)
+                d.p.icon(chip.glyph, UIRect(x: c.x + 5 * s, y: c.y, width: 11 * s, height: c.height), pixels: 9,
+                         color: TerminalPalette.isDark ? chip.tint : TerminalPalette.mix(chip.tint, 0x000000, 0.35))
+            }
+            let text = TerminalPalette.isDark ? TerminalPalette.mix(chip.tint, 0xFFFFFF, 0.45) : TerminalPalette.mix(chip.tint, 0x000000, 0.5)
+            d.text(chip.label, UIRect(x: c.x + 20 * s, y: c.y, width: max(0, c.width - 24 * s), height: c.height), pixels: 11, semibold: true, color: text)
+            if let below {
+                d.text(below.0, UIRect(x: x0 + w - pad - below.2, y: c.y, width: below.2 + 2 * s, height: c.height), pixels: 11, semibold: true, color: below.1)
+            }
+            ty += chipH * s
+        }
         for l in lines {
             d.text(l, UIRect(x: x0 + pad + 16 * s, y: ty, width: w - pad * 2 - 16 * s, height: 15 * s), pixels: 10.5, alpha: 0.5)
             ty += 15 * s
         }
         hit(r, id, go)
         return y0 + h + 2 * s
+    }
+
+    // MARK: How full each agent's context is
+
+    /// How full an agent's context is: the percent its Claude Code status line shows (read off its screen, as the chat
+    /// bar reads it), else the tokens its last turn read, from its transcript (`session`'s). Yellow from 60%, red from
+    /// 80%: it'll compact soon.
+    private func context(of pane: TerminalPane?, session: String?) -> (String, UInt32)? {
+        if let pane, pane.agentShown != nil {
+            let t = pane.terminal
+            if t.rows > 0 {
+                let rows = (max(0, t.cursorY - 3)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
+                let below = (min(t.rows, t.cursorY + 1)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
+                if let pct = ChatLog.usage(rows)?.context ?? ChatLog.statusContext(below) {
+                    let color = pct >= 80 ? TerminalPalette.ansi[1] : pct >= 60 ? TerminalPalette.ansi[3]
+                        : TerminalPalette.mix(TerminalPalette.foreground, TerminalPalette.background, 0.5)
+                    return ("\(pct)% ctx", color)
+                }
+            }
+        }
+        if let n = Self.contextTokens(session), n > 0 {
+            return (ProjectReports.tokens(n) + " ctx", TerminalPalette.mix(TerminalPalette.foreground, TerminalPalette.background, 0.5))
+        }
+        return nil
+    }
+
+    /// The context each session's last message had, from its transcript, read off the window's thread at most every
+    /// 15 seconds while it's shown.
+    private static var tokens: [String: (n: Int, at: Date)] = [:]
+    private static var reading = Set<String>()
+
+    private static func contextTokens(_ session: String?) -> Int? {
+        guard let id = session else { return nil }
+        let had = tokens[id]
+        if let had, Date().timeIntervalSince(had.at) < 15 { return had.n }
+        guard !reading.contains(id) else { return had?.n }
+        reading.insert(id)
+        startThread {
+            var n = 0
+            if let path = PromptChangesTracker.transcript(id), let data = ClaudeTranscript.tail(of: path, bytes: 1 << 20) {
+                n = ClaudeTranscript.usage(data)?.context ?? 0
+            }
+            TerminalWindow.onAnyWindowThread {
+                reading.remove(id)
+                let changed = tokens[id]?.n != n
+                tokens[id] = (n, Date())
+                if changed { TerminalWindow.allWindows.forEach { $0.agentsChanged() } }
+            }
+        }
+        return had?.n
     }
 
     /// The reply to the last call for `key`, a few lines of it, while it's fresh. The y after it.
@@ -415,10 +654,14 @@ final class AgentRail {
     // MARK: Tips
 
     private func tip(_ id: String) -> String? {
+        // A lit tab's whole note, and who asked.
+        if let a = litNotes[id] { return "\(a.byName) asks you to look: \(a.note)" }
         if id.hasPrefix("worker.") { return "Go to this worker's tab" }
         if id == "lead" || id == "agent" || id == "opener" || id.hasPrefix("tab.") { return "Go to this tab" }
         if id.hasPrefix("opened.") { return "Go to this tab, which its agent opened" }
         if id == "new" { return "Start Claude Code here, able to start workers" }
+        if id == "addWorker" { return "Start a worker of your own in this project" }
+        if id == "oldWorktrees" { return "Worktrees of this repository no one's in: see what removing each loses" }
         return nil
     }
 

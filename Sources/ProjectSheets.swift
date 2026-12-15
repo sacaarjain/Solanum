@@ -13,32 +13,8 @@ import AppKit
 //   each with what removing it loses, and a button that removes the ticked ones.
 // - "This tab is now a project · Undo", for a few seconds after a tab becomes a project.
 
-/// What the New project sheet asked for.
-struct ProjectSetup {
-    var folder: String
-    var name: String
-    var firstMessage: String
-    /// The workers' Claude Code permission mode (ProjectTools.workerModes).
-    var mode: String
-    /// Start them with the Lead's uncommitted changes rather than from its last commit.
-    var includeChanges: Bool
-    var uncommitted: Int
-    var atMost: Int
-
-    /// Each project's choices, by its Lead's pane, for the engine to hold its workers to.
-    static var chosen: [String: ProjectSetup] = [:]
-
-    /// What the Lead is told of them, after its introduction.
-    var note: String {
-        var s = "[Solanum] The user's choices for this project's workers: start them in permission mode \(mode) (pass mode: \"\(mode)\" to start_workers), and at most \(atMost) at once."
-        if includeChanges, uncommitted > 0 {
-            s += " They'd like the workers to start with their \(uncommitted) uncommitted change\(uncommitted == 1 ? "" : "s"), which worktrees don't carry: before you start workers, ask them whether to commit those files first."
-        } else {
-            s += " They start from the last commit."
-        }
-        return s
-    }
-}
+// ProjectSetup (what the New project sheet asked for) and NewWorkerForm (the New worker sheet's words and arguments) are
+// Core's, shared with Windows.
 
 /// A field to type in, drawn by the sheet behind it (its box, its focus ring): one line, or several.
 private final class SheetField: NSTextField {
@@ -323,35 +299,30 @@ enum ProjectSheets {
         let sheet = ProjectSheet(width: 560)
         let folderField = sheet.field(FilePaths.abbreviate(folder, home: home), placeholder: "~/Projects/…")
         let nameField = sheet.field((folder as NSString).lastPathComponent, placeholder: "Name")
-        let messageField = sheet.field("", placeholder: "What should the Lead work on? (You can tell it later, too.)", mono: true, lines: 4)
-        let atMostField = sheet.field("4", placeholder: "4")
+        let messageField = sheet.field("", placeholder: ProjectSetup.messagePlaceholder, mono: true, lines: 4)
+        let atMostField = sheet.field("\(ProjectSetup.defaultAtMost)", placeholder: "\(ProjectSetup.defaultAtMost)")
         atMostField.alignment = .center
-        var mode = 2, include = 0
+        var mode = ProjectSetup.defaultMode, include = 0
         // The folder's git state, read once it's known: "git repo · on main · 2 uncommitted files".
-        var facts: (repo: Bool, branch: String?, uncommitted: Int)?
+        var facts: ProjectSetup.Facts?
         func readFacts(_ dir: String) {
             DispatchQueue.global(qos: .userInitiated).async {
-                let r = Projects.sh("git rev-parse --abbrev-ref HEAD && git status --porcelain | wc -l", in: dir, timeout: 5)
-                let lines = r.out.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+                let r = Projects.sh(ProjectSetup.factsScript, in: dir, timeout: 5)
                 DispatchQueue.main.async {
-                    facts = r.ok && lines.count >= 2 ? (true, lines[0], Int(lines[1]) ?? 0) : (false, nil, 0)
+                    facts = ProjectSetup.parseFacts(ok: r.ok, output: r.out)
                     sheet.redraw()
                 }
             }
         }
         readFacts(folder)
-        let modes: [(title: String, mode: String, hint: String)] = [
-            ("Ask first", "manual", "Each one stops to ask before it edits a file or runs a command: you answer in its tab."),
-            ("Edit files", "acceptEdits", "Each edits files without asking, and asks before it runs a command."),
-            ("Edit and run", "auto", "Each edits and runs what it needs without stopping to ask; in its own worktree, its edits can't touch your checkout."),
-        ]
+        let modes = ProjectSetup.modes
         let submit = {
             let raw = folderField.stringValue.trimmingCharacters(in: .whitespaces)
             let dir = (raw.hasPrefix("~") ? home + raw.dropFirst() : raw)
             var isDir: ObjCBool = false
             guard !dir.isEmpty, FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { return NSSound.beep() }
             let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let n = min(ProjectTools.maxWorkers, max(1, Int(atMostField.stringValue.trimmingCharacters(in: .whitespaces)) ?? 4))
+            let n = ProjectSetup.atMost(atMostField.stringValue)
             let setup = ProjectSetup(folder: dir, name: name.isEmpty ? (dir as NSString).lastPathComponent : name,
                                      firstMessage: messageField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
                                      mode: modes[mode].mode, includeChanges: include == 1, uncommitted: facts?.uncommitted ?? 0, atMost: n)
@@ -373,14 +344,7 @@ enum ProjectSheets {
             s.place(folderField, in: NSRect(x: pad, y: y, width: folderW, height: 36), on: c)
             s.place(nameField, in: NSRect(x: pad + folderW + 14, y: y, width: nameW, height: 36), on: c)
             y += 42
-            let said: String
-            if let f = facts {
-                said = f.repo ? "git repo · on \(f.branch ?? "?") · \(f.uncommitted == 0 ? "nothing uncommitted" : "\(f.uncommitted) uncommitted file\(f.uncommitted == 1 ? "" : "s")")"
-                    : "Not a git repository: workers share the folder, each keeping to its own files."
-            } else {
-                said = "Looking at the folder…"
-            }
-            y += c.hint(said, x: pad, y: y, width: inner) + 16
+            y += c.hint(ProjectSetup.factsLine(facts), x: pad, y: y, width: inner) + 16
             c.fieldLabel("First message to the Lead", extra: "(optional)", x: pad, y: y, width: inner)
             y += 22
             s.place(messageField, in: NSRect(x: pad, y: y, width: inner, height: 92), on: c)
@@ -400,14 +364,14 @@ enum ProjectSheets {
             if n > 0 {
                 c.fieldLabel("Start them from", x: pad, y: y, width: inner)
                 y += 24
-                c.segments(["Last commit", "Include my \(n) change\(n == 1 ? "" : "s")"], picked: include, id: "from", x: pad, y: y, width: inner) { include = $0; s.redraw() }
+                c.segments(ProjectSetup.startFromChoices(n), picked: include, id: "from", x: pad, y: y, width: inner) { include = $0; s.redraw() }
                 y += 48
             } else {
-                y += c.hint("Workers start from your last commit (you have no uncommitted changes to bring along).", x: pad, y: y, width: inner) + 18
+                y += c.hint(ProjectSetup.noChangesHint, x: pad, y: y, width: inner) + 18
             }
             c.fieldLabel("At most", x: pad, y: y + 9, width: 80)
             s.place(atMostField, in: NSRect(x: pad + 70, y: y, width: 60, height: 36), on: c)
-            c.text("workers at once (each one costs its own tokens)", .systemFont(ofSize: 12.5), th.foreground.withAlphaComponent(0.75), x: pad + 144, y: y + 9, width: inner - 144)
+            c.text(ProjectSetup.atMostWords, .systemFont(ofSize: 12.5), th.foreground.withAlphaComponent(0.75), x: pad + 144, y: y + 9, width: inner - 144)
             y += 36 + 26
             c.text("Or right-click any tab › New Project Here", ProjectFormCanvas.hintFont, th.dimText, x: pad, y: y + 8, width: inner - 230)
             let w = c.sheetButton("Start project", id: "start", right: pad + inner, y: y, primary: true) { submit() }
@@ -433,12 +397,12 @@ enum ProjectSheets {
     static func addWorker(to lead: TerminalView) {
         guard let tab = lead.tab, let g = tab.group, let p = g.project, let column = tab.owner as? TabColumn else { return }
         let taken = Set(column.tabs(in: g).compactMap { $0.worker?.name })
-        let suggested = (1...20).map { "worker-\($0)" }.first { !taken.contains($0) } ?? "worker"
+        let suggested = NewWorkerForm.suggestedName(taken: taken)
         let sheet = ProjectSheet(width: 520)
         let nameField = sheet.field("", placeholder: suggested)
-        let taskField = sheet.field("", placeholder: "What it should do, and how to check it", mono: true, lines: 4)
-        let filesField = sheet.field("", placeholder: "Sources/Export/**, docs/export.md", mono: true)
-        let contextField = sheet.field("", placeholder: "What it should know: where things are, decisions made, what to skip", mono: true, lines: 4)
+        let taskField = sheet.field("", placeholder: NewWorkerForm.taskPlaceholder, mono: true, lines: 4)
+        let filesField = sheet.field("", placeholder: NewWorkerForm.filesPlaceholder, mono: true)
+        let contextField = sheet.field("", placeholder: NewWorkerForm.contextPlaceholder, mono: true, lines: 4)
         var own = true
         var reports = true
         var problem: String?
@@ -450,7 +414,7 @@ enum ProjectSheets {
         var whole = 0
         // Each member's context size, for Whole conversation's cost (nil inside: no session to read it from).
         var sizes: [String: Int?] = [:]
-        func title(_ m: String) -> String { m == "lead" ? "The Lead" : m }
+        func title(_ m: String) -> String { NewWorkerForm.title(m) }
         func measure(_ m: String) {
             guard sizes[m] == nil, case .success(let src) = Projects.contextSource(m, lead: lead) else { return }
             DispatchQueue.global(qos: .userInitiated).async {
@@ -466,39 +430,24 @@ enum ProjectSheets {
             return true
         }
         var sent = false
-        let submit = {
+        let submit: () -> Void = {
             guard !starting, !sent else { return }
-            let name = ProjectTools.cleanName(nameField.stringValue.isEmpty ? suggested : nameField.stringValue) ?? suggested
+            let name = NewWorkerForm.name(typed: nameField.stringValue, suggested: suggested)
             let task = taskField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !task.isEmpty else { problem = "Give it a task."; return sheet.redraw() }
-            if context == 3 {
+            let kind = NewWorkerForm.Context(rawValue: context) ?? .nothing
+            let written = contextField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let why = NewWorkerForm.problem(task: task, context: kind == .leadDecides ? .nothing : kind, written: written) { problem = why; return sheet.redraw() }
+            if kind == .leadDecides {
                 // The Lead's to decide: nothing starts here; the Lead is asked to start it.
-                let ended = task.last.map { ".!?".contains($0) } ?? false
-                Projects.tell(lead, "[Solanum] The user wants a new worker, \(name): \(task)\(ended ? "" : ".") Decide what context it needs (your own knowledge in context/handoff, read_first, warm: true or context_from) and start it with start_workers.")
+                Projects.tell(lead, NewWorkerForm.askLead(name: name, task: task))
                 sent = true
                 problem = nil
                 sheet.redraw()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { sheet.close() }
                 return
             }
-            let written = contextField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if context == 2, written.isEmpty { problem = "Write what it should know, or pick None."; return sheet.redraw() }
-            var worker: [String: Any] = ["name": name, "task": task, "worktree": own, "reports": reports]
-            switch context {
-            case 1:
-                worker["context_from"] = from
-                worker["context_depth"] = whole == 1 ? "full" : "summary"
-            case 2:
-                worker["context"] = written
-                worker["context_by"] = "user"
-                worker["warm"] = false
-            default:
-                worker["warm"] = false
-            }
-            let files = filesField.stringValue.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            if !own, !files.isEmpty { worker["files"] = files }
-            var args: [String: Any] = ["workers": [worker], "worktrees": own]
-            if let mode = ProjectSetup.chosen[p.leadPane]?.mode { args["mode"] = mode }
+            let args = NewWorkerForm.arguments(name: name, task: task, context: kind, from: from, whole: whole == 1, written: written,
+                                               own: own, reports: reports, files: filesField.stringValue, mode: ProjectSetup.chosen[p.leadPane]?.mode)
             starting = true
             problem = nil
             sheet.redraw()
@@ -509,11 +458,7 @@ enum ProjectSheets {
                     return sheet.redraw()
                 }
                 sheet.close()
-                let given = context == 1 ? " It started with " + (whole == 1 ? "a fork of \(from == "lead" ? "your" : from + "'s") conversation." : "a digest of \(from == "lead" ? "your" : from + "'s") context.")
-                    : context == 2 ? " They wrote it some context of their own." : ""
-                Projects.tell(lead, "[Solanum] The user started a worker of their own, \(name), with this task: \"\(task)\".\(given) " + (reports
-                    ? "It reports to you when it's done, like the others."
-                    : "It's theirs: its results and questions stay in its tab, so you won't hear from it unless it tells you."))
+                Projects.tell(lead, NewWorkerForm.started(name: name, task: task, context: kind, from: from, whole: whole == 1, reports: reports))
             }
         }
         sheet.onSubmit = submit
@@ -534,7 +479,7 @@ enum ProjectSheets {
             // Its context.
             c.fieldLabel("Context", x: pad, y: y, width: inner)
             y += 22
-            c.segments(["None", "Copy from", "Write it", "Lead decides"], picked: context, id: "context", x: pad, y: y, width: inner) { i in
+            c.segments(NewWorkerForm.contextTitles, picked: context, id: "context", x: pad, y: y, width: inner) { i in
                 context = i
                 problem = nil
                 if i == 1 { measure(from) }
@@ -558,33 +503,23 @@ enum ProjectSheets {
                     }
                     ThemedDropdown.show(menu, under: c, rect: dr, minWidth: dw)
                 }
-                c.segments(["Summary", "Whole conversation"], picked: whole, id: "depth", x: pad + dw + 10, y: y, width: inner - dw - 10) { i in
+                c.segments(NewWorkerForm.depthTitles, picked: whole, id: "depth", x: pad + dw + 10, y: y, width: inner - dw - 10) { i in
                     whole = i
                     if i == 1 { measure(from) }
                     s.redraw()
                 }
                 y += 40
-                let said: String
-                if whole == 0 {
-                    said = "Solanum puts a digest of its session in the brief: its task, the files it changed, its commits and its latest messages."
-                } else {
-                    switch sizes[from] {
-                    case .some(.some(let n)): said = "A fork of its Claude Code conversation: reads ~\(max(1, Int((Double(n) / 1000).rounded())))k tokens every turn."
-                    case .some(.none): said = "Its Claude Code session can't be found to fork, so it gets the summary instead."
-                    case .none: said = "A fork of its Claude Code conversation. Measuring its context…"
-                    }
-                }
-                y += c.hint(said, x: pad, y: y, width: inner) + 16
+                y += c.hint(NewWorkerForm.contextHint(.copy, whole: whole == 1, size: sizes[from]), x: pad, y: y, width: inner) + 16
             case 2:
                 s.place(contextField, in: NSRect(x: pad, y: y, width: inner, height: 92), on: c)
                 y += 92 + 8
-                y += c.hint("It goes in its brief, as what you know of its part.", x: pad, y: y, width: inner) + 16
+                y += c.hint(NewWorkerForm.contextHint(.write, whole: false, size: nil), x: pad, y: y, width: inner) + 16
             case 3:
-                y += c.hint("Nothing starts yet: the Lead is asked to work out what it needs to know and to start it.", x: pad, y: y, width: inner) + 16
+                y += c.hint(NewWorkerForm.contextHint(.leadDecides, whole: false, size: nil), x: pad, y: y, width: inner) + 16
             default:
-                y += c.hint("It starts from its task alone.", x: pad, y: y, width: inner) + 16
+                y += c.hint(NewWorkerForm.contextHint(.nothing, whole: false, size: nil), x: pad, y: y, width: inner) + 16
             }
-            let name = ProjectTools.cleanName(nameField.stringValue.isEmpty ? suggested : nameField.stringValue) ?? suggested
+            let name = NewWorkerForm.name(typed: nameField.stringValue, suggested: suggested)
             if context == 3 {
                 filesField.isHidden = true
                 if let problem {
@@ -615,7 +550,7 @@ enum ProjectSheets {
             if let problem {
                 y += c.paragraph(problem, ProjectFormCanvas.hintFont, th.red, x: pad, y: y, width: inner) + 12
             }
-            c.text(starting ? "Starting…" : own ? "Starts from the Lead's last commit" : "Works in the Lead's folder as it is", ProjectFormCanvas.hintFont, th.dimText, x: pad, y: y + 8, width: inner - 230)
+            c.text(NewWorkerForm.footNote(starting: starting, own: own), ProjectFormCanvas.hintFont, th.dimText, x: pad, y: y + 8, width: inner - 230)
             let w = c.sheetButton("Start worker", id: "start", right: pad + inner, y: y, primary: true, enabled: !starting) { submit() }
             c.sheetButton("Cancel", id: "cancel", right: pad + inner - w - 10, y: y, primary: false) { s.close() }
             return y + 32 + 24

@@ -2,9 +2,10 @@ import CCanvas
 import Foundation
 
 // What a stopped agent is still waiting on, as the Mac shows it (AgentHold.swift there; the enum, its words and the
-// logic are Core's AgentWaits.swift): a command it started that will end (orange ring, "Waiting on npx playwright test ·
-// 2m"), or, as a project's Lead, its busy workers or their reports still to come (teal ring, "Waiting on w1 and w2").
-// Its tab's dot, the Agents side, the group chip's menu and the agents pill all show it.
+// logic are Core's AgentWaits.swift): a command it started that will end ("Waiting on npx playwright test · 2m"), or, as
+// a project's Lead, its busy workers or their reports still to come ("Waiting on w1 and w2"). Core's AgentShown makes it
+// a working agent, a full orange dot, on the Agents side, the agents pill and its list and the edge strip. Commands that
+// keep running (a server, a watcher) aren't waited on: they show as the right half of the agent's dot (AgentDot).
 
 enum AgentHolds {
     /// The tabs an agent opened (open_tab), for the commands running there.
@@ -28,6 +29,19 @@ extension TerminalPane {
         return AgentHold.of(status: .done, commands: waitedCommands, lead: lead)
     }
 
+    /// A project's Lead whose worker is stopped on a question.
+    var leadsAskingWorker: Bool {
+        ProjectBook.led(by: self)?.workers.contains { $0.pane?.agentShown?.status == .waiting } ?? false
+    }
+
+    /// The state this pane's agent shows everywhere (the Agents side, the pill and its list, the edge strip): Core's one
+    /// rule (AgentShown), as on the Mac. Stopped but still waiting on something it started (a command that will end, its
+    /// workers) is working, a full orange dot; a Lead whose worker asks, asks.
+    var shownStatus: AgentStatus? {
+        guard let a = agentShown else { return nil }
+        return AgentShown.status(a.status, hold: hold, workerAsks: a.status == .done && leadsAskingWorker)
+    }
+
     /// The oldest command this pane's agent started that's still running and will end.
     var waitedCommand: (command: String, since: Date)? { AgentHold.waited(waitedCommands) }
 
@@ -48,6 +62,20 @@ extension TerminalPane {
     var agentSummary: String? {
         guard let a = agentShown else { return nil }
         return hold.map { "\(a.kind.name) — \($0.label)" } ?? a.summary
+    }
+}
+
+/// An agent's dot as every agents surface draws it (the Mac's Entry.drawDot): filled in the color of the state it shows;
+/// stopped otherwise but with background tasks running (a server, a watcher: nothing waits on those), its right half in
+/// the working color. `r` is its radius.
+enum AgentDot {
+    static func draw(on canvas: Canvas, x: Float, y: Float, r: Float, status: AgentStatus, tasks: Bool) {
+        let c = canvas.raw
+        sol_canvas_fill_ellipse(c, x, y, r, r, status.rgb, 1)
+        guard tasks, status != .working else { return }
+        sol_canvas_push_clip(c, x, y - r - 1, r + 1, r * 2 + 2)
+        sol_canvas_fill_ellipse(c, x, y, r, r, AgentStatus.working.rgb, 1)
+        sol_canvas_pop_clip(c)
     }
 }
 

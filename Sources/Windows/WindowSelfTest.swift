@@ -2245,6 +2245,14 @@ enum WindowSelfTest {
 
         // Web Pages, the first extension (WebPagesWindowTest.swift).
         for web in webPagesWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: web.name, action: web.action, done: web.done)) }
+        // The sidebar stepping aside for a page, its slide, highlight_tab and open_file (SidebarWindowTest.swift).
+        for s in sidebarWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
+        // Agents' pages, driven with the page tools (AgentPagesWindowTest.swift).
+        for page in agentPagesWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: page.name, action: page.action, done: page.done)) }
+        // A Lead's review of its workers' changes, in its files-changed panel (ReviewWindowTest.swift).
+        for review in reviewWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: review.name, action: review.action, done: review.done)) }
+        // The Mac's sheets: New project, New worker, Clean up old worktrees, and Web Pages' site dialog (SheetsWindowTest.swift).
+        for s in sheetsWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
 
         // Command blocks, as on the Mac: Ctrl+Up and Down step through them, and they copy with their output.
         steps.append(Step(name: "blocks: a command to step back to", action: {
@@ -2572,6 +2580,90 @@ enum WindowSelfTest {
             let mine = AgentsRunning.shared.entries.filter { e in uiTabs.contains { $0 === e.pane } }
             return mine.count == 1 && AgentsRunning.label(mine) == "1 agent working"
         }))
+        // The pill and the edge strip as on the Mac now (win-agents-ui): the dots in tab order, a project with workers folded
+        // into its Lead's dot by default, the arrow (the strip's chevron) opening every project out, the line under this
+        // tab's agent; the Agents side's context % and the half-orange dot for a server left running.
+        var foldedWidth: Float = 0
+        steps.append(Step(name: "agents-ui: the pill folds the project into its Lead's dot, a line under it", action: {
+            EdgeStrip.allOpen = false
+            window.selectTab(window.panes.firstIndex { $0 === uiTabs[0] } ?? 0)
+            window.agentsChanged()
+        }, done: {
+            window.redrawNowForTest()
+            let pill = window.agentsPill
+            foldedWidth = pill.testRect("agents")?.width ?? 0
+            return window.showsAgentsPill && !pill.isAnimating && pill.spotsDrawn == 1 && pill.testLineAt != nil && pill.testRect("fold") != nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-pill-folded.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: its arrow opens the projects out, the pill growing to the left", action: {
+            if let r = window.agentsPill.testRect("fold") { window.click(r) }
+        }, done: {
+            window.redrawNowForTest()
+            let pill = window.agentsPill, r = pill.testRect("agents")
+            return EdgeStrip.allOpen && !pill.isAnimating && pill.spotsDrawn == 3 && (r?.width ?? 0) > foldedWidth
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-pill-open.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: and folds them back", action: {
+            if let r = window.agentsPill.testRect("fold") { window.click(r) }
+        }, done: {
+            window.redrawNowForTest()
+            return !EdgeStrip.allOpen && !window.agentsPill.isAnimating && window.agentsPill.spotsDrawn == 1
+        }))
+        steps.append(Step(name: "agents-ui: on the edge strip the project folds too, and the pill is gone at once", action: {
+            AppSettings.shared.set("pill-placement", "edge")
+            window.agentsChanged()
+        }, done: {
+            window.redrawNowForTest()
+            return window.showsEdgeStrip && window.edgeStrip.dotsDrawn == 1 && window.edgeStrip.testRect("fold") != nil
+                && window.edgeStrip.testBarAt != nil && window.agentsPill.testRect("agents") == nil && window.extensionsSpotRect.width == 0
+                && window.edgeStrip.testRect(EdgeStrip.extensionsButton) != nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-strip-folded.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: its chevron opens them out", action: {
+            if let r = window.edgeStrip.testRect("fold") { window.click(r) }
+        }, done: {
+            window.redrawNowForTest()
+            return EdgeStrip.allOpen && !window.edgeStrip.tick() && window.edgeStrip.dotsDrawn == 3
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-strip-open.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: and back over the terminal, folded", action: {
+            if let r = window.edgeStrip.testRect("fold") { window.click(r) }
+            AppSettings.shared.remove("pill-placement")
+            window.agentsChanged()
+        }, done: { !window.showsEdgeStrip && !EdgeStrip.allOpen && window.extensionsSpotRect.width > 0 }))
+        steps.append(Step(name: "agents-ui: a worker's context, from its status line", action: {
+            window.setSidebarMode(.agents)
+            // Claude Code's input box, its status line and its footer under it, the cursor in the box.
+            let screen = "\u{1b}[2J\u{1b}[H> \r\n" + String(repeating: "\u{2500}", count: 30) + "\r\n  Opus | ctx 72% | $1.20\r\n"
+                + "  auto mode on \u{00B7} 1 shell \u{00B7} \u{2193} to manage\u{1b}[1;3H"
+            Array(screen.utf8).withUnsafeBufferPointer { uiTabs[1].terminal.feed($0) }
+        }, done: {
+            window.redrawNowForTest()
+            return window.showsAgentsSide && (window.agentRail.statuses["worker.w1.ctx"] ?? "").hasPrefix("72% ctx")
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-side-context.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: a server it left running is half its dot", action: {
+            AgentsRunning.shared.setTasksForTest([AgentTask(pid: 1, command: "npm run dev", started: Date().addingTimeInterval(-300))], for: uiTabs[2])
+        }, done: {
+            window.redrawNowForTest()
+            return uiTabs[2].hold == nil && window.agentRail.statuses["worker.w2.dot"] == "done half"
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\agents-side-server.png") } ?? true)
+        }))
+        steps.append(Step(name: "agents-ui: a test run it waits on is all of it, Waiting on", action: {
+            AgentsRunning.shared.setTasksForTest([AgentTask(pid: 1, command: "npx playwright test", started: Date().addingTimeInterval(-60))], for: uiTabs[2])
+        }, done: {
+            window.redrawNowForTest()
+            return window.agentRail.statuses["worker.w2.dot"] == "working" && uiStatus("worker.w2").hasPrefix("Waiting on npx playwright test")
+        }))
+        steps.append(Step(name: "agents-ui: Claude Code's footer counts its shells", action: {
+            AgentsRunning.shared.setTasksForTest([], for: uiTabs[2])
+            window.selectTab(window.panes.firstIndex { $0 === uiTabs[0] } ?? 0)
+            let screen = "\u{1b}[2J\u{1b}[H> \r\n" + String(repeating: "\u{2500}", count: 30) + "\r\n  auto mode on \u{00B7} 1 shell \u{00B7} \u{2193} to manage\u{1b}[1;3H"
+            Array(screen.utf8).withUnsafeBufferPointer { uiTabs[0].terminal.feed($0) }
+        }, done: {
+            AgentsRunning.shared.refresh()
+            return AgentsRunning.shared.tasks(of: uiTabs[0]).contains { $0.pid < 0 && $0.command == "a background shell" }
+        }))
         steps.append(Step(name: "agents-ui: and its tabs close", action: {
             _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
             uiTabs.forEach { $0.agentForTest = nil }
@@ -2634,6 +2726,22 @@ enum WindowSelfTest {
             return !window.agentsPill.expanded && window.edgeStrip.noticeCount == 1 && window.edgeStrip.testHits.contains { $0.hasPrefix("notice.") }
                 && !window.edgeStrip.tick() && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-news.png") } ?? true)
         }))
+        // Sites saved as extension shortcuts (Web Pages' pinned sites): at the strip's foot over its Extensions button, and
+        // in the status bar left of the Extensions button while the pills are used instead.
+        var sitesHadWebPages = false, siteID = ""
+        steps.append(Step(name: "edge: pinned sites at its foot, over the Extensions button", action: {
+            sitesHadWebPages = WindowsExtensions.isInstalled(WindowsExtensions.webPages.id)
+            WindowsExtensions.install(WindowsExtensions.webPages.id)
+            let site = WebSite(name: "Docs", url: "http://127.0.0.1:41030/", pinned: true)
+            siteID = "site." + site.id
+            _ = WebPagesStore.update { $0.append(site) }
+            window.agentsChanged()
+        }, done: {
+            window.redrawNowForTest()
+            guard let tile = window.edgeStrip.testRect(siteID), let button = window.edgeStrip.testRect(EdgeStrip.extensionsButton) else { return false }
+            return tile.maxY <= button.y + 1 && window.siteTileRects.isEmpty
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\edge-sites.png") } ?? true)
+        }))
         steps.append(Step(name: "edge: and back over the terminal", action: {
             AppSettings.shared.remove("pill-placement")
             window.edgeStrip.filesForTest = nil
@@ -2641,6 +2749,17 @@ enum WindowSelfTest {
             edgeTabs.forEach { $0.agentForTest = nil; $0.agentNote = nil }
             for t in edgeTabs { if let i = window.panes.firstIndex(where: { $0 === t }) { window.closeTab(i) } }
         }, done: { !window.showsEdgeStrip && window.panes.count == edgeBefore && window.currentLayout.edgeStrip.width == 0 }))
+        steps.append(Step(name: "status bar: pinned sites left of the Extensions button", action: { window.agentsChanged() }, done: {
+            window.redrawNowForTest()
+            let ext = window.extensionsSpotRect, tiles = window.siteTileRects
+            return ext.width > 0 && tiles.count == 1 && tiles[0].id == siteID && tiles[0].rect.maxX <= ext.x
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\statusbar-sites.png") } ?? true)
+        }))
+        steps.append(Step(name: "status bar: and gone with the site", action: {
+            _ = WebPagesStore.update { sites in sites.removeAll { "site." + $0.id == siteID } }
+            if !sitesHadWebPages { WindowsExtensions.uninstall(WindowsExtensions.webPages.id) }
+            window.agentsChanged()
+        }, done: { window.siteTileRects.isEmpty }))
 
         // Tab groups.
         // Four tabs, however many earlier sections left (two in a full run; one when run by itself).
@@ -3281,14 +3400,15 @@ enum WindowSelfTest {
             var dib = Data()
             func le32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { dib.append(contentsOf: $0) } }
             func le16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { dib.append(contentsOf: $0) } }
-            le32(40); le32(48); le32(32); le16(1); le16(24); le32(0); le32(0); le32(0); le32(0); le32(0); le32(0)
-            for y in 0..<32 { for x in 0..<48 { dib.append(contentsOf: [UInt8(x * 5), UInt8(y * 7), 200]) } }
+            // Big enough for its "Image #1" tag to fit on it.
+            le32(40); le32(240); le32(160); le16(1); le16(24); le32(0); le32(0); le32(0); le32(0); le32(0); le32(0)
+            for y in 0..<160 { for x in 0..<240 { dib.append(contentsOf: [UInt8(x), UInt8(y * 3 / 2), 200]) } }
             _ = ChatClipboard.putBitmapForTest(dib)
             _ = window.keyDown(0x56, shift: false, ctrl: true, alt: false)
             pane.type("see this")
         }, done: {
             chat.pictures.count == 1 && FileManager.default.fileExists(atPath: chat.pictures[0].path) && chat.input.text == "[Image #1] see this"
-                && chat.hits.contains { $0.id == "unpic.0" } && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-picture.png") } ?? true)
+                && chat.hits.contains { $0.id == "unpic.0" } && chat.boxPictureHeight > 100 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-picture.png") } ?? true)
         }))
         steps.append(Step(name: "chat view: sent, its path goes where its [Image #1] is", action: {}, done: {
             ChatPictures.pieces(chat.input.trimmed, pictures: chat.pictures) == [.image(chat.pictures[0].path), .text(" see this")]
@@ -3545,6 +3665,142 @@ enum WindowSelfTest {
         }, done: {
             window.redrawNowForTest()
             return takenBackShown && chat.resending == nil && chat.editingID == nil && !chat.placedPieces.contains { $0.id == "s-u6" } && chat.placedPieces.contains { $0.id == "s-u8" }
+        }))
+        // Claude Code's questions, as Core's ChatAsk reads them. A permission: what Claude wants to do, the command in a box,
+        // the options in a row.
+        let across = String(repeating: "─", count: 40)
+        steps.append(Step(name: "chat view: a permission prompt is a card, its options in a row", action: {
+            chat.devStatus = .waiting
+            (chat.devRows, chat.devCursor, chat.devKeys) = (["● I'll build it first.", "", across, " Bash command", "", "   swift build -c release",
+                                                              "   Build the app in release mode", "", " Do you want to proceed?", " ❯ 1. Yes",
+                                                              "   2. Yes, and don't ask again for swift build commands in C:\\app",
+                                                              "   3. No, and tell Claude what to do differently (esc)", "", " Esc to cancel · Tab to amend"], 13, [])
+            chat.busy = nil
+            chat.refreshScreen()
+            chat.scroll(by: -1_000_000)
+        }, done: {
+            window.redrawNowForTest()
+            guard let q = chat.question else { return false }
+            return q.kind == .permission && q.action == "run a command" && q.code == ["swift build -c release"] && chatHit("answer.1") != nil && chatHit("answer.3") != nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-permission.png") } ?? true)
+        }))
+        // AskUserQuestion: its header chip, the question, each option with what it means; a click on one presses its number,
+        // the card shows the answer, and once Claude Code moves on a line stays where it was asked.
+        let askRows = ["● A question before I start.", "", across, " ☐ Sign-in", "", " Which sign-in should the app use?", "",
+                       " ❯ 1. OAuth", "      Sign in through the provider's page", "   2. API key", "      A key kept in the settings file",
+                       "   3. Magic link", "      A one-time link sent by email", "   4. Type something.", "", " Enter to select · ↑/↓ to navigate · Esc to cancel"]
+        steps.append(Step(name: "chat view: AskUserQuestion is a card, each option with what it means", action: {
+            (chat.devRows, chat.devCursor, chat.devKeys) = (askRows, askRows.count - 1, [])
+            chat.refreshScreen()
+        }, done: {
+            window.redrawNowForTest()
+            guard let q = chat.question else { return false }
+            return q.kind == .choice && q.header == "Sign-in" && q.options.count == 4 && q.options[1].detail == "A key kept in the settings file"
+                && chatHit("answer.2") != nil && chatHit("answer.4") != nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-ask.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: a click on an option presses its number, and the card shows the answer", action: {
+            // (An earlier message's Return may still have been on its way when the card came.)
+            chat.devKeys = []
+            if let r = chatHit("answer.2") { window.click(r) }
+        }, done: {
+            window.redrawNowForTest()
+            print("    keys \(chat.devKeys)")
+            return chat.devKeys.filter { $0 != "\r" } == ["2"] && chat.answering?.answer == "API key" && chatHit("answer.2") == nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-ask-answered.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: once Claude Code moves on, a line stays where it was asked", action: {
+            chat.devStatus = .done
+            (chat.devRows, chat.devCursor) = (["● Using an API key.", "", across, "❯ ", across], 3)
+            chat.refreshScreen()
+        }, done: {
+            window.redrawNowForTest()
+            return chat.question == nil && chat.answering == nil && chat.settled.last?.answer == "API key"
+                && chat.settled.last?.about == "Which sign-in should the app use?" && chat.placedPieces.contains { $0.id.hasPrefix("settled.") }
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-ask-settled.png") } ?? true)
+        }))
+        // Pictures: each tagged with Claude Code's number for it from the message's text, in a row as tall as the terminal
+        // draws them, scrolling sideways when they don't all fit.
+        func pictureTags(_ id: String) -> [Int] {
+            chat.placedPieces.first { $0.id == id }?.ops.compactMap { op -> Int? in if case let .imageTag(n, _) = op { return n } else { return nil } } ?? []
+        }
+        steps.append(Step(name: "chat view: a sent picture carries its Image #N", action: {}, done: {
+            window.redrawNowForTest()
+            return pictureTags("s-u4") == [4]
+        }))
+        steps.append(Step(name: "chat view: eight pictures in one row, tagged, scrolling sideways", action: {
+            let data = (FileManager.default.contents(atPath: chatPicture) ?? Data()).base64EncodedString()
+            let image = #"{"type":"image","source":{"type":"base64","media_type":"image/png","data":""# + data + #""}}"#
+            let text = (60...67).map { "[Image #\($0)]" }.joined(separator: " ") + " side by side"
+            addLine(#"{"type":"user","uuid":"s-u9","message":{"content":[{"type":"text","text":""# + text + #""},"# + Array(repeating: image, count: 8).joined(separator: ",") + "]}}")
+            chat.readNow()
+            chat.scroll(by: -1_000_000)
+        }, done: {
+            window.redrawNowForTest()
+            return chat.sentPictures["s-u9"]?.count == 8 && (chat.stripOverflow["s-u9"] ?? 0) > 0 && chat.strips.contains { $0.key == "s-u9" }
+                && pictureTags("s-u9").first == 60 && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-picture-row.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: Shift and the wheel move the row to its end", action: {
+            chat.scrollStrip("s-u9", by: 1_000_000)
+        }, done: {
+            window.redrawNowForTest()
+            return chat.stripOffsets["s-u9"] == chat.stripOverflow["s-u9"] && pictureTags("s-u9").last == 67 && !pictureTags("s-u9").contains(60)
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-picture-row-end.png") } ?? true)
+        }))
+        // What Claude Code left running: the commands found under it, and those its footer counts besides, in a chip after
+        // the limits, listed in a tip.
+        steps.append(Step(name: "chat view: the shells it left running, in a chip after the limits", action: {
+            AgentsRunning.shared.setTasksForTest([AgentTask(pid: 4242, command: "npm run dev -- --port 41041", started: Date().addingTimeInterval(-300))], for: pane)
+            (chat.devRows, chat.devCursor) = (["● The dev server's running.", "", across, "❯ ", across,
+                                               "  ✓ │ Solanum │ ███░░░░ 34% │ $1.20 │ 5h █████████░ 76% (2h 10m) │ wk ████░░░ 93%",
+                                               "  ⏵⏵ accept edits on · 2 shells · ↓ to manage"], 3)
+            chat.readMode()
+        }, done: {
+            chat.readMode()
+            window.redrawNowForTest()
+            return chat.footerShells == 2 && chat.shellCount == 2 && chat.shellLines.count == 2 && chat.shellLines[0].contains("npm run dev")
+                && chat.usage?.week == 93 && chatHit("shells") != nil && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-shells.png") } ?? true)
+        }))
+        steps.append(Step(name: "chat view: the pointer on it lists them", action: {
+            if let r = chatHit("shells") { _ = chat.mouse(.move, x: r.x + r.width / 2, y: r.y + r.height / 2) }
+        }, done: {
+            window.redrawNowForTest()
+            return chat.hover == "shells" && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-shells-tip.png") } ?? true)
+        }))
+        // A status line with no limits on it: the usage line says its context.
+        steps.append(Step(name: "chat view: without limits, the usage line has the status line's context", action: {
+            _ = chat.mouse(.leave, x: -1, y: -1)
+            AgentsRunning.shared.setTasksForTest([], for: pane)
+            (chat.devRows, chat.devCursor) = (["● Done.", "", across, "❯ ", across, "  ez581-wt | ▓▓▓▓▓ 86% | $100.15"], 3)
+            chat.readMode()
+        }, done: {
+            chat.readMode()
+            window.redrawNowForTest()
+            return chat.usage == ChatLog.Usage(context: 86) && chat.usageBars.count == 1 && chat.shellCount == 0 && chatHit("shells") == nil
+                && (snapshotDirectory.map { window.saveSnapshot(to: $0 + "\\chat-usage-context.png") } ?? true)
+        }))
+        // While the window's being resized: the conversation is laid out again only every 48 points (and exactly once it
+        // stops), and Claude Code's terminal gets the first size and the last, not each one between.
+        var widths: [Float] = [], heldCols = 0
+        steps.append(Step(name: "chat view: a run of widths lays it out every 48 points, then exactly", action: {
+            chat.widthChangedAt = .distantPast
+            let s = chat.scale
+            widths = [chat.layoutWidth(1000 * s), chat.layoutWidth(1010 * s), chat.layoutWidth(1030 * s), chat.layoutWidth(1060 * s)]
+        }, done: {
+            window.redrawNowForTest()
+            let s = chat.scale
+            return widths == [1000 * s, 1000 * s, 1000 * s, 1060 * s] && chat.laidWidth == chat.widthSeen
+        }))
+        steps.append(Step(name: "chat view: and holds Claude Code's terminal size until the run stops", action: {
+            let (c, r) = (pane.terminal.cols, pane.terminal.rows)
+            heldCols = c
+            chat.sizeAskedAt = .distantPast
+            let first = chat.holdsResize(cols: c - 2, rows: r), second = chat.holdsResize(cols: c - 4, rows: r)
+            if first || !second { heldCols = -1 }
+        }, done: {
+            guard heldCols > 0, chat.heldSize == nil, pane.terminal.cols == heldCols - 4 else { return false }
+            pane.resize(cols: heldCols, rows: pane.terminal.rows)
+            return pane.terminal.cols == heldCols
         }))
         steps.append(Step(name: "chat view: (done)", action: {
             (chat.devRows, chat.devStatus, chat.screenMenu) = (nil, nil, nil)

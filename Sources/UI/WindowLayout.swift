@@ -47,7 +47,7 @@ struct WindowLayout {
     var leftWidth: Float = 0
     var rightWidth: Float = 0
     /// The edge strip's width (the pills down the window's right edge, Windows' EdgeStrip), 0 without one: the terminals
-    /// give it their right edge, left of the right sidebar.
+    /// give it their right edge, and it keeps to the window's edge, a right sidebar (a split's) inside it, as on the Mac.
     var edgeWidth: Float = 0
     /// The right sidebar belongs to a split window, as on the Mac: there's nothing to switch without one.
     var showsRightToggle = false
@@ -241,12 +241,13 @@ struct WindowLayout {
     var rightTerminal: UIRect {
         UIRect(x: rightColumnX, y: tabBarHeight, width: max(width - rightWidth - edgeWidth - rightColumnX, 0), height: terminal.height)
     }
-    /// The edge strip, between the terminals and the right sidebar.
-    var edgeStrip: UIRect { UIRect(x: width - rightWidth - edgeWidth, y: tabBarHeight, width: edgeWidth, height: terminal.height) }
+    /// The edge strip, at the window's right edge (past a right sidebar, rather than between it and the terminals).
+    var edgeStrip: UIRect { UIRect(x: width - edgeWidth, y: tabBarHeight, width: edgeWidth, height: terminal.height) }
     /// The band between the columns, while split.
     var columnBand: UIRect? { isSplit ? UIRect(x: divider, y: tabBarHeight, width: bandWidth, height: terminal.height) : nil }
     var leftSidebar: UIRect { UIRect(x: 0, y: tabBarHeight, width: leftWidth, height: terminal.height) }
-    var rightSidebar: UIRect { UIRect(x: width - rightWidth, y: tabBarHeight, width: rightWidth, height: terminal.height) }
+    /// Inside the edge strip, when there's one.
+    var rightSidebar: UIRect { UIRect(x: width - edgeWidth - rightWidth, y: tabBarHeight, width: rightWidth, height: terminal.height) }
     private var toggleSide: Float { (22 * scale).rounded() }
     var toggleLeft: UIRect { UIRect(x: (8 * scale).rounded(), y: statusBar.y + 2 * scale, width: toggleSide, height: statusBarHeight - 4 * scale) }
     /// The ssh hosts button, beside the left sidebar's switch, as on the Mac.
@@ -277,9 +278,9 @@ struct WindowLayout {
             let grab = 3 * scale
             if let band = columnBand, x >= band.x - grab, x < band.maxX + grab { return .columnDivider }
             if leftWidth > 0 && abs(x - leftWidth) <= grab { return .leftEdge }
-            if rightWidth > 0 && abs(x - (width - rightWidth)) <= grab { return .rightEdge }
+            if rightWidth > 0 && abs(x - rightSidebar.x) <= grab { return .rightEdge }
             if leftWidth > 0 && x < leftWidth { return .leftSidebar }
-            if rightWidth > 0 && x >= width - rightWidth { return .rightSidebar }
+            if rightWidth > 0 && x >= rightSidebar.x && x < rightSidebar.maxX { return .rightSidebar }
             return .terminal
         }
         if close.contains(x, y) { return .close }

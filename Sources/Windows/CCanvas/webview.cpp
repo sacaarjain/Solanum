@@ -9,8 +9,10 @@
 #include <wincrypt.h>
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "WebView2.h"
 #include "webview.h"
@@ -100,11 +102,27 @@ int32_t copyOut(const std::wstring &s, uint16_t *buffer, int32_t capacity) {
 struct SolWebViewState {
     SolWebViewCallbacks callbacks{};
     HWND parent = nullptr;
+    /// The page's own child window in the parent, which WebView2's page is in: placed where the page goes, and with
+    /// holes cut in it (its window region) where the parent draws a card over the page.
+    HWND host = nullptr;
+    /// The holes, in the parent's pixels: x, y, width, height and corner radius each.
+    std::vector<float> cuts;
     bool closed = false;
     bool shown = false;
     /// The disk cache is being cleared before the first page: a page asked for waits in `pendingURL`.
     bool clearing = false;
     std::wstring profile;
+    /// The profile is kept in memory only (an agent's pages), forgotten once its last page closes.
+    bool inPrivate = false;
+    /// The page can't take the keyboard by itself (`sol_webview_guard_focus`), and when Solanum last gave it the keyboard.
+    bool guardFocus = false;
+    ULONGLONG focusAskedAt = 0;
+    /// The DevTools protocol events told to Swift, by name.
+    struct Listener {
+        ICoreWebView2DevToolsProtocolEventReceiver *receiver = nullptr;
+        EventRegistrationToken token{};
+    };
+    std::map<std::wstring, Listener> listeners;
     RECT bounds{0, 0, 0, 0};
     std::wstring pendingURL;
     Ref<ICoreWebView2Environment> environment;
@@ -118,12 +136,62 @@ struct SolWebView {
 
 using State = std::shared_ptr<SolWebViewState>;
 
+/// Whether the keyboard going to the page is the user's doing: a mouse button is down (they clicked into it), or Solanum
+/// gave it the keyboard a moment ago.
+static bool userGaveFocus(const State &s) {
+    if (GetTickCount64() - s->focusAskedAt < 1500) return true;
+    return ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000) != 0;
+}
+
+/// The host's region: all of it, but for the holes (in its own pixels); none at all when there are none.
+static void applyCuts(const State &s) {
+    if (!s->host) return;
+    int w = s->bounds.right - s->bounds.left, h = s->bounds.bottom - s->bounds.top;
+    HRGN region = nullptr;
+    for (size_t i = 0; i + 4 < s->cuts.size(); i += 5) {
+        int x = static_cast<int>(s->cuts[i]) - s->bounds.left, y = static_cast<int>(s->cuts[i + 1]) - s->bounds.top;
+        int cw = static_cast<int>(s->cuts[i + 2] + 0.99f), ch = static_cast<int>(s->cuts[i + 3] + 0.99f), r = static_cast<int>(s->cuts[i + 4] * 2);
+        if (x >= w || y >= h || x + cw <= 0 || y + ch <= 0) continue;
+        if (!region) region = CreateRectRgn(0, 0, w, h);
+        HRGN hole = r > 1 ? CreateRoundRectRgn(x, y, x + cw + 1, y + ch + 1, r, r) : CreateRectRgn(x, y, x + cw, y + ch);
+        CombineRgn(region, region, hole, RGN_DIFF);
+        DeleteObject(hole);
+    }
+    // The system owns the region from here.
+    SetWindowRgn(s->host, region, TRUE);
+}
+
+static HWND makeHost(HWND parent) {
+    static ATOM made = 0;
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    if (!made) {
+        WNDCLASSW c{};
+        c.lpfnWndProc = DefWindowProcW;
+        c.hInstance = instance;
+        c.lpszClassName = L"SolanumWebPage";
+        made = RegisterClassW(&c);
+    }
+    return CreateWindowExW(0, L"SolanumWebPage", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0, parent, nullptr, instance, nullptr);
+}
+
+static RECT local(const RECT &r) { return RECT{0, 0, r.right - r.left, r.bottom - r.top}; }
+
+static void stopListening(const State &s) {
+    for (auto &entry : s->listeners) {
+        if (entry.second.receiver) {
+            entry.second.receiver->remove_DevToolsProtocolEventReceived(entry.second.token);
+            entry.second.receiver->Release();
+        }
+    }
+    s->listeners.clear();
+}
+
 static void attach(const State &s, ICoreWebView2Controller *controller) {
     s->controller.reset(controller);
     controller->AddRef();
     controller->get_CoreWebView2(s->webview.out());
     if (!s->webview) return;
-    controller->put_Bounds(s->bounds);
+    controller->put_Bounds(local(s->bounds));
     controller->put_IsVisible(s->shown ? TRUE : FALSE);
 
     Ref<ICoreWebView2Settings> settings;
@@ -310,7 +378,14 @@ static void attach(const State &s, ICoreWebView2Controller *controller) {
     auto focus = new Handler<ICoreWebView2FocusChangedEventHandler, ICoreWebView2Controller *, IUnknown *>(
         [live](ICoreWebView2Controller *, IUnknown *) -> HRESULT {
             State s = live();
-            if (s && s->callbacks.focused) s->callbacks.focused(s->callbacks.context);
+            if (!s) return S_OK;
+            // A page an agent drives never takes the keyboard from the user's terminal by itself (its script focusing,
+            // input sent to it): unless they clicked into it, it goes straight back.
+            if (s->guardFocus && !userGaveFocus(s)) {
+                if (s->parent) SetFocus(s->parent);
+                return S_OK;
+            }
+            if (s->callbacks.focused) s->callbacks.focused(s->callbacks.context);
             return S_OK;
         });
     controller->add_GotFocus(focus, &token);
@@ -360,15 +435,18 @@ int32_t sol_webview_runtime_version(uint16_t *buffer, int32_t capacity) {
     return n > 0 ? n : 1;
 }
 
-SolWebView *sol_webview_create(void *parent, const uint16_t *userData, const uint16_t *profile, SolWebViewCallbacks callbacks, int32_t *result) {
+SolWebView *sol_webview_create(void *parent, const uint16_t *userData, const uint16_t *profile, int32_t inPrivate, SolWebViewCallbacks callbacks,
+                               int32_t *result) {
     auto view = new SolWebView{std::make_shared<SolWebViewState>()};
     State s = view->state;
     s->callbacks = callbacks;
+    s->inPrivate = inPrivate != 0;
     s->parent = static_cast<HWND>(parent);
     if (profile) s->profile = reinterpret_cast<const wchar_t *>(profile);
     // The window's own drawing stays out from under the page.
     LONG_PTR style = GetWindowLongPtrW(s->parent, GWL_STYLE);
     if (!(style & WS_CLIPCHILDREN)) SetWindowLongPtrW(s->parent, GWL_STYLE, style | WS_CLIPCHILDREN);
+    s->host = makeHost(s->parent);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     std::weak_ptr<SolWebViewState> weak = s;
@@ -404,10 +482,11 @@ SolWebView *sol_webview_create(void *parent, const uint16_t *userData, const uin
             if (!s->profile.empty() &&
                 SUCCEEDED(environment->QueryInterface(__uuidof(ICoreWebView2Environment10), reinterpret_cast<void **>(environment10.out()))) && environment10 &&
                 SUCCEEDED(environment10->CreateCoreWebView2ControllerOptions(options.out())) && options &&
-                SUCCEEDED(options->put_ProfileName(s->profile.c_str()))) {
-                made = environment10->CreateCoreWebView2ControllerWithOptions(s->parent, options.p, controllerMade);
+                SUCCEEDED(options->put_ProfileName(s->profile.c_str())) &&
+                SUCCEEDED(options->put_IsInPrivateModeEnabled(s->inPrivate ? TRUE : FALSE))) {
+                made = environment10->CreateCoreWebView2ControllerWithOptions(s->host ? s->host : s->parent, options.p, controllerMade);
             }
-            if (FAILED(made)) made = environment->CreateCoreWebView2Controller(s->parent, controllerMade);
+            if (FAILED(made)) made = environment->CreateCoreWebView2Controller(s->host ? s->host : s->parent, controllerMade);
             controllerMade->Release();
             if (FAILED(made)) fail(made);
             return S_OK;
@@ -417,6 +496,8 @@ SolWebView *sol_webview_create(void *parent, const uint16_t *userData, const uin
     if (result) *result = static_cast<int32_t>(hr);
     if (FAILED(hr)) {
         s->closed = true;
+        if (s->host) DestroyWindow(s->host);
+        s->host = nullptr;
         delete view;
         return nullptr;
     }
@@ -427,10 +508,13 @@ void sol_webview_destroy(SolWebView *view) {
     if (!view) return;
     State s = view->state;
     s->closed = true;
+    stopListening(s);
     if (s->controller) s->controller->Close();
     s->webview.reset();
     s->controller.reset();
     s->environment.reset();
+    if (s->host) DestroyWindow(s->host);
+    s->host = nullptr;
     delete view;
 }
 
@@ -447,8 +531,24 @@ void sol_webview_resize(SolWebView *view, int32_t x, int32_t y, int32_t width, i
     State s = view->state;
     RECT r{x, y, x + (width > 0 ? width : 0), y + (height > 0 ? height : 0)};
     if (EqualRect(&r, &s->bounds)) return;
+    bool resized = r.right - r.left != s->bounds.right - s->bounds.left || r.bottom - r.top != s->bounds.bottom - s->bounds.top;
     s->bounds = r;
-    if (s->controller) s->controller->put_Bounds(r);
+    if (s->host) SetWindowPos(s->host, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (s->controller && (resized || !s->host)) s->controller->put_Bounds(s->host ? local(r) : r);
+    // The holes are where the parent draws its cards: they stay there as the page moves.
+    if (!s->cuts.empty()) applyCuts(s);
+}
+
+void *sol_webview_host(SolWebView *view) { return view ? view->state->host : nullptr; }
+
+void sol_webview_cut(SolWebView *view, const float *rects, int32_t count) {
+    if (!view) return;
+    State s = view->state;
+    std::vector<float> cuts;
+    if (rects && count > 0) cuts.assign(rects, rects + count * 5);
+    if (cuts == s->cuts) return;
+    s->cuts = cuts;
+    applyCuts(s);
 }
 
 void sol_webview_show(SolWebView *view, int32_t shown) {
@@ -456,6 +556,7 @@ void sol_webview_show(SolWebView *view, int32_t shown) {
     State s = view->state;
     if (s->shown == (shown != 0)) return;
     s->shown = shown != 0;
+    if (s->host) ShowWindow(s->host, s->shown ? SW_SHOWNA : SW_HIDE);
     if (s->controller) s->controller->put_IsVisible(s->shown ? TRUE : FALSE);
 }
 
@@ -476,7 +577,72 @@ void sol_webview_stop(SolWebView *view) {
 }
 
 void sol_webview_focus(SolWebView *view) {
-    if (view && view->state->controller) view->state->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    if (!view || !view->state->controller) return;
+    view->state->focusAskedAt = GetTickCount64();
+    view->state->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+}
+
+void sol_webview_guard_focus(SolWebView *view, int32_t on) {
+    if (view) view->state->guardFocus = on != 0;
+}
+
+void sol_webview_devtools(SolWebView *view, const uint16_t *method, const uint16_t *params, int32_t id) {
+    if (!view) return;
+    State s = view->state;
+    auto answer = [s, id](HRESULT hr, const std::wstring &json) {
+        if (!s->closed && s->callbacks.devtools)
+            s->callbacks.devtools(s->callbacks.context, id, static_cast<int32_t>(hr), reinterpret_cast<const uint16_t *>(json.c_str()),
+                                  static_cast<int32_t>(json.size()));
+    };
+    if (!s->webview || !method) return answer(E_NOT_VALID_STATE, L"");
+    auto done = new Handler<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, HRESULT, LPCWSTR>([answer](HRESULT hr, LPCWSTR json) -> HRESULT {
+        answer(hr, json ? std::wstring(json) : std::wstring());
+        return S_OK;
+    });
+    HRESULT hr = s->webview->CallDevToolsProtocolMethod(reinterpret_cast<const wchar_t *>(method),
+                                                        params ? reinterpret_cast<const wchar_t *>(params) : L"{}", done);
+    done->Release();
+    if (FAILED(hr)) answer(hr, L"");
+}
+
+void sol_webview_listen(SolWebView *view, const uint16_t *event, int32_t on) {
+    if (!view || !event) return;
+    State s = view->state;
+    std::wstring name = reinterpret_cast<const wchar_t *>(event);
+    auto had = s->listeners.find(name);
+    if (!on) {
+        if (had != s->listeners.end()) {
+            if (had->second.receiver) {
+                had->second.receiver->remove_DevToolsProtocolEventReceived(had->second.token);
+                had->second.receiver->Release();
+            }
+            s->listeners.erase(had);
+        }
+        return;
+    }
+    if (had != s->listeners.end() || !s->webview) return;
+    SolWebViewState::Listener listener;
+    if (FAILED(s->webview->GetDevToolsProtocolEventReceiver(name.c_str(), &listener.receiver)) || !listener.receiver) return;
+    // Weakly held: the receiver holds the handler, and the state the receiver.
+    std::weak_ptr<SolWebViewState> weak = s;
+    auto handler = new Handler<ICoreWebView2DevToolsProtocolEventReceivedEventHandler, ICoreWebView2 *, ICoreWebView2DevToolsProtocolEventReceivedEventArgs *>(
+        [weak, name](ICoreWebView2 *, ICoreWebView2DevToolsProtocolEventReceivedEventArgs *args) -> HRESULT {
+            State s = weak.lock();
+            if (!s || s->closed || !s->callbacks.event) return S_OK;
+            CoString json;
+            args->get_ParameterObjectAsJson(&json.p);
+            std::wstring j = json.str();
+            s->callbacks.event(s->callbacks.context, reinterpret_cast<const uint16_t *>(name.c_str()), static_cast<int32_t>(name.size()),
+                               reinterpret_cast<const uint16_t *>(j.c_str()), static_cast<int32_t>(j.size()));
+            return S_OK;
+        });
+    HRESULT hr = listener.receiver->add_DevToolsProtocolEventReceived(handler, &listener.token);
+    handler->Release();
+    if (FAILED(hr)) {
+        listener.receiver->Release();
+        return;
+    }
+    s->listeners[name] = listener;
 }
 
 int32_t sol_webview_can_go_back(SolWebView *view) {

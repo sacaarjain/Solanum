@@ -28,23 +28,27 @@ enum ProjectTools {
 
     """
 
-    #if os(Windows)
-    static let showInstructions = ""
-    static let engineInstructions = ""
-    #else
-    /// The tools that show the user things: what each replaces.
-    static let showInstructions = """
-    Showing the user things (use these, not the older ways):
-    - open_file: an image, PDF or Markdown shown as itself, instead of printing it or its path.
-    - open_page, then page_screenshot, page_read, page_console, page_network, page_perf, page_eval, page_act: a web page (a dev server, a \
-    design preview) in Solanum's Web Pages, to check it yourself and show the user, instead of curl or another browser.
+    /// The tools that show the user things: what each replaces. Each platform's ports come in their own blocks
+    /// (showing, pages), so each can be ported to Windows on its own.
+    static let showInstructions: String = {
+        let lines = showFileInstructions + pageInstructions + highlightInstructions
+        return lines.isEmpty ? "" : "Showing the user things (use these, not the older ways):\n" + lines + "\n"
+    }()
+
+    static let showFileInstructions = "- open_file: an image, PDF or Markdown shown as itself, instead of printing it or its path.\n"
+    static let highlightInstructions = """
     - highlight_tab (or the highlight option of open_file, open_page, open_tab): a tab the user asked to see or must \
     act in. Not for routine tabs.
 
+    """
+
+    static let pageInstructions = """
+    - open_page, then page_screenshot, page_read, page_console, page_network, page_perf, page_eval, page_act: a web page (a dev server, a \
+    design preview) in Solanum's Web Pages, to check it yourself and show the user, instead of curl or another browser.
 
     """
 
-    /// Warm workers, checks, budgets, collisions and notes: not on Windows yet.
+    /// Warm workers, checks, budgets, collisions and notes.
     static let engineInstructions = """
 
 
@@ -53,7 +57,6 @@ enum ProjectTools {
     runs on each report and merge_worker refuses a failed branch; budget_tokens caps tokens. Solanum tells you when \
     two workers change the same file. post_note and read_notes share facts across the project.
     """
-    #endif
 
     static let baseInstructions = """
     Tabs: a dev server, watcher, log tail or long build goes in a tab of its own (open_tab), not a background shell; \
@@ -95,15 +98,8 @@ enum ProjectTools {
         "What you've learned that every worker needs, so it can start working instead of exploring: the design in brief, the key files (paths, and what's in each), decisions made, conventions, how to build and run the checks, and what they can't run. Markdown; each worker gets it in its brief. Without it, the project's last handoff is used."]
 
     /// A worker's own say on where it works, over the plan's worktrees flag: a plan can give one piece its own branch and
-    /// let another (new files, say) work in the Lead's folder on files of its own. The Mac honours it; Windows doesn't
-    /// yet, so it isn't offered there.
-    static let worktreeProperty: [String: Any] = {
-        #if os(Windows)
-        return [:]
-        #else
-        return ["worktree": ["type": "boolean", "description": "This worker only: true, its own worktree and branch (a risky change, one easy to throw away); false, it works in your folder on its files (new files that should land with your checkout). Without it, the plan's worktrees."]]
-        #endif
-    }()
+    /// let another (new files, say) work in the Lead's folder on files of its own.
+    static let worktreeProperty: [String: Any] = ["worktree": ["type": "boolean", "description": "This worker only: true, its own worktree and branch (a risky change, one easy to throw away); false, it works in your folder on its files (new files that should land with your checkout). Without it, the plan's worktrees."]]
 
     static let contextProperty: [String: Any] = ["type": "string", "description":
         "What you know that this worker in particular needs, beyond the handoff: what you found about its part (where things are, how they work, what's broken and why), decisions, dead ends to skip. Write it so it can start on the change, not on finding its way."]
@@ -239,25 +235,12 @@ enum ProjectTools {
              required: ["tab"], readOnly: false),
     ] + engineDefinitions
 
-    #if os(Windows)
-    // Not on Windows yet: the tools and options below, until they're ported.
-    static let engineDefinitions: [[String: Any]] = []
-    static let workerEngineProperties: [String: Any] = [:]
-    static let openTabEngineProperties: [String: Any] = [:]
-    static let projectEngineProperties: [String: Any] = [:]
-    static let mergeEngineProperties: [String: Any] = [:]
-    static let tellWorkerExtra = ""
-    #else
+    static let engineDefinitions: [[String: Any]] = showDefinitions + pageDefinitions + coordinationDefinitions
+
     static let workerEngineProperties: [String: Any] = [
         "warm": ["type": "boolean", "description": "As start_workers' warm, for this worker."],
         "context_from": ["type": "string", "description": "Start it with another member's context: \"lead\" (yours) or a worker's name. Over warm."],
         "context_depth": ["type": "string", "enum": ContextDigest.depths, "description": "With context_from. summary (default): a digest of that member's session (its task, files changed, commits, latest messages) in the brief. full: a fork of its conversation, whose context every turn re-reads."]]
-
-    /// open_file's, open_tab's: light the tab it opens for the user (highlight_tab's note).
-    static let highlightProperty: [String: Any] = ["type": "string", "description":
-        "Light the tab up for the user, with this short note (why to look, or what to do there), until they go to it: only when they asked to see it or must act on it, not for routine tabs. As highlight_tab."]
-
-    static let openTabEngineProperties: [String: Any] = ["highlight": highlightProperty]
 
     static let projectEngineProperties: [String: Any] = [
         "warm": ["type": "boolean", "description": "Start workers as forks of this conversation (claude --resume --fork-session), knowing what you know, their briefs their first message. Default: warm while your context is under 60k tokens, else cold (every turn of a fork re-reads your context, which then costs more than catching up)."],
@@ -269,21 +252,7 @@ enum ProjectTools {
 
     static let tellWorkerExtra = " A worker can tell another worker in its project (the Lead gets a copy)."
 
-    static let engineDefinitions: [[String: Any]] = [
-        tool("open_file", "Open a file",
-             "Shows a file to the user in Solanum: an image or PDF as itself, Markdown rendered, other text in its editor. Use it to show an image, a chart or a document instead of printing it (or its bytes) in a terminal. Returns the tab it opened in.",
-             ["path": ["type": "string", "description": "The file (absolute, or relative to your folder)."],
-              "where": ["type": "string", "enum": ["new_tab", "here"], "description": "new_tab (default): a tab of its own beside yours, without taking focus. here: above your terminal, in your own tab."],
-              "line": ["type": "integer", "description": "For a text file: the line to scroll to (from 1)."],
-              "highlight": highlightProperty],
-             required: ["path"], readOnly: false),
-        tool("highlight_tab", "Highlight a tab",
-             "Lights a tab up for the user, with a short note, until they go to it: on the tab bar (an outline and a dot, or a ring on its group's chip when the group's collapsed) and on Solanum's Agents side. For a tab with something the user asked to see or must act on (previews to look over, a login or a question waiting there), not for routine tabs (a dev server, a log). The tab: one you opened, or for a project's Lead, one of its workers'. A tab the user's looking at already isn't lit.",
-             ["tab": ["type": "string", "description": "The tab: its id from open_tab or open_file (tab-3), or its name; for a Lead, a worker's name."],
-              "note": ["type": "string", "description": "Shown to the user beside the tab, in a few words: why to look, or what to do there (\"3 design previews to pick from\", \"sign in here\")."],
-              "clear": ["type": "boolean", "description": "Take its highlight away instead (no note needed)."]],
-             required: ["tab"], readOnly: false),
-    ] + pageDefinitions + [
+    static let coordinationDefinitions: [[String: Any]] = [
         tool("wait_for", "Wait for something",
              "Waits until something happens, instead of sleeping or polling: whichever you name comes first, up to timeout_seconds (default 600, at most 1800). Returns what happened, or that it's still waiting (call again to keep waiting). Your other calls aren't held up.",
              ["worker": ["type": "string", "description": "As the Lead: a worker's name, or \"any\": until it reports, asks something or tells you something; what it sent comes back here instead of later. Reports already waiting come back at once."],
@@ -314,20 +283,53 @@ enum ProjectTools {
              required: ["name"], readOnly: true),
     ]
 
-    /// The page tools (AgentPages.swift): web pages an agent opens in Solanum's Web Pages, and drives.
+    /// open_file's, open_tab's: light the tab it opens for the user (highlight_tab's note).
+    static let highlightProperty: [String: Any] = ["type": "string", "description":
+        "Light the tab up for the user, with this short note (why to look, or what to do there), until they go to it: only when they asked to see it or must act on it, not for routine tabs. As highlight_tab."]
+
+    static let openTabEngineProperties: [String: Any] = ["highlight": highlightProperty]
+
+    static let showDefinitions: [[String: Any]] = [
+        tool("open_file", "Open a file",
+             "Shows a file to the user in Solanum: an image or PDF as itself, Markdown rendered, other text in its editor. Use it to show an image, a chart or a document instead of printing it (or its bytes) in a terminal. Returns the tab it opened in.",
+             ["path": ["type": "string", "description": "The file (absolute, or relative to your folder)."],
+              "where": ["type": "string", "enum": ["new_tab", "here"], "description": "new_tab (default): a tab of its own beside yours, without taking focus. here: above your terminal, in your own tab."],
+              "line": ["type": "integer", "description": "For a text file: the line to scroll to (from 1)."],
+              "highlight": highlightProperty],
+             required: ["path"], readOnly: false),
+        tool("highlight_tab", "Highlight a tab",
+             "Lights a tab up for the user, with a short note, until they go to it: on the tab bar (an outline and a dot, or a ring on its group's chip when the group's collapsed) and on Solanum's Agents side. For a tab with something the user asked to see or must act on (previews to look over, a login or a question waiting there), not for routine tabs (a dev server, a log). The tab: one you opened, or for a project's Lead, one of its workers'. A tab the user's looking at already isn't lit.",
+             ["tab": ["type": "string", "description": "The tab: its id from open_tab or open_file (tab-3), or its name; for a Lead, a worker's name."],
+              "note": ["type": "string", "description": "Shown to the user beside the tab, in a few words: why to look, or what to do there (\"3 design previews to pick from\", \"sign in here\")."],
+              "clear": ["type": "boolean", "description": "Take its highlight away instead (no note needed)."]],
+             required: ["tab"], readOnly: false),
+    ]
+
+    /// What open_page and page_perf say of the platform: whose certificates count, and how the user inspects a page.
+    #if os(Windows)
+    static let pageTrustedBy = "Windows"
+    static let pageInspector = "The user can inspect it with Edge DevTools (F12 in the page)."
+    static let pageProfiler = "for call stacks and layers the user can open Edge DevTools (F12 in the page)"
+    #else
+    static let pageTrustedBy = "macOS"
+    static let pageInspector = "The user can inspect it with Safari's Web Inspector (Safari's Develop menu)."
+    static let pageProfiler = "for call stacks and layers the user can attach Safari's Web Inspector"
+    #endif
+
+    /// The page tools (AgentPages.swift, AgentPagesWindows.swift): web pages an agent opens in Solanum's Web Pages, and drives.
     static let pageTabProperty: [String: Any] = ["type": "string", "description": "The page: its tab's id from open_page (tab-3), its name, or \"here\" for one open_page opened in your own tab. Left out: the page you opened last."]
 
     static let pageDefinitions: [[String: Any]] = [
         tool("open_page", "Open a web page",
-             "Opens a web page in Solanum's Web Pages, in a tab of its own beside yours (in the background, listed under you in the Agents side), for you to look at and drive with page_screenshot, page_read, page_console, page_network, page_perf, page_eval and page_act: your dev server's page, a local dashboard, a docs page. Plain http:// works only for addresses on this machine or the local network (localhost, 127.0.0.1, 192.168.x.x, name.local); everything else needs https:// with a certificate macOS trusts, or one the user trusted for that address on one of their saved sites (you can't trust certificates: ask the user). A page opened by url keeps its cookies in a store of yours, apart from the user's sites and forgotten when Solanum quits; a site opened by name is the user's saved site, signed in as they are. The user can inspect it with Safari's Web Inspector (Safari's Develop menu). Returns the tab's id; close_tab closes it.",
+             "Opens a web page in Solanum's Web Pages, in a tab of its own beside yours (in the background, listed under you in the Agents side), for you to look at and drive with page_screenshot, page_read, page_console, page_network, page_perf, page_eval and page_act: your dev server's page, a local dashboard, a docs page. Plain http:// works only for addresses on this machine or the local network (localhost, 127.0.0.1, 192.168.x.x, name.local); everything else needs https:// with a certificate \(pageTrustedBy) trusts, or one the user trusted for that address on one of their saved sites (you can't trust certificates: ask the user). A page opened by url keeps its cookies in a store of yours, apart from the user's sites and forgotten when Solanum quits; a site opened by name is the user's saved site, signed in as they are. \(pageInspector) Returns the tab's id; close_tab closes it.",
              ["url": ["type": "string", "description": "The address (http://localhost:3000/login). Without a scheme: https://, or http:// for a local address."],
               "site": ["type": "string", "description": "Instead of url: the name of a site the user saved in Web Pages, opened as theirs (its cookies and sign-in)."],
               "tab": ["type": "string", "description": "A page you opened (its id or name): go to this address there instead of opening another."],
               "where": ["type": "string", "enum": ["new_tab", "here"], "description": "new_tab (default): a tab of its own beside yours. here: above your terminal, in your own tab."],
               "reuse": ["type": "boolean", "description": "Default true: a tab you opened that's already on this address is used again (and reloaded). false: always a new one."],
               "focus": ["type": "boolean", "description": "Switch to it (default false: it opens in the background). Only when the user asked to see it."],
-              "wait": ["type": "boolean", "description": "Wait until it has loaded, up to 30 seconds, before answering (default true)."],
-              "highlight": highlightProperty],
+              "wait": ["type": "boolean", "description": "Wait until it has loaded, up to 30 seconds, before answering (default true)."]]
+                .merging(openTabEngineProperties) { a, _ in a },
              readOnly: false),
         tool("page_screenshot", "Screenshot a page",
              "A PNG of a page you opened (open_page), saved to a file whose path comes back for you to Read: what shows of it (the viewport), the whole page (full_page), or one element (selector).",
@@ -388,13 +390,12 @@ enum ProjectTools {
               "file": ["type": "boolean", "description": "With id: save it in full to a file and say where."]],
              readOnly: false),
         tool("page_perf", "Measure a page's speed",
-             "How smoothly and fast a page you opened runs, instead of guessing with page_eval: watches it for seconds (default 3, at most 10), doing actions meanwhile if given (page_act's steps; real ones are timed), then tells its frames (how many a second, the slowest, stutters over 50 ms), interactions over 16 ms (Event Timing: from input to the next frame, with time in handlers), its loading (first byte, first and largest contentful paint, DOM ready, loaded) and its slowest loads. Not a profiler: for call stacks and layers the user can attach Safari's Web Inspector.",
+             "How smoothly and fast a page you opened runs, instead of guessing with page_eval: watches it for seconds (default 3, at most 10), doing actions meanwhile if given (page_act's steps; real ones are timed), then tells its frames (how many a second, the slowest, stutters over 50 ms), interactions over 16 ms (Event Timing: from input to the next frame, with time in handlers), its loading (first byte, first and largest contentful paint, DOM ready, loaded) and its slowest loads. Not a profiler: \(pageProfiler).",
              ["tab": pageTabProperty,
               "seconds": ["type": "number", "description": "How long to watch (default 3, at most 10)."],
               "actions": ["type": "array", "items": ["type": "object"], "description": "What to do while it watches: page_act steps ({\"action\": \"click\", \"text\": \"Open\", \"real\": true})."]],
              readOnly: false),
     ]
-    #endif
 
     /// A worker's name as given, made usable: lowercase letters, digits and dashes. nil when nothing's left.
     /// Which of a question's options `answer` picks: by its number ("2", "2."), by its words (the same, or the only one
@@ -521,12 +522,8 @@ enum ProjectTools {
         """
     }
 
-    #if os(Windows)
-    static let engineBriefNote = ""
-    #else
     /// Messages between workers, notes and waiting, in a worker's brief.
     static let engineBriefNote = " A fact other workers need (you changed something they use): post_note. Something for one of them: tell_worker. Waiting on something (a build, a CI run, another worker, a file): wait_for, never a sleep loop. read_context reads another member's context (the Lead's or a worker's) when you need what they know."
-    #endif
 
     /// What the Lead knows of this worker's own part (or what the user wrote for it, starting it from the New worker sheet).
     static func contextSection(_ context: String, byUser: Bool = false) -> String {

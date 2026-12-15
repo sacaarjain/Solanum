@@ -1363,7 +1363,7 @@ final class PromptChangesCanvas: PageCanvas {
     // MARK: A Lead's review
 
     /// A worker's file among those listed in a Lead's review.
-    static func key(_ worker: String, _ path: String) -> String { worker + ":" + path }
+    static func key(_ worker: String, _ path: String) -> String { ReviewComments.key(worker, path) }
 
     /// The worker and path a review's key names (a worker's name has no colon); nil outside a review.
     private func reviewKey(_ key: String) -> (worker: String, path: String)? {
@@ -1520,11 +1520,7 @@ final class PromptChangesCanvas: PageCanvas {
     // MARK: Comments
 
     /// The lines a comment's being written on (in a review), and which comment when one's being changed.
-    private struct Composing {
-        let key: String
-        var rows: ClosedRange<Int>
-        var editing: Int?
-    }
+    private typealias Composing = ReviewDraft
     private var composing: Composing? {
         didSet {
             if composing == nil {
@@ -1550,12 +1546,7 @@ final class PromptChangesCanvas: PageCanvas {
     /// The comments waiting for `worker` on this file, by the row each shows under (with its place in the worker's list);
     /// not the one being changed.
     private func comments(worker: String, key: String, _ d: DiffFile) -> [Int: [(Int, ReviewComment)]] {
-        var under: [Int: [(Int, ReviewComment)]] = [:]
-        for (i, cm) in (controller?.review?.comments[worker] ?? []).enumerated() where cm.path == d.path {
-            if let e = composing, e.key == key, e.editing == i { continue }
-            if let row = ReviewComments.row(of: cm, in: d) { under[row, default: []].append((i, cm)) }
-        }
-        return under
+        controller?.review?.state.comments(worker, on: d, skipping: composing?.key == key ? composing?.editing : nil) ?? [:]
     }
 
     private static let commentFont = NSFont.systemFont(ofSize: 12.5)
@@ -1569,7 +1560,7 @@ final class PromptChangesCanvas: PageCanvas {
         let box = NSRect(x: x, y: y, width: width, height: commentHeight(c, width: width + 42))
         fill(box, th.accent.withAlphaComponent(th.isDark ? 0.12 : 0.08), radius: 7)
         stroke(box, th.accent.withAlphaComponent(0.45), radius: 7)
-        let at = c.endLine.map { $0 != c.line ? "Lines \(c.line)–\($0)" : "Line \(c.line)" } ?? "Line \(c.line)"
+        let at = ReviewComments.lines(c)
         text(at + " · not sent yet", .systemFont(ofSize: 11, weight: .medium), th.dimText, x: box.minX + 10, y: box.minY + 6, width: textW)
         paragraph(c.text, Self.commentFont, th.foreground, x: box.minX + 10, y: box.minY + 22, width: textW)
         let del = NSRect(x: box.maxX - 24, y: box.minY + 4, width: 18, height: 18)
@@ -1624,12 +1615,10 @@ final class PromptChangesCanvas: PageCanvas {
 
     /// A click on row `row` of a review's diff `key` (Shift: taking in the rows from the comment being started).
     private func clickRow(_ key: String, _ row: Int, extend: Bool) {
-        guard let d = diffFor(key), d.lines.indices.contains(row), ReviewComments.commentable(d.lines[row]) else { return }
-        if extend, let c = composing, c.key == key {
-            compose(key, min(c.rows.lowerBound, row)...max(c.rows.upperBound, row), editing: c.editing, text: field.stringValue)
-        } else {
-            compose(key, row...row)
-        }
+        guard let d = diffFor(key), let next = ReviewComments.click(key, row: row, of: d, extend: extend, current: composing) else { return }
+        // Taking in more lines keeps what's typed.
+        let extending = extend && composing?.key == key
+        compose(key, next.rows, editing: next.editing, text: extending ? field.stringValue : "")
     }
 
     /// Starts a comment on `rows`, or changes comment `editing`.
@@ -1638,7 +1627,7 @@ final class PromptChangesCanvas: PageCanvas {
         focus = nil
         composing = Composing(key: key, rows: rows, editing: editing)
         field.stringValue = text
-        field.placeholderString = rows.count == 1 ? "Comment on this line" : "Comment on these \(rows.count) lines"
+        field.placeholderString = ReviewComments.placeholder(rows)
         refit()
         display()
         if let r = composeField { scrollToVisible(r.insetBy(dx: 0, dy: -50)) }
@@ -1650,9 +1639,7 @@ final class PromptChangesCanvas: PageCanvas {
         guard let c = composing, let (name, _) = reviewKey(c.key), let d = diffFor(c.key), let r = controller?.review else { return }
         let words = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty, let cm = ReviewComments.comment(on: c.rows, of: d, text: words) else { return cancelComment() }
-        var list = r.comments[name] ?? []
-        if let i = c.editing, list.indices.contains(i) { list[i] = cm } else { list.append(cm) }
-        r.comments[name] = list
+        r.state.keep(cm, for: name, replacing: c.editing)
         composing = nil
         refit()
         window?.makeFirstResponder(self)
@@ -1672,9 +1659,7 @@ final class PromptChangesCanvas: PageCanvas {
     }
 
     private func deleteComment(_ worker: String, _ index: Int) {
-        guard let r = controller?.review, r.comments[worker]?.indices.contains(index) == true else { return }
-        r.comments[worker]?.remove(at: index)
-        if r.comments[worker]?.isEmpty == true { r.comments[worker] = nil }
+        guard let r = controller?.review, r.state.deleteComment(worker, index) else { return }
         if let c = composing, reviewKey(c.key)?.worker == worker, c.editing != nil { composing = nil }
         refit()
     }

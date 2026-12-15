@@ -50,6 +50,11 @@ typedef struct {
     void (*focused)(void *context);
     /// What `sol_webview_capture` saved: 0, or why not.
     void (*captured)(void *context, int32_t hr);
+    /// A DevTools protocol call's answer (`sol_webview_devtools`): the id it was given, 0 or why it failed, and its
+    /// result (or the protocol's error) as JSON.
+    void (*devtools)(void *context, int32_t id, int32_t hr, const uint16_t *json, int32_t length);
+    /// A DevTools protocol event listened for (`sol_webview_listen`): its name and its parameters as JSON.
+    void (*event)(void *context, const uint16_t *name, int32_t nameLength, const uint16_t *json, int32_t length);
 } SolWebViewCallbacks;
 
 /// The runtime's version (NUL-terminated, into `buffer`), or 0 when WebView2's runtime isn't installed.
@@ -58,8 +63,10 @@ int32_t sol_webview_runtime_version(uint16_t *buffer, int32_t capacity);
 /// Starts making a page in `parent` (an HWND), hidden; `ready` says when it's made. `userData` (NUL-terminated UTF-16)
 /// is the folder WebView2 keeps its data in, and `profile` (NUL-terminated, or null) the name of a profile of the page's
 /// own in it: its cookies, cache, connections and accepted certificates kept apart from every other profile's. Its disk
-/// cache is cleared before the first page loads. Null, with `hr` set, if it couldn't even start.
-SolWebView *sol_webview_create(void *parent, const uint16_t *userData, const uint16_t *profile, SolWebViewCallbacks callbacks, int32_t *hr);
+/// cache is cleared before the first page loads. `inPrivate`: the profile is kept in memory only, and forgotten once its
+/// last page closes (an agent's pages). Null, with `hr` set, if it couldn't even start.
+SolWebView *sol_webview_create(void *parent, const uint16_t *userData, const uint16_t *profile, int32_t inPrivate, SolWebViewCallbacks callbacks,
+                               int32_t *hr);
 void sol_webview_destroy(SolWebView *view);
 
 /// NUL-terminated UTF-16.
@@ -67,6 +74,12 @@ void sol_webview_navigate(SolWebView *view, const uint16_t *url);
 /// Where the page goes in the parent's client area, in pixels.
 void sol_webview_resize(SolWebView *view, int32_t x, int32_t y, int32_t width, int32_t height);
 void sol_webview_show(SolWebView *view, int32_t shown);
+/// Holes in the page where the parent draws something over it (a card): `count` of them, each five floats in the
+/// parent's client pixels (x, y, width, height, corner radius). The parent's own drawing shows there; the page keeps
+/// its size. Zero takes them away.
+void sol_webview_cut(SolWebView *view, const float *rects, int32_t count);
+/// The page's own child window (an HWND), for tests.
+void *sol_webview_host(SolWebView *view);
 void sol_webview_back(SolWebView *view);
 void sol_webview_forward(SolWebView *view);
 void sol_webview_reload(SolWebView *view);
@@ -80,6 +93,16 @@ int32_t sol_webview_title(SolWebView *view, uint16_t *buffer, int32_t capacity);
 int32_t sol_webview_url(SolWebView *view, uint16_t *buffer, int32_t capacity);
 /// Saves what the page shows as a PNG at `path` (NUL-terminated UTF-16); `captured` says when.
 void sol_webview_capture(SolWebView *view, const uint16_t *path);
+
+/// Calls a DevTools protocol method (`method`, its parameters `params` as a JSON object; both NUL-terminated);
+/// `devtools` gets the answer with `id`. Before the page is made it fails at once.
+void sol_webview_devtools(SolWebView *view, const uint16_t *method, const uint16_t *params, int32_t id);
+/// Starts (`on`) or stops telling `event` (a DevTools protocol event's name, NUL-terminated) through `event`. Its
+/// domain must be enabled for it to come (Network.enable for Network.*).
+void sol_webview_listen(SolWebView *view, const uint16_t *event, int32_t on);
+/// While on, the page can't take the keyboard by itself: only when the user clicks into it, or Solanum gives it the
+/// keyboard (`sol_webview_focus`). Taken any other way, the keyboard goes straight back to the parent window.
+void sol_webview_guard_focus(SolWebView *view, int32_t on);
 
 #ifdef __cplusplus
 }

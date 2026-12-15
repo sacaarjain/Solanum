@@ -93,8 +93,9 @@ struct WindowChrome {
     var tabs: [String]
     /// What each tab shows before its title, as on the Mac: an agent's mark and status, a file tab's icon, else the prompt.
     var tabIcons: [TabIcon] = []
-    /// Each tab's agent's hold, if it's stopped but still waiting on something: its dot a ring (see AgentHold).
-    var tabHolds: [AgentHold?] = []
+    /// The state each tab's agent shows everywhere (TerminalPane.shownStatus, Core's AgentShown): stopped but still
+    /// waiting on something it started is working, a full orange dot, as on the Agents side and the Mac's tabs.
+    var tabStatuses: [AgentStatus?] = []
     var activeTab: Int
     /// While split, the other column's active tab, which shows as active in its own strip.
     var otherActiveTab: Int?
@@ -112,6 +113,11 @@ struct WindowChrome {
     var iconTime: Double = 0
     /// The pointer's on the Extensions button.
     var extensionsHovered = false
+    /// The Extensions button shows (not while the edge strip has it), with the pinned sites' icons left of it (see
+    /// ExtensionTiles), and the one the pointer's on.
+    var showsExtensionsButton = true
+    var siteTiles: [ExtensionTiles.Tile] = []
+    var tileHovered: String?
     /// The theme's own name, as typed (the status bar shows it in capitals), for the card hovering it.
     var themeTitle = ThemeSpecs.defaultName
     /// The Quantum Moon, wandered off from beside the theme name (see QuantumMoon): into the flower's corner, or by the
@@ -150,6 +156,8 @@ struct WindowChrome {
     var sendTarget: Int?
     /// A group dragged by its chip: its tabs, and how far it's been moved.
     var liftedGroup: (first: Int, last: Int, dx: Float)?
+    /// Tabs an agent asks the user to look at (highlight_tab), by index: how far through its first beats each is (0 at rest).
+    var lit: [Int: Float] = [:]
     var hoveredCrumb: Int?
     /// The host the active tab is connected to over ssh.
     var sshHost: String?
@@ -195,6 +203,7 @@ struct WindowChrome {
             for i in range where i != draggedTab && !isLifted(i) && layout.tab(i).width > 0 && layout.tab(i).maxX > v.x && layout.tab(i).x < v.maxX { drawTab(i) }
             drawSeparators(range)
             drawGroups(range, lifted: false)
+            drawChipAttention(range)
             // What's being dragged is a little see-through, as on the Mac, so what's behind it shows.
             if let draggedTab, range.contains(draggedTab), !draggedTabLifted {
                 sol_canvas_push_opacity(canvas.raw, 0.8)
@@ -300,10 +309,27 @@ struct WindowChrome {
         }
     }
 
-    /// Lines between tabs at rest, as on the Mac: one before the first, one between each two and one after the last, but
-    /// none beside the active or hovered tab, which stand out by themselves.
+    /// A collapsed group hiding a tab an agent lit (highlight_tab), as on the Mac: a ring in the accent around its chip, and
+    /// a dot at its top right on a ring of the bar's own color, so it stands off the chip.
+    private func drawChipAttention(_ range: Range<Int>) {
+        for (first, group) in chips where range.contains(first) && group.collapsed && !isLifted(first) {
+            let hidden = (first...max(first, group.last)).filter { lit[$0] != nil && layout.tab($0).width == 0 }
+            guard !hidden.isEmpty, let r = layout.chip(first) else { continue }
+            let beat = hidden.compactMap { lit[$0] }.max() ?? 0, out = (2.25 + beat) * scale
+            sol_canvas_stroke_rounded(canvas.raw, r.x - out, r.y - out, r.width + out * 2, r.height + out * 2, (8 + beat) * scale,
+                                      TerminalPalette.accent, 0.75 + 0.25 * beat, 1.5 * scale)
+            let cx = r.maxX, cy = r.y + 1 * scale
+            sol_canvas_fill_ellipse(canvas.raw, cx, cy, 5.5 * scale, 5.5 * scale, TerminalPalette.chrome, 1)
+            sol_canvas_fill_ellipse(canvas.raw, cx, cy, 4 * scale, 4 * scale, TerminalPalette.accent, 1)
+        }
+    }
+
+    /// Lines between tabs at rest, as on the Mac: one before the first, one between each two and one after the last, and
+    /// one before each group's chip, but none beside the active, hovered or lit tab, which stand out by themselves.
     private func drawSeparators(_ range: Range<Int>) {
-        func quiet(_ i: Int) -> Bool { i == activeTab || i == otherActiveTab || i == draggedTab || picked.contains(i) || hovered == .tab(i) || hovered == .tabClose(i) }
+        func quiet(_ i: Int) -> Bool {
+            i == activeTab || i == otherActiveTab || i == draggedTab || picked.contains(i) || hovered == .tab(i) || hovered == .tabClose(i) || lit[i] != nil
+        }
         func line(atX x: Float, midY: Float) {
             let height = (16 * scale).rounded(), width = max(scale.rounded(), 1)
             sol_canvas_fill_rect(canvas.raw, x.rounded(), (midY - height / 2).rounded(), width, height, fg, 0.18)
@@ -320,6 +346,14 @@ struct WindowChrome {
             } else if !quiet(i) {
                 line(atX: r.maxX + 2 * scale, midY: r.midY)
             }
+        }
+        // Before each group's chip, unless it starts the strip or the tab just before it is set apart already: that tab's
+        // own edge is the divide. Only the tab before the chip counts (the group's own first tab is past the chip), and a
+        // collapsed group's hidden tabs don't.
+        for first in chips.keys where range.contains(first) && first > range.lowerBound && !isLifted(first) {
+            guard let c = layout.chip(first) else { continue }
+            if let before = shown.last(where: { $0 < first }), quiet(before) { continue }
+            line(atX: c.x - 3 * scale, midY: c.midY)
         }
     }
 
@@ -358,6 +392,17 @@ struct WindowChrome {
             sol_canvas_fill_rounded(canvas.raw, r.x + inset, r.y + inset, r.width - inset * 2, r.height - inset * 3, radius - 2,
                                     TerminalPalette.surface, 0.55)
         }
+        // An agent asks the user to look here (highlight_tab), as on the Mac: the accent's tint and outline, beating softly
+        // at first.
+        let beat = active ? nil : lit[i]
+        if let beat, r.width > 4 * scale {
+            let inset = 2 * scale, box = UIRect(x: r.x + inset, y: r.y + inset, width: r.width - inset * 2, height: r.height - inset * 3)
+            sol_canvas_fill_rounded(canvas.raw, box.x, box.y, box.width, box.height, radius - 2, TerminalPalette.accent,
+                                    (TerminalPalette.isDark ? 0.16 : 0.11) + 0.14 * beat)
+            let half = 0.75 * scale
+            sol_canvas_stroke_rounded(canvas.raw, box.x + half, box.y + half, box.width - half * 2, box.height - half * 2, radius - 2 - half,
+                                      TerminalPalette.accent, 0.7 + 0.3 * beat, 1.5 * scale)
+        }
 
         if i == sendTarget, r.width > 2 * scale {
             let color = chips.first { $0.key <= i && i <= $0.value.last }?.value.color ?? TerminalPalette.accent
@@ -366,13 +411,13 @@ struct WindowChrome {
             sol_canvas_stroke_rounded(canvas.raw, r.x + inset, r.y + inset, r.width - inset * 2, r.height - inset * 3, radius - 2, color, 1, 1.5 * scale)
         }
 
-        let textAlpha: Float = active ? 1 : 0.55
+        let textAlpha: Float = active || beat != nil ? 1 : 0.55
         let promptX = r.x + 12 * scale
         var titleX = promptX + 22 * scale
         switch tabIcons.indices.contains(i) ? tabIcons[i] : .prompt {
         case .agent(let agent):
             // The agent's mark, then its status's dot; the title after both, as on the Mac.
-            Self.drawAgent(agent, on: canvas, atX: promptX, midY: r.midY, scale: scale, hold: tabHolds.indices.contains(i) ? tabHolds[i] : nil)
+            Self.drawAgent(agent, on: canvas, atX: promptX, midY: r.midY, scale: scale, shown: tabStatuses.indices.contains(i) ? tabStatuses[i] : nil)
             titleX = promptX + (AgentMarks.side + 3 + 6 + 7) * scale
         case .file(let glyph, let name):
             // In the prompt's place, so the title starts where a terminal tab's does: the icon pack's, else Solanum's own.
@@ -387,7 +432,8 @@ struct WindowChrome {
         case .prompt:
             drawPrompt(atX: promptX, midY: r.midY, active: active)
         }
-        let closes = (active || hover) && r.width >= 60 * scale && draggedTab == nil && liftedGroup == nil
+        // A lit tab's dot is in the close button's place, which it takes back on hover.
+        let closes = (hover || (active && lit[i] == nil)) && r.width >= 60 * scale && draggedTab == nil && liftedGroup == nil
         let room = closeRect(i).x - titleX - 4 * scale
         if let editing = editingTab, editing.index == i {
             let box = UIRect(x: titleX - 4 * scale, y: r.y + 6 * scale, width: max(room + 4 * scale, 60 * scale), height: r.height - 12 * scale)
@@ -399,6 +445,10 @@ struct WindowChrome {
         } else {
             label(tabs[i], UIRect(x: titleX, y: r.y, width: max(room, 0), height: r.height), pixels: 12.5 * scale, color: fg, alpha: textAlpha)
         }
+        if lit[i] != nil, !closes, r.width >= 44 * scale {
+            let c = closeRect(i)
+            sol_canvas_fill_ellipse(canvas.raw, c.x + c.width / 2, c.y + c.height / 2, 3.5 * scale, 3.5 * scale, TerminalPalette.accent, 1)
+        }
         if closes {
             let c = closeRect(i)
             if hovered == .tabClose(i) { sol_canvas_fill_rounded(canvas.raw, c.x, c.y, c.width, c.height, 4 * scale, fg, 0.12) }
@@ -408,17 +458,13 @@ struct WindowChrome {
         }
     }
 
-    /// An agent's mark and its status's dot from `x`, as the Mac's tabs show them (AgentInfo.draw there).
-    /// Its dot is a ring in the hold's color while it's stopped but still waiting on something (see AgentHold).
-    static func drawAgent(_ agent: AgentInfo, on canvas: Canvas, atX x: Float, midY: Float, scale: Float, hold: AgentHold? = nil) {
+    /// An agent's mark and its status's dot from `x`, as the Mac's tabs show them (AgentInfo.draw there): the dot in the
+    /// state it shows (`shown`, see TerminalPane.shownStatus), else its own.
+    static func drawAgent(_ agent: AgentInfo, on canvas: Canvas, atX x: Float, midY: Float, scale: Float, shown: AgentStatus? = nil) {
         let side = (AgentMarks.side * scale).rounded()
         AgentMarks.draw(agent.kind, on: canvas, in: UIRect(x: x, y: (midY - side / 2).rounded(), width: side, height: side), scale: scale)
         let d = 6 * scale
-        if let hold {
-            hold.drawRing(on: canvas, x: x + side + 3 * scale + d / 2, y: midY, d: d, scale: scale)
-        } else {
-            sol_canvas_fill_ellipse(canvas.raw, x + side + 3 * scale + d / 2, midY, d / 2, d / 2, agent.status.rgb, 1)
-        }
+        sol_canvas_fill_ellipse(canvas.raw, x + side + 3 * scale + d / 2, midY, d / 2, d / 2, (shown ?? agent.status).rgb, 1)
     }
 
     /// The prompt a terminal's tab shows: Solanum's two slim petals and an underscore.
@@ -552,11 +598,35 @@ struct WindowChrome {
         return UIRect(x: left, y: layout.statusBar.y, width: right - left + 4 * scale, height: layout.statusBar.height)
     }
 
-    /// The Extensions button, just left of the theme's name, as on the Mac. Not while split, as the theme isn't.
+    /// The Extensions button, just left of the theme's name, as on the Mac. Not while split, as the theme isn't, nor
+    /// while the edge strip has it.
     func extensionsSpot() -> UIRect {
-        guard !layout.isSplit else { return UIRect(x: 0, y: 0, width: 0, height: 0) }
+        guard !layout.isSplit, showsExtensionsButton else { return UIRect(x: 0, y: 0, width: 0, height: 0) }
         let spot = themeSpot(), side = layout.keepAwakeButton.width
         return UIRect(x: (spot.x - 2 * scale - side).rounded(), y: layout.keepAwakeButton.y, width: side, height: layout.keepAwakeButton.height)
+    }
+
+    /// The pinned sites' icons left of the Extensions button, the first nearest it (as on the edge strip, from its foot
+    /// up), and where the line before the leftmost goes. None while split, as the button isn't there.
+    func tileSpots() -> (tiles: [(tile: ExtensionTiles.Tile, rect: UIRect)], divider: Float?) {
+        let ext = extensionsSpot()
+        guard ext.width > 0, !siteTiles.isEmpty else { return ([], nil) }
+        var x = ext.x - 2 * scale
+        var out: [(tile: ExtensionTiles.Tile, rect: UIRect)] = []
+        for t in siteTiles {
+            x -= ext.width
+            out.append((t, UIRect(x: x, y: ext.y, width: ext.width, height: ext.height)))
+            x -= 2 * scale
+        }
+        return (out, (x - 4 * scale).rounded())
+    }
+
+    /// Where the things at the status bar's right start (the sites' line, the Extensions button, the theme), for the
+    /// folder to stop before.
+    private var rightItemsX: Float {
+        let ext = extensionsSpot()
+        if let d = tileSpots().divider { return d - 4 * scale }
+        return ext.width > 0 ? ext.x : themeSpot().x
     }
 
     /// Where the folder's parts go in the status bar, and what each stands for. For drawing them and for clicks.
@@ -597,7 +667,7 @@ struct WindowChrome {
         func spot(_ x: Float, _ w: Float) -> UIRect { UIRect(x: x, y: bar.y + 3 * scale, width: w, height: bar.height - 6 * scale) }
         if column == 0 {
             var x = layout.keepAwakeButton.maxX + 6 * scale
-            var h = Half(folderX: 0, limit: !layout.isSplit ? extensionsSpot().x - 8 * scale : layout.divider - 10 * scale)
+            var h = Half(folderX: 0, limit: !layout.isSplit ? rightItemsX - 8 * scale : layout.divider - 10 * scale)
             if host != nil { h.hostX = x + 4 * scale; x += 4 * scale + hostW }
             // The branch's mark as far from the cup as the bar's icons are from each other (no host between them).
             if host == nil, g != nil { x -= 4 * scale }
@@ -737,8 +807,19 @@ struct WindowChrome {
             label(themeName, UIRect(x: themeX, y: bar.y, width: themeWidth + 2, height: bar.height), pixels: themePixels, semibold: true, alpha: themeHovered ? 0.9 : 0.55)
             // Extensions, a puzzle piece, just left of it.
             let ext = extensionsSpot()
-            if extensionsHovered { sol_canvas_fill_rounded(canvas.raw, ext.x, ext.y, ext.width, ext.height, 4 * scale, fg, 0.10) }
-            icon(0xEA86, ext, pixels: 12 * scale, color: extensionsHovered ? TerminalPalette.accent : nil, alpha: extensionsHovered ? 1 : 0.75)
+            if ext.width > 0 {
+                if extensionsHovered { sol_canvas_fill_rounded(canvas.raw, ext.x, ext.y, ext.width, ext.height, 4 * scale, fg, 0.10) }
+                icon(0xEA86, ext, pixels: 12 * scale, color: extensionsHovered ? TerminalPalette.accent : nil, alpha: extensionsHovered ? 1 : 0.75)
+            }
+            // The pinned sites' icons left of it, with a line before the leftmost.
+            let tiles = tileSpots()
+            for (t, r) in tiles.tiles {
+                if tileHovered == t.id { sol_canvas_fill_rounded(canvas.raw, r.x, r.y, r.width, r.height, 4 * scale, fg, 0.10) }
+                let side = (14 * scale).rounded()
+                ExtensionTiles.draw(t, PanelPaint(canvas: canvas, scale: scale),
+                                    UIRect(x: (r.x + (r.width - side) / 2).rounded(), y: (bar.midY - side / 2).rounded(), width: side, height: side))
+            }
+            if let d = tiles.divider { sol_canvas_fill_rect(canvas.raw, d, (bar.midY - 7 * scale).rounded(), 1, (14 * scale).rounded(), fg, 0.18) }
             if let themeIcon {
                 // The flower is drawn a touch smaller, as its outline fills its square.
                 let flower = themeIcon == .flower

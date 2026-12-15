@@ -114,6 +114,8 @@ final class TerminalWindow {
     private var hoveredGit: (column: Int, part: GitPart)?
     private var themeHovered = false
     private var extensionsHovered = false
+    /// The pinned site's icon in the status bar the pointer's on (see ExtensionTiles).
+    private var tileHovered: String?
     /// The tab whose place the left sidebar shows (see `syncLeftSidebar`).
     private weak var leftOwner: TerminalPane?
     /// While split, the active tab of the column that doesn't have the keyboard.
@@ -340,6 +342,8 @@ final class TerminalWindow {
 
     /// Each tab sized to its column.
     private func resizePanes() {
+        // Sliding: the slide's end does it (see `holdsSize`).
+        guard !holdsSize else { return }
         for pane in panes {
             let g = grid(for: area(for: pane))
             pane.resize(cols: g.cols, rows: g.rows)
@@ -597,22 +601,23 @@ final class TerminalWindow {
         return l
     }
 
-    /// The layout once the left sidebar has finished sliding.
-    private var settledLayout: WindowLayout { layout(leftWidth: left.isVisible || left.shown > 0 ? sidebarWidth(left) : 0) }
+    /// The layout once the left sidebar has finished sliding (where it's going).
+    private var settledLayout: WindowLayout { layout(leftWidth: left.isVisible ? sidebarWidth(left) : 0) }
 
-    /// Where the terminal (the left column's, when split) is drawn. While a sidebar slides, the terminal moves with it but
-    /// keeps the size it has at the start of opening or the end of closing, as on the Mac: each resize makes the shell and
-    /// programs redraw.
-    private var terminalArea: UIRect {
-        let now = layout.terminal
-        return UIRect(x: now.x, y: now.y, width: settledLayout.terminal.width, height: now.height)
-    }
+    /// Where the terminal (the left column's, when split) is drawn. While the left sidebar slides, its edge moves with the
+    /// sidebar's and its right edge stays where it is, as on the Mac; what runs in it keeps its size until the slide ends
+    /// (see `holdsSize`), as each resize makes the shell and programs like Claude Code redraw.
+    private var terminalArea: UIRect { layout.terminal }
 
-    /// The right column's, while split: it moves along with the left sidebar's slide too.
-    private var rightTerminalArea: UIRect {
-        let settled = settledLayout, shift = layout.terminal.x - settled.terminal.x
-        let r = settled.rightTerminal
-        return UIRect(x: r.x + shift, y: r.y, width: r.width, height: r.height)
+    /// The right column's, while split: its left edge moves with the band between the columns.
+    private var rightTerminalArea: UIRect { layout.rightTerminal }
+
+    /// The layout the tab bar is drawn with: while its tabs slide to where a sidebar that came or went at once left them
+    /// (see `stripSlide`), the left width they're at on the way.
+    private var tabBarLayout: WindowLayout {
+        guard let s = stripSlide else { return layout }
+        let l = layout
+        return layout(leftWidth: s.width(to: l.leftWidth).rounded())
     }
 
     /// Where the left sidebar is drawn: its full width, slid partly off the window's edge while it comes and goes.
@@ -719,7 +724,7 @@ final class TerminalWindow {
         // A frame's due anyway, and has them.
         guard !GetUpdateRect(hwnd, nil, false) else { return }
         spinnerTicks += 1
-        let covered = menu != nil || dialog != nil || palette != nil || dragGhost != nil || themeHovered || !notices.isEmpty || reading != nil
+        let covered = menu != nil || dialog != nil || palette != nil || sheet != nil || dragGhost != nil || themeHovered || !notices.isEmpty || reading != nil
             || agentsPill.expanded || promptPanel.expanded || chats.contains { $0.listRect != nil || $0.preview != nil }
         if covered {
             if spinnerTicks % 4 == 0 { invalidate() }
@@ -795,13 +800,24 @@ final class TerminalWindow {
         return on.boolValue && IsWindowVisible(hwnd)
     }
 
+    /// While the left sidebar slides: the terminals keep their size (in rows and columns, and what runs in them is told
+    /// nothing) until it ends, drawn from their moving edge, cut off at their right edge, which stays put. One resize at the
+    /// end, rather than a redraw for every column on the way (Mac's TerminalView.holdingPTYSize).
+    private var holdsSize = false
+    /// Each shown chat's width when the slide started: it's laid out again once, at the end, not at every frame.
+    private var heldChatWidths: [UInt: Float] = [:]
+
     private func slideLeft() {
         let target: Float = left.isVisible ? 1 : 0
-        guard animatesSidebars else {
-            left.shown = target
-            layoutChanged()
+        guard animatesSidebars, left.shown != target else {
+            endSlide(at: target)
             return
         }
+        if !holdsSize {
+            heldChatWidths = [:]
+            for pane in visiblePanes where pane.chat.shown { heldChatWidths[pane.id] = area(for: pane).width }
+        }
+        holdsSize = true
         slideFrom = left.shown
         slideStart = Date()
         _ = SetTimer(hwnd, Self.slideTimer, 10, nil)
@@ -811,17 +827,108 @@ final class TerminalWindow {
     private func slideStep() {
         let target: Float = left.isVisible ? 1 : 0
         let t = Float(Date().timeIntervalSince(slideStart)), w: Float = 20
-        let done = t >= 0.4
-        let e = done ? 1 : 1 - (1 + w * t) * exp(-w * t)
-        left.shown = slideFrom + (target - slideFrom) * e
+        guard t < 0.4 else { return endSlide(at: target) }
+        left.shown = slideFrom + (target - slideFrom) * (1 - (1 + w * t) * exp(-w * t))
         canvas.terminalArea = terminalArea
-        if done {
-            KillTimer(hwnd, Self.slideTimer)
-            // Closing resizes the terminal at the end, now that the sidebar's gone.
-            layoutChanged()
+        invalidate()
+    }
+
+    /// The left sidebar where it's going, at once (a slide under way ends there), and everything sized for it.
+    private func endSlide(at target: Float) {
+        KillTimer(hwnd, Self.slideTimer)
+        left.shown = target
+        holdsSize = false
+        heldChatWidths = [:]
+        layoutChanged()
+    }
+
+    // MARK: - An extension's page that wants no sidebar
+
+    /// The page whose wish the left sidebar last followed, and whether the user showed the sidebar over it (Ctrl+B or its
+    /// button), which keeps it showing there until they leave the page.
+    private weak var sidebarPage: WebPagesPanel?
+    private var sidebarShownOverPage = false
+
+    /// Does what the extension page showing wants of the left sidebar, as on the Mac (Tabs.swift followExtensionPage):
+    /// Web Pages wants none, so in a tab of its own (its terminal tucked away) that you opened, the sidebar steps aside
+    /// while the page shows; in a tab that shows its terminal or chat too, or one an agent opened, it stays. Leaving the
+    /// page puts it back as the user has it. Called with every redraw asked for, so whatever changed what shows (a tab
+    /// or sub-tab picked, a page opened, moved or closed, the terminal shown) is followed; it does nothing unless that
+    /// changed.
+    private func followExtensionPage() {
+        guard panes.indices.contains(activeIndex) else { return }
+        let tab = activePane.column == 0 || !isSplit ? activePane : leftActivePane
+        let page = tab.editors.indices.contains(tab.activeEditor) ? tab.editors[tab.activeEditor].panel as? WebPagesPanel : nil
+        if page !== sidebarPage {
+            sidebarPage = page
+            sidebarShownOverPage = false
+        }
+        let hides = page != nil && !tab.showsTerminal && ProjectBook.opener(of: tab) == nil
+        stepAside(hides && !sidebarShownOverPage)
+    }
+
+    /// The left sidebar steps aside, or comes back, as the tab changes around it: simply there or not, with no slide (and
+    /// no laying out a chat at every width on the way), while the tabs, which start at its edge, slide to their new place.
+    private func stepAside(_ on: Bool) {
+        guard left.stepsAside != on else { return }
+        let from = tabBarLayout.leftWidth
+        left.stepsAside = on
+        if on && left.isFocused { focusTerminal() }
+        if animatesSidebars, from != settledLayout.leftWidth {
+            stripSlide = StripSlide(from: from)
+            _ = SetTimer(hwnd, Self.stripTimer, 10, nil)
+        }
+        endSlide(at: left.isVisible ? 1 : 0)
+        if left.isVisible {
+            if let pinned = left.pinned { left.tree.setRoot(pinned) } else { followTerminalFolder() }
+        }
+    }
+
+    /// The tabs sliding from where they started (the left sidebar's edge) to where they start now, over a fifth of a
+    /// second, eased out, as the Mac's slideStripMove.
+    private struct StripSlide {
+        let from: Float
+        let start = Date()
+        static let duration: Double = 0.2
+        var progress: Float { Float(min(Date().timeIntervalSince(start) / Self.duration, 1)) }
+        func width(to: Float) -> Float { from + (to - from) * (1 - pow(1 - progress, 3)) }
+    }
+    private var stripSlide: StripSlide?
+    private static let stripTimer: UINT_PTR = 44
+
+    private func stripStep() {
+        if let s = stripSlide, s.progress >= 1 {
+            stripSlide = nil
+            KillTimer(hwnd, Self.stripTimer)
         }
         invalidate()
     }
+
+    // MARK: - Tabs an agent lit (highlight_tab)
+
+    /// Redraws while a newly lit tab beats (its first few seconds), and only then.
+    private static let attentionTimer: UINT_PTR = 45
+
+    /// A tab's highlight came or went (TabLights): the tab bar and the Agents side show it.
+    func attentionChanged(_ pane: TerminalPane) {
+        if pane.attention?.pulse(at: Date()) != nil { _ = SetTimer(hwnd, Self.attentionTimer, 33, nil) }
+        invalidate()
+    }
+
+    private func attentionStep() {
+        let now = Date()
+        // Once more at rest, then no more.
+        if !panes.contains(where: { $0.attention?.pulse(at: now) != nil }) { KillTimer(hwnd, Self.attentionTimer) }
+        invalidate()
+    }
+
+    /// What the tab bar shows of the highlights, for tests: each lit tab's index.
+    var litTabsForTest: [Int] { panes.indices.filter { panes[$0].attention != nil } }
+
+    /// For tests: whether the left sidebar has stepped aside for a page, and whether the tabs are sliding.
+    var sidebarStepsAsideForTest: Bool { left.stepsAside }
+    var tabStripSlidingForTest: Bool { stripSlide != nil }
+    var holdsSizeForTest: Bool { holdsSize }
 
     private func sizeWindow(toCols cols: Int, rows: Int) {
         let m = canvas.metrics, bars = WindowLayout(width: 0, height: 0, scale: scale, tabCount: 0)
@@ -854,7 +961,7 @@ final class TerminalWindow {
                          environment: [String: String] = [:]) -> Bool {
         let wasSplit = isSplit
         let col = column ?? index.flatMap { i in panes.indices.contains(i - 1) ? panes[i - 1].column : nil } ?? (panes.isEmpty ? 0 : activePane.column)
-        let grid = clientWidth > 0 ? self.grid(for: col == 1 ? rightTerminalArea : terminalArea) : (cols: 110, rows: 32)
+        let grid = clientWidth > 0 ? self.grid(for: col == 1 ? settledLayout.rightTerminal : settledLayout.terminal) : (cols: 110, rows: 32)
         // A shell asked for, else the default as Settings has it now (a window started with its own command keeps that).
         let line = shell.map(Shells.commandLine) ?? (usesDefaultShell ? AppSettings.shared.shellCommandLine : commandLine)
         guard let pane = TerminalPane(host: self, commandLine: line, cols: grid.cols, rows: grid.rows, cwd: cwd, restoring: text, history: history,
@@ -1043,6 +1150,8 @@ final class TerminalWindow {
             otherActiveID = previous.id
         }
         activeIndex = i
+        // Gone to: what an agent asked the user to look at there is seen.
+        panes[i].attention = nil
         // Gone into, a tab brings its collapsed group open; a project's stays, the tab showing beside its Lead.
         if let g = panes[i].group, g.collapsed, ProjectBook.project(for: g) == nil { g.collapsed = false }
         moveTucked(from: tucked)
@@ -1087,6 +1196,7 @@ final class TerminalWindow {
         guard let i = panes.firstIndex(where: { $0.id == id }) else { return }
         panes[i].drainOutput()
         Projects.paneClosed(panes[i])
+        TabLights.lit[panes[i].id] = nil
         let wasActive = i == activeIndex, column = panes[i].column, wasSplit = isSplit
         let keep = wasActive ? nil : activePane
         let other = otherActivePane
@@ -1137,7 +1247,10 @@ final class TerminalWindow {
         if Date().timeIntervalSince(lastDrawn) > 1.0 / 30 { UpdateWindow(hwnd) }
     }
 
-    private func invalidate() { InvalidateRect(hwnd, nil, false) }
+    private func invalidate() {
+        followExtensionPage()
+        InvalidateRect(hwnd, nil, false)
+    }
 
     /// Keeps the tabs' scroll in range and, unless the person's own scrolling is what moved them, the active tab in view.
     private func settleTabScroll(showingActive: Bool = true) {
@@ -1179,8 +1292,13 @@ final class TerminalWindow {
             if t.blocks.last(where: { $0.state == .finished })?.failed == true { return .dot(running: false) }
             return .prompt
         }
-        // A stopped agent still waiting on something: a ring for its dot (see AgentHold).
-        chrome.tabHolds = panes.map(\.hold)
+        // Each agent's dot in the state it shows everywhere (a stopped one still waiting on something: working).
+        chrome.tabStatuses = panes.map(\.shownStatus)
+        // Tabs an agent asks the user to look at (highlight_tab).
+        if !TabLights.lit.isEmpty {
+            let now = Date()
+            for (i, p) in panes.enumerated() { if let a = p.attention { chrome.lit[i] = Float(a.pulse(at: now) ?? 0) } }
+        }
         chrome.hovered = hovered
         chrome.pressed = pressed
         chrome.shell = panes.isEmpty ? nil : activePane.shell
@@ -1242,6 +1360,10 @@ final class TerminalWindow {
         chrome.moonHovered = moonHovered
         chrome.themeHovered = themeHovered
         chrome.extensionsHovered = extensionsHovered
+        // The Extensions button and the pinned sites' icons: on the edge strip instead while it shows.
+        chrome.showsExtensionsButton = !showsEdgeStrip
+        chrome.siteTiles = showsEdgeStrip ? [] : ExtensionTiles.list()
+        chrome.tileHovered = tileHovered
         if let press = tabPress, press.dragging {
             chrome.draggedTab = press.index
             chrome.draggedX = draggedX
@@ -1279,7 +1401,7 @@ final class TerminalWindow {
 
     private func updateBlink() {
         let phase = Int(Date().timeIntervalSince(blinkStart) / 0.53) % 2 == 0
-        let blinking = AppSettings.shared.cursorBlink && isFocused && palette == nil && !sidebarHasFocus
+        let blinking = AppSettings.shared.cursorBlink && isFocused && palette == nil && sheet == nil && !sidebarHasFocus
         let shown = !blinking || phase
         if shown != cursorShown {
             cursorShown = shown
@@ -1309,13 +1431,14 @@ final class TerminalWindow {
         // Only the status bar changed (a GIF's frame, the steam): only it is drawn again, over the last frame, rather than
         // every terminal and sidebar 20 times a second.
         let dirty = ps.rcPaint, bar = layout.statusBar
-        let barOnly = Float(dirty.top) >= bar.y && menu == nil && dialog == nil && palette == nil && dragGhost == nil
+        let barOnly = Float(dirty.top) >= bar.y && menu == nil && dialog == nil && palette == nil && sheet == nil && dragGhost == nil
             && tabPress?.dragging != true && !themeHovered && hovered != .keepAwake
         let begun = barOnly
             ? sol_canvas_begin_part(canvas.raw, TerminalPalette.background, 0, bar.y, Float(clientWidth), Float(clientHeight) - bar.y)
             : sol_canvas_begin(canvas.raw, TerminalPalette.background)
         guard begun >= 0 else { return }
         let part = barOnly && begun == 0
+        WebPagesPanel.paintBegins()
         if part { statusBarPaints += 1 }
         // Fields and scrollbars drawn in the part not drawn keep where they were.
         if !part {
@@ -1327,7 +1450,7 @@ final class TerminalWindow {
             if visiblePanes.contains(where: { $0.picturesGrowing }) { _ = SetTimer(hwnd, Self.picturesTimer, 16, nil) }
             if !spinningChats.isEmpty { _ = SetTimer(hwnd, Self.spinnerTimer, 33, nil) }
         }
-        chrome(on: canvas, layout: layout).draw()
+        chrome(on: canvas, layout: tabBarLayout).draw()
         if !part { for pane in visiblePanes { drawColumn(pane, on: canvas, snapshot: false) } }
         drawPromptPanel(on: canvas)
         if !part { drawSidebars(on: canvas, layout: layout) }
@@ -1338,15 +1461,19 @@ final class TerminalWindow {
         drawPalette(on: canvas)
         drawReading(on: canvas)
         drawDragGhost(on: canvas)
-        if menu == nil {
+        if menu == nil, sheet == nil {
             let bar = chrome(on: canvas, layout: layout)
             bar.drawKeepAwakeTip()
             bar.drawThemeHoverCard()
         }
+        if let sheet, !part {
+            sheet.draw(on: canvas, width: Float(clientWidth), height: Float(clientHeight), scale: scale)
+            placeSystemCaret()
+        }
         if let menu { MenuView(canvas: canvas, menu: menu).draw() }
         if let dialog { DialogView(canvas: canvas, dialog: dialog, width: Float(clientWidth), height: Float(clientHeight), scale: scale).draw() }
         // Web pages are windows of their own over the window: each goes where its page was drawn, or hides.
-        if !part { placeWebPages(visible: visiblePanes, overlaid: menu != nil || palette != nil || dialog != nil) }
+        if !part { placeWebPages(visible: visiblePanes, overlaid: menu != nil || palette != nil || dialog != nil || sheet != nil) }
         _ = sol_canvas_end(canvas.raw)
         paints += 1
         lastDrawn = Date()
@@ -1362,7 +1489,8 @@ final class TerminalWindow {
             if x1 > x0 && y1 > y0 { cards.append(UIRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)) }
         }
         if l.leftWidth > 0 { card(g, l.leftWidth - half, top, bottom) }
-        if l.rightWidth > 0 { card(l.width - l.rightWidth + half, l.width - g, top, bottom) }
+        // The right sidebar against the window's edge, or inside the edge strip (which has the gap at its own left).
+        if l.rightWidth > 0 { card(l.rightSidebar.x + half, l.edgeWidth > 0 ? l.rightSidebar.maxX - half : l.width - g, top, bottom) }
         for pane in visiblePanes {
             let split = editorSplit(for: pane), (x0, x1) = cardSpan(for: pane)
             if let e = split.editor, split.showsTerminal {
@@ -1393,8 +1521,10 @@ final class TerminalWindow {
         // The active tab (each column's) opens onto its card: no edge under it, and where it starts on the card's
         // corner, that corner is square.
         let actives = [activeIndex] + (isSplit ? [rightActivePane.flatMap { p in panes.firstIndex { $0 === p } }].compactMap { $0 } : [])
+        // The tabs as drawn (sliding, perhaps: see `stripSlide`), for where the active one opens onto its card.
+        let bar = tabBarLayout
         for i in actives where i < l.tabCount {
-            let t = l.tab(i)
+            let t = bar.tab(i)
             guard t.width > 2, let under = cards.first(where: { $0.y == top && t.x < $0.maxX && t.maxX > $0.x }) else { continue }
             let x0 = max(t.x + 1, under.x), x1 = min(t.maxX - 1, under.maxX)
             sol_canvas_backdrop_rect(c, x0, top - 1, x1 - x0, 2, TerminalPalette.background)
@@ -1405,7 +1535,7 @@ final class TerminalWindow {
             }
             // Its feet: each side curves out onto the card's top edge, as on the Mac (not where it runs straight down
             // into the card's edge, nor where the curve would go past the card or under the strip's arrows).
-            let f = (5 * s).rounded(), far = 100 * s, view = l.tabViewport(column: isSplit && panes[i].column == 1 ? 1 : 0)
+            let f = (5 * s).rounded(), far = 100 * s, view = bar.tabViewport(column: isSplit && panes[i].column == 1 ? 1 : 0)
             let leftFoot = !flush && t.x - f >= under.x + radius && t.x >= view.x - 0.5
             let rightFoot = t.maxX + f <= under.maxX - radius && t.maxX <= view.maxX + 0.5
             // The card's top edge goes from under the feet too: each curve lands on it where they end.
@@ -1481,6 +1611,7 @@ final class TerminalWindow {
         drawPalette(on: bitmap)
         drawReading(on: bitmap)
         drawDragGhost(on: bitmap)
+        sheet?.draw(on: bitmap, width: Float(clientWidth), height: Float(clientHeight), scale: scale)
         if let menu { MenuView(canvas: bitmap, menu: menu).draw() }
         if let dialog { DialogView(canvas: bitmap, dialog: dialog, width: Float(clientWidth), height: Float(clientHeight), scale: scale).draw() }
         guard sol_canvas_end(bitmap.raw) >= 0 else { return false }
@@ -1566,6 +1697,8 @@ final class TerminalWindow {
         case Win.WM_SETFOCUS, Win.WM_KILLFOCUS:
             isFocused = message == Win.WM_SETFOCUS
             if isFocused { Self.lastFocused = self }
+            // A tab lit while it showed in a window in the back (highlight_tab) is seen now.
+            if isFocused { visiblePanes.forEach { $0.attention = nil } }
             // Going to another window keeps the name typed so far, as clicking elsewhere does.
             if !isFocused && naming != nil { finishNaming(commit: true) }
             if !panes.isEmpty { activePane.setFocused(isFocused && !activePane.editorFocused) }
@@ -1595,6 +1728,10 @@ final class TerminalWindow {
                 activePane.runQuietWork()
             } else if wParam == WPARAM(Self.slideTimer) {
                 slideStep()
+            } else if wParam == WPARAM(Self.stripTimer) {
+                stripStep()
+            } else if wParam == WPARAM(Self.attentionTimer) {
+                attentionStep()
             } else if wParam == WPARAM(Self.groupTimer) {
                 groupStep()
             } else if wParam == WPARAM(Self.iconTimer) {
@@ -1678,6 +1815,11 @@ final class TerminalWindow {
                 }
             } else if menu != nil || dialog != nil {
                 // A menu or a question takes no text.
+            } else if let sheet {
+                sheet.typed(UInt16(truncatingIfNeeded: wParam))
+            } else if palette == nil, promptPanel.takesCharacters {
+                // A comment on a worker's diff, in the files-changed panel's review.
+                _ = promptPanel.typed(UInt16(truncatingIfNeeded: wParam))
             } else if notices.hasFocusedField {
                 if notices.typed(UInt16(truncatingIfNeeded: wParam)) { invalidate() }
             } else if !panes.isEmpty, activePane.hasQuestion {
@@ -1709,7 +1851,7 @@ final class TerminalWindow {
             }
             return 0
         case Win.WM_SYSCHAR:
-            if palette == nil && !panes.isEmpty { activePane.typed(UInt16(truncatingIfNeeded: wParam), meta: true) }
+            if palette == nil && sheet == nil && dialog == nil && !panes.isEmpty { activePane.typed(UInt16(truncatingIfNeeded: wParam), meta: true) }
             return 0
         case 0x0006 /* WM_ACTIVATE */:
             // Made the window in front while minimized, as a click on the taskbar button does here without the restore
@@ -1747,6 +1889,8 @@ final class TerminalWindow {
             let point = screenPoint(lParam)
             guard !panes.isEmpty else { return 0 }
             let swiped = Float(Int16(truncatingIfNeeded: (wParam >> 16) & 0xFFFF)) / Float(Win.WHEEL_DELTA)
+            // A sheet keeps the wheel from what's behind it.
+            if sheet != nil { return 1 }
             if menu == nil, palette == nil,
                promptPanel.wheel(x: point.x, y: point.y, delta: -swiped * 40 * scale, sideways: true, cellWidth: canvas.metrics.cellWidth) { return 1 }
             // Over a tab's file sub-tabs, it moves those along, as it does the tabs; over the sidebar or a file, they
@@ -1777,6 +1921,11 @@ final class TerminalWindow {
             let (x, _) = screenPoint(lParam)
             let part = layout.part(atX: x, y: y)
             let notch = Float(Int16(truncatingIfNeeded: (wParam >> 16) & 0xFFFF)) / Float(Win.WHEEL_DELTA)
+            if let sheet, menu == nil {
+                // Over a sheet: a field of several lines scrolls; nothing behind it does.
+                sheet.wheel(x: x, y: y, notches: notch)
+                return 0
+            }
             if menu == nil, palette == nil,
                agentsPill.wheel(x: x, y: y, delta: notch * 60 * scale)
                 || promptPanel.wheel(x: x, y: y, delta: notch * 60 * scale, sideways: isDown(Win.VK_SHIFT), cellWidth: canvas.metrics.cellWidth) {
@@ -1905,6 +2054,12 @@ final class TerminalWindow {
             return 1
         }
         let px = Float(point.x), py = Float(point.y)
+        if let sheet {
+            // The I-beam over its fields, the arrow over the rest (and over a menu open on it).
+            let overMenu = menu?.frame.contains(px, py) == true
+            SetCursor(LoadCursorW(nil, !overMenu && sheet.isOverField(x: px, y: py) ? Win.ibeamCursor : Win.arrowCursor))
+            return 1
+        }
         // A scrollbar is a control: the arrow over it, whatever it scrolls (but an edge that resizes wins).
         let resizing = draggingEdge != nil || part == .leftEdge || part == .rightEdge || part == .columnDivider
         if !resizing, ScrollBars.isOver(x: px, y: py, on: canvas) {
@@ -2076,7 +2231,7 @@ final class TerminalWindow {
             runReading()
             return r.contains(x, y)
         }
-        guard onMoon, dialog == nil, menu == nil, palette == nil else { return false }
+        guard onMoon, dialog == nil, menu == nil, palette == nil, sheet == nil else { return false }
         if message == Win.WM_LBUTTONUP {
             if let r = reading, r.dismissedAt == nil { r.dismiss() } else { reading = QuantumMoon.nextReading() }
             runReading()
@@ -2180,7 +2335,7 @@ final class TerminalWindow {
     /// A finger going down on a sub-tab, or between them; not on a close button, an arrow or the terminal button, which a
     /// finger taps as a mouse clicks.
     private func stripTouchStart(x: Float, y: Float, lParam: LPARAM) -> StripTouch? {
-        guard !panes.isEmpty, dialog == nil, menu == nil, palette == nil, layout.part(atX: x, y: y) == .terminal else { return nil }
+        guard !panes.isEmpty, dialog == nil, menu == nil, palette == nil, sheet == nil, layout.part(atX: x, y: y) == .terminal else { return nil }
         let under = pane(atX: x)
         guard let strip = editorStrip(for: under), strip.strip.contains(x, y) else { return nil }
         switch strip.part(atX: x, y: y) {
@@ -2238,7 +2393,7 @@ final class TerminalWindow {
     /// What a finger moving across scrolls, where something does: a file's long lines (unwrapped), a column at a time,
     /// and the sidebar's long names, a pixel at a time.
     private func touchSideways(x: Float, y: Float) -> TouchScroll.Axis? {
-        guard !panes.isEmpty, dialog == nil, menu == nil, palette == nil else { return nil }
+        guard !panes.isEmpty, dialog == nil, menu == nil, palette == nil, sheet == nil else { return nil }
         let part = layout.part(atX: x, y: y)
         if part == .leftSidebar || part == .rightSidebar {
             let isLeft = part == .leftSidebar
@@ -2255,6 +2410,8 @@ final class TerminalWindow {
 
     private func touchTarget(x: Float, y: Float, lParam: LPARAM) -> (Float, (Int) -> Void)? {
         guard !panes.isEmpty, dialog == nil else { return nil }
+        // A sheet scrolls nothing behind it (its menu, when one's open over it, does).
+        if sheet != nil, menu == nil { return nil }
         if let menu {
             guard menu.frame.contains(x, y) else { return nil }
             return (1, { [weak self] in self?.menu?.scrollBy(-Float($0)) })
@@ -2347,6 +2504,13 @@ final class TerminalWindow {
             dialogMouse(message, x: x, y: y)
             return
         }
+        if let sheet {
+            // A menu opened from it (its dropdown) first; else the sheet takes every press, over the card or not.
+            if menu != nil { menuMouse(message, x: x, y: y); return }
+            sheet.mouse(message, x: x, y: y, shift: isDown(Win.VK_SHIFT))
+            if message == Win.WM_LBUTTONDOWN { SetCapture(hwnd) } else if message == Win.WM_LBUTTONUP { ReleaseCapture() }
+            return
+        }
         if fieldMouse(message, x: x, y: y) { return }
         // The scrollbars, over whatever they scroll; not over an edge that resizes (a sidebar's, the line between columns),
         // which wins, nor while one's being dragged.
@@ -2409,11 +2573,12 @@ final class TerminalWindow {
         if part == .statusBar && !terminalHasMouse && statusBarMouse(message, x: x, y: y) { return }
         // Off the status bar, nothing on it is hovered any more; and whatever was (a button there, a tab) lets go as the
         // pointer moves on, before the sidebar or a page takes the move and returns, as they do.
-        if part != .statusBar && (hoveredCrumb != nil || hoveredGit != nil || themeHovered || extensionsHovered) {
+        if part != .statusBar && (hoveredCrumb != nil || hoveredGit != nil || themeHovered || extensionsHovered || tileHovered != nil) {
             hoveredCrumb = nil
             hoveredGit = nil
             themeHovered = false
             extensionsHovered = false
+            tileHovered = nil
             invalidate()
         }
         if message == Win.WM_MOUSEMOVE {
@@ -2523,7 +2688,7 @@ final class TerminalWindow {
 
     private func drawSidebars(on target: Canvas, layout l: WindowLayout) {
         let home = ProcessInfo.processInfo.environment["USERPROFILE"]
-        for (sidebar, visible, area, edge) in [(left, l.leftSidebar, leftSidebarArea, l.leftWidth - 1), (right, l.rightSidebar, l.rightSidebar, l.width - l.rightWidth)] where visible.width > 0 {
+        for (sidebar, visible, area, edge) in [(left, l.leftSidebar, leftSidebarArea, l.leftWidth - 1), (right, l.rightSidebar, l.rightSidebar, l.rightSidebar.x)] where visible.width > 0 {
             // Each follows its own column's tab.
             let pane = panes.isEmpty ? nil : self.pane(for: sidebar)
             let folder = pane?.terminal.cwd, remoteHome = pane?.remote?.home, sshHost = pane?.sshHost, status = pane?.remoteStatus
@@ -2540,6 +2705,7 @@ final class TerminalWindow {
             }
             // The left one switches between its files and its agents (the Agents side, under its title row).
             view.showsModeSwitch = sidebar === left
+            view.agentsDot = sidebar === left && !TabLights.lit.isEmpty && panes.contains { $0.attention != nil }
             view.draw()
             let side = sidebar === left ? left.side() : 0
             if side > 0 {
@@ -2706,11 +2872,17 @@ final class TerminalWindow {
     private func toggleSidebar(_ sidebar: FileSidebar) {
         // The right sidebar is the right column's: there's none without a split.
         guard sidebar === left || isSplit else { return }
-        sidebar.isVisible.toggle()
+        if sidebar === left && left.stepsAside {
+            // Stepped aside for a page: shown over it, for that page only (and shown for good if it was hidden anyway).
+            sidebarShownOverPage = true
+            left.stepsAside = false
+            left.chosen = true
+        } else {
+            sidebar.isVisible.toggle()
+        }
         if !sidebar.isVisible && sidebar.isFocused { focusTerminal() }
-        // Opening resizes the terminal at the start, closing at the end of the slide.
+        // The terminals are sized once, at the end of the slide.
         if sidebar === left {
-            if left.isVisible { layoutChanged() }
             slideLeft()
         } else {
             layoutChanged()
@@ -2944,7 +3116,7 @@ final class TerminalWindow {
     }
 
     /// A Markdown file rendered, in a sub-tab of its own beside its editor, as on the Mac.
-    func showPreview(_ path: String, in pane: TerminalPane, remote: RemoteConnection? = nil) {
+    func showPreview(_ path: String, in pane: TerminalPane, remote: RemoteConnection? = nil, focus: Bool = true) {
         if AnyPath.isUnix(path) && remote == nil { return fileProblem() }
         let key = "preview\n" + (remote.map { "\(ObjectIdentifier($0).hashValue)" } ?? "local") + "\n" + path
         if focusEditor(key, in: pane) { return }
@@ -2969,7 +3141,7 @@ final class TerminalWindow {
                 : WindowsPath.join(AnyPath.parent(path) ?? "", file.replacingOccurrences(of: "/", with: "\\"))
             if MarkdownDoc.isMarkdown(path: full) { self.showPreview(full, in: pane, remote: remote) } else { self.showFile(full, in: pane, remote: remote) }
         }
-        openEditor(EditorItem(key: key, title: "Preview " + name, glyph: 0xE8A1, panel: panel), in: pane)
+        openEditor(EditorItem(key: key, title: "Preview " + name, glyph: 0xE8A1, panel: panel), in: pane, focus: focus)
     }
 
     /// The same from an ssh host, over the sidebar's connection: its size, then its bytes in base64.
@@ -3009,7 +3181,7 @@ final class TerminalWindow {
                 layoutChanged()
             case Win.WM_MOUSEMOVE:
                 let sidebar = edge == .leftEdge ? left : right
-                let wanted = edge == .leftEdge ? x : Float(clientWidth) - x
+                let wanted = edge == .leftEdge ? x : layout.rightSidebar.maxX - x
                 sidebar.width = min(max(wanted / scale, 160), 640)
                 layoutChanged()
             case Win.WM_LBUTTONUP:
@@ -3564,6 +3736,23 @@ final class TerminalWindow {
         openMenu(items, x: r.x, y: r.y - 4 * scale, above: true, minWidth: 240 * scale)
     }
 
+    /// A pinned site's icon (the edge strip's or the status bar's, see ExtensionTiles): its page in a new tab beside the
+    /// active one, that tab's terminal tucked away under it, or `here`, in the active tab.
+    func openSiteShortcut(_ id: String, here: Bool) {
+        guard id.hasPrefix("site.") else { return }
+        let site = String(id.dropFirst(5))
+        if here { return showWebPages(site: site) }
+        newTab()
+        let pane = activePane
+        showWebPages(site: site, in: pane)
+        becomeFileTab(pane)
+    }
+
+    /// The edge strip's Extensions button and its icons' menus open just left of the strip.
+    private func edgeMenu(_ items: [MenuItem], beside r: UIRect, width: Float) {
+        openMenu(items, x: r.x - width - 8 * scale, y: r.maxY, above: true, minWidth: width)
+    }
+
     /// For tests: what a tab's saved session keeps of its pages (a page's kind, else its path).
     func savedPagesForTest(of tab: Int) -> [String] {
         let tabs = currentSession().tabs
@@ -3595,6 +3784,40 @@ final class TerminalWindow {
         let panel = WebPagesPanel(parent: hwnd, site: site)
         wireWebPages(panel)
         openEditor(EditorItem(key: ext.id, title: ext.pageTitle, glyph: ext.glyph, panel: panel), in: pane, focus: focus)
+    }
+    /// Web Pages in a tab of its own beside the active one (in its group, in its folder), the page alone, its terminal
+    /// tucked away until asked for, as the Mac's WebPages.open for a site's shortcut. Its left sidebar steps aside while
+    /// the page shows (see `followExtensionPage`). The tab.
+    @discardableResult
+    func openWebPagesInOwnTab(site: String? = nil) -> TerminalPane? {
+        guard !panes.isEmpty, WindowsExtensions.isInstalled(WindowsExtensions.webPages.id) else { return nil }
+        let from = activePane
+        let cwd = from.sshArguments == nil ? from.terminal.cwd : nil
+        // A project's tabs are its Lead and workers: a page's tab goes after them, outside the project.
+        var at = activeIndex + 1, group = from.group
+        if let g = group, ProjectBook.project(for: g) != nil {
+            group = nil
+            at = (panes.lastIndex { $0.group === g } ?? activeIndex) + 1
+        }
+        guard let tab = openProjectTab(cwd: cwd, at: at, column: from.column, group: group, select: true) else { return nil }
+        showWebPages(site: site, in: tab)
+        guard tab.editors.contains(where: { $0.panel is WebPagesPanel }) else { return tab }
+        becomeFileTab(tab)
+        return tab
+    }
+
+    /// A page an agent opened (AgentPagesWindows.swift) in a tab of its own: the page alone, as a file's tab shows,
+    /// left where it is (in the background unless the agent asked to show it).
+    func showAgentWebPage(_ use: AgentPageUse, in pane: TerminalPane, focus: Bool) -> WebPagesPanel? {
+        WebPagesPanel.starting = use
+        showWebPages(site: use.site, in: pane, focus: focus)
+        WebPagesPanel.starting = nil
+        guard let panel = pane.editors.first(where: { $0.key == WindowsExtensions.webPages.id })?.panel as? WebPagesPanel else { return nil }
+        pane.showsTerminal = false
+        if focus { setEditorFocus(true, in: pane) }
+        layoutChanged()
+        detailsChanged()
+        return panel
     }
     func invalidateForWebPages() { invalidate() }
     func showMenuForWebPages(_ items: [MenuItem], x: Float, y: Float) { openMenu(items, x: x, y: y, above: false) }
@@ -3932,6 +4155,53 @@ final class TerminalWindow {
     /// For tests.
     var dialogTitle: String? { dialog?.title }
 
+    // MARK: - Sheets
+
+    /// A form over the window (see Sheet): it has the keyboard and the mouse until it closes.
+    private(set) var sheet: Sheet?
+    /// The system caret, made while a sheet's field has the keyboard: hidden, but where an IME puts its window.
+    private var systemCaret = false
+
+    func showSheet(_ s: Sheet) {
+        closeMenu()
+        if palette != nil { closePalette() }
+        if let old = sheet { sheet = nil; old.closed() }
+        s.invalidate = { [weak self] in self?.invalidate() }
+        s.dismiss = { [weak self, weak s] in if let s { self?.closeSheet(s) } }
+        s.openMenu = { [weak self] items, r in
+            guard let self else { return }
+            self.openMenu(items, x: r.x, y: r.maxY + 2 * self.scale, above: false, minWidth: r.width)
+        }
+        sheet = s
+        s.focusFirst()
+        // The keyboard comes back from a web page that had it, and the terminal shows it hasn't it.
+        if let f = GetFocus(), f != hwnd, IsChild(hwnd, f) { SetFocus(hwnd) }
+        if !panes.isEmpty { activePane.setFocused(false) }
+        restartBlink()
+        invalidate()
+    }
+
+    /// Closes `s` (if it's the one showing): the terminal has the keyboard back.
+    func closeSheet(_ s: Sheet) {
+        guard sheet === s else { return }
+        closeMenu()
+        sheet = nil
+        if systemCaret { DestroyCaret(); systemCaret = false }
+        if !panes.isEmpty { activePane.setFocused(isFocused) }
+        invalidate()
+        s.closed()
+    }
+
+    /// Puts the (hidden) system caret where the sheet's caret is, so an IME's composition opens there.
+    private func placeSystemCaret() {
+        guard let r = sheet?.caretRect else {
+            if systemCaret { DestroyCaret(); systemCaret = false }
+            return
+        }
+        if !systemCaret { systemCaret = CreateCaret(hwnd, nil, 1, Int32(r.height)) }
+        if systemCaret { SetCaretPos(Int32(r.x), Int32(r.y)) }
+    }
+
     /// Ctrl+Shift+R, as the Mac's Shift-Command-R: saves what's open, starts Solanum.exe (the newest build) and closes,
     /// so everything comes back in it. Fresh (Ctrl+Alt+Shift+R) brings nothing back.
     func restart(fresh: Bool) {
@@ -4106,6 +4376,30 @@ final class TerminalWindow {
         joinGroup(pane, of: from, placed: index)
         showFile(path, in: pane, remote: remote, focus: true)
         becomeFileTab(pane)
+    }
+
+    /// The sub-tab open_file shows a file in (ShowingTools.swift), as `showFile` and `showPreview` key theirs.
+    static func agentFileKey(_ path: String, rendered: Bool) -> String { (rendered ? "preview" : "file") + "\nlocal\n" + path }
+
+    /// open_file (ShowingTools.swift): a file on this PC shown for an agent, without taking the keyboard: Markdown
+    /// rendered, anything else in the file panel (a picture or PDF as itself, through MediaViewer; text in its editor at
+    /// `line`). In `pane`, above its terminal; or in a new tab of its own at `index` in `pane`'s column, in the background,
+    /// its terminal tucked away (Show Terminal opens a shell in the file's folder), as on the Mac. The tab it's in.
+    func showFileForAgent(_ path: String, rendered: Bool, line: Int?, in pane: TerminalPane, newTabAt index: Int?, group: TabGroup?) -> TerminalPane? {
+        func show(in tab: TerminalPane) {
+            if rendered { showPreview(path, in: tab, focus: false) } else { showFile(path, in: tab, line: line, focus: false) }
+        }
+        guard let index else {
+            show(in: pane)
+            return pane
+        }
+        guard let new = openProjectTab(cwd: AnyPath.parent(path), at: min(index, panes.count), column: pane.column, group: group, select: false) else { return nil }
+        show(in: new)
+        new.showsTerminal = false
+        setEditorFocus(true, in: new)
+        layoutChanged()
+        detailsChanged()
+        return new
     }
 
     /// A file opened in a new tab from a tab (a link in it, its sidebar, one of its pages moved out) goes right after that
@@ -4400,9 +4694,18 @@ final class TerminalWindow {
     /// Draws a tab's pages (strip and active page), its terminal, and the line between.
     private func drawColumn(_ pane: TerminalPane, on target: Canvas, snapshot: Bool) {
         let split = editorSplit(for: pane)
+        // While the sidebar slides, the terminal (its size held) is cut off at its card's edge.
+        if holdsSize {
+            let span = cardSpan(for: pane)
+            sol_canvas_push_clip(target.raw, span.x0, layout.tabBarHeight, span.x1 - span.x0, layout.statusBar.y - layout.tabBarHeight)
+        }
+        defer { if holdsSize { sol_canvas_pop_clip(target.raw) } }
         if (split.showsTerminal || pane.editors.isEmpty) && pane.chat.shown {
-            // Claude Code as a chat, in place of its terminal.
-            pane.chat.draw(on: target, in: area(for: pane), scale: scale, focused: snapshot ? pane === activePane : pane === activePane && pane.focused && !pane.editorFocused)
+            // Claude Code as a chat, in place of its terminal; while the sidebar slides, at the width it had, laid out
+            // again once, when the slide ends.
+            var a = area(for: pane)
+            if holdsSize, let w = heldChatWidths[pane.id] { a.width = w }
+            pane.chat.draw(on: target, in: a, scale: scale, focused: snapshot ? pane === activePane : pane === activePane && pane.focused && !pane.editorFocused)
         } else if split.showsTerminal || pane.editors.isEmpty {
             if snapshot {
                 target.terminalArea = area(for: pane)
@@ -4485,18 +4788,22 @@ final class TerminalWindow {
             // edge just left of the strip, their top level with its top.
             let beside = UIRect(x: terminal.x, y: strip.y - 4 * scale, width: max(0, strip.x - 6 * scale + PromptChangesPanel.barStrip * scale - terminal.x),
                                 height: strip.height + 4 * scale)
-            if promptPanel.expanded || promptPanel.isAnimating { promptPanel.draw(over: pane, area: beside, canvas: target, scale: scale) }
-            if agentsPill.expanded || agentsPill.isAnimating { agentsPill.draw(over: pane, area: beside, canvas: target, scale: scale) }
+            // Their pills aren't drawn here: nothing of them is left to click (switched to the strip, they're gone at once).
+            if promptPanel.expanded || promptPanel.isAnimating { promptPanel.draw(over: pane, area: beside, canvas: target, scale: scale) } else { promptPanel.notShown() }
+            if agentsPill.expanded || agentsPill.isAnimating { agentsPill.draw(over: pane, area: beside, canvas: target, scale: scale) } else { agentsPill.notShown() }
             return
         }
         agentsPill.onEdge = false
-        // The agents pill, top right of the focused terminal; its files-changed pill under it.
+        // The agents pill, top right of the focused terminal; its files-changed pill under it. A tab showing only a page
+        // or a file has it over that page instead, under the page's sub-tabs, as the edge strip shows on every tab.
         agentsPill.follow(showsAgentsPill ? pane : nil)
         let agentsShown = showsAgentsPill && !AgentsRunning.shared.entries.isEmpty
-        promptPanel.below = agentsShown ? agentsPill.pillFrame(in: terminal, PanelPaint(canvas: target, scale: scale)).maxY - terminal.y - 2 * scale : 0
+        let pillArea = !pane.showsTerminal ? editorSplit(for: pane).page ?? terminal : terminal
+        promptPanel.below = agentsShown && pane.showsTerminal
+            ? agentsPill.pillFrame(in: terminal, PanelPaint(canvas: target, scale: scale)).maxY - terminal.y - 2 * scale : 0
         promptPanel.follow(pane)
         promptPanel.draw(over: pane, area: terminal, canvas: target, scale: scale)
-        if agentsShown || agentsPill.isAnimating { agentsPill.draw(over: pane, area: terminal, canvas: target, scale: scale) }
+        if agentsShown || agentsPill.isAnimating { agentsPill.draw(over: pane, area: pillArea, canvas: target, scale: scale) }
     }
 
     /// The edge strip, when the pills go there, with the card beside it or the news over the focused terminal: after the
@@ -4509,18 +4816,17 @@ final class TerminalWindow {
             let top = find.maxY - 2 * scale
             terminal = UIRect(x: terminal.x, y: top, width: terminal.width, height: max(0, terminal.maxY - top))
         }
-        let files = edgeStrip.filesForTest ?? (AppSettings.shared.filesChangedPill && promptPanel.shows(over: pane) ? pane.promptChanges.files : nil)
+        let files = edgeStrip.filesForTest ?? promptPanel.stripFiles(over: pane)
         edgeStrip.draw(on: target, strip: layout.edgeStrip, terminal: terminal, scale: scale, here: pane, files: files,
                        panelOpen: agentsPill.expanded || promptPanel.expanded)
     }
 
     // MARK: - Agents running
 
-    /// Over the focused terminal: the pill on in Settings, and the tab showing its terminal.
-    /// Not in a window showing the Agents side, which lists them itself, as on the Mac.
+    /// Over the focused terminal (or a tab's page, when it shows only that): the pill on in Settings. Not in a window
+    /// showing the Agents side, which lists them itself.
     var showsAgentsPill: Bool {
-        AppSettings.shared.agentsPill && !panes.isEmpty && (activePane.showsTerminal || activePane.editors.isEmpty)
-            && (!showsAgentsSide || AppSettings.shared.pillsOnEdge)
+        AppSettings.shared.agentsPill && !panes.isEmpty && (!showsAgentsSide || AppSettings.shared.pillsOnEdge)
     }
 
     /// The pills go down the window's right edge instead (Settings › Pills go › Edge strip), while either is on.
@@ -4538,6 +4844,18 @@ final class TerminalWindow {
         }
         e.openAgents = { [weak self] in self?.agentsPill.expand() }
         e.openFiles = { [weak self] in self?.promptPanel.expand() }
+        e.openSite = { [weak self] id, here in self?.openSiteShortcut(id, here: here) }
+        e.showExtensions = { [weak self] r in
+            guard let self else { return }
+            let installed = self.installedExtensionItems()
+            var items: [MenuItem] = installed.isEmpty ? [.header("No extensions yet")] : installed
+            items += [.separator, MenuItem(title: "Add More\u{2026}", icon: 0xE719, shortcut: "Ctrl+Shift+X", run: { [weak self] in self?.showExtensions() })]
+            self.edgeMenu(items, beside: r, width: 240 * self.scale)
+        }
+        e.showTileMenu = { [weak self] id, r in
+            guard let self, let items = ExtensionTiles.menu(id, in: self) else { return }
+            self.edgeMenu(items, beside: r, width: 220 * self.scale)
+        }
         return e
     }()
 
@@ -5820,6 +6138,19 @@ final class TerminalWindow {
         let leftSpots = bar.crumbSpots(), spots = leftSpots + (isSplit ? bar.crumbSpots(column: 1) : [])
         let hit = spots.firstIndex { $0.hit.contains(x, y) }
         let onTheme = bar.themeSpot().contains(x, y), onExtensions = bar.extensionsSpot().contains(x, y)
+        let tile = bar.tileSpots().tiles.first { $0.rect.contains(x, y) }
+        if message == Win.WM_MOUSEMOVE, tile?.tile.id != tileHovered {
+            tileHovered = tile?.tile.id
+            invalidate()
+        }
+        if let tile {
+            // A click opens its page in a new tab (Ctrl-click: here), a right-click shows its menu.
+            if message == Win.WM_LBUTTONUP { openSiteShortcut(tile.tile.id, here: GetKeyState(Win.VK_CONTROL) < 0) }
+            if message == Win.WM_RBUTTONUP, let items = ExtensionTiles.menu(tile.tile.id, in: self) {
+                openMenu(items, x: tile.rect.x, y: tile.rect.y - 4 * scale, above: true, minWidth: 220 * scale)
+            }
+            return message != Win.WM_MOUSEMOVE
+        }
         var git: (column: Int, part: GitPart, rect: UIRect)?
         for column in isSplit ? [0, 1] : [0] {
             if let g = bar.gitSpots(column: column).first(where: { $0.rect.contains(x, y) }) { git = (column, g.part, g.rect) }
@@ -5984,6 +6315,8 @@ final class TerminalWindow {
 
     var themeSpotRect: UIRect { chrome(on: canvas, layout: layout).themeSpot() }
     var extensionsSpotRect: UIRect { chrome(on: canvas, layout: layout).extensionsSpot() }
+    /// The pinned sites' icons in the status bar, for tests.
+    var siteTileRects: [(id: String, rect: UIRect)] { chrome(on: canvas, layout: layout).tileSpots().tiles.map { ($0.tile.id, $0.rect) } }
     var keepAwakeButtonRect: UIRect { layout.keepAwakeButton }
 
     // MARK: - Dragging tabs
@@ -6505,7 +6838,7 @@ final class TerminalWindow {
 
     private func saveSidebarSettings() {
         guard let file = Self.sidebarSettingsFile else { return }
-        let text = "left=\(left.isVisible ? 1 : 0)\nright=\(right.isVisible ? 1 : 0)\nhidden=\(left.tree.showHidden ? 1 : 0)\nleftWidth=\(left.width)\nrightWidth=\(right.width)\n"
+        let text = "left=\(left.chosen ? 1 : 0)\nright=\(right.isVisible ? 1 : 0)\nhidden=\(left.tree.showHidden ? 1 : 0)\nleftWidth=\(left.width)\nrightWidth=\(right.width)\n"
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? text.write(to: file, atomically: true, encoding: .utf8)
     }
@@ -7093,6 +7426,7 @@ final class TerminalWindow {
             PaletteItem(title: "Close Window", category: "Window", shortcut: "Alt+F4") { [weak self] in self?.pressCaptionButton(.close) },
         ]
         items += Projects.paletteItems(for: self)
+        items += ProjectReview.paletteItems(for: self)
         if isSplit {
             items.append(PaletteItem(title: "Close Split", category: "Shell", shortcut: "Ctrl+Alt+W") { [weak self] in self?.closeSplit() })
             items.append(PaletteItem(title: "Focus Other Split", category: "Window") { [weak self] in self?.focusOtherColumn() })
@@ -7396,12 +7730,15 @@ final class TerminalWindow {
         if ![Win.VK_SHIFT, Win.VK_CONTROL, Win.VK_MENU].contains(key) { restartBlink() }
         if dialog != nil { return dialogKey(key) }
         if menu != nil { return menuKey(key) }
+        if let sheet { return sheet.key(key, shift: shift, ctrl: ctrl, alt: alt) }
         if agentsPill.expanded, palette == nil {
             if agentsPill.key(key) { return true }
             if ![Win.VK_SHIFT, Win.VK_CONTROL, Win.VK_MENU].contains(key) { agentsPill.collapse() }
         }
         if promptPanel.expanded, palette == nil {
             if promptPanel.key(key, ctrl: ctrl, copy: { [weak self] text in self?.activePane.setClipboard(text) }) { return true }
+            // A review comment being written: what's typed is its (as WM_CHAR).
+            if promptPanel.takesCharacters { return false }
             // Typing anything else goes to the terminal, and the panel folds.
             if ![Win.VK_SHIFT, Win.VK_CONTROL, Win.VK_MENU].contains(key) { promptPanel.collapse() }
         }

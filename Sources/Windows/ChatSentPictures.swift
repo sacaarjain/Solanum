@@ -129,21 +129,13 @@ extension ChatController {
 
     // MARK: Pictures
 
-    private func pictureSize(_ path: String, on canvas: Canvas) -> (w: Float, h: Float)? {
+    /// A picture file's size in pixels (kept), or nil when it can't be read.
+    func pictureSize(_ path: String, on canvas: Canvas) -> (w: Float, h: Float)? {
         if let s = pictureSizes[path] { return s.w > 0 ? s : nil }
         var w: Int32 = 0, h: Int32 = 0
         let ok = wide(path).withUnsafeBufferPointer { sol_image_file_size(canvas.raw, $0.baseAddress, &w, &h) } >= 0 && w > 0 && h > 0
         pictureSizes[path] = ok ? (Float(w), Float(h)) : (0, 0)
         return ok ? (Float(w), Float(h)) : nil
-    }
-
-    /// How wide each picture's tile is in a message, as the Mac's: 84 high, keeping its shape between 40 and 220.
-    func tileWidths(_ paths: [String], _ paint: ChatPaint) -> [Float] {
-        let s = paint.s
-        return paths.map { p in
-            guard let z = pictureSize(p, on: paint.canvas) else { return 84 * s }
-            return min(220 * s, max(40 * s, 84 * s * z.w / z.h))
-        }
     }
 
     /// Draws a picture filling `r`, keeping its shape (cut at the sides when it's wider than its tile).

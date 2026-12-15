@@ -1,5 +1,6 @@
 import CCanvas
 import Foundation
+import WinSDK
 
 // The chat's header, over a tab while Claude Code runs there (in either view, so switching doesn't resize the terminal):
 // who this is (Claude Code in its folder, the Lead, or a worker on its branch) and the Chat | Terminal switch, its
@@ -87,6 +88,7 @@ extension ChatController {
         drawConversation(paint, in: UIRect(x: a.x, y: a.y, width: a.width, height: max(0, box.y - 8 * s - a.y)))
         drawBox(paint, at: box, focused: focused)
         drawPreview(paint, in: a)
+        drawShellsTip(paint, within: a)
     }
 
     // MARK: The mouse
@@ -97,7 +99,8 @@ extension ChatController {
         if running, let h = headerRect, h.contains(x, y) { return headerHits.contains { $0.rect.contains(x, y) } ? .hand : .arrow }
         guard shown, area.contains(x, y) else { return nil }
         if selectingInBox || selectingConversation { return .text }
-        if hits.contains(where: { $0.rect.contains(x, y) }) { return .hand }
+        // (The shells chip only shows a tip.)
+        if hits.contains(where: { $0.rect.contains(x, y) && $0.id != "shells" }) { return .hand }
         if listRect?.contains(x, y) == true { return .arrow }
         if boxRect.contains(x, y) {
             // Its text, between any pictures above and the buttons under it.
@@ -173,6 +176,12 @@ extension ChatController {
         if let l = listRect, l.contains(x, y), suggestions.count > 8 {
             suggestionTop = max(0, min(suggestions.count - 8, suggestionTop - Int(notches.rounded())))
             invalidate()
+            return
+        }
+        if wheelPictures(notches: notches, x: x, y: y) { return }
+        // Shift and the wheel over a message's row of pictures that doesn't all fit: the row moves sideways.
+        if GetKeyState(Win.VK_SHIFT) < 0, let st = strips.last(where: { $0.rect.contains(x, y) }) {
+            scrollStrip(st.key, by: -notches * 60 * scale)
             return
         }
         scroll(by: notches * 3 * (ChatLook.body * scale * ChatLook.lineHeight))

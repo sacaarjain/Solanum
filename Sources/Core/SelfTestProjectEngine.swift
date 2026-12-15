@@ -214,7 +214,6 @@ extension CoreSelfTest {
         check("engine: a sharing worker's diff and revert keep to its files", shared.contains("git diff HEAD -- ':(glob)Sources/Auth/**'")
               && ProjectReports.revertScript(claims: ["a.txt"]).contains("git clean -fq -- ':(glob)a.txt'"), shared)
 
-        #if !os(Windows)
         let names = ProjectTools.definitions.compactMap { $0["name"] as? String }
         let start = ProjectTools.definitions.first { $0["name"] as? String == "start_workers" }
         let props = (start?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any] ?? [:]
@@ -224,8 +223,5 @@ extension CoreSelfTest {
         let item = ((props["workers"] as? [String: Any])?["items"] as? [String: Any])?["properties"] as? [String: Any] ?? [:]
         check("engine: context_from and read_context are offered", names.contains("read_context") && item["context_from"] != nil && item["context_depth"] != nil
               && cold.contains("read_context reads another member's context"), "\(item.keys.sorted())")
-        #else
-        check("engine: the new tools wait to be ported", !ProjectTools.definitions.contains { $0["name"] as? String == "wait_for" })
-        #endif
     }
 }

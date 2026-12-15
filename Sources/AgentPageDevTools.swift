@@ -66,12 +66,7 @@ extension Projects {
 
         // The page's other loads (images, scripts, styles, fonts), from its resource timing: no status is told there.
         if !failedOnly {
-            let js = """
-                const f = __a.filter;
-                const list = performance.getEntriesByType('resource').filter(e => e.initiatorType !== 'fetch' && e.initiatorType !== 'xmlhttprequest' && e.initiatorType !== 'beacon'
-                  && (!f || e.name.toLowerCase().includes(f)));
-                return { count: list.length, rows: list.slice(-150).map(e => [Math.round(e.startTime), e.initiatorType, Math.round(e.duration), e.transferSize || e.encodedBodySize || 0, e.name]) };
-                """
+            let js = PageScripts.otherLoads
             if case .value(let v, _) = runJS(r.web, js, args: ["filter": filter ?? NSNull()], timeout: 5), let d = v as? [String: Any],
                let count = (d["count"] as? NSNumber)?.intValue, count > 0 {
                 if all || !(filter ?? "").isEmpty {
@@ -105,19 +100,7 @@ extension Projects {
         if let p = onMain({ r.page.agentProblem }) { return ProjectTools.reply("The page isn't showing. " + p, error: true) }
         let seconds = PageTools.perfSeconds(req.args["seconds"])
         // Started now, and gone by itself a little after (the frames stop asking, the observer's let go).
-        let start = """
-            if (window.__solanumPerf && !window.__solanumPerf.stop) window.__solanumPerf.stop = true;
-            const P = window.__solanumPerf = { gaps: [], events: [], t0: performance.now(), stop: false, last: 0 };
-            const max = __a.max;
-            const frame = t => { if (P.last) P.gaps.push(t - P.last); P.last = t; if (!P.stop && t - P.t0 < max) requestAnimationFrame(frame); };
-            requestAnimationFrame(frame);
-            try {
-              P.po = new PerformanceObserver(l => { for (const e of l.getEntries()) if (P.events.length < 300) P.events.push(e); });
-              P.po.observe({ type: 'event', durationThreshold: 16 });
-              setTimeout(() => P.po && P.po.disconnect(), max);
-            } catch (e) {}
-            return true;
-            """
+        let start = PageScripts.perfStart
         switch runJS(r.web, start, args: ["max": (seconds + 70) * 1000]) {
         case .error(let e): return ProjectTools.reply("Couldn't start watching: \(e)", error: true)
         case .timedOut: return ProjectTools.reply("The page didn't answer.", error: true)
@@ -136,95 +119,14 @@ extension Projects {
         if rest > 0 { pause(rest) }
         let watched = Date().timeIntervalSince(began)
 
-        let stop = """
-            const P = window.__solanumPerf;
-            const out = { kept: !!P };
-            if (P) {
-              P.stop = true; if (P.po) P.po.disconnect();
-              out.gaps = P.gaps;
-              out.events = P.events.map(e => ({ name: e.name, ms: Math.round(e.duration), work: Math.round(e.processingEnd - e.processingStart),
-                wait: Math.round(e.processingStart - e.startTime), at: Math.round(e.startTime - P.t0), what: e.target && e.target.nodeType === 1 ? __S.describe(e.target) : '' }));
-              delete window.__solanumPerf;
-            }
-            const lcp = await new Promise(res => {
-              try { const o = new PerformanceObserver(l => { const x = l.getEntries(); o.disconnect(); res(x[x.length - 1] || null); }); o.observe({ type: 'largest-contentful-paint', buffered: true }); setTimeout(() => res(null), 150); }
-              catch (e) { res(null); }
-            });
-            if (lcp) out.lcp = { ms: Math.round(lcp.startTime), what: lcp.element ? __S.describe(lcp.element) : (lcp.url || ''), size: lcp.size };
-            out.paint = performance.getEntriesByType('paint').map(p => [p.name, Math.round(p.startTime)]);
-            const n = performance.getEntriesByType('navigation')[0];
-            if (n) out.nav = { type: n.type, ttfb: Math.round(n.responseStart - n.startTime), dcl: Math.round(n.domContentLoadedEventEnd - n.startTime),
-              load: Math.round(n.loadEventEnd - n.startTime), bytes: n.transferSize || 0 };
-            const res = performance.getEntriesByType('resource');
-            out.resources = res.length;
-            out.bytes = res.reduce((a, e) => a + (e.transferSize || 0), 0);
-            out.slowest = res.slice().sort((a, b) => b.duration - a.duration).slice(0, 8).map(e => [Math.round(e.duration), e.initiatorType, e.transferSize || e.encodedBodySize || 0, e.name]);
-            return out;
-            """
+        let stop = PageScripts.perfStop
         let got: [String: Any]
         switch runJS(r.web, stop, timeout: 10) {
         case .error(let e): return ProjectTools.reply("Couldn't read what it saw: \(e)", error: true)
         case .timedOut: return ProjectTools.reply("The page didn't answer when it was time to read what it saw.", error: true)
         case .value(let v, _): got = v as? [String: Any] ?? [:]
         }
-        return ProjectTools.reply(status(r) + "\n" + perfReport(got, watched: watched, did: did))
-    }
-
-    static func perfReport(_ got: [String: Any], watched: Double, did: [String]) -> String {
-        func num(_ v: Any?) -> Double { (v as? NSNumber)?.doubleValue ?? 0 }
-        var lines: [String] = [String(format: "Watched it for %.1f seconds", watched) + (did.isEmpty ? "." : ", doing:")]
-        lines += did.map { "  " + $0 }
-        if got["kept"] as? Bool != true {
-            lines.append("A new page loaded meanwhile, so the frames and interactions weren't kept; what follows is the new page's loading.")
-        } else if let f = PageTools.frameStats((got["gaps"] as? [Any] ?? []).map(num)) {
-            lines.append(String(format: "Frames: %d (%.0f a second); between frames: median %.1f ms, 95%% within %.1f ms, worst %.0f ms; %d over 50 ms (a stutter you'd see), %d over 33 ms (a dropped frame at 60 Hz).",
-                                f.frames, f.fps, f.median, f.p95, f.worst, f.over50, f.over33))
-        } else {
-            lines.append("Frames: none drawn (the page wasn't asked to draw).")
-        }
-        if got["kept"] as? Bool == true {
-            let events = got["events"] as? [[String: Any]] ?? []
-            if events.isEmpty {
-                lines.append("Interactions over 16 ms: none. (Event Timing counts only real input: page_act's real: true, or hover.)")
-            } else {
-                // One line per interaction (its events end on the same frame): the one whose handlers took longest.
-                var byEnd: [Int: [String: Any]] = [:]
-                for e in events {
-                    let end = Int(num(e["at"]) + num(e["ms"]))
-                    if let have = byEnd[end], num(have["work"]) >= num(e["work"]) { continue }
-                    byEnd[end] = e
-                }
-                let top = byEnd.values.sorted { num($0["ms"]) > num($1["ms"]) }.prefix(10)
-                lines.append("Interactions over 16 ms (Event Timing; from input to the next frame), slowest first:")
-                for e in top {
-                    lines.append(String(format: "  %@ at %.1fs: %.0f ms (handlers %.0f ms, waited %.0f ms)", e["name"] as? String ?? "?", num(e["at"]) / 1000,
-                                        num(e["ms"]), num(e["work"]), num(e["wait"])) + ((e["what"] as? String).map { $0.isEmpty ? "" : " on " + $0 } ?? ""))
-                }
-            }
-        }
-        var load: [String] = []
-        if let n = got["nav"] as? [String: Any] {
-            load.append("first byte \(Int(num(n["ttfb"]))) ms")
-            for p in got["paint"] as? [[Any]] ?? [] where p.count == 2 {
-                load.append("\((p[0] as? String) == "first-contentful-paint" ? "first contentful paint" : "first paint") \(Int(num(p[1]))) ms")
-            }
-            if let l = got["lcp"] as? [String: Any] {
-                load.append("largest contentful paint \(Int(num(l["ms"]))) ms" + ((l["what"] as? String).map { $0.isEmpty ? "" : " (\($0))" } ?? ""))
-            }
-            load.append("DOM ready \(Int(num(n["dcl"]))) ms")
-            if num(n["load"]) > 0 { load.append("loaded \(Int(num(n["load"]))) ms") }
-            lines.append("Loading (\(n["type"] as? String ?? "navigate")): " + load.joined(separator: ", ") + "; "
-                         + "\(Int(num(got["resources"]))) other loads, \(PageNetwork.size(Int(num(n["bytes"]) + num(got["bytes"])))) over the network.")
-        }
-        let slow = got["slowest"] as? [[Any]] ?? []
-        if !slow.isEmpty {
-            lines.append("Slowest loads:")
-            for s in slow where s.count == 4 {
-                let size = Int(num(s[2]))
-                lines.append("  \(Int(num(s[0]))) ms \(s[1])" + (size > 0 ? " " + PageNetwork.size(size) : "") + "  \(s[3])")
-            }
-        }
-        return lines.joined(separator: "\n")
+        return ProjectTools.reply(status(r) + "\n" + PageScripts.perfReport(got, watched: watched, did: did))
     }
 
     // MARK: Real input
@@ -233,13 +135,7 @@ extension Projects {
     /// it is, and what's on top of it there if anything is. A failure says why.
     private static func locate(_ t: PageTools.Target, kind: String, on r: AgentPageRef) -> Result<(point: NSPoint, what: String, over: String?, info: [String: Any]), ProjectTools.ProjectError> {
         if let p = onMain({ r.page.agentProblem }) { return .failure(.init("The page isn't showing. " + p)) }
-        let js = """
-            const el = __S.find(__a.t, __a.kind);
-            if (el.disabled) throw new Error(__S.describe(el) + ' is disabled.');
-            const p = __S.center(el), over = __S.covered(el, p);
-            const dnd = !!(el.closest('[draggable=true]') || ((el.closest('a[href]') || el.tagName === 'IMG') && !el.closest('[draggable=false]')));
-            return { x: p.x, y: p.y, what: __S.describe(el), over: over ? __S.describe(over) : null, dnd };
-            """
+        let js = PageScripts.locate
         switch runJS(r.web, js, args: ["t": targetArgs(t), "kind": kind]) {
         case .error(let e): return .failure(.init(e))
         case .timedOut: return .failure(.init("The page didn't answer within 10 seconds."))
@@ -400,23 +296,7 @@ extension Projects {
         // Something the browser drags itself (draggable, a link, an image) would start the system's drag, which follows
         // the user's own pointer: its drag events come from the page's script instead.
         if from.info["dnd"] as? Bool == true {
-            let js = """
-                const src = __S.find(__a.t, 'any');
-                const dt = new DataTransfer();
-                const ev = (el, type, x, y) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, dataTransfer: dt }));
-                if (!ev(src, 'dragstart', __a.fx, __a.fy)) return 'The page stopped the drag of ' + __S.describe(src) + ' as it started (preventDefault on dragstart).';
-                ev(src, 'drag', __a.fx, __a.fy);
-                const dst = document.elementFromPoint(__a.tx, __a.ty);
-                let dropped = false;
-                if (dst) {
-                  ev(dst, 'dragenter', __a.tx, __a.ty);
-                  const over = !ev(dst, 'dragover', __a.tx, __a.ty);
-                  if (over) { ev(dst, 'drop', __a.tx, __a.ty); dropped = true; }
-                }
-                ev(src, 'dragend', __a.tx, __a.ty);
-                return 'Dragged ' + __S.describe(src) + ' to ' + (dst ? __S.describe(dst) : 'nowhere on the page') + ' with drag events from the page\\'s script (it\\'s draggable, and a real drag would be the system\\'s)'
-                  + (dst ? (dropped ? ', and dropped it there.' : ': it doesn\\'t take drops there (dragover wasn\\'t accepted), so nothing was dropped.') : '.');
-                """
+            let js = PageScripts.dragEvents
             switch runJS(r.web, js, args: ["t": targetArgs(t), "fx": fx, "fy": fy, "tx": tx, "ty": ty]) {
             case .error(let e): return .failure(.init(e))
             case .timedOut: return .failure(.init("The page didn't answer within 10 seconds."))
