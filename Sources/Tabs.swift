@@ -664,8 +664,16 @@ final class TabSession: NSObject {
         let wanted: [NSView] = (editors.isEmpty ? [] : [editorArea]) + (showsTerminal ? [root] : [])
         let current = view.arrangedSubviews
         guard current != wanted else { return }
+        // Taking out the view that has the keyboard (the terminal, as a page opens above it) gives it to the window;
+        // it goes back to that view once it's back in.
+        let window = view.window
+        let had = window?.firstResponder as? NSView
+        let hadMoved = had.map { h in current.contains { h === $0 || h.isDescendant(of: $0) } } ?? false
         current.forEach { $0.removeFromSuperview() }
         wanted.forEach { view.addArrangedSubview($0) }
+        if hadMoved, let had, let window, had.window === window, window.firstResponder === window || window.firstResponder == nil {
+            window.makeFirstResponder(had)
+        }
         // Files take a little over half the height when they first appear above the terminal.
         if wanted.count == 2 && current.count < 2 { view.pendingFraction = 0.55 }
         view.adjustSubviews()
