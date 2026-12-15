@@ -1644,7 +1644,7 @@ final class SidebarResizeHandle: NSView {
                 return
             }
             let x = root.convert(ev.locationInWindow, from: nil).x - grab
-            if self.isRight { root.rightSidebarWidth = root.bounds.width - x } else { root.sidebarWidth = x }
+            if self.isRight { root.rightSidebarWidth = root.bounds.width - (root.edgeStrip.isHidden ? 0 : EdgeStripView.width) - x } else { root.sidebarWidth = x }
             root.needsLayout = true
             root.layoutSubtreeIfNeeded()
         }
@@ -1778,6 +1778,8 @@ final class WindowRootView: NSView {
     private(set) var columns: [TabColumn] = []
     let sidebar = FileSidebarView()
     let sidebarHandle = SidebarResizeHandle()
+    /// Holds the right sidebar (see init).
+    let rightSidebarClip = FlippedView()
     let rightSidebar: FileSidebarView = {
         let s = FileSidebarView()
         s.showsModeSwitch = false
@@ -1970,7 +1972,11 @@ final class WindowRootView: NSView {
         addSubview(sidebar)
         addSubview(sidebarHandle)
         rightSidebarHandle.isRight = true
-        addSubview(rightSidebar)
+        // In a clip the size of the window less the edge strip, at the root's origin (so its frame is in the root's
+        // coordinates, as everywhere else): sliding in, it comes out from under the strip instead of over it.
+        rightSidebarClip.clipsToBounds = true
+        rightSidebarClip.addSubview(rightSidebar)
+        addSubview(rightSidebarClip)
         addSubview(rightSidebarHandle)
         addSubview(divider)
         addSubview(statusBar)
@@ -2076,14 +2082,19 @@ final class WindowRootView: NSView {
         // Resize strips: the gap beside the sidebar and a little either side of it, so a press near the edge resizes
         // rather than picking up a file row.
         sidebarHandle.frame = NSRect(x: sw - 4, y: barH, width: g + 8, height: h)
+        // The edge strip, when the pills go there, keeps to the window's right edge: a right sidebar (a split's) goes
+        // inside it rather than leaving the strip between it and the terminals.
+        let edge = !columns.isEmpty && Config.shared.pillsOnEdge && (Config.shared.showAgentsPill || Config.shared.showFilesChangedPill)
+        let ew = edge ? EdgeStripView.width : 0
         rightSidebar.isHidden = rsw == 0
         rightSidebarHandle.isHidden = rsw == 0 || !settled
-        rightSidebar.frame = NSRect(x: bounds.width - rsw, y: barH, width: fullRW - g, height: h)
-        rightSidebarHandle.frame = NSRect(x: bounds.width - rsw - g - 4, y: barH, width: g + 8, height: h)
+        rightSidebarClip.frame = NSRect(x: 0, y: 0, width: bounds.width - ew - (ew > 0 ? g : 0), height: bounds.height)
+        rightSidebar.frame = NSRect(x: bounds.width - rsw - ew, y: barH, width: fullRW - g, height: h)
+        rightSidebarHandle.frame = NSRect(x: bounds.width - rsw - ew - g - 4, y: barH, width: g + 8, height: h)
         // The terminals keep their settled width while the left sidebar slides, and ride along with its edge.
         columnArea = NSRect(x: sw + g, y: barH, width: bounds.width - contentSW - contentRSW - 2 * g, height: h)
-        // The edge strip, when the pills go there: the terminals give it its width, and it sits in the gap at their right.
-        let edge = !columns.isEmpty && Config.shared.pillsOnEdge && (Config.shared.showAgentsPill || Config.shared.showFilesChangedPill)
+        // The edge strip: the terminals give it its width, and it sits at the window's right edge (in the gap at the
+        // terminals' right, or past a right sidebar).
         edgeStrip.isHidden = !edge
         statusBar.showsExtensionsButton = !edge
         if edge {
@@ -2091,7 +2102,7 @@ final class WindowRootView: NSView {
             if edgeStrip.superview !== self {
                 if dropOverlay.superview === self { addSubview(edgeStrip, positioned: .below, relativeTo: dropOverlay) } else { addSubview(edgeStrip) }
             }
-            edgeStrip.frame = NSRect(x: columnArea.maxX, y: barH, width: EdgeStripView.width + g, height: h)
+            edgeStrip.frame = NSRect(x: bounds.width - EdgeStripView.width - g, y: barH, width: EdgeStripView.width + g, height: h)
             edgeStrip.refresh()
         } else {
             edgeStrip.hideSummary()
