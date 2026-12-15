@@ -817,7 +817,7 @@ final class TerminalView: NSView, TerminalDelegate {
         refreshCodeBoxes()
         updatePromptChanges()
         updateChat()
-        AgentsRunning.shared.setNeedsRefresh()
+        AgentsRunning.shared.tick()
     }
 
     /// Claude Code on this Mac: its Chat | Terminal switch, and its chat when that's the view.

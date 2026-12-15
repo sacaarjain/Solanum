@@ -176,12 +176,26 @@ final class AgentsRunning {
         setNeedsRefresh()
     }
 
-    /// Looked at again once this turn of the run loop is over (asked by every pane each second, and when a tab or pane
-    /// is picked), however many ask.
+    /// Looked at again once this turn of the run loop is over (an agent changed, or a tab or pane was picked), however
+    /// many ask.
     func setNeedsRefresh() {
         guard !pending else { return }
         pending = true
         DispatchQueue.main.async { [weak self] in self?.refresh() }
+    }
+
+    private var tickPending = false
+    private var lastRefresh = Date.distantPast
+    /// Every pane's own look each second, for what nothing announces (the question on its screen, say). They share one
+    /// refresh each half second: it goes through every agent, so one for each pane grew with the square of them.
+    func tick() {
+        guard !pending, !tickPending else { return }
+        tickPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, 0.5 - Date().timeIntervalSince(lastRefresh))) { [weak self] in
+            guard let self else { return }
+            self.tickPending = false
+            if !self.pending { self.refresh() }
+        }
     }
 
     /// The order you've dragged the agents into (by pane), for as long as Solanum runs; empty for theirs.
@@ -207,6 +221,7 @@ final class AgentsRunning {
 
     private func refresh() {
         pending = false
+        lastRefresh = Date()
         let windows = (NSApp.delegate as? AppDelegate)?.windows ?? []
         var list: [Entry] = []
         for (w, wc) in windows.enumerated() {

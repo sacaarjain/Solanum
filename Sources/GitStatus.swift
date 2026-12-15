@@ -110,7 +110,8 @@ struct GitRunner {
         p.standardError = err
         p.standardInput = FileHandle.nullDevice
         do { try p.run() } catch { return (127, Data(), error.localizedDescription) }
-        let kill = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        // Weak: cancelled, it still waits in the queue until its time, and held every finished git's pipes open till then.
+        let kill = DispatchWorkItem { [weak p] in if let p, p.isRunning { p.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: kill)
         var errData = Data(), outData = Data()
         let group = DispatchGroup()

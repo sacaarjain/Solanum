@@ -295,7 +295,8 @@ enum Projects {
             errData = err.fileHandleForReading.readDataToEndOfFile()
             reading.leave()
         }
-        let timer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        // Weak, so a finished command's pipes don't stay open until the time it was allowed is up.
+        let timer = DispatchWorkItem { [weak p] in if let p, p.isRunning { p.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
         let outData = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
