@@ -441,7 +441,9 @@ final class AgentsPillController {
         card.isHidden = true
         panel.isHidden = true
         card.body.addSubview(pill)
-        pill.autoresizingMask = [.width, .height]
+        // Pinned to the card's right edge at its own width: as the card grows or shrinks (folding projects, news), it
+        // grows to the left, the arrow and dots at the right staying put.
+        pill.autoresizingMask = [.minXMargin, .height]
         scroll.autoresizingMask = [.width, .height]
         panel.body.addSubview(scroll)
         root.addSubview(card)
@@ -528,14 +530,22 @@ final class AgentsPillController {
         }
         if animateWidth, frame != card.frame, !expanded {
             animateWidth = false
+            // The pill at its new width now, against the card's right edge (from the card's width as it is); the card's
+            // frame, animated, reveals it to the left, the pill riding its right edge.
+            pill.frame = NSRect(x: card.body.bounds.width - frame.width, y: 0, width: frame.width, height: AgentsPill.height)
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.25
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.85, 0.25, 1)
                 card.animator().frame = frame
             }
-        } else if !card.frame.equalTo(frame) {
-            animateWidth = false
-            card.frame = frame
+        } else {
+            if !card.frame.equalTo(frame) {
+                animateWidth = false
+                card.frame = frame
+            }
+            // Settled: the card's whole width.
+            let settled = NSRect(x: 0, y: 0, width: card.body.bounds.width, height: card.body.bounds.height)
+            if !pill.frame.equalTo(settled) { pill.frame = settled }
         }
         let pw = min(400, max(300, bounds.width * 0.4), bounds.width - inset - right)
         // Measured only while it's open (expand opens it after this has run): every terminal layout measured it.
