@@ -281,8 +281,12 @@ extension Projects {
         guard let buttons, let m = class_getClassMethod(NSEvent.self, #selector(getter: NSEvent.pressedMouseButtons)) else { return body() }
         let original = method_getImplementation(m)
         let ours: @convention(block) (AnyObject) -> Int = { _ in buttons }
-        method_setImplementation(m, imp_implementationWithBlock(ours))
-        defer { method_setImplementation(m, original) }
+        let imp = imp_implementationWithBlock(ours)
+        method_setImplementation(m, imp)
+        defer {
+            method_setImplementation(m, original)
+            imp_removeBlock(imp)
+        }
         body()
     }
 
