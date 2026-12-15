@@ -1,7 +1,7 @@
 import Foundation
 import WinSDK
 
-/// The window test's "sheets:" steps (WindowSelfTest runs them after the agents' pages'): the Mac's dialogs drawn over
+/// The window test's "dialogs:" steps (WindowSelfTest runs them after the agents' pages'): the Mac's dialogs drawn over
 /// the window (Sheet). New project from the Agents side (typing, Tab and Shift+Tab, a folder that isn't one said under
 /// it, a field of several lines, the segmented choice, Enter starting it, Esc closing it); New worker from a project's
 /// "+ New worker" (a task asked for, the context choice and its dropdown, Write it, Ctrl+Enter starting it, Lead
@@ -10,7 +10,7 @@ import WinSDK
 /// a click outside closing it). Each takes snapshots. Nothing starts Claude Code: the sheets' answers are caught.
 func sheetsWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots: String?) -> [(name: String, action: () -> Void, done: () -> Bool)] {
     var steps: [(name: String, action: () -> Void, done: () -> Bool)] = []
-    func step(_ name: String, _ action: @escaping () -> Void = {}, done: @escaping () -> Bool) { steps.append(("sheets: " + name, action, done)) }
+    func step(_ name: String, _ action: @escaping () -> Void = {}, done: @escaping () -> Bool) { steps.append(("dialogs: " + name, action, done)) }
     func snapshot(_ name: String) -> Bool {
         window.redrawNowForTest()
         return snapshots.map { window.saveSnapshot(to: $0 + "\\" + name) } ?? true
@@ -183,7 +183,7 @@ func sheetsWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         let r = Projects.sh("git init -q && git -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m init && git worktree add -q ../repo-old -b old-one",
                             in: repo, timeout: 30)
         made = r.ok
-        if !r.ok { print("sheets: git said: \(r.err)") }
+        if !r.ok { print("dialogs: git said: \(r.err)") }
         repoTab = window.openProjectTab(cwd: repo, at: nil, column: 0, group: nil, select: true)
     }, done: { made && repoTab?.atPrompt == true && repoTab?.terminal.cwd != nil })
     step("the Agents side says so", {}, done: {
@@ -209,17 +209,25 @@ func sheetsWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         window.showLeftSidebarForTest(wasShown)
     }, done: { window.panes.count == before })
 
-    // Web Pages' site dialog: Change Address on a site of the test's own (its certificate trusted).
-    var siteID = ""
-    var web: WebPagesPanel? { main.editors.first { $0.panel is WebPagesPanel }?.panel as? WebPagesPanel }
+    // Web Pages' site dialog: Change Address on a site of the test's own (its certificate trusted), in a tab of its own
+    // (the page above a terminal resizes it, and the main tab's terminal is left as it was for the steps after these).
+    var siteID = "", webTab: TerminalPane?
+    var web: WebPagesPanel? { webTab?.editors.first { $0.panel is WebPagesPanel }?.panel as? WebPagesPanel }
+    step("a tab for Web Pages", {
+        before = window.panes.count
+        window.newTab()
+    }, done: {
+        guard window.panes.count == before + 1, window.activePane.atPrompt else { return false }
+        webTab = window.activePane
+        return true
+    })
     var form: (name: String, address: String, focused: Int?)? { web?.siteSheetForTest }
     step("a site, in Web Pages above the terminal", {
-        if let i = index(main) { window.selectTab(i) }
         WindowsExtensions.install(WindowsExtensions.webPages.id)
         let site = WebSite(name: "Sheet site", url: "http://127.0.0.1:9/", pins: ["127.0.0.1:9": String(repeating: "ab", count: 32)])
         siteID = site.id
         WebPagesStore.update { $0.append(site) }
-        window.showWebPages(in: main, focus: false)
+        window.showWebPages(in: webTab, focus: false)
     }, done: { web != nil })
     step("Change Address opens the dialog, the keyboard in Address", { web?.editAddress(siteID) }, done: {
         form?.focused == 1 && form?.address == "http://127.0.0.1:9/" && form?.name == "Sheet site" && snapshot("sheet-web-edit.png")
@@ -255,10 +263,13 @@ func sheetsWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         let l = window.currentLayout
         window.click(UIRect(x: 4, y: l.height - 40, width: 2, height: 2))
     }, done: { sheet == nil && form == nil })
-    step("(the site goes, and the page)", {
+    step("(the site goes, and its tab)", {
         WebPagesStore.update { $0.removeAll { $0.id == siteID } }
-        if let w = web { window.closeEditor(w, in: main) }
+        if let i = index(webTab) { window.closeTab(i) }
+        if let i = index(main) { window.selectTab(i) }
         try? FileManager.default.removeItem(atPath: scratch)
-    }, done: { web == nil && !WebPagesStore.sites.contains { $0.id == siteID } })
+    }, done: {
+        window.panes.count == before && window.activePane === main && window.sheet == nil && !WebPagesStore.sites.contains { $0.id == siteID }
+    })
     return steps
 }
