@@ -36,23 +36,24 @@ struct SidebarPlace {
 /// switched on its title row, as on the Mac.
 enum SidebarMode: String { case files, agents }
 
-/// The Files | Agents switch at the right of the left sidebar's title row: a thumb that glides to the word picked.
+/// The Files | Agents switch along the left sidebar's foot, as on the Mac (so a long title has the whole top row): a
+/// thumb that glides to the word picked. The sidebar's area (its title, files and Agents side) ends above the foot.
 enum SidebarModeSwitch {
     static let titles = ["Files", "Agents"]
     static let slideTime = 0.24
     /// The files and the agents going by under it, as on the Mac.
     static let contentTime = 0.3
 
+    /// The strip along the bottom that holds the switch, under the sidebar's area: the Mac's 36 points, and the 3 the
+    /// sidebar's card stops short of its area (so the switch sits 6 points above the card's edge, as the Mac's).
+    static func foot(_ scale: Float) -> Float { (36 * scale).rounded() + (3 * scale).rounded() }
+
     static func rect(_ l: SidebarLayout) -> UIRect {
-        let w = (104 * l.scale).rounded(), t = l.title
-        return UIRect(x: l.area.maxX - 8 * l.scale - w, y: t.y, width: w, height: t.height)
+        UIRect(x: l.area.x + 8 * l.scale, y: (l.area.maxY + 6 * l.scale).rounded(), width: max(l.area.width - 16 * l.scale, 0), height: (24 * l.scale).rounded())
     }
 
-    /// The heading's room, left of the switch.
-    static func title(_ l: SidebarLayout) -> UIRect {
-        let t = l.title
-        return UIRect(x: t.x, y: t.y, width: max(rect(l).x - 8 * l.scale - t.x, 0), height: t.height)
-    }
+    /// The heading's room: the whole title row.
+    static func title(_ l: SidebarLayout) -> UIRect { l.title }
 
     /// Where the Agents side goes: everything under the title row.
     static func rail(_ l: SidebarLayout) -> UIRect {
@@ -239,8 +240,11 @@ struct SidebarView {
     var tabName: String?
     /// The tab's name being typed in the heading, and what it says while empty (the name it falls back to).
     var titleField: (field: TextFieldState, placeholder: String)?
-    /// The Files | Agents switch on its title row (the left sidebar's).
+    /// The Files | Agents switch along its foot (the left sidebar's).
     var showsModeSwitch = false
+    /// The tab's group, as a chip before the title as on the Mac: its project's name (else its own) on its color; a dot
+    /// in its color when it has no name.
+    var groupChip: (label: String, color: UInt32)?
     /// A dot in the accent after "Agents" while Files shows: an agent asks the user to look at a tab in this window
     /// (highlight_tab), as on the Mac.
     var agentsDot = false
@@ -260,13 +264,15 @@ struct SidebarView {
     func draw() {
         let a = layout.area
         sidebar.repoBadges = []
-        sol_canvas_backdrop_rect(canvas.raw, a.x, a.y, a.width, a.height, TerminalPalette.chrome)
+        let foot = showsModeSwitch ? SidebarModeSwitch.foot(scale) : 0
+        sol_canvas_backdrop_rect(canvas.raw, a.x, a.y, a.width, a.height + foot, TerminalPalette.chrome)
+        // Along the foot, under what scrolls.
+        if showsModeSwitch { drawModeSwitch() }
         sol_canvas_push_clip(canvas.raw, a.x, a.y, a.width, a.height)
         defer { sol_canvas_pop_clip(canvas.raw) }
 
         let crumbs = sidebar.tree.root.map { WindowText.crumbs($0, home: home) } ?? []
         drawTitle(tabName ?? crumbs.last ?? "Files")
-        if showsModeSwitch { drawModeSwitch() }
         // The Agents side is drawn in the rest (AgentRail), in place of the buttons, the path and the tree.
         let side = showsModeSwitch ? sidebar.side() : 0
         guard side < 1 else { return }
@@ -366,7 +372,25 @@ struct SidebarView {
     /// The heading: the tab's name (else the folder's), a soft box under it on hover to say a click renames the tab; while
     /// it's being renamed, a field with its caret.
     private func drawTitle(_ title: String) {
-        let t = showsModeSwitch ? SidebarModeSwitch.title(layout) : layout.title, pixels = 13.5 * scale, pad = 6 * scale
+        var t = showsModeSwitch ? SidebarModeSwitch.title(layout) : layout.title
+        let pixels = 13.5 * scale, pad = 6 * scale
+        if let g = groupChip {
+            let c = canvas.raw, chipPixels = 11.5 * scale, units = Array(g.label.utf16)
+            let fits = max(40 * scale, min(layout.area.width * 0.55 - 24 * scale, t.width * 0.6))
+            let cw = min(g.label.isEmpty ? 20 * scale : (sol_canvas_measure_label(c, units, Int32(units.count), chipPixels, 1) + 16 * scale).rounded(.up), fits)
+            let chip = UIRect(x: t.x, y: (t.y + (t.height - 20 * scale) / 2).rounded(), width: cw, height: (20 * scale).rounded())
+            if g.label.isEmpty {
+                sol_canvas_fill_ellipse(c, chip.x + chip.width / 2, chip.y + chip.height / 2, 6 * scale, 6 * scale, g.color, 1)
+            } else {
+                sol_canvas_fill_rounded(c, chip.x, chip.y, chip.width, chip.height, 6 * scale, g.color, 0.88)
+                let lum = (0.2126 * Float((g.color >> 16) & 0xFF) + 0.7152 * Float((g.color >> 8) & 0xFF) + 0.0722 * Float(g.color & 0xFF)) / 255
+                let tw = min(sol_canvas_measure_label(c, units, Int32(units.count), chipPixels, 1), chip.width - 12 * scale)
+                sol_canvas_draw_label(c, chip.x + (chip.width - tw) / 2, chip.y, tw + 1, chip.height, units, Int32(units.count), chipPixels, 1,
+                                      lum > 0.6 ? 0x1A1A1A : 0xFFFFFF, 1)
+            }
+            let tx = chip.maxX + 8 * scale
+            t = UIRect(x: tx, y: t.y, width: max(t.maxX - tx, 0), height: t.height)
+        }
         if let (field, placeholder) = titleField {
             let box = UIRect(x: t.x - pad, y: t.y - 1 * scale, width: t.width + pad * 2, height: t.height + 2 * scale)
             sol_canvas_fill_rounded(canvas.raw, box.x, box.y, box.width, box.height, 5 * scale, TerminalPalette.background, 1)
@@ -385,7 +409,7 @@ struct SidebarView {
 
     /// Files | Agents: a soft track, the thumb a shade lighter under the word picked, each word lit as it comes under it.
     private func drawModeSwitch() {
-        let r = SidebarModeSwitch.rect(layout), radius = 6 * scale
+        let r = SidebarModeSwitch.rect(layout), radius = 7 * scale
         sol_canvas_fill_rounded(canvas.raw, r.x, r.y, r.width, r.height, radius, fg, sidebar.hoveredSwitch ? 0.09 : 0.06)
         let w = r.width / 2, thumb = sidebar.thumb()
         let inset = 2 * scale
@@ -393,7 +417,7 @@ struct SidebarView {
                                 TerminalPalette.isDark ? 0.17 : 0.12)
         for (i, title) in SidebarModeSwitch.titles.enumerated() {
             let lit = max(0, 1 - abs(thumb - Float(i)))
-            let units = Array(title.utf16), pixels = 11 * scale
+            let units = Array(title.utf16), pixels = 11.5 * scale
             let tw = sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels, 1)
             sol_canvas_draw_label(canvas.raw, r.x + Float(i) * w + (w - tw) / 2, r.y, tw + 2, r.height, units, Int32(units.count), pixels, 1, fg, 0.5 + 0.45 * lit)
             if i == 1, agentsDot, thumb < 0.5 {

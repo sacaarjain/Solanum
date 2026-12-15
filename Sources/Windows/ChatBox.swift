@@ -49,7 +49,8 @@ extension ChatController {
         let lines = boxLines(paint, width: width)
         keepCaretInView(lines)
         let shownLines = min(lines.count, maxBoxLines)
-        paint.fill(box, TerminalPalette.page, 1, radius: 14 * s)
+        // As the Mac's: a shade over what's behind it (the conversation's background, a theme's picture showing through),
+        // not a color of its own.
         paint.fill(box, TerminalPalette.isDark ? 0x000000 : ChatLook.fg, TerminalPalette.isDark ? 0.28 : 0.04, radius: 14 * s)
         paint.stroke(box, ChatLook.fg, focused ? 0.24 : 0.12, radius: 14 * s)
         let stripH = pictureStripHeight(s)
@@ -61,6 +62,7 @@ extension ChatController {
             paint.label(hint, UIRect(x: tx, y: ty, width: width, height: lineH), pixels: px, color: ChatLook.dim)
         }
         let chars = Array(input.text)
+        let tokens = pictures.map { Array(ChatPictures.token($0.n)) }
         func x(_ line: ChatText.Line, _ at: Int) -> Float { paint.width(String(chars[line.start..<max(line.start, min(at, line.end))]), pixels: px) }
         sol_canvas_push_clip(paint.canvas.raw, tx - 2 * s, ty, width + 8 * s, Float(shownLines) * lineH)
         for k in boxScroll..<min(lines.count, boxScroll + maxBoxLines) {
@@ -69,14 +71,46 @@ extension ChatController {
                 let x0 = x(l, max(sel.lowerBound, l.start)), x1 = sel.upperBound > l.end ? x(l, l.end) + 6 * s : x(l, sel.upperBound)
                 paint.fill(UIRect(x: tx + x0, y: ly + 1 * s, width: max(x1 - x0, 2 * s), height: lineH - 2 * s), TerminalPalette.accent, 0.35)
             }
-            if l.end > l.start { paint.label(String(chars[l.start..<l.end]), UIRect(x: tx, y: ly, width: width + 6 * s, height: lineH), pixels: px, color: ChatLook.fg) }
+            if l.end > l.start { drawLine(paint, chars, l, x: tx, y: ly, width: width, tokens: tokens) { x(l, $0) } }
             if focused, input.selection == nil, ChatText.line(of: input.caret, in: lines) == k {
-                paint.fill(UIRect(x: tx + x(l, input.caret), y: ly + 2 * s, width: max(1.5 * s, 1), height: lineH - 4 * s), TerminalPalette.accent, 1)
+                // In the text's color, as the Mac's caret.
+                paint.fill(UIRect(x: (tx + x(l, input.caret)).rounded(), y: ly + 2 * s, width: max((1.5 * s).rounded(), 1), height: lineH - 4 * s), ChatLook.fg, 1)
             }
         }
         sol_canvas_pop_clip(paint.canvas.raw)
         drawBar(paint, in: UIRect(x: box.x + 6 * s, y: box.maxY - barH, width: box.width - 12 * s, height: barH - 4 * s))
         if screenMenu != nil { drawScreenMenu(paint, above: box) } else if let p = page { drawPage(p, paint, above: box) } else if let c = opening { drawOpening(c, paint, above: box) } else if !suggestions.isEmpty { drawSuggestions(paint, above: box) } else { listRect = nil }
+    }
+
+    /// A line of the box's text: each picture's "[Image #N]" in it as a chip, on a tint in the accent, as the Mac's.
+    private func drawLine(_ paint: ChatPaint, _ chars: [Character], _ l: ChatText.Line, x tx: Float, y ly: Float, width: Float, tokens: [[Character]],
+                          at: (Int) -> Float) {
+        let s = paint.s
+        var pieces: [(range: Range<Int>, token: Bool)] = []
+        var i = l.start, plain = l.start
+        while i < l.end {
+            if let t = tokens.first(where: { i + $0.count <= l.end && Array(chars[i..<(i + $0.count)]) == $0 }) {
+                if plain < i { pieces.append((plain..<i, false)) }
+                pieces.append((i..<(i + t.count), true))
+                i += t.count
+                plain = i
+            } else {
+                i += 1
+            }
+        }
+        if plain < l.end { pieces.append((plain..<l.end, false)) }
+        let accent = TerminalPalette.accent, dark = TerminalPalette.isDark
+        for piece in pieces {
+            let x0 = at(piece.range.lowerBound), text = String(chars[piece.range])
+            if piece.token {
+                let w = at(piece.range.upperBound) - x0
+                paint.fill(UIRect(x: tx + x0, y: ly + 1 * s, width: w, height: lineH - 2 * s), accent, dark ? 0.28 : 0.18, radius: 2 * s)
+                let ink = dark ? TerminalPalette.mix(0xFFFFFF, accent, 0.35) : TerminalPalette.mix(0x000000, accent, 0.25)
+                paint.label(text, UIRect(x: tx + x0, y: ly, width: w + 2 * s, height: lineH), pixels: px, color: ink)
+            } else {
+                paint.label(text, UIRect(x: tx + x0, y: ly, width: max(width + 6 * s - x0, 0), height: lineH), pixels: px, color: ChatLook.fg)
+            }
+        }
     }
 
     var awaitingPlan: Bool {
@@ -86,8 +120,8 @@ extension ChatController {
 
     private func chip(_ paint: ChatPaint, _ label: String, id: String, x: Float, bar: UIRect) -> Float {
         let s = paint.s, f: Float = 12 * s
-        let w = paint.width(label, pixels: f, flags: 1) + 22 * s
-        let r = UIRect(x: x, y: bar.y + (bar.height - 26 * s) / 2, width: w, height: 26 * s)
+        let w = (paint.width(label, pixels: f, flags: 1) + 22 * s).rounded()
+        let r = UIRect(x: x.rounded(), y: (bar.y + (bar.height - 26 * s) / 2).rounded(), width: w, height: (26 * s).rounded())
         if hover == id { paint.fill(r, ChatLook.fg, 0.08, radius: 13 * s) }
         paint.stroke(r, ChatLook.fg, 0.16, radius: 13 * s)
         paint.label(label, UIRect(x: r.x + 11 * s, y: r.y, width: w, height: r.height), pixels: f, flags: 1, color: ChatLook.fg, alpha: 0.9)
@@ -98,7 +132,7 @@ extension ChatController {
     private func drawBar(_ paint: ChatPaint, in bar: UIRect) {
         let s = paint.s
         var x = bar.x + 4 * s
-        let plus = UIRect(x: x, y: bar.y + (bar.height - 26 * s) / 2, width: 30 * s, height: 26 * s)
+        let plus = UIRect(x: x.rounded(), y: (bar.y + (bar.height - 26 * s) / 2).rounded(), width: (30 * s).rounded(), height: (26 * s).rounded())
         if hover == "attach" { paint.fill(plus, ChatLook.fg, 0.08, radius: 13 * s) }
         paint.stroke(plus, ChatLook.fg, 0.16, radius: 13 * s)
         paint.icon(0xE710, plus, pixels: 10.5 * s, color: ChatLook.fg, alpha: 0.8)
@@ -107,38 +141,58 @@ extension ChatController {
         x += chip(paint, modelLabel, id: "model", x: x, bar: bar) + 8 * s
         x += chip(paint, ChatLog.modeName(mode), id: "mode", x: x, bar: bar) + 14 * s
         // Usage, when Claude Code's status line shows it, as on the Mac: each a bar filled to its percentage, green, yellow
-        // from 70% and red from 90%, with the number in the same color; the ones there's no room for are left out.
+        // from 70% and red from 90%, with the number in the same color. Every figure fits before any is dropped: in a
+        // narrow pane the 5h reset time goes first, then the bars get shorter, then they go, then the labels shorten, and
+        // only then the context.
         if let u = usage {
-            let f: Float = 11.5 * s, barW = 36 * s, barH = 5 * s, end = bar.maxX - 44 * s
-            var parts: [(label: String, value: Int, extra: String)] = []
-            if let v = u.context { parts.append(("Context", v, "")) }
-            if let v = u.fiveHour { parts.append(("5h", v, u.reset.map { "(\($0))" } ?? "")) }
-            if let v = u.week { parts.append(("Week", v, "")) }
+            let f: Float = 11.5 * s, room = bar.maxX - 44 * s - x
+            var parts: [(label: String, value: Int)] = []
+            if let v = u.context { parts.append(("Context", v)) }
+            if let v = u.fiveHour { parts.append(("5h", v)) }
+            if let v = u.week { parts.append(("Week", v)) }
+            func named(_ label: String, _ short: Bool) -> String { short ? ["Context": "Ctx", "Week": "Wk"][label] ?? label : label }
+            func extra(_ label: String, _ showReset: Bool) -> String { showReset && label == "5h" ? u.reset.map { " (\($0))" } ?? "" : "" }
+            func partWidth(_ i: Int, _ p: (label: String, value: Int), _ showReset: Bool, _ barW: Float, _ short: Bool) -> Float {
+                paint.width(named(p.label, short) + " ", pixels: f) + (barW > 0 ? barW + 5 * s : 0) + paint.width("\(p.value)%", pixels: f)
+                    + paint.width(extra(p.label, showReset), pixels: f) + (i > 0 ? 12 * s : 0)
+            }
+            let limitsOnly = parts.count > 1 ? parts.filter { $0.label != "Context" } : parts
+            let fits: [(showReset: Bool, barW: Float, short: Bool, shown: [(label: String, value: Int)])] = [
+                (true, 36 * s, false, parts), (false, 36 * s, false, parts), (false, 20 * s, false, parts), (false, 0, false, parts),
+                (false, 0, true, parts), (false, 0, true, limitsOnly)]
+            let pick = fits.first { o in o.shown.enumerated().reduce(Float(0)) { $0 + partWidth($1.offset, $1.element, o.showReset, o.barW, o.short) } <= room }
+                ?? (showReset: false, barW: 0, short: true, shown: limitsOnly)
             usageBars = []
-            for (i, part) in parts.enumerated() {
-                let pct = "\(part.value)%", gap = i > 0 ? 12 * s : 0
-                let lw = paint.width(part.label, pixels: f) + 5 * s, pw = paint.width(pct, pixels: f)
-                let ew = part.extra.isEmpty ? 0 : paint.width(part.extra, pixels: f) + 4 * s
-                guard x + gap + lw + barW + 5 * s + pw + ew <= end else { break }
-                x += gap
-                paint.label(part.label, UIRect(x: x, y: bar.y, width: lw, height: bar.height), pixels: f, color: ChatLook.dim)
-                x += lw
+            var ux = x
+            for (i, part) in pick.shown.enumerated() {
+                guard ux + partWidth(i, part, pick.showReset, pick.barW, pick.short) <= x + room else { break }
+                if i > 0 { ux += 12 * s }
+                let label = named(part.label, pick.short) + " ", lw = paint.width(label, pixels: f)
+                paint.label(label, UIRect(x: ux, y: bar.y, width: lw + 2, height: bar.height), pixels: f, color: ChatLook.dim)
+                ux += lw
                 let color = TerminalPalette.ansi[part.value >= 90 ? 1 : part.value >= 70 ? 3 : 2]
-                let track = UIRect(x: x, y: bar.y + (bar.height - barH) / 2, width: barW, height: barH)
-                paint.fill(track, ChatLook.fg, 0.12, radius: barH / 2)
-                if part.value > 0 {
-                    paint.fill(UIRect(x: x, y: track.y, width: max(barH, barW * Float(min(part.value, 100)) / 100), height: barH), color, 1, radius: barH / 2)
+                if pick.barW > 0 {
+                    // On whole pixels, as the Mac's are at its scale: a track between two rows is drawn thin and faint.
+                    let barH = (5 * s).rounded()
+                    let track = UIRect(x: ux.rounded(), y: (bar.y + (bar.height - barH) / 2).rounded(), width: pick.barW.rounded(), height: barH)
+                    paint.fill(track, ChatLook.fg, 0.12, radius: barH / 2)
+                    if part.value > 0 {
+                        paint.fill(UIRect(x: track.x, y: track.y, width: max(barH, (track.width * Float(min(part.value, 100)) / 100).rounded()), height: barH), color, 1, radius: barH / 2)
+                    }
+                    usageBars.append(track)
+                    ux += pick.barW + 5 * s
                 }
-                usageBars.append(track)
-                x += barW + 5 * s
-                paint.label(pct, UIRect(x: x, y: bar.y, width: pw + 2, height: bar.height), pixels: f, color: color)
-                x += pw
-                if ew > 0 {
-                    paint.label(part.extra, UIRect(x: x + 4 * s, y: bar.y, width: ew, height: bar.height), pixels: f, color: ChatLook.dim)
-                    x += ew
+                let pct = "\(part.value)%", pw = paint.width(pct, pixels: f)
+                paint.label(pct, UIRect(x: ux, y: bar.y, width: pw + 2, height: bar.height), pixels: f, color: color)
+                ux += pw
+                let e = extra(part.label, pick.showReset)
+                if !e.isEmpty {
+                    let ew = paint.width(e, pixels: f)
+                    paint.label(e, UIRect(x: ux, y: bar.y, width: ew + 2, height: bar.height), pixels: f, color: ChatLook.dim)
+                    ux += ew
                 }
             }
-            x += 10 * s
+            x = ux + 10 * s
         }
         // What it left running in the background, after the week's limit: "● 2 shells", its dot in the working orange;
         // the pointer on it lists them (drawShellsTip).

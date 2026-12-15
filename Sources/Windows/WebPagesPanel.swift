@@ -101,6 +101,8 @@ final class WebPagesPanel: ColumnPanel {
     }
 
     var site: WebSite? { WebPagesStore.site(siteID) }
+    /// The Mac's dimText.
+    private static let dimAlpha: Float = 0.55
     var title: String { web?.title ?? "" }
     var address: String { web?.url ?? "" }
     var isReady: Bool { web?.isReady ?? false }
@@ -390,7 +392,8 @@ final class WebPagesPanel: ColumnPanel {
     // MARK: Drawing
 
     private func layout(_ a: UIRect, _ s: Float) -> (bar: UIRect, nav: UIRect, web: UIRect) {
-        let barH = (40 * s).rounded(), navH = (30 * s).rounded()
+        // As the Mac's bar, 78 points in all: the sites' chips, then the buttons and address under them.
+        let barH = (42 * s).rounded(), navH = (35 * s).rounded()
         let bar = UIRect(x: a.x, y: a.y, width: a.width, height: barH)
         let nav = UIRect(x: a.x, y: bar.maxY, width: a.width, height: navH)
         let top = nav.maxY + 1
@@ -408,60 +411,82 @@ final class WebPagesPanel: ColumnPanel {
         webArea = webRect
         checkAgentGone()
 
-        // The sites, a chip each, then Add Site; first, a page an agent opened by address, which is in no list of sites.
-        var x = bar.x + 12 * s
-        let chipH = (26 * s).rounded(), chipY = (bar.y + (bar.height - chipH) / 2).rounded()
+        // The sites, a chip each, then "+ Add site…", as the Mac's; first, a page an agent opened by address, which is in no
+        // list of sites.
+        let accent = TerminalPalette.accent, dark = TerminalPalette.isDark
+        var x = bar.x + 14 * s
+        let chipH = (28 * s).rounded(), chipY = (bar.y + 8 * s).rounded()
+        func picked(_ r: UIRect) {
+            p.fill(r, accent, dark ? 0.22 : 0.16, radius: 14)
+            sol_canvas_stroke_rounded(canvas.raw, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, 14 * s, accent, 0.55, 1)
+        }
         if let shown = site, WebPagesStore.isAgentSite(shown.id) {
-            let w = min(p.width(shown.name, pixels: 12.5, semibold: true) + 44 * s, 240 * s)
+            let w = min(p.width(shown.name, pixels: 12.5, semibold: true), 220 * s) + 38 * s
             let r = UIRect(x: x, y: chipY, width: w, height: chipH)
-            p.fill(r, TerminalPalette.accent, 0.20, radius: 13)
-            p.icon(0xE99A, UIRect(x: r.x + 8 * s, y: r.y, width: 16 * s, height: r.height), pixels: 10, alpha: 0.8)
-            p.label(shown.name, UIRect(x: r.x + 28 * s, y: r.y, width: r.width - 36 * s, height: r.height), pixels: 12.5, semibold: true,
-                    color: TerminalPalette.accent)
+            picked(r)
+            PromptChangesPanel.sparkles(p, UIRect(x: r.x + 10 * s, y: r.y + 8 * s, width: 12 * s, height: 12 * s), color: accent)
+            p.label(shown.name, UIRect(x: r.x + 27 * s, y: r.y, width: r.width - 35 * s, height: r.height), pixels: 12.5, semibold: true)
             x = r.maxX + 6 * s
         }
+        let addTitle = "Add site\u{2026}", addW = p.width(addTitle, pixels: 12.5) + 36 * s
         for site in WebPagesStore.sites {
             let selected = site.id == siteID
-            let w = min(p.width(site.name, pixels: 12.5, semibold: selected) + 24 * s, 220 * s)
+            let w = min(p.width(site.name, pixels: 12.5, semibold: selected), 200 * s) + 38 * s
             let r = UIRect(x: x, y: chipY, width: w, height: chipH)
-            guard r.maxX < bar.maxX - 110 * s || x == bar.x + 12 * s else { break }
+            guard r.maxX < bar.maxX - addW - 8 * s || x == bar.x + 14 * s else { break }
             let id = "site:" + site.id
-            if selected { p.fill(r, TerminalPalette.accent, 0.20, radius: 13) }
-            else { p.fill(r, TerminalPalette.foreground, hovered == id ? 0.12 : 0.06, radius: 13) }
-            p.label(site.name, UIRect(x: r.x + 12 * s, y: r.y, width: r.width - 24 * s, height: r.height), pixels: 12.5, semibold: selected,
-                    color: selected ? TerminalPalette.accent : nil)
+            if selected { picked(r) } else { p.fill(r, TerminalPalette.foreground, hovered == id ? 0.10 : 0.05, radius: 14) }
+            // A lock for https, else the network's mark.
+            let secure = site.url.lowercased().hasPrefix("https:")
+            p.icon(secure ? 0xE72E : 0xE774, UIRect(x: r.x + 10 * s, y: r.y, width: 14 * s, height: r.height), pixels: 9.5,
+                   color: selected ? accent : nil, alpha: selected ? 1 : Self.dimAlpha)
+            p.label(site.name, UIRect(x: r.x + 27 * s, y: r.y, width: r.width - 35 * s, height: r.height), pixels: 12.5, semibold: selected,
+                    alpha: selected ? 1 : 0.85)
             parts.append((id, r))
             x = r.maxX + 6 * s
         }
-        let addTitle = "Add Site\u{2026}"
-        let add = UIRect(x: x, y: chipY, width: p.width(addTitle, pixels: 12.5) + 40 * s, height: chipH)
-        if hovered == "add" { p.fill(add, TerminalPalette.foreground, 0.10, radius: 13) }
-        p.icon(0xE710, UIRect(x: add.x + 6 * s, y: add.y, width: 20 * s, height: add.height), pixels: 11, alpha: 0.7)
-        p.label(addTitle, UIRect(x: add.x + 26 * s, y: add.y, width: add.width - 30 * s, height: add.height), pixels: 12.5, alpha: 0.75)
+        let add = UIRect(x: x, y: chipY, width: addW, height: chipH)
+        if hovered == "add" { p.fill(add, TerminalPalette.foreground, 0.07, radius: 14) }
+        p.icon(0xE710, UIRect(x: add.x + 10 * s, y: add.y, width: 14 * s, height: add.height), pixels: 10, color: accent)
+        p.label(addTitle, UIRect(x: add.x + 27 * s, y: add.y, width: add.width - 30 * s, height: add.height), pixels: 12.5, color: accent)
         parts.append(("add", add))
 
-        // Back, forward, reload, the address dim, and a download's note at the end.
-        let b = (24 * s).rounded(), by = (nav.y + (nav.height - b) / 2).rounded()
+        // Back, forward, reload and the site's pin; the address, its lock and Open in Browser; a download's note.
+        let b = (28 * s).rounded(), by = nav.y
         var bx = nav.x + 10 * s
         let canBack = web?.canGoBack ?? false, canForward = web?.canGoForward ?? false
-        for (id, glyph, enabled) in [("back", UInt16(0xE72B), canBack), ("forward", UInt16(0xE72A), canForward), ("reload", UInt16(0xE72C), site != nil)] {
+        let pinned = site?.pinned == true, canPin = site.map { !WebPagesStore.isAgentSite($0.id) } ?? false
+        for (id, glyph, enabled) in [("back", UInt16(0xE76B), canBack), ("forward", UInt16(0xE76C), canForward), ("reload", UInt16(0xE72C), site != nil),
+                                     ("pin", UInt16(pinned ? 0xE841 : 0xE718), canPin)] {
             let r = UIRect(x: bx, y: by, width: b, height: b)
-            p.button(glyph, r, hovered: enabled && hovered == id, alpha: enabled ? 0.75 : 0.25)
+            if enabled && hovered == id { p.fill(r, TerminalPalette.foreground, 0.08, radius: 6) }
+            p.icon(glyph, r, pixels: 11.5, color: id == "pin" && pinned ? accent : nil, alpha: id == "pin" && pinned ? 1 : enabled ? 0.85 : 0.25)
             if enabled { parts.append((id, r)) }
             bx = r.maxX + 2 * s
         }
-        var right = nav.maxX - 12 * s
+        var right = nav.maxX - 14 * s
+        let shownAddress = state == .page ? (address.isEmpty ? (loadingURL ?? site?.url ?? "") : address) : (loadingURL ?? site?.url ?? "")
+        if !shownAddress.isEmpty {
+            let open = UIRect(x: right - b, y: by, width: b, height: b)
+            if hovered == "browser" { p.fill(open, TerminalPalette.foreground, 0.08, radius: 6) }
+            p.icon(0xE774, open, pixels: 12, alpha: 0.75)
+            parts.append(("browser", open))
+            right = open.x - 8 * s
+        }
         if let note {
             let w = min(p.width(note.text, pixels: 12) + 8 * s, nav.width / 2)
-            let r = UIRect(x: right - w, y: nav.y, width: w, height: nav.height)
+            let r = UIRect(x: right - w, y: nav.y, width: w, height: b)
             let clickable = note.path != nil
             p.label(note.text, UIRect(x: r.x + 4 * s, y: r.y, width: r.width - 4 * s, height: r.height), pixels: 12,
                     color: clickable ? TerminalPalette.accent : nil, alpha: clickable ? (hovered == "note" ? 1 : 0.85) : 0.6)
             if clickable { parts.append(("note", r)) }
             right = r.x - 10 * s
         }
-        let shownAddress = state == .page ? (address.isEmpty ? (loadingURL ?? site?.url ?? "") : address) : (loadingURL ?? site?.url ?? "")
-        p.label(shownAddress, UIRect(x: bx + 8 * s, y: nav.y, width: max(right - bx - 8 * s, 0), height: nav.height), pixels: 12, alpha: 0.45)
+        if !shownAddress.isEmpty {
+            let ax = bx + 8 * s, secure = shownAddress.lowercased().hasPrefix("https:")
+            p.icon(secure ? 0xE72E : 0xE785, UIRect(x: ax, y: by, width: 12 * s, height: b), pixels: 10, alpha: Self.dimAlpha)
+            p.label(shownAddress, UIRect(x: ax + 18 * s, y: by, width: max(right - ax - 18 * s, 0), height: b), pixels: 11.5, mono: true, alpha: Self.dimAlpha)
+        }
         p.fill(UIRect(x: a.x, y: nav.maxY, width: a.width, height: 1), TerminalPalette.foreground, 0.08)
 
         if state != .page { drawMessage(p, canvas: canvas, in: webRect, scale: s) }
@@ -580,6 +605,11 @@ final class WebPagesPanel: ColumnPanel {
         case "reload", "msg:retry":
             if state == .page && id == "reload" && web?.isReady == true { web?.reload() } else { retry() }
         case "note": if let path = note?.path { FileOps.onReveal(path) }
+        case "pin":
+            if let id = siteID { _ = WebPagesStore.update { sites in if let i = sites.firstIndex(where: { $0.id == id }) { sites[i].pinned.toggle() } } }
+        case "browser":
+            let shown = state == .page && !address.isEmpty ? address : (loadingURL ?? site?.url ?? "")
+            if !shown.isEmpty { openInBrowser(shown) }
         case "msg:trust": trustCertificate()
         case "msg:edit": if let id = siteID { editAddress(id) }
         case "msg:install": openInBrowser("https://developer.microsoft.com/microsoft-edge/webview2/")
@@ -676,7 +706,6 @@ final class WebPagesPanel: ColumnPanel {
             y += 16
             let pw = p.button(site == nil ? "Add Site" : "Save", id: "primary", right: pad + inner + 4, y: y, primary: true) { submit() }
             p.button("Cancel", id: "cancel", right: pad + inner + 4 - pw - 8, y: y, primary: false) { sheet.close() }
-            p.text("esc to close", x: pad, y: y + 8, width: 200, pixels: 11, alpha: 0.45)
             return y + 32 + 16
         }
         window.showSheet(sheet)

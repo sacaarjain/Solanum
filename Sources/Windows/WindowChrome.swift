@@ -12,7 +12,7 @@ private enum Icon {
 /// Git's marks in the status bar, drawn as the Mac's are (its arrow.triangle.branch, arrow.triangle.2.circlepath,
 /// icloud.and.arrow.up and square.and.pencil): Solanum's own drawings of the same shapes, as paths on a 16-point square.
 enum GitIcons {
-    enum Kind { case branch, sync, publish, changes }
+    enum Kind { case branch, sync, publish, changes, split }
 
     /// Lines, and shapes filled (arrowheads), for each.
     private static func paths(_ kind: Kind) -> (lines: [String], fills: [String]) {
@@ -32,6 +32,9 @@ enum GitIcons {
             // A cloud, an arrow up out of it.
             return (["M4.6 12.6 H11.6 A3 3 0 0 0 12.1 6.7 A4.2 4.2 0 0 0 4.2 7.5 A2.6 2.6 0 0 0 4.6 12.6 Z",
                      "M8.1 11.2 V7.4 M6.6 8.9 L8.1 7.4 L9.6 8.9"], [])
+        case .split:
+            // A rectangle split down the middle, as the Mac's rectangle.split.2x1 (a worker sharing the Lead's folder).
+            return (["M3 3.5 H13 A1.5 1.5 0 0 1 14.5 5 V11 A1.5 1.5 0 0 1 13 12.5 H3 A1.5 1.5 0 0 1 1.5 11 V5 A1.5 1.5 0 0 1 3 3.5 Z", "M8 3.5 V12.5"], [])
         case .changes:
             // A square open at its top right, a pencil writing across it.
             return (["M7.6 3.4 H4.6 A1.6 1.6 0 0 0 3 5 V11.9 A1.6 1.6 0 0 0 4.6 13.5 H11.5 A1.6 1.6 0 0 0 13.1 11.9 V8.9",
@@ -39,9 +42,9 @@ enum GitIcons {
         }
     }
 
-    /// The mark centered in `r`, 14 points across.
-    static func draw(_ kind: Kind, in r: UIRect, on canvas: Canvas, scale: Float, color: UInt32, alpha: Float) {
-        let k = scale * 14 / 16, side = 16 * k
+    /// The mark centered in `r`, `points` across.
+    static func draw(_ kind: Kind, in r: UIRect, on canvas: Canvas, scale: Float, color: UInt32, alpha: Float, points: Float = 14) {
+        let k = scale * points / 16, side = 16 * k
         let x = (r.x + (r.width - side) / 2).rounded(), y = (r.y + (r.height - side) / 2).rounded()
         let shape = paths(kind)
         for d in shape.lines { sol_canvas_stroke_svg_path(canvas.raw, d, x, y, k, color, alpha, 1.35) }

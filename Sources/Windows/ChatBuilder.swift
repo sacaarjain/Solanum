@@ -95,19 +95,22 @@ final class ChatBuilder {
 
     /// A small label in a color (a branch, "own worktree", "kept here"), with a glyph before it; returns its width.
     @discardableResult
-    func badge(_ t: String, glyph: UInt16? = nil, color: UInt32?, x: Float, y: Float, maxWidth: Float = 400) -> Float {
-        let px = 11.5 * s, pad = (glyph == nil ? 14 : 30) * s
-        let tw = min(p.width(t, pixels: px, flags: 1), max(maxWidth - pad, 0))
+    /// `mono`: its words in the monospaced font, as the Mac draws its badges.
+    func badge(_ t: String, glyph: UInt16? = nil, color: UInt32?, x: Float, y: Float, maxWidth: Float = 400, mono: Bool = true) -> Float {
+        let px = 11.5 * s, pad = (glyph == nil ? 14 : 30) * s, flags: Int32 = mono ? 4 : 1
+        let tw = min(p.width(t, pixels: px, flags: flags), max(maxWidth - pad, 0))
         let r = UIRect(x: x, y: y, width: tw + pad, height: 20 * s)
         let c = color ?? fg
         fill(r, c, color == nil ? 0.08 : TerminalPalette.isDark ? 0.15 : 0.12, radius: 5 * s)
-        let ink = color == nil ? fg : TerminalPalette.isDark ? c : TerminalPalette.mix(c, 0x000000, 0.65)
+        // On a dark theme its words a little lighter than its mark; on a light one, both darker (the Mac's).
+        let mark = color == nil ? fg : TerminalPalette.isDark ? c : TerminalPalette.mix(0x000000, c, 0.4)
+        let ink = color == nil ? fg : TerminalPalette.isDark ? TerminalPalette.mix(0xFFFFFF, c, 0.4) : TerminalPalette.mix(0x000000, c, 0.4)
         var tx = r.x + 7 * s
         if let glyph {
-            icon(glyph, UIRect(x: tx, y: r.y, width: 12 * s, height: r.height), pixels: 10 * s, color: ink)
+            icon(glyph, UIRect(x: tx, y: r.y, width: 12 * s, height: r.height), pixels: 10 * s, color: mark)
             tx += 16 * s
         }
-        ops.append(.text(t, UIRect(x: tx, y: r.y, width: tw + 1, height: r.height), pixels: px, flags: 1, color: ink, alpha: color == nil ? 0.85 : 1))
+        ops.append(.text(t, UIRect(x: tx, y: r.y, width: tw + 1, height: r.height), pixels: px, flags: flags, color: ink, alpha: color == nil ? 0.85 : 1))
         return r.width
     }
 

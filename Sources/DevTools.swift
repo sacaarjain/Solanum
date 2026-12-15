@@ -1345,6 +1345,13 @@ enum SnapshotHelper {
                     let s = f.first ?? ""
                     let kind = f.count > 1 ? AgentKind.detect(name: f[1], path: f[1], args: [f[1]]) ?? .other(f[1]) : .claude
                     pane.devPretendClaude(s == "working" ? .working : s == "done" ? .done : .waiting, kind: kind)
+                case let a where a.hasPrefix("pane-feed:"):
+                    // pane-feed:<text> — the text drawn on the focused pane's screen as if its program printed it (not typed
+                    // into it): \e is escape, \r and \n as usual, \c a comma (the actions are split at commas): scripts/parity draws Claude Code's screens.
+                    let text = String(a.dropFirst(10)).replacingOccurrences(of: "\\e", with: "\u{1b}").replacingOccurrences(of: "\\r", with: "\r")
+                        .replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\c", with: ",")
+                    Array(text.utf8).withUnsafeBufferPointer { pane.terminal.feed($0) }
+                    pane.needsDisplay = true
                 case let a where a.hasPrefix("left-click:"):
                     // left-click:<fx>:<fy> — a click at that spot (fractions of the window).
                     let f = a.dropFirst(11).split(separator: ":").compactMap { Double($0) }
