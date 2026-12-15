@@ -676,7 +676,11 @@ final class PromptChangesController {
         let pw = min(pill.preferredWidth, bounds.width - inset - right)
         pillCard.frame = NSRect(x: bounds.width - pw - right, y: top + inset, width: pw, height: PromptChangesPill.height)
         // On the edge strip instead: hidden, its panel growing from the pane's right edge.
-        if Config.shared.pillsOnEdge { pillCard.frame = NSRect(x: bounds.width - 16, y: top + inset, width: 14, height: 40) }
+        if Config.shared.pillsOnEdge {
+            pillCard.frame = NSRect(x: bounds.width - 16, y: top + inset, width: 14, height: 40)
+            // Hidden at once on switching to the strip, not at its next change (an empty sliver was left beside it).
+            pillCard.isHidden = true
+        }
         pill.frame = pillCard.bounds
         // The workers' work is wider: a worker's name, branch and buttons on one line, and its diffs.
         let most: CGFloat = reviewing ? 580 : 560, share: CGFloat = reviewing ? 0.5 : 0.5

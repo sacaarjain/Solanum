@@ -558,6 +558,12 @@ final class AgentsPillController {
         if Config.shared.pillsOnEdge, let strip = (root as? WindowRootView)?.edgeStrip, strip.superview != nil, !strip.isHidden {
             frame = NSRect(x: strip.frame.minX, y: strip.frame.minY + 6, width: strip.frame.width, height: AgentsPill.height)
         }
+        // Switched to the edge strip: hidden at once, not at the next refresh (an empty card was left for a moment).
+        if Config.shared.pillsOnEdge {
+            card.isHidden = true
+            animateWidth = false
+            widthAnim = nil
+        }
         if animateWidth, frame != card.frame, !expanded, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             animateWidth = false
             // Growing or shrinking to the left, its right edge where it is: stepped frame by frame (stepWidth).

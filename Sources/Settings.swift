@@ -1814,7 +1814,12 @@ enum SettingsPages {
 
         v.add(sectionHeader("Claude Code"), height: 16, gap: 10)
         let pillPlacement = ChoicePopup([Self.pillsOver, Self.pillsOnEdge], selected: c.pillsOnEdge ? Self.pillsOnEdge : Self.pillsOver)
-        pillPlacement.onChange = { [weak ctl] s in Config.shared.pillPlacement = s == Self.pillsOnEdge ? "edge" : "over"; ctl?.commit() }
+        pillPlacement.onChange = { [weak ctl] s in
+            Config.shared.pillPlacement = s == Self.pillsOnEdge ? "edge" : "over"
+            ctl?.commit()
+            // The pills move (or hide) now, not at the next refresh.
+            AgentsRunning.shared.relayoutPills()
+        }
         card(v, [
             SettingRow(icon: "doc.text.magnifyingglass", title: "Files-changed pill",
                        detail: "Over a pane running Claude Code: the files your latest prompt changed, and each one's diff.",
