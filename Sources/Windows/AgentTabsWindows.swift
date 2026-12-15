@@ -3,7 +3,7 @@ import Foundation
 // Tabs an agent opens on Windows (the Mac's AgentTabs.swift; the tools' definitions are in Core's ProjectTools): a
 // terminal tab beside the agent's, opened in the background, for what the user should see or what keeps running (a dev
 // server, a watcher, a log tail). Each remembers who opened it (TabOpener, in ProjectBook), so only that agent can type
-// into, read or close it, and it's told when a command there finishes.
+// into or read it (its project's Lead can close it too), and it's told when a command there finishes.
 
 extension Projects {
     /// The last tab id given (open_tab's, and open_file's in ShowingTools.swift).
@@ -287,7 +287,7 @@ extension Projects {
     private static var notedBlock: [String: Int] = [:]
     static var turnEnded: [String: Date] = [:]
     static var notesAt: Date?
-    /// Tabs closed by their opener (close_tab): their ending isn't news to it.
+    /// Tabs closed by close_tab (their opener's, or its project's Lead's): their ending isn't news.
     private static var closedByOpener = Set<String>()
 
     /// Every second, for a tab an agent opened: a command that's finished there since is noted for that agent.
@@ -373,16 +373,45 @@ extension Projects {
 
     // MARK: close_tab
 
+    /// How close_tab names a tab an agent opened.
+    static func closeName(_ t: TerminalPane) -> String { ProjectTabs.Tab(id: ProjectBook.opener(of: t)?.id, title: title(t)).name }
+
     static func closeTab(_ req: ProjectTools.Request) -> Data {
         onMain {
             guard let pane = caller(req) else { return notInSolanum }
-            let t: TerminalPane, o: TabOpener
-            switch ownTab(req.args["tab"] as? String, of: pane) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let x): (t, o) = x }
-            let name = "\(o.id) (\(title(t)))"
-            closedByOpener.insert(t.paneID)
-            t.host?.closePane(t)
+            // A Lead's project: its group's tabs, those its workers opened wherever they are, and those it let go.
+            let project = ProjectBook.led(by: pane)
+            let letGo = project?.letGo ?? [:]
+            let members = Set(letGo.keys).union(project?.workers.compactMap { $0.pane?.paneID } ?? [])
+            let all = allPanes
+            let listed = all.map { t -> ProjectTabs.Tab in
+                let o = ProjectBook.opener(of: t), w = project?.workers.first { $0.pane === t }
+                let of = ProjectBook.project(for: t.group) ?? ProjectBook.project(of: t)
+                let here = project != nil && (w != nil || of === project)
+                // Let go, and nobody else's since: not in (or leading) another project.
+                let gone = w == nil && of == nil ? letGo[t.paneID] : nil
+                let theirs = o.map { members.contains($0.pane) } == true && (of == nil || here)
+                return ProjectTabs.Tab(id: o?.id, title: title(t), worker: w?.name ?? gone, mine: o?.pane == pane.paneID,
+                                       inProject: t !== pane && (here || gone != nil || theirs), needsDiscard: w?.joined == false)
+            }
+            let i: Int
+            switch ProjectTabs.toClose(req.args["tab"] as? String, in: listed, leads: project != nil) {
+            case .failure(let e): return ProjectTools.reply(e.message, error: true)
+            case .success(let x): i = x
+            }
+            let t = all[i]
+            guard let host = t.host else { return ProjectTools.reply("Couldn't close it.", error: true) }
+            // What a worker that's closed had opened stays, and is still the Lead's to close.
+            var left = ""
+            if let p = project, let w = p.workers.first(where: { $0.pane === t }) {
+                p.letGo[t.paneID] = w.name
+                left = ProjectTabs.leftOpen(ProjectBook.opened(by: t).map(closeName))
+                release(w, from: p)
+            }
+            if ProjectBook.opener(of: t) != nil { closedByOpener.insert(t.paneID) }
+            host.closePane(t)
             changed()
-            return ProjectTools.reply("Closed \(name).")
+            return ProjectTools.reply("Closed \(listed[i].name)." + left)
         }
     }
 }

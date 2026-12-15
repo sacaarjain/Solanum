@@ -289,6 +289,18 @@ enum ProjectsSelfTest {
                 Projects.devLeadSession = nil
                 return !FileManager.default.fileExists(atPath: forkCopy)
             }),
+            ("projects: a worker opens a tab of its own", {
+                probe.ask("open_tab", ["title": "worker server"], for: worker)
+            }, { probe.says("Opened tab-") && window.panes.count == tabsBefore + 3 }),
+            ("projects: which the worker's Lead can close", {
+                probe.ask("close_tab", ["tab": "worker server"], for: lead)
+            }, { probe.says("Closed tab-") && window.panes.count == tabsBefore + 2 }),
+            ("projects: a worker can't close its Lead's tab", {
+                probe.ask("close_tab", ["tab": "probe"], for: worker)
+            }, { probe.says("isn't a tab you opened", error: true) && window.panes.count == tabsBefore + 2 }),
+            ("projects: a worker the Lead started is discard_worker's to close", {
+                probe.ask("close_tab", ["tab": "w1"], for: lead)
+            }, { probe.says("discard_worker w1 closes it", error: true) && window.panes.count == tabsBefore + 2 }),
             ("projects: close_tab closes the tab it opened", {
                 probe.ask("close_tab", ["tab": "probe"], for: lead)
             }, { probe.says("Closed tab-") && window.panes.count == tabsBefore + 1 && ProjectBook.openers.isEmpty }),

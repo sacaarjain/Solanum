@@ -230,8 +230,8 @@ enum ProjectTools {
               "title": ["type": "string", "description": "The new name (empty: back to the name it'd have by itself)."]],
              required: ["title"], readOnly: false),
         tool("close_tab", "Close a tab",
-             "Closes a tab you opened, stopping whatever runs in it.",
-             ["tab": ["type": "string", "description": "The tab: its id from open_tab (tab-3), or its name."]],
+             "Closes a tab, stopping whatever runs in it: one you opened or, for a project's Lead, any in its project (one a worker opened, a worker that joined or that you let go). A worker you started is discard_worker's. One you didn't open: only when the user asks, or nothing needs it any more.",
+             ["tab": ["type": "string", "description": "The tab: its id from open_tab (tab-3), its name, or a worker's name."]],
              required: ["tab"], readOnly: false),
     ] + engineDefinitions
 

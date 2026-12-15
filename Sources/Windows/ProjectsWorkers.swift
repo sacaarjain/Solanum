@@ -651,23 +651,26 @@ extension Projects {
     static func discardWorker(_ req: ProjectTools.Request) -> Data {
         let found: Found
         switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
+        // What it opened stays open: the Lead's told, and can close those.
+        let left: String = onMain { ProjectTabs.leftOpen(ProjectBook.opened(by: found.pane).map(closeName)) }
         if found.worker.joined {
             // It came on its own: let go, its tab, folder and branch left as they are.
             let close = req.args["close"] as? Bool ?? false
             return onMain {
+                found.project.letGo[found.pane.paneID] = found.worker.name
                 release(found.worker, from: found.project)
                 if close {
                     found.pane.host?.closePane(found.pane)
-                    return ProjectTools.reply("Closed \(found.worker.name)'s tab and ended its session. It joined on its own, so its folder and branch stay as they are.")
+                    return ProjectTools.reply("Closed \(found.worker.name)'s tab and ended its session. It joined on its own, so its folder and branch stay as they are." + left)
                 }
-                return ProjectTools.reply("Let \(found.worker.name) go: it joined on its own, so its tab, folder and branch stay as they are (nothing was thrown away). To end its session and close its tab too, discard_worker it again with close: true.")
+                return ProjectTools.reply("Let \(found.worker.name) go: it joined on its own, so its tab, folder and branch stay as they are (nothing was thrown away). To end its session and close its tab too, close_tab \(found.worker.name)." + left)
             }
         }
         guard let wt = found.worker.worktree, let lead = found.leadFolder else {
             closeWorker(found)
-            return ProjectTools.reply("Closed \(found.worker.name)'s tab. It worked in your folder, so whatever it changed there stays.")
+            return ProjectTools.reply("Closed \(found.worker.name)'s tab. It worked in your folder, so whatever it changed there stays." + left)
         }
-        return ProjectTools.reply(cleanUp(found, branch: wt.branch, lead: lead, merged: false))
+        return ProjectTools.reply(cleanUp(found, branch: wt.branch, lead: lead, merged: false) + left)
     }
 
     /// Work of a worker's that its Lead's checkout doesn't have, in words; nil when there's none. (Off the window's thread.)

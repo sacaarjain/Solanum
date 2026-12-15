@@ -40,6 +40,8 @@ final class ProjectInfo {
     var pastUsage = ProjectUsage.Tokens()
     /// Its notes board (post_note).
     var notes: [ProjectNotes.Note] = []
+    /// Workers the Lead discarded, by their panes' ids: it can still close their tabs, and those they opened (close_tab).
+    var letGo: [String: String] = [:]
     /// Files two of its workers (or one and the Lead) have both changed, as last compared, and those the Lead's been told of.
     var collisions: [ProjectCollisions.Collision] = []
     var collisionsTold: Set<String> = []
@@ -158,7 +160,7 @@ enum ProjectBook {
 }
 
 /// Who opened a tab (open_tab): the agent's pane (by its id), the id the tools know the tab by, and when. Only that
-/// agent can type into, read or close it; the Agents side lists it under that agent.
+/// agent can type into or read it, and it or its project's Lead close it; the Agents side lists it under that agent.
 final class TabOpener {
     let pane: String
     let id: String

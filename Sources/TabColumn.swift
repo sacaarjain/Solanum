@@ -410,6 +410,7 @@ final class TabColumn: NSObject, TabOwner {
             let p = ProjectInfo(lead: lead, leadPane: pane.paneID, name: ps.name, folder: ps.folder, ownsGroup: ps.ownsGroup)
             p.handoff = ps.handoff ?? ""
             p.leadSession = ps.leadSession
+            p.letGo = ps.letGo ?? [:]
             p.setup = ps.setup ?? ""
             p.env = ps.env ?? [:]
             g.project = p

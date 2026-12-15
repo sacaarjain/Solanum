@@ -42,6 +42,8 @@ final class ProjectInfo {
     var pastUsage = ProjectUsage.Tokens()
     /// Its notes board (post_note).
     var notes: [ProjectNotes.Note] = []
+    /// Workers the Lead discarded, by their panes' ids: it can still close their tabs, and those they opened (close_tab).
+    var letGo: [String: String] = [:]
     /// Files two of its workers (or one and the Lead) have both changed, as last compared, and those the Lead's been told of.
     var collisions: [ProjectCollisions.Collision] = []
     var collisionsTold: Set<String> = []
@@ -1259,43 +1261,46 @@ enum Projects {
     static func discardWorker(_ req: ProjectTools.Request) -> Data {
         let found: Found
         switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
+        // What it opened stays open: the Lead's told, and can close those.
+        let left: String = onMain { ProjectTabs.leftOpen(found.tab.panes.flatMap { opened(by: $0) }.map(closeName)) }
         if found.worker.joined {
             // It came on its own: let go, its tab, folder and branch left as they are.
             let close = req.args["close"] as? Bool ?? false
             return onMain {
                 guard let g = found.tab.group else { return ProjectTools.reply("\(found.worker.name) isn't in the project any more.") }
+                for pane in found.tab.panes { found.project.letGo[pane.paneID] = found.worker.name }
                 release(found.tab, from: g, in: found.column)
                 if close {
                     found.tab.terminateAll()
                     found.column.tabDidClose(found.tab)
                     AgentsRunning.shared.setNeedsRefresh()
-                    return ProjectTools.reply("Closed \(found.worker.name)'s tab and ended its session. It joined on its own, so its folder and branch stay as they are.")
+                    return ProjectTools.reply("Closed \(found.worker.name)'s tab and ended its session. It joined on its own, so its folder and branch stay as they are." + left)
                 }
-                return ProjectTools.reply("Let \(found.worker.name) go: it joined on its own, so its tab, folder and branch stay as they are (nothing was thrown away). To end its session and close its tab too, discard_worker it again with close: true.")
+                return ProjectTools.reply("Let \(found.worker.name) go: it joined on its own, so its tab, folder and branch stay as they are (nothing was thrown away). To end its session and close its tab too, close_tab \(found.worker.name)." + left)
             }
         }
         guard let wt = found.worker.worktree, let lead = found.leadFolder else {
             let name = found.worker.name, claims = found.worker.claims
             guard !claims.isEmpty else {
                 closeWorker(found)
-                return ProjectTools.reply("Closed \(name)'s tab. It worked in your folder with no files of its own, so whatever it changed there stays.")
+                return ProjectTools.reply("Closed \(name)'s tab. It worked in your folder with no files of its own, so whatever it changed there stays." + left)
             }
             // Its changes are mixed in with the Lead's: kept or put back only as asked.
             let changed = sh(ProjectReports.sharedChangedScript(claims: claims), in: found.project.folder, timeout: 20).out.split(separator: "\n").map(String.init)
             guard !changed.isEmpty else {
                 closeWorker(found)
-                return ProjectTools.reply("Closed \(name)'s tab. It worked in your folder and had changed none of its files.")
+                return ProjectTools.reply("Closed \(name)'s tab. It worked in your folder and had changed none of its files." + left)
             }
             let list = changed.prefix(20).joined(separator: ", ") + (changed.count > 20 ? " and \(changed.count - 20) more" : "")
             guard let revert = req.args["revert"] as? Bool else {
                 return ProjectTools.reply("\(name) works in your folder and has changed \(ProjectTools.plural(changed.count, "file")) of its own: \(list). Say what to do with them: discard_worker again with revert: true puts them back as your last commit has them (its new files removed), or revert: false keeps its changes there. Nothing was done yet.", error: true)
             }
             closeWorker(found)
-            guard revert else { return ProjectTools.reply("Closed \(name)'s tab. Its changes stay in your folder: \(list).") }
-            let left = sh(ProjectReports.revertScript(claims: claims), in: found.project.folder, timeout: 30).out.split(separator: "\n").map(String.init)
-            return ProjectTools.reply("Closed \(name)'s tab and put its files back as your last commit has them: \(list)." + (left.isEmpty ? "" : " These still differ: " + left.joined(separator: ", ") + "."))
+            guard revert else { return ProjectTools.reply("Closed \(name)'s tab. Its changes stay in your folder: \(list)." + left) }
+            let differ = sh(ProjectReports.revertScript(claims: claims), in: found.project.folder, timeout: 30).out.split(separator: "\n").map(String.init)
+            return ProjectTools.reply("Closed \(name)'s tab and put its files back as your last commit has them: \(list)." + (differ.isEmpty ? "" : " These still differ: " + differ.joined(separator: ", ") + ".") + left)
         }
-        return ProjectTools.reply(cleanUp(found, branch: wt.branch, lead: lead, merged: false))
+        return ProjectTools.reply(cleanUp(found, branch: wt.branch, lead: lead, merged: false) + left)
     }
 
     /// Closes a worker's tab and removes its worktree and branch; what was done, for the Lead.
@@ -1443,6 +1448,7 @@ enum Projects {
             p.pastUsage = p.pastUsage + w.usage.sum
             w.usage = ProjectUsage.Counter()
             removeForkCopies(w)
+            for x in tab.panes { p.letGo[x.paneID] = w.name }
             // Its collisions went with it, and any word of them not yet delivered.
             p.collisions.removeAll { $0.a == w.name || $0.b == w.name }
             p.pending.removeAll { ProjectCollisions.isAbout($0, worker: w.name) }

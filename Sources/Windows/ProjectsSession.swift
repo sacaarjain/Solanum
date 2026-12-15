@@ -36,6 +36,7 @@ struct SavedProject: Codable {
     var leadSession: String?
     var setup: String?
     var env: [String: String]?
+    var letGo: [String: String]?
 }
 
 extension Projects {
@@ -64,7 +65,8 @@ extension Projects {
             guard let p = ProjectBook.project(for: g), let lead = p.lead, let ti = panes.firstIndex(where: { $0 === lead }) else { continue }
             session.groups[i].project = SavedProject(name: p.name, folder: p.folder, ownsGroup: p.ownsGroup, leadTab: ti,
                                                      handoff: p.handoff.isEmpty ? nil : p.handoff, leadSession: p.leadSession,
-                                                     setup: p.setup.isEmpty ? nil : p.setup, env: p.env.isEmpty ? nil : p.env)
+                                                     setup: p.setup.isEmpty ? nil : p.setup, env: p.env.isEmpty ? nil : p.env,
+                                                     letGo: p.letGo.isEmpty ? nil : p.letGo)
         }
     }
 
@@ -80,6 +82,7 @@ extension Projects {
             p.leadSession = ps.leadSession
             p.setup = ps.setup ?? ""
             p.env = ps.env ?? [:]
+            p.letGo = ps.letGo ?? [:]
             made.append(p)
         }
         for (i, tab) in session.tabs.enumerated() {

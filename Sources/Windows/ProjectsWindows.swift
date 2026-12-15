@@ -504,6 +504,7 @@ enum Projects {
         if let found = ProjectBook.worker(pane) {
             // Its last one too: the Lead stays one.
             workerGone(found.worker, from: found.project)
+            found.project.letGo[pane.paneID] = found.worker.name
             found.project.workers.removeAll { $0 === found.worker }
         } else if let p = ProjectBook.led(by: pane) {
             // Its workers stay as tabs of their own.

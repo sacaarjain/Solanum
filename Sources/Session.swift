@@ -96,6 +96,7 @@ struct ProjectState: Codable {
     var leadSession: String?
     var setup: String?
     var env: [String: String]?
+    var letGo: [String: String]?
 }
 
 /// A tab's TabOpener, kept with the tab, and the command it was running (run again when it comes back).
@@ -229,7 +230,8 @@ extension TerminalWindowController {
                         gs.project = ProjectState(name: p.name, folder: p.folder, ownsGroup: p.ownsGroup, leadTab: ti,
                                                   leadPane: lead.panes.firstIndex { $0.paneID == p.leadPane } ?? 0,
                                                   handoff: p.handoff.isEmpty ? nil : p.handoff, leadSession: p.leadSession,
-                                                  setup: p.setup.isEmpty ? nil : p.setup, env: p.env.isEmpty ? nil : p.env)
+                                                  setup: p.setup.isEmpty ? nil : p.setup, env: p.env.isEmpty ? nil : p.env,
+                                                  letGo: p.letGo.isEmpty ? nil : p.letGo)
                     }
                     return gs
                 },
