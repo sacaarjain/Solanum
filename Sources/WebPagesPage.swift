@@ -63,7 +63,13 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         return "Web Pages · \(s.name)"
     }
 
-    var focusView: NSView { (current != nil && problems[current ?? ""] == nil ? web : nil) ?? notice }
+    /// What takes the keyboard when the user goes to this page (FileEditor.focus, a sheet closing): asking for it hands the
+    /// web view the keyboard, as only the user's doing can (PageWebView).
+    var focusView: NSView {
+        guard current != nil, problems[current ?? ""] == nil, let w = web else { return notice }
+        (w as? PageWebView)?.handOver()
+        return w
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -167,7 +173,10 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
             load(url, in: w, site: id)
         }
         refresh()
-        if !Headless.active, window?.firstResponder === bar, let w = web { window?.makeFirstResponder(w) }
+        if !Headless.active, window?.firstResponder === bar, let w = web {
+            (w as? PageWebView)?.handOver()
+            window?.makeFirstResponder(w)
+        }
     }
 
     /// Each site has its own cookies, cache and connections (WebSiteStore.dataStore): a certificate trusted for one site
@@ -179,7 +188,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         // The agent's own page here (open_page): its console caught for page_console.
         let agent = agentUse?.site == site.id
         if agent { AgentPageScripts.install(in: cfg.userContentController, relay: relay) }
-        let w = WKWebView(frame: webArea, configuration: cfg)
+        let w = PageWebView(frame: webArea, configuration: cfg)
         if agent { startConsole(w) }
         w.navigationDelegate = self
         w.uiDelegate = self
@@ -213,6 +222,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         case .success(let url): load(url, in: w, site: id)
         case .failure(let p): toast.show(.failed(t, p.message))
         }
+        (w as? PageWebView)?.handOver()
         window?.makeFirstResponder(w)
     }
 
@@ -650,6 +660,11 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         let sites = store.sites.map { "\($0.name)=\($0.url)\($0.pins.isEmpty ? "" : " pins=\($0.pins)")\($0.pinned ? " pinned" : "")" }
         var s = "web: sites [\(sites.joined(separator: ", "))] current=\(currentSite?.name ?? "-")"
         if let w = web { s += " url=\(w.url?.absoluteString ?? "-") title=\(w.title ?? "-") loading=\(w.isLoading) back=\(w.canGoBack)" }
+        // Where it is in the window, from its top left (for click-at).
+        if let w = web, let c = w.window?.contentView {
+            let r = w.convert(w.bounds, to: c)
+            s += " frame=\(Int(r.minX)),\(Int(c.bounds.height - r.maxY)),\(Int(r.width))x\(Int(r.height))"
+        }
         switch current.flatMap({ problems[$0] }) {
         case .trust(let a)?: s += " problem=trust \(a.host):\(a.port) \(a.fingerprint)\(a.changed ? " changed" : "")"
         case .unreachable(let u, let d)?: s += " problem=unreachable \(u) (\(d))"
@@ -1221,5 +1236,49 @@ final class WebSheetCanvas: PageCanvas {
         if e.keyCode == 53 { sheet?.cancel(); return }
         if e.keyCode == 36 { sheet?.submit(); return }
         super.keyDown(with: e)
+    }
+}
+
+/// A Web Pages web view, which takes the keyboard only from the user: a click in it, a key pressed while the keyboard is
+/// in its page (the address bar, Tab), or Solanum handing it over because the user went to its tab or site (handOver).
+/// Never because its page asked (an element's focus(), as sign-in pages do as they load and page_act's fill does), and
+/// never while it isn't showing: WebKit would make it the window's first responder even in a tab in the background or
+/// parked out of sight (AgentPages.layOut), and what the user typed into their terminal would go into the page.
+/// The refusal is the window's (TerminalNSWindow.makeFirstResponder), before anything resigns.
+final class PageWebView: WKWebView {
+    private var handedOver = false
+
+    /// Solanum gives this the keyboard now, for the user: good until this turn of the run loop ends.
+    func handOver() {
+        handedOver = true
+        DispatchQueue.main.async { [weak self] in self?.handedOver = false }
+    }
+
+    /// Whether it may take the keyboard now.
+    var mayTakeKeyboard: Bool { showing && (handedOver || fromUser) }
+
+    /// In a window, not hidden, and at least partly inside the window (not parked off where nothing shows).
+    private var showing: Bool {
+        guard let win = window, let content = win.contentView, !isHiddenOrHasHiddenAncestor else { return false }
+        return content.bounds.intersects(convert(bounds, to: content))
+    }
+
+    /// The event being handled is the user's, aimed here: a click in it, or a key pressed in its page.
+    private var fromUser: Bool {
+        guard let e = NSApp.currentEvent, e.window === window else { return false }
+        switch e.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown: return bounds.contains(convert(e.locationInWindow, from: nil))
+        case .keyDown:
+            guard let page = superview, let fr = window?.firstResponder as? NSView else { return false }
+            return fr.isDescendant(of: page)
+        default: return false
+        }
+    }
+
+    /// Debug aid (SOLANUM_DEBUG_PAGE_FOCUS=1): logs each time the window asks, and the answer.
+    func logAsk() {
+        guard ProcessInfo.processInfo.environment["SOLANUM_DEBUG_PAGE_FOCUS"] != nil else { return }
+        let e = NSApp.currentEvent
+        FileHandle.standardError.write("page focus: may=\(mayTakeKeyboard) showing=\(showing) handed=\(handedOver) event=\(e.map { "\($0.type.rawValue) at \(convert($0.locationInWindow, from: nil))" } ?? "none")\n".data(using: .utf8)!)
     }
 }
