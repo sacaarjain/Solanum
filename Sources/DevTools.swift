@@ -37,6 +37,16 @@ enum SelfTest {
             check("extensions: an empty pinned list pins nothing", Extensions.pinnedSet(installed: ["sleeper"], stored: []).isEmpty)
         }
         do {
+            // The page tools (AgentPages.swift): the scripts put in agents' pages parse, and what an agent may open is what
+            // Web Pages' own policy allows.
+            let bad = AgentPageScripts.syntaxProblems()
+            check("page tools: the scripts put in pages parse", bad.isEmpty, bad.joined(separator: "; "))
+            let asked = ["http://127.0.0.1:41010/", "localhost:3000", "https://example.com/a", "http://example.com", "http://10.0.0.2", "file:///etc/hosts", "data:text/html,x", "ws://localhost"]
+            let opened = asked.compactMap { a -> String? in if case .success(let u) = PageTools.address(a) { return u.absoluteString }; return nil }
+            check("page tools: agents open what Web Pages allows, and nothing else", opened == ["http://127.0.0.1:41010/", "http://localhost:3000", "https://example.com/a", "http://10.0.0.2"]
+                  && opened.allSatisfy { WebPagesView.policy(URL(string: $0)!) == .allow } && WebPagesView.policy(URL(string: "http://example.com")!) == .insecure, "\(opened)")
+        }
+        do {
             // Sleeper: points under a league's own scoring, with projections' kicking buckets matched to the league's.
             let scoring: [String: Double] = ["rec": 0.5, "rec_yd": 0.1, "rush_att": 0.2, "fgm_50_59": 5, "fgmiss": -1]
             check("sleeper scoring", Sleeper.points(["rec": 4, "rec_yd": 50, "rush_att": 10, "pass_yd": 300], scoring) == 9)
@@ -1036,6 +1046,23 @@ enum SnapshotHelper {
                 let action = actions[i]
                 if action.hasPrefix("sleep:") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + (Double(action.dropFirst(6)) ?? 0.5)) { run(i + 1) }
+                    return
+                }
+                if action.hasPrefix("tool:"), let pane = wc()?.activeTab?.focusedPane {
+                    // A Solanum MCP tool called from the active tab's pane: tool:<name>[:<json arguments>]. On a thread of
+                    // its own, as a call from the socket is (a page tool waits on WebKit, which answers on the main
+                    // thread); the next action waits for its answer.
+                    let rest = action.dropFirst(5)
+                    let name = String(rest.prefix { $0 != ":" })
+                    // Actions are split at commas, so the JSON's are written as "|".
+                    let json = rest.dropFirst(name.count + 1).replacingOccurrences(of: "|", with: ",")
+                    let args = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
+                    let line = ProjectTools.request(tool: name, args: args, pane: pane.paneID, ancestors: [])
+                    Thread.detachNewThread {
+                        let reply = ProjectTools.Request(line.dropLast()).flatMap { ProjectTools.parseReply(Projects.handle($0)) }
+                        FileHandle.standardError.write("tool \(name)\(reply?.error == true ? " (error)" : ""):\n\(reply?.text ?? "-")\n--\n".data(using: .utf8)!)
+                        DispatchQueue.main.async { run(i + 1) }
+                    }
                     return
                 }
                 defer { run(i + 1) }
@@ -2499,17 +2526,6 @@ enum SnapshotHelper {
                     if action.hasPrefix("agent-news:"), let i = Int(action.dropFirst(11)), c.focused.tabs.indices.contains(i) {
                         // News from tab i's agent, as if it finished while you were elsewhere (the ring on its dot).
                         c.focused.tabs[i].focusedPane.agentNote = AgentsRunning.Note(status: .done, prompt: nil, reply: nil, worked: 60)
-                    }
-                    if action.hasPrefix("tool:"), let pane = c.activeTab?.focusedPane {
-                        // A Solanum MCP tool called from the active tab's pane: tool:<name>[:<json arguments>].
-                        let rest = action.dropFirst(5)
-                        let name = String(rest.prefix { $0 != ":" })
-                        // Actions are split at commas, so the JSON's are written as "|".
-                        let json = rest.dropFirst(name.count + 1).replacingOccurrences(of: "|", with: ",")
-                        let args = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
-                        let line = ProjectTools.request(tool: name, args: args, pane: pane.paneID, ancestors: [])
-                        let reply = ProjectTools.Request(line.dropLast()).flatMap { ProjectTools.parseReply(Projects.handle($0)) }
-                        FileHandle.standardError.write("tool \(name)\(reply?.error == true ? " (error)" : ""):\n\(reply?.text ?? "-")\n--\n".data(using: .utf8)!)
                     }
                     if action.hasPrefix("project-report:"), let t = c.allTabs.first(where: { $0.worker?.name == String(action.dropFirst(15)) }),
                        let w = t.worker, let p = t.group?.project {

@@ -77,6 +77,13 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         observers.append(NotificationCenter.default.addObserver(forName: .solanumWebSitesChanged, object: nil, queue: .main) { [weak self] _ in
             self?.sitesChanged()
         })
+        // A page an agent opened (open_page) starts on its site, not the user's last.
+        if let use = Self.starting {
+            Self.starting = nil
+            agentUse = use
+            select(use.site)
+            return
+        }
         let start = store.lastSite.flatMap { store.site($0) } ?? store.sites.first
         if let start { select(start.id) } else { refresh() }
     }
@@ -86,6 +93,8 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
     deinit {
         observers.forEach(NotificationCenter.default.removeObserver)
         for w in webs.values { w.stopLoading() }
+        // An agent's page by address goes with its page.
+        for id in webs.keys where WebSiteStore.shared.isAgentSite(id) { WebSiteStore.shared.removeAgentSite(id) }
     }
 
     override var isFlipped: Bool { true }
@@ -149,7 +158,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
     func select(_ id: String) {
         guard let site = store.site(id) else { return }
         current = id
-        store.lastSite = id
+        if !store.isAgentSite(id) { store.lastSite = id }
         if webs[id] == nil, let url = store.lastURL[id] ?? site.address {
             let w = makeWebView(for: site)
             webs[id] = w
@@ -165,9 +174,13 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
     /// can't carry another over a connection they'd otherwise share, and signing out of one leaves the others.
     private func makeWebView(for site: WebSite) -> WKWebView {
         let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = WebSiteStore.dataStore(for: site.id)
+        cfg.websiteDataStore = store.dataStore(for: site)
         cfg.preferences.isElementFullscreenEnabled = true
+        // The agent's own page here (open_page): its console caught for page_console.
+        let agent = agentUse?.site == site.id
+        if agent { AgentPageScripts.install(in: cfg.userContentController, relay: relay) }
         let w = WKWebView(frame: webArea, configuration: cfg)
+        if agent { startConsole(w) }
         w.navigationDelegate = self
         w.uiDelegate = self
         w.allowsBackForwardNavigationGestures = true
@@ -233,7 +246,8 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
 
     /// Trusts the certificate the trust page shows, for this site's host and port, and loads the page again.
     func trustShown() {
-        guard let id = current, var site = currentSite, case .trust(let a)? = problems[id] else { return }
+        // An agent's page has no saved site to keep it for: the user trusts it on a site of their own.
+        guard let id = current, var site = currentSite, !store.isAgentSite(id), case .trust(let a)? = problems[id] else { return }
         site.trust(a.fingerprint, host: a.host, port: a.port)
         store.update(site)
         refusedCerts[id] = nil
@@ -379,6 +393,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
     func webView(_ w: WKWebView, didCommit navigation: WKNavigation!) {
         guard let id = siteId(of: w) else { return }
         if let url = w.url { store.lastURL[id] = url }
+        if consoles[ObjectIdentifier(w)] != nil { consoles[ObjectIdentifier(w)]?.add(level: "page", text: "loading \(w.url?.absoluteString ?? "-")") }
         bar.needsDisplay = true
     }
 
@@ -444,7 +459,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
                 }
                 if systemTrusted { return completionHandler(.performDefaultHandling, nil) }
                 guard let self, let fingerprint, let site = self.store.site(id) else { return completionHandler(.cancelAuthenticationChallenge, nil) }
-                if site.trusts(fingerprint, host: host, port: port) { return completionHandler(.useCredential, URLCredential(trust: trust)) }
+                if self.store.trusts(site, fingerprint, host: host, port: port) { return completionHandler(.useCredential, URLCredential(trust: trust)) }
                 let origin = WebSites.origin(host: host, port: port)
                 let ask = TrustAsk(url: URL(string: "https://\(origin)/")!, host: host, port: port, fingerprint: fingerprint, changed: site.pins[origin] != nil)
                 self.refusedCerts[id, default: [:]][origin] = ask
@@ -543,6 +558,92 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         }
     }
 
+    // MARK: Agents
+
+    /// What an agent opened on this page (open_page, AgentPages.swift): its site (one of its own for an address, or
+    /// the user's saved site), the agent's pane, the id the agent knows it by (its tab's, or "here"), and when.
+    struct AgentUse {
+        let site: String
+        let pane: String
+        let id: String
+        let opened: Date
+    }
+
+    /// The agent's page a page made now starts on (Extensions.showPage makes it).
+    static var starting: AgentUse?
+    private(set) var agentUse: AgentUse?
+    /// The agent's page's web view.
+    var agentWeb: WKWebView? { agentUse.flatMap { webs[$0.site] } }
+
+    /// Each agent's web view's console (page_console), and when it began.
+    private var consoles: [ObjectIdentifier: PageConsole] = [:]
+    private var consoleStart: [ObjectIdentifier: Date] = [:]
+    private lazy var relay = AgentPageScripts.Relay(self)
+
+    /// This page becomes the agent's, on its site (shown now), its console caught from here on.
+    func attachAgent(_ use: AgentUse) {
+        agentUse = use
+        select(use.site)
+        guard let w = webs[use.site], consoles[ObjectIdentifier(w)] == nil else { return }
+        AgentPageScripts.install(in: w.configuration.userContentController, relay: relay)
+        startConsole(w)
+        // The page already there gets it now; the next ones get it as they start.
+        w.evaluateJavaScript(AgentPageScripts.capture, completionHandler: nil)
+    }
+
+    /// Goes to `url` in the agent's web view.
+    func agentLoad(_ url: URL) {
+        guard let use = agentUse, let w = webs[use.site] else { return }
+        if current != use.site { select(use.site) }
+        load(url, in: w, site: use.site)
+    }
+
+    /// Shows the agent's site, if the user switched this page to another.
+    func showAgentSite() {
+        if let use = agentUse, current != use.site { select(use.site) }
+    }
+
+    private func startConsole(_ w: WKWebView) {
+        consoles[ObjectIdentifier(w)] = PageConsole()
+        consoleStart[ObjectIdentifier(w)] = Date()
+    }
+
+    /// A message from a page's console (AgentPageScripts.capture).
+    func consoleMessage(_ m: WKScriptMessage) {
+        guard let w = m.webView, consoles[ObjectIdentifier(w)] != nil, let d = m.body as? [String: Any] else { return }
+        var source = d["source"] as? String ?? ""
+        if source.isEmpty, !m.frameInfo.isMainFrame { source = "frame " + (m.frameInfo.request.url?.absoluteString ?? "") }
+        consoles[ObjectIdentifier(w)]?.add(level: d["level"] as? String ?? "log", text: d["text"] as? String ?? "", source: source)
+    }
+
+    /// The agent's console: what's new (or all of it), as lines, with how many were missed; nil if it isn't caught.
+    func readConsole(all: Bool, levels: Set<String>?) -> (text: String, count: Int, missed: Int)? {
+        guard let w = agentWeb, let start = consoleStart[ObjectIdentifier(w)], var c = consoles[ObjectIdentifier(w)] else { return nil }
+        let r = c.read(all: all, levels: levels)
+        consoles[ObjectIdentifier(w)] = c
+        return (PageConsole.format(r.entries, since: start), r.entries.count, r.missed)
+    }
+
+    /// How many of the agent's console entries there are so far, and how many of them are errors (to say what an action
+    /// brought).
+    var agentConsoleCounts: (all: Int, errors: Int) {
+        guard let w = agentWeb, let c = consoles[ObjectIdentifier(w)] else { return (0, 0) }
+        return (c.count, c.entries.filter { ["error", "uncaught", "rejection", "network"].contains($0.level) }.count)
+    }
+
+    /// What's wrong with the agent's page, in words for the agent, when it shows a notice instead of the page.
+    var agentProblem: String? {
+        guard let id = agentUse?.site else { return nil }
+        switch problems[id] {
+        case .trust(let a)?:
+            return "It shows Solanum's certificate notice instead of the page: \(WebSites.origin(host: a.host, port: a.port)) answered with a certificate macOS doesn't trust\(a.changed ? ", and not the one the user trusted there before" : "") (SHA-256 \(WebSites.displayFingerprint(a.fingerprint))). Agents can't trust certificates: ask the user to trust it for this address on one of their own saved Web Pages sites, or use an address whose certificate is trusted."
+        case .unreachable(let u, let d)?: return "It shows \"Can't reach\" instead of the page: nothing answered at \(u.absoluteString) (\(d))."
+        case .refused(let u)?: return "It shows a notice instead of the page: plain http:// isn't allowed to \(WebSites.host(of: u) ?? u.absoluteString), only to addresses on this machine or the local network; use https://."
+        case .failed(let u, let d)?: return "It shows a notice instead of the page: \(u.absoluteString) didn't load (\(d))."
+        case nil: return nil
+        }
+    }
+
     // MARK: Dev
 
     var devState: String {
@@ -564,6 +665,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
             while let x = v, Set(x.registeredDraggedTypes).isDisjoint(with: files) { v = x.superview }
             s += " drop-target=\(v.map { String(describing: type(of: $0)) } ?? "none") (hit \(root.hitTest(p).map { String(describing: type(of: $0)) } ?? "none"))"
         }
+        if let a = agentUse { s += " agent=\(a.id)\(store.isAgentSite(a.site) ? " (by address)" : " (saved site)")" }
         if let sheet { s += " sheet=\(sheet.devState)" }
         if !toast.isHidden { s += " toast=\(toast.devText)" }
         return s
@@ -613,6 +715,16 @@ final class WebBar: PageCanvas, DropdownAnchor, NSTextFieldDelegate {
         var x = pad
         let sites = page.store.sites
         var hidden: [WebSite] = []
+        // A page an agent opened by address: a chip of its own, first, as the one showing (it's in no list of sites).
+        if let s = page.currentSite, page.store.isAgentSite(s.id) {
+            let tw = min(220, PageCanvas.textWidth(s.name, bold)) + 38
+            let r = NSRect(x: x, y: 8, width: tw, height: 28)
+            fill(r, th.accent.withAlphaComponent(th.isDark ? 0.22 : 0.16), radius: 14)
+            stroke(r, th.accent.withAlphaComponent(0.55), radius: 14)
+            symbol("sparkles", NSRect(x: r.minX + 10, y: r.minY, width: 14, height: r.height), th.accent, size: 10, weight: .semibold)
+            text(s.name, bold, th.foreground, x: r.minX + 27, y: r.minY + 6, width: tw - 35)
+            x += tw + 6
+        }
         for (i, s) in sites.enumerated() {
             let on = s.id == page.current
             let tw = min(200, PageCanvas.textWidth(s.name, on ? bold : font)) + 38
@@ -661,7 +773,7 @@ final class WebBar: PageCanvas, DropdownAnchor, NSTextFieldDelegate {
             ("back", "chevron.left", (web?.canGoBack ?? false) || (problem && web?.url != nil), { [weak page] in page?.goBack() }),
             ("forward", "chevron.right", web?.canGoForward ?? false, { [weak page] in page?.goForward() }),
             ("reload", web?.isLoading == true ? "xmark" : "arrow.clockwise", web != nil, { [weak page] in page?.reload() }),
-            ("pin", page.currentSite?.pinned == true ? "pin.fill" : "pin", page.currentSite != nil, { [weak page] in
+            ("pin", page.currentSite?.pinned == true ? "pin.fill" : "pin", page.currentSite != nil && !page.store.isAgentSite(page.current), { [weak page] in
                 guard let page, let s = page.currentSite else { return }
                 page.setPinned(s.id, !s.pinned)
             }),
@@ -812,7 +924,11 @@ final class WebNotice: PageCanvas {
         switch page.problems[id] {
         case .trust(let a)?:
             let place = WebSites.origin(host: a.host, port: a.port)
-            if a.changed {
+            let agents = page.store.isAgentSite(id)
+            if agents {
+                head("lock.trianglebadge.exclamationmark", th.yellow, "This page's certificate isn't trusted")
+                say("An agent opened \(place), which answered with a certificate macOS doesn't trust, as a device's own self-signed certificate is. Agents can't trust certificates. If this is your device, save it as a site of your own (Add Site…) and trust its certificate there, after checking the fingerprint below: pages agents open at \(place) then accept that certificate too.")
+            } else if a.changed {
                 head("exclamationmark.shield.fill", th.red, "This site's certificate has changed")
                 say("You trusted a different certificate for \(place) before. If you didn't replace the certificate on that device, something else may be answering in its place: don't trust this one.")
             } else {
@@ -829,8 +945,8 @@ final class WebNotice: PageCanvas {
             let mono = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
             for (i, l) in lines.enumerated() { text(l, mono, th.foreground, x: box.minX + 12, y: box.minY + 9 + CGFloat(i) * 17, width: w - 24) }
             y = box.maxY + 18
-            let tw = button(a.changed ? "Trust the New Certificate for \(site.name)" : "Trust this certificate for \(site.name)", id: "trust", x: x, y: y, height: 32,
-                            symbol: "checkmark.shield", style: a.changed ? .danger : .primary) { [weak page] in page?.trustShown() }
+            let tw = agents ? -8 : button(a.changed ? "Trust the New Certificate for \(site.name)" : "Trust this certificate for \(site.name)", id: "trust", x: x, y: y, height: 32,
+                                          symbol: "checkmark.shield", style: a.changed ? .danger : .primary) { [weak page] in page?.trustShown() }
             button("Try Again", id: "retry", x: x + tw + 8, y: y, height: 32, style: .secondary) { [weak page] in page?.retry() }
             y += 32
         case .unreachable(let u, let detail)?:

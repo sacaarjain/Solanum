@@ -1436,6 +1436,7 @@ enum CoreSelfTest {
             windowsProjects(results)
             projectEngine(results)
             webSites(results)
+            pageTools(results)
         }
     }
 
