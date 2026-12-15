@@ -1,7 +1,7 @@
 import AppKit
 
 // The agents and files-changed pills as a thin strip down the window's right edge (Settings › Pills go › Edge strip),
-// taking 14 points from the terminals instead of covering their top right: a dot for each agent running in Solanum (in
+// as deep as the status bar along the bottom, instead of covering the terminals' top right: a dot for each agent running in Solanum (in
 // its state's color, ringed when it has news, half orange while what it left running runs), and under a rule, a bar
 // for what the focused pane's latest prompt changed (green and red in proportion to the lines added and removed) with
 // how many files and, sideways under it, the lines added and removed. Clicking the dots opens the agents' list, as the
@@ -13,11 +13,14 @@ import AppKit
 // Everything above that line scrolls when it's taller than the room.
 
 final class EdgeStripView: PageCanvas {
-    /// The strip's own width (it also takes the gap at the terminals' right).
-    static let width: CGFloat = 14
-    private static let dot: CGFloat = 7
-    private static let step: CGFloat = 14
-    private static let countFont = NSFont.systemFont(ofSize: 9, weight: .bold)
+    /// The strip's own width, the status bar's height, so the cards end as far from the window's right edge as from its
+    /// bottom (it also takes the gap at the terminals' right, as the status bar has the gap over it).
+    static let width: CGFloat = StatusBarView.height
+    private static let dot: CGFloat = 8
+    private static let step: CGFloat = 17
+    private static let countFont = NSFont.systemFont(ofSize: 10.5, weight: .bold)
+    /// The marks over the dots and the files' bar: their size, the square they're in, and the room down to what's under.
+    private static let markSize: CGFloat = 13, markBox: CGFloat = 18, markStep: CGFloat = 25
 
     private let card = FrostedCard()
     private let summary = EdgeSummaryCanvas()
@@ -238,8 +241,8 @@ final class EdgeStripView: PageCanvas {
     // MARK: The extensions and the scrolling
 
     /// An extension's icon, the square it's lit in when pointed at, and the room between two.
-    private static let extIcon: CGFloat = 12
-    private static let extCell: CGFloat = 16
+    private static let extIcon: CGFloat = 18
+    private static let extCell: CGFloat = 24
     private static let extGap: CGFloat = 4
     /// How far the scrolling part has scrolled down, and how tall it was when last drawn.
     private var scroll: CGFloat = 0
@@ -383,7 +386,7 @@ final class EdgeStripView: PageCanvas {
     override func render() -> CGFloat {
         let r = bounds
         // The strip's own column, centered in its width (which takes in the gap beside the terminals).
-        let cx = (r.minX + Self.width / 2 + 3).rounded()
+        let cx = r.midX.rounded()
         // At the very bottom, the Extensions button; over it the pinned extensions' icons, the first nearest it, with a
         // line over the topmost: a click on one opens its page above the tab's terminal.
         let exts = tiles
@@ -395,7 +398,7 @@ final class EdgeStripView: PageCanvas {
             extensionsButtonRect = button
             if !measuring {
                 if hover == id { fill(button.insetBy(dx: -1, dy: -1), th.foreground.withAlphaComponent(isPressed(id) ? 0.2 : 0.12), radius: 5) }
-                symbol("puzzlepiece.extension", button, hover == id ? th.accent : th.dimText, size: 10, weight: .semibold)
+                symbol("puzzlepiece.extension", button, hover == id ? th.accent : th.dimText, size: Self.markSize, weight: .semibold)
             }
             hit(NSRect(x: 0, y: button.minY - Self.extGap / 2, width: r.width, height: button.height + Self.extGap + 4), id) { [weak self] in self?.showExtensions() }
             y -= Self.extCell + Self.extGap
@@ -416,7 +419,7 @@ final class EdgeStripView: PageCanvas {
                 y -= Self.extCell + Self.extGap
             }
             let line = y + Self.extCell + Self.extGap - 7
-            fill(NSRect(x: cx - 5, y: line, width: 10, height: 1), th.dimText.withAlphaComponent(0.45))
+            fill(NSRect(x: cx - 7, y: line, width: 14, height: 1), th.dimText.withAlphaComponent(0.45))
             roomEnd = line - 3
         }
         room = NSRect(x: 0, y: 0, width: r.width, height: max(0, roomEnd))
@@ -479,8 +482,8 @@ final class EdgeStripView: PageCanvas {
         var y: CGFloat = 8
         // The agents' mark over the dots, whichever agents they are: the sparkles, in the theme's accent.
         if !list.isEmpty {
-            if !measuring { symbol("sparkles", NSRect(x: cx - 7, y: y, width: 14, height: 14), th.accent, size: 10, weight: .semibold) }
-            y += 20
+            if !measuring { symbol("sparkles", NSRect(x: cx - Self.markBox / 2, y: y, width: Self.markBox, height: Self.markBox), th.accent, size: Self.markSize, weight: .semibold) }
+            y += Self.markStep
         }
         // Every dot, however many: past the room, the strip scrolls.
         let shownTally = tally
@@ -508,7 +511,7 @@ final class EdgeStripView: PageCanvas {
             }
             if run.fold != nil, run.spots.count > 1 { y = end + Self.spotGap }
             if let g = run.group {
-                fill(NSRect(x: cx + Self.dot / 2 + 3, y: top, width: 2, height: end - top), g.color.color.withAlphaComponent(0.9), radius: 1)
+                fill(NSRect(x: cx + Self.dot / 2 + 4, y: top, width: 2, height: end - top), g.color.color.withAlphaComponent(0.9), radius: 1)
             }
             if run.fold != nil { anyFold = true }
         }
@@ -517,7 +520,7 @@ final class EdgeStripView: PageCanvas {
         var handle: NSRect?
         let dotsEnd = y
         if anyFold {
-            let a = NSRect(x: cx - 4, y: y - Self.spotGap + 6, width: 8, height: 4)
+            let a = NSRect(x: cx - 5, y: y - Self.spotGap + 7, width: 10, height: 5)
             if !measuring {
                 let flip = 1 - 2 * Self.openness()      // 1 pointing down, 0 flat, -1 pointing up
                 let half = a.height / 2 * flip
@@ -537,7 +540,7 @@ final class EdgeStripView: PageCanvas {
         // This tab's agent: a short bar at its left, gliding to another as you go from tab to tab.
         if !measuring {
             moveBar(to: barY)
-            if let b = barNow { fill(NSRect(x: cx - Self.dot / 2 - 5, y: b, width: 2, height: Self.dot), th.accent, radius: 1) }
+            if let b = barNow { fill(NSRect(x: cx - Self.dot / 2 - 6, y: b, width: 2, height: Self.dot), th.accent, radius: 1) }
         }
         // The dots, together: a click opens the agents' list (as the pill did), to pick one there; the handle under them
         // folds the projects or opens them out.
@@ -547,19 +550,19 @@ final class EdgeStripView: PageCanvas {
         if let handle { scrolledHit(handle, "fold") { [weak self] in self?.toggleFold() } }
         if let t = shownTally {
             if !list.isEmpty {
-                fill(NSRect(x: cx - 3, y: y + 2, width: 6, height: 1), th.dimText.withAlphaComponent(0.5))
+                fill(NSRect(x: cx - 5, y: y + 2, width: 10, height: 1), th.dimText.withAlphaComponent(0.5))
                 y += 11
             }
             // The files-changed pill's mark over the bar, as the pill had it.
-            if !measuring { symbol("doc.text.magnifyingglass", NSRect(x: cx - 7, y: y, width: 14, height: 14), th.accent, size: 10, weight: .semibold) }
-            y += 20
+            if !measuring { symbol("doc.text.magnifyingglass", NSRect(x: cx - Self.markBox / 2, y: y, width: Self.markBox, height: Self.markBox), th.accent, size: Self.markSize, weight: .semibold) }
+            y += Self.markStep
             let added = CGFloat(t.added), removed = CGFloat(t.removed)
-            let bar = NSRect(x: cx - 1.5, y: y, width: 3, height: 38)
+            let bar = NSRect(x: cx - 2, y: y, width: 4, height: 42)
             if !measuring {
                 let total = added + removed
                 let greenH = total > 0 ? (bar.height * added / total).rounded() : bar.height
                 NSGraphicsContext.saveGraphicsState()
-                NSBezierPath(roundedRect: bar, xRadius: 1.5, yRadius: 1.5).addClip()
+                NSBezierPath(roundedRect: bar, xRadius: 2, yRadius: 2).addClip()
                 fill(NSRect(x: bar.minX, y: bar.minY, width: bar.width, height: greenH), total > 0 ? th.green : th.dimText)
                 fill(NSRect(x: bar.minX, y: bar.minY + greenH, width: bar.width, height: bar.height - greenH), th.red)
                 NSGraphicsContext.restoreGraphicsState()
@@ -573,7 +576,7 @@ final class EdgeStripView: PageCanvas {
             let minus = NSAttributedString(string: " −\(Int(removed))", attributes: [.font: Self.countFont, .foregroundColor: th.red])
             let both = NSMutableAttributedString(attributedString: plus)
             both.append(minus)
-            let top = bar.maxY + 20
+            let top = bar.maxY + 22
             if !measuring, let ctx = NSGraphicsContext.current?.cgContext {
                 ctx.saveGState()
                 // Turned a quarter clockwise, the line's baseline is `ascender` left of where it starts: its ink's
@@ -585,7 +588,7 @@ final class EdgeStripView: PageCanvas {
                 ctx.restoreGState()
             }
             let runLength = ceil(plus.size().width + minus.size().width)
-            let spot = NSRect(x: 0, y: bar.minY - 24, width: r.width, height: top + runLength + 4 - (bar.minY - 24))
+            let spot = NSRect(x: 0, y: bar.minY - Self.markStep - 4, width: r.width, height: top + runLength + 4 - (bar.minY - Self.markStep - 4))
             scrolledHit(spot, "files", t.open)
             y = spot.maxY
         }

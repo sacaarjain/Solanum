@@ -3,7 +3,7 @@ import Foundation
 import WinSDK
 
 // The agents and files-changed pills as a thin strip down the window's right edge (Settings › Pills go › Edge strip), as
-// on the Mac (EdgeStrip.swift there), taking 14 points from the terminals instead of covering their top right: a dot for
+// on the Mac (EdgeStrip.swift there), as deep as the status bar, instead of covering the terminals' top right: a dot for
 // each agent running in Solanum, in tab order, a group's together beside a line in its chip's color (in the color of the
 // state it shows, ringed when it has news, half orange while what it left running runs), a short bar at the left of the
 // dot of this tab's agent, gliding as you go from tab to tab; a project with workers folds into its Lead's dot unless the
@@ -17,11 +17,14 @@ import WinSDK
 // the Extensions button.
 
 final class EdgeStrip {
-    /// The strip's column at 100%, and the room it takes at the window's edge: the column and, as the Mac's, the gap beside
-    /// the terminals (its icons 10 points in from the window's edge, clear of it).
-    static let width: Float = 14
-    static let frameWidth: Float = width + 3
-    private static let dot: Float = 7, step: Float = 14
+    /// The room it takes at the window's edge at 100%: the status bar's height, so the cards (which end `cardGap` short of
+    /// each) are as far from the window's right edge as from its bottom, as on the Mac.
+    static let frameWidth: Float = 26
+    private static let cardGap: Float = 3
+    private static let dot: Float = 8, step: Float = 17
+    private static let count: Float = 10.5, countH: Float = 14
+    /// The marks over the dots and the files' bar: their size, the square they're in, and the room down to what's under.
+    private static let markSize: Float = 13, markBox: Float = 18, markStep: Float = 25
     private static let lineH: Float = 30
     /// How far a news line slides in from, and how long it takes.
     private static let slide: Float = 48, slideTime = 0.3
@@ -125,7 +128,7 @@ final class EdgeStrip {
     /// The room between two dots, and the extra between runs while the projects are open.
     private static let spotGap: Float = step - dot, runGap: Float = 5
     /// An icon at the foot, the square it's lit in, and the room between two.
-    private static let extIcon: Float = 12, extCell: Float = 16, extGap: Float = 4
+    private static let extIcon: Float = 18, extCell: Float = 24, extGap: Float = 4
     static let extensionsButton = "extensions"
 
     /// The strip in `strip`, and the news over `terminal` (the focused tab's), unless a panel's open. `files`: the focused tab's latest prompt's changes, if they show.
@@ -134,12 +137,12 @@ final class EdgeStrip {
         strip = r
         let p = PanelPaint(canvas: canvas, scale: s), c = canvas.raw, fg = TerminalPalette.foreground
         let agents = AppSettings.shared.agentsPill && !entries.isEmpty
-        // The column's middle: 10 points past the terminals' cards (which end 3 short of the strip), as on the Mac.
-        let cx = (r.x + 7 * s).rounded()
+        // Midway between the terminals' cards (which end a little short of the strip) and the window's edge, as on the Mac.
+        let cx = (r.x + (Self.frameWidth - Self.cardGap) / 2 * s).rounded()
         // A count across the strip, its middle on the dots' and the bar's (labels start at their rectangle's left).
         func centered(_ text: String, _ top: Float, _ alpha: Float) {
-            let u = Array(text.utf16), w = sol_canvas_measure_label(c, u, Int32(u.count), 9 * s, 1)
-            sol_canvas_draw_label(c, cx - w / 2, top, w + 2, 12 * s, u, Int32(u.count), 9 * s, 1, fg, alpha)
+            let u = Array(text.utf16), w = sol_canvas_measure_label(c, u, Int32(u.count), Self.count * s, 1)
+            sol_canvas_draw_label(c, cx - w / 2, top, w + 2, Self.countH * s, u, Int32(u.count), Self.count * s, 1, fg, alpha)
         }
         // At the very bottom, the Extensions button; over it the pinned sites' icons (Web Pages' shortcuts), the first
         // nearest it, with a line over the topmost.
@@ -151,7 +154,7 @@ final class EdgeStrip {
             let button = UIRect(x: cx - cell / 2, y: y, width: cell, height: cell)
             let id = Self.extensionsButton
             if hover == id { p.fill(UIRect(x: button.x - s, y: button.y - s, width: button.width + 2 * s, height: button.height + 2 * s), fg, 0.12, radius: 5) }
-            p.icon(0xEA86, button, pixels: 10, color: hover == id ? TerminalPalette.accent : nil, alpha: hover == id ? 1 : 0.6)
+            p.icon(0xEA86, button, pixels: Self.markSize, color: hover == id ? TerminalPalette.accent : nil, alpha: hover == id ? 1 : 0.6)
             hits.append((UIRect(x: r.x, y: button.y - gap / 2, width: r.width, height: button.height + gap + 4 * s), id, { [weak self] in
                 self?.openExtensions(button)
             }))
@@ -166,17 +169,17 @@ final class EdgeStrip {
                 y -= cell + gap
             }
             let line = y + cell + gap - 7 * s
-            p.fill(UIRect(x: cx - 5 * s, y: line, width: 10 * s, height: max(1, s.rounded())), fg, 0.25)
+            p.fill(UIRect(x: cx - 7 * s, y: line, width: 14 * s, height: max(1, s.rounded())), fg, 0.25)
             roomEnd = line - 3 * s
         }
         var y = r.y + 8 * s
         // The agents' mark over the dots, as the pill has it.
         if agents {
-            PromptChangesPanel.sparkles(p, UIRect(x: cx - 6 * s, y: y, width: 12 * s, height: 12 * s), color: TerminalPalette.accent)
-            y += 20 * s
+            PromptChangesPanel.sparkles(p, UIRect(x: cx - 8 * s, y: y + s, width: 16 * s, height: 16 * s), color: TerminalPalette.accent)
+            y += Self.markStep * s
         }
         // Room for the dots above the files' bar (and its mark) and the icons at the foot.
-        let budget = max(0, roomEnd - y - (files == nil ? 24 : 150) * s)
+        let budget = max(0, roomEnd - y - (files == nil ? 28 : 172) * s)
         let runs = agents ? AgentsRunning.runs(open: Self.allOpen || Self.folding.map { !$0.opening } == true) : []
         let open = Self.openness()
         let mine = here.map(ObjectIdentifier.init)
@@ -205,7 +208,7 @@ final class EdgeStrip {
                 y = (i == 0 ? at + Self.dot * s : top + (y - top) + Self.dot * s) + Self.spotGap * s
             }
             if run.fold != nil, run.spots.count > 1 { y = end + Self.spotGap * s }
-            if let g = run.group, end > top { p.fill(UIRect(x: cx + Self.dot * s / 2 + 3 * s, y: top, width: 2 * s, height: end - top), g.color.rgb, 0.9, radius: 1) }
+            if let g = run.group, end > top { p.fill(UIRect(x: cx + Self.dot * s / 2 + 4 * s, y: top, width: 2 * s, height: end - top), g.color.rgb, 0.9, radius: 1) }
             if run.fold != nil { anyFold = true }
         }
         dotsDrawn = drawn
@@ -219,7 +222,7 @@ final class EdgeStrip {
         let dotsEnd = y
         var handle: UIRect?
         if anyFold {
-            let a = UIRect(x: cx - 4 * s, y: y - Self.spotGap * s + 6 * s, width: 8 * s, height: 4 * s)
+            let a = UIRect(x: cx - 5 * s, y: y - Self.spotGap * s + 7 * s, width: 10 * s, height: 5 * s)
             let flip = 1 - 2 * open       // 1 pointing down, 0 flat, -1 pointing up
             let half = a.height / 2 * flip, mid = a.y + a.height / 2
             let xy: [Float] = [a.x, mid - half, a.x + a.width / 2, mid + half, a.maxX, mid - half]
@@ -229,7 +232,7 @@ final class EdgeStrip {
         }
         // This tab's agent: a short bar at its left, gliding to another as you go from tab to tab.
         moveBar(to: barY)
-        if let b = barNow { p.fill(UIRect(x: cx - Self.dot * s / 2 - 5 * s, y: r.y + b, width: 2 * s, height: Self.dot * s), TerminalPalette.accent, 1, radius: 1) }
+        if let b = barNow { p.fill(UIRect(x: cx - Self.dot * s / 2 - 6 * s, y: r.y + b, width: 2 * s, height: Self.dot * s), TerminalPalette.accent, 1, radius: 1) }
         // The dots, together: a click opens the agents' list (as the pill did), to pick one there; the handle under them
         // folds the projects or opens them out.
         if agents {
@@ -238,28 +241,28 @@ final class EdgeStrip {
         if let handle { hits.append((handle, "fold", { Self.toggleFold() })) }
         if let files {
             if agents {
-                p.fill(UIRect(x: cx - 3 * s, y: y + 2 * s, width: 6 * s, height: max(1, s.rounded())), fg, 0.3)
+                p.fill(UIRect(x: cx - 5 * s, y: y + 2 * s, width: 10 * s, height: max(1, s.rounded())), fg, 0.3)
                 y += 11 * s
             }
             let top = y
             // The files-changed pill's mark over the bar, as the pill had it.
-            p.icon(0xE8A5, UIRect(x: cx - 7 * s, y: y, width: 14 * s, height: 14 * s), pixels: 10, color: TerminalPalette.accent)
-            y += 20 * s
+            p.icon(0xE8A5, UIRect(x: cx - Self.markBox / 2 * s, y: y, width: Self.markBox * s, height: Self.markBox * s), pixels: Self.markSize, color: TerminalPalette.accent)
+            y += Self.markStep * s
             let added = Float(files.map(\.added).reduce(0, +)), removed = Float(files.map(\.removed).reduce(0, +))
-            let bar = UIRect(x: cx - 1.5 * s, y: y, width: 3 * s, height: 38 * s)
+            let bar = UIRect(x: cx - 2 * s, y: y, width: 4 * s, height: 42 * s)
             let total = added + removed
             let greenH = total > 0 ? (bar.height * added / total).rounded() : bar.height
-            p.fill(UIRect(x: bar.x, y: bar.y, width: bar.width, height: greenH), total > 0 ? TerminalPalette.ansi[2] : fg, total > 0 ? 1 : 0.4, radius: 1.5)
-            if bar.height - greenH > 0 { p.fill(UIRect(x: bar.x, y: bar.y + greenH, width: bar.width, height: bar.height - greenH), TerminalPalette.ansi[1], 1, radius: 1.5) }
+            p.fill(UIRect(x: bar.x, y: bar.y, width: bar.width, height: greenH), total > 0 ? TerminalPalette.ansi[2] : fg, total > 0 ? 1 : 0.4, radius: 2)
+            if bar.height - greenH > 0 { p.fill(UIRect(x: bar.x, y: bar.y + greenH, width: bar.width, height: bar.height - greenH), TerminalPalette.ansi[1], 1, radius: 2) }
             y = bar.maxY + 4 * s
             centered("\(files.count)", y, 1)
-            y += 16 * s
+            y += 18 * s
             // Under the count, sideways (read top to bottom), as on the Mac: the lines added, then removed, on one line
             // turned a quarter clockwise and centered across the strip (the digits sit half a point low in their line).
-            let lineHeight = 12 * s
+            let lineHeight = Self.countH * s
             for (text, color) in [("+\(Int(added))", TerminalPalette.ansi[2]), (" −\(Int(removed))", TerminalPalette.ansi[1])] {
-                let u = Array(text.utf16), w = sol_canvas_measure_label(c, u, Int32(u.count), 9 * s, 1).rounded(.up)
-                sol_canvas_draw_label_turned(c, cx + lineHeight / 2 + 0.5 * s, y, w + 2, lineHeight, u, Int32(u.count), 9 * s, 1, color, 1)
+                let u = Array(text.utf16), w = sol_canvas_measure_label(c, u, Int32(u.count), Self.count * s, 1).rounded(.up)
+                sol_canvas_draw_label_turned(c, cx + lineHeight / 2 + 0.5 * s, y, w + 2, lineHeight, u, Int32(u.count), Self.count * s, 1, color, 1)
                 y += w
             }
             y += 4 * s
