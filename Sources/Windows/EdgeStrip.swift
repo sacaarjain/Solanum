@@ -17,8 +17,10 @@ import WinSDK
 // the Extensions button.
 
 final class EdgeStrip {
-    /// The strip's width at 100%.
+    /// The strip's column at 100%, and the room it takes at the window's edge: the column and, as the Mac's, the gap beside
+    /// the terminals (its icons 10 points in from the window's edge, clear of it).
     static let width: Float = 14
+    static let frameWidth: Float = width + 3
     private static let dot: Float = 7, step: Float = 14
     private static let lineH: Float = 30
     /// How far a news line slides in from, and how long it takes.
@@ -132,7 +134,8 @@ final class EdgeStrip {
         strip = r
         let p = PanelPaint(canvas: canvas, scale: s), c = canvas.raw, fg = TerminalPalette.foreground
         let agents = AppSettings.shared.agentsPill && !entries.isEmpty
-        let cx = (r.x + r.width / 2).rounded()
+        // The column's middle: 10 points past the terminals' cards (which end 3 short of the strip), as on the Mac.
+        let cx = (r.x + 7 * s).rounded()
         // A count across the strip, its middle on the dots' and the bar's (labels start at their rectangle's left).
         func centered(_ text: String, _ top: Float, _ alpha: Float) {
             let u = Array(text.utf16), w = sol_canvas_measure_label(c, u, Int32(u.count), 9 * s, 1)
@@ -142,8 +145,9 @@ final class EdgeStrip {
         // nearest it, with a line over the topmost.
         var roomEnd = r.maxY
         do {
+            // 8 points over the foot of the terminals' cards (3 over the status bar), as the Mac's strip ends with them.
             let cell = Self.extCell * s, gap = Self.extGap * s
-            var y = r.maxY - 8 * s - cell
+            var y = r.maxY - (3 * s).rounded() - 8 * s - cell
             let button = UIRect(x: cx - cell / 2, y: y, width: cell, height: cell)
             let id = Self.extensionsButton
             if hover == id { p.fill(UIRect(x: button.x - s, y: button.y - s, width: button.width + 2 * s, height: button.height + 2 * s), fg, 0.12, radius: 5) }
@@ -380,6 +384,9 @@ enum ExtensionTiles {
         /// A site's address ("" for an extension).
         let url: String
     }
+
+    /// Web Pages' own icon, which opens its page.
+    static let webPagesTile = "ext." + WindowsExtensions.webPages.id
 
     static func list() -> [Tile] {
         var out = WindowsExtensions.catalog.filter { WindowsExtensions.isPinned($0.id) }.map { Tile(id: "ext.\($0.id)", name: $0.name, url: "") }

@@ -170,7 +170,8 @@ struct ChatPaint {
             case let .link(t, id, r, pixels):
                 guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
                 label(t, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), pixels: pixels,
-                      color: hover == id ? ChatLook.fg : TerminalPalette.accent)
+                      // The question card's "answer in the terminal" is dim, as the Mac's; the others in the accent.
+                      color: hover == id ? ChatLook.fg : id == "terminal" ? ChatLook.dim : TerminalPalette.accent)
             case let .imageTag(n, r):
                 guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
                 imageTag(n, in: UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height))

@@ -41,6 +41,8 @@ final class AgentsRunning {
         var shownState: AgentStatus? = nil
         /// Its tab's group (a project's, or one of the user's): the pill and the edge strip keep a group's dots together.
         weak var cluster: TabGroup? = nil
+        /// A worker done with work to review: the pill counts it "ready", as the Mac's.
+        var ready = false
 
         /// What it's still waiting on, stopped (see AgentHold): a project's entry is its Lead's.
         var hold: AgentHold? { info.status == .done ? pane?.hold : nil }
@@ -238,11 +240,12 @@ final class AgentsRunning {
                 if p.agentNote != nil, window.isWatching(p) || info.status == .working { p.agentNote = nil }
                 list.append(Entry(pane: p, info: info, note: p.agentNote, title: p.tabTitle,
                                   group: p.group.map { ($0.name, $0.color.rgb) }, window: w + 1, tasks: tasks(of: p),
-                                  shownState: p.shownStatus, cluster: p.group))
+                                  shownState: p.shownStatus, cluster: p.group,
+                                  ready: ProjectBook.worker(p).map { AgentRailStatus.ready(AgentRail.facts(of: $0.worker)) } ?? false))
             }
         }
         // (A worker's state, which folding hides, still shows on the Agents side and its tab: their holds are in the signature.)
-        let holds = list.map { "\($0.pane?.hold?.label ?? "")\($0.shown)\($0.tasks.count)" }.joined(separator: ",")
+        let holds = list.map { "\($0.pane?.hold?.label ?? "")\($0.shown)\($0.tasks.count)\($0.ready)" }.joined(separator: ",")
         // Every agent's background tasks are looked for, workers' too (folded into their Lead's entry below).
         let panes = list.compactMap(\.pane)
         all = list
@@ -333,7 +336,7 @@ final class AgentsRunning {
 
     /// As that, but stopped ones still waiting (see AgentHold) aren't counted done: "1 running a command", "1 agent
     /// waiting on workers".
-    static func label(_ entries: [Entry]) -> String { AgentSummary.label(entries.map(\.shown), holds: entries.map { _ in nil }) }
+    static func label(_ entries: [Entry]) -> String { AgentSummary.label(entries.map(\.shown), holds: entries.map { _ in nil }, ready: entries.map(\.ready)) }
 
     /// "T1 finished · 4m 23s", "T2 needs you".
     static func announcement(_ n: Note, _ pane: TerminalPane) -> String {

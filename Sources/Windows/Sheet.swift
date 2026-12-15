@@ -124,25 +124,18 @@ final class Sheet {
         let measure = SheetPaint(sheet: self, canvas: canvas, scale: s, x: 0, y: 0, width: cw / s, measuring: true)
         footerTop = nil
         let contentHeight = (content?(measure) ?? 0) * s
-        let footer = footerTop
         card = UIRect(x: ((w - cw) / 2).rounded(), y: max((20 * s).rounded(), ((h - contentHeight) / 2.4).rounded()), width: cw, height: contentHeight.rounded())
 
-        // The window behind dims; the card, its shadow, and the strip its buttons sit on.
+        // The window behind dims; the card and its shadow, one color throughout as the Mac's (no strip under its buttons).
         sol_canvas_fill_rect(c, 0, 0, w, h, 0x000000, TerminalPalette.isDark ? 0.45 : 0.3)
-        let r = card, radius = 8 * s
-        for k in 1...3 {
+        // As the Mac's: 14-point corners, a deep soft shadow below it, a faint outline.
+        let r = card, radius = 14 * s
+        for k in 1...4 {
             let k = Float(k)
-            sol_canvas_fill_rounded(c, r.x - k * 2 * s, r.y - k * s + 6 * s, r.width + k * 4 * s, r.height + k * 4 * s, radius + k * 2 * s, 0x000000, 0.08)
+            sol_canvas_fill_rounded(c, r.x - k * 3 * s, r.y - k * 2 * s + 10 * s, r.width + k * 6 * s, r.height + k * 6 * s, radius + k * 3 * s, 0x000000, 0.07)
         }
         sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, radius, Sheet.body, 1)
-        if let f = footer {
-            let top = (r.y + f * s).rounded()
-            sol_canvas_push_clip(c, r.x, top, r.width, r.maxY - top)
-            sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, radius, Sheet.strip, 1)
-            sol_canvas_pop_clip(c)
-            sol_canvas_fill_rect(c, r.x, top, r.width, 1, fg, 0.08)
-        }
-        sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, radius, fg, 0.12, 1)
+        sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, radius, fg, TerminalPalette.isDark ? 0.14 : 0.16, 1)
 
         hits = []
         testErrors = []
@@ -154,7 +147,8 @@ final class Sheet {
         if let f = focused, f.rect == nil { focused = fields.first { $0.rect != nil } }
     }
 
-    static var body: UInt32 { TerminalPalette.mix(TerminalPalette.foreground, TerminalPalette.background, TerminalPalette.isDark ? 0.07 : 0.0) }
+    /// The Mac's card: the background a little toward white (toward black, on a light theme).
+    static var body: UInt32 { TerminalPalette.mix(TerminalPalette.isDark ? 0xFFFFFF : 0x000000, TerminalPalette.background, TerminalPalette.isDark ? 0.07 : 0.02) }
     static var strip: UInt32 { TerminalPalette.mix(0x000000, body, TerminalPalette.isDark ? 0.18 : 0.04) }
 
     /// Where the focused field's caret is, in the window, for the system caret (which places an IME's window there).
@@ -531,9 +525,9 @@ final class SheetPaint {
     enum Align { case left, center, right }
 
     /// A width of text, in points.
-    func measure(_ s: String, pixels: Float = 13, semibold: Bool = false) -> Float {
+    func measure(_ s: String, pixels: Float = 13, semibold: Bool = false, mono: Bool = false) -> Float {
         let units = Array(s.utf16)
-        return sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels * scale, semibold ? 1 : 0) / scale
+        return sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels * scale, (semibold ? 1 : 0) | (mono ? 4 : 0)) / scale
     }
 
     /// A rectangle filled (`r` in the window's pixels; the radius in points).
@@ -545,14 +539,15 @@ final class SheetPaint {
 
     /// A line of text from (x, y), cut with "…" to `width`. Its width, in points.
     @discardableResult
+    /// `mono`: in the monospaced font, as the Mac's sheets show branches, folders and what removing one loses.
     func text(_ s: String, x: Float, y: Float, width w: Float, pixels: Float = 13, semibold: Bool = false, color: UInt32? = nil,
-              alpha: Float = 1, align: Align = .left) -> Float {
-        let units = Array(s.utf16)
-        let tw = min(sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels * scale, semibold ? 1 : 0) / scale, w)
+              alpha: Float = 1, align: Align = .left, mono: Bool = false) -> Float {
+        let units = Array(s.utf16), flags: Int32 = (semibold ? 1 : 0) | (mono ? 4 : 0)
+        let tw = min(sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels * scale, flags) / scale, w)
         guard !measuring, w > 0, !s.isEmpty else { return tw }
         let dx: Float = align == .left ? 0 : align == .center ? (w - tw) / 2 : w - tw
         let r = rect(x + dx, y, tw + 2, (pixels * 1.45).rounded())
-        sol_canvas_draw_label(canvas.raw, r.x, r.y, max(r.width, 1), r.height, units, Int32(units.count), pixels * scale, semibold ? 1 : 0, color ?? fg, alpha)
+        sol_canvas_draw_label(canvas.raw, r.x, r.y, max(r.width, 1), r.height, units, Int32(units.count), pixels * scale, flags, color ?? fg, alpha)
         return tw
     }
 
@@ -578,9 +573,13 @@ final class SheetPaint {
     }
 
     /// The form's title, with a glyph before it when there's one.
-    func title(_ s: String, glyph: UInt16? = nil, x: Float, y: Float, width: Float) {
+    /// `branch`: git's branch mark before it (the Mac's arrow.triangle.branch), in place of a glyph.
+    func title(_ s: String, glyph: UInt16? = nil, branch: Bool = false, x: Float, y: Float, width: Float) {
         var tx = x
-        if let glyph {
+        if branch {
+            if !measuring { GitIcons.draw(.branch, in: rect(x, y, 18, 24), on: canvas, scale: scale, color: accent, alpha: 1, points: 17) }
+            tx += 26
+        } else if let glyph {
             if !measuring { sol_canvas_draw_icon(canvas.raw, rect(x, y, 18, 24).x, rect(x, y, 18, 24).y, 18 * scale, 24 * scale, glyph, 14 * scale, accent, 1) }
             tx += 26
         }
@@ -655,12 +654,14 @@ final class SheetPaint {
 
     /// A checkbox with its title and, under it, a dim line. Its height, in points.
     @discardableResult
-    func checkbox(_ title: String, detail: String?, on: Bool, id: String, x: Float, y: Float, width w: Float, toggle: @escaping () -> Void) -> Float {
+    /// `monoDetail`: the line under it in the monospaced font (a branch), as the Mac's.
+    func checkbox(_ title: String, detail: String?, on: Bool, id: String, x: Float, y: Float, width w: Float, monoDetail: Bool = false,
+                  toggle: @escaping () -> Void) -> Float {
         checkMark(rect(x, y + 1, 16, 16), on: on)
         text(title, x: x + 26, y: y - 1, width: w - 26)
         var h: Float = 18
         if let detail {
-            text(detail, x: x + 26, y: y + 18, width: w - 26, pixels: 11.5, alpha: 0.55)
+            text(detail, x: x + 26, y: y + 18, width: w - 26, pixels: 11.5, alpha: 0.55, mono: monoDetail)
             h += 17
         }
         hit(rect(x, y - 2, w, h + 4), id, toggle)

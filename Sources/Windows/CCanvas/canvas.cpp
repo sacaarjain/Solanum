@@ -248,15 +248,32 @@ struct SolCanvas {
         return loadFonts(pixels);
     }
 
+    /// The first of the terminal's usual monospaced fonts that's installed (Cascadia Mono, else Consolas), for labels.
+    const wchar_t *monoFamily = nullptr;
+    const wchar_t *monoLabelFamily() {
+        if (monoFamily) return monoFamily;
+        monoFamily = L"Consolas";
+        ComPtr<IDWriteFontCollection> fonts;
+        if (SUCCEEDED(dwrite->GetSystemFontCollection(&fonts))) {
+            for (const wchar_t *name : kFontFamilies) {
+                UINT32 index = 0;
+                BOOL exists = FALSE;
+                fonts->FindFamilyName(name, &index, &exists);
+                if (exists) { monoFamily = name; break; }
+            }
+        }
+        return monoFamily;
+    }
+
     IDWriteTextFormat *labelFormat(float pixels, int semibold) {
         auto key = std::make_pair(static_cast<int>(pixels * 10), semibold);
         auto found = labelFormats.find(key);
         if (found != labelFormats.end()) return found->second.Get();
         ComPtr<IDWriteTextFormat> format;
-        // `semibold` is a set of bits: 1 semibold, 2 italic.
+        // `semibold` is a set of bits: 1 semibold, 2 italic, 4 monospaced (where the Mac uses its monospaced system font).
         auto weight = (semibold & 1) ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
         auto style = (semibold & 2) ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
-        if (FAILED(dwrite->CreateTextFormat(L"Segoe UI", nullptr, weight, style, DWRITE_FONT_STRETCH_NORMAL,
+        if (FAILED(dwrite->CreateTextFormat((semibold & 4) ? monoLabelFamily() : L"Segoe UI", nullptr, weight, style, DWRITE_FONT_STRETCH_NORMAL,
                                             pixels, L"", &format))) return nullptr;
         format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);

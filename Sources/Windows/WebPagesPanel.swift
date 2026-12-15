@@ -114,6 +114,8 @@ final class WebPagesPanel: ColumnPanel {
     /// What its sub-tab, and a tab of its own, say: the site's name ("PiDrop"), as the Mac's; an agent's page names
     /// itself (AgentPagesWindows).
     var tabTitle: String? { agentUse == nil ? site?.name : nil }
+    /// The Mac's dimText.
+    private static let dimAlpha: Float = 0.55
     var title: String { web?.title ?? "" }
     var address: String { web?.url ?? "" }
     var isReady: Bool { web?.isReady ?? false }
@@ -460,7 +462,7 @@ final class WebPagesPanel: ColumnPanel {
             let tw = min(220 * s, p.width(shown.name, pixels: 12.5, semibold: true)) + 38 * s
             let r = UIRect(x: x, y: chipY, width: tw, height: chipH)
             picked(r)
-            p.icon(0xE99A, UIRect(x: r.x + 10 * s, y: r.y, width: 14 * s, height: r.height), pixels: 10, color: accent)
+            PromptChangesPanel.sparkles(p, UIRect(x: r.x + 10 * s, y: r.y + 8 * s, width: 12 * s, height: 12 * s), color: accent)
             p.label(shown.name, UIRect(x: r.x + 27 * s, y: r.y, width: tw - 35 * s, height: r.height), pixels: 12.5, semibold: true)
             x += tw + 6 * s
         }
@@ -540,7 +542,7 @@ final class WebPagesPanel: ColumnPanel {
                     .draw(edit, in: UIRect(x: f.x + 6 * s, y: f.y, width: f.width - 12 * s, height: f.height), focused: true, caretInset: 4, id: "web-address")
             } else {
                 if hovered == "address" { sol_canvas_fill_rounded(c, ar.x, ar.y, ar.width, ar.height, 6 * s, fg, 0.06) }
-                p.label(shown, UIRect(x: ax + 18 * s, y: ar.y, width: max(0, ar.width - 8 * s), height: ar.height), pixels: 11.5, alpha: 0.55)
+                p.label(shown, UIRect(x: ax + 18 * s, y: ar.y, width: max(0, ar.width - 8 * s), height: ar.height), pixels: 11.5, mono: true, alpha: Self.dimAlpha)
                 parts.append(("address", ar))
             }
             let open = UIRect(x: bar.maxX - pad - b, y: y, width: b, height: b)
@@ -974,7 +976,6 @@ final class WebPagesPanel: ColumnPanel {
             y += 16
             let pw = p.button(site == nil ? "Add Site" : "Save", id: "primary", right: pad + inner + 4, y: y, primary: true) { submit() }
             p.button("Cancel", id: "cancel", right: pad + inner + 4 - pw - 8, y: y, primary: false) { sheet.close() }
-            p.text("esc to close", x: pad, y: y + 8, width: 200, pixels: 11, alpha: 0.45)
             return y + 32 + 16
         }
         window.showSheet(sheet)

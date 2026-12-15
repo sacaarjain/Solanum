@@ -101,10 +101,14 @@ extension ChatController {
             guard tile.maxX > r.x, tile.x < r.maxX else { continue }
             drawPicture(p.path, in: tile, radius: 8 * s, lit: false, paint: paint)
             paint.imageTag(p.n, in: tile)
+            // Its × shows while the pointer's on it, as the Mac's (always there to click).
             let close = UIRect(x: tile.maxX - 24 * s, y: tile.y + 4 * s, width: 20 * s, height: 20 * s)
-            paint.fill(close, 0x000000, hover == "unpic.\(i)" ? 0.8 : 0.6, radius: 10 * s)
-            paint.stroke(close, 0xFFFFFF, 0.35, radius: 10 * s)
-            paint.icon(0xE711, close, pixels: 8.5 * s, color: 0xFFFFFF)
+            if hover == "boxpic.\(i)" || hover == "unpic.\(i)" {
+                paint.fill(close, 0x000000, hover == "unpic.\(i)" ? 0.8 : 0.6, radius: 10 * s)
+                paint.stroke(close, 0xFFFFFF, 0.35, radius: 10 * s)
+                paint.icon(0xE711, close, pixels: 8.5 * s, color: 0xFFFFFF)
+            }
+            if let shown = tile.intersection(r) { hits.append(("boxpic.\(i)", shown)) }
             if close.x >= r.x, close.maxX <= r.maxX { hits.append(("unpic.\(i)", close)) }
         }
     }
