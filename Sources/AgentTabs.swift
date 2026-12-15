@@ -145,7 +145,7 @@ extension Projects {
             return ProjectTabs.Tab(id: t.opener?.id, title: t.title, worker: (t.group === group ? t.worker?.name : nil) ?? gone,
                                    mine: t.opener?.pane == pane.paneID,
                                    inProject: group != nil && t !== own && (t.group === group || gone != nil || theirs),
-                                   needsDiscard: t.group === group && t.worker?.joined == false)
+                                   needsDiscard: t.group === group && t.worker.map { !$0.joined && !$0.keepsFolder } == true)
         }
         return ProjectTabs.find(key, in: listed, leads: group != nil, to: use).map { (all[$0], listed[$0].name) }
     }

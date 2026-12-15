@@ -313,11 +313,13 @@ enum ProjectReports {
     }
 
     /// Run in the Lead's folder: removes the worktree on `branch` (uncommitted changes and all) and the branch, printing
-    /// the commit the branch was on (it can be brought back with git branch <name> <commit>).
+    /// the commit the branch was on (it can be brought back with git branch <name> <commit>). Only one Solanum made (in
+    /// .claude/worktrees): a checkout the user had, and its branch, are never removed, whoever asks.
     static func discardScript(branch: String) -> String {
         let b = quote(branch)
         return """
         wt=$(git worktree list --porcelain | awk -v want="branch refs/heads/"\(b) '/^worktree /{p=substr($0,10)} $0==want{print p}')
+        case "$wt" in ""|*/.claude/worktrees/*) ;; *) echo "$wt isn't a worktree Solanum made, so it stays" >&2; exit 1;; esac
         [ -n "$wt" ] && { git worktree remove --force "$wt" >&2 || exit 1; }
         last=$(git rev-parse -q --verify --short refs/heads/\(b)) || exit 0
         git branch -D \(b) >/dev/null && printf '%s' "$last"

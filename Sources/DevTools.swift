@@ -135,6 +135,13 @@ enum SelfTest {
                 }
                 check("reports: a merge that stops is undone", !failed.ok && Projects.sh("git status --porcelain", in: repo).out.isEmpty
                       && !fm.fileExists(atPath: repo + "/.git/MERGE_HEAD"), failed.err)
+                // A worktree that Solanum didn't make, and its branch, stay whatever asks.
+                let theirs = repo + "-theirs"
+                _ = Projects.sh("git worktree add -q -b theirs '\(theirs)'", in: repo)
+                let refused = Projects.sh(ProjectReports.discardScript(branch: "theirs"), in: repo)
+                check("reports: a checkout of the user's is never removed", !refused.ok && fm.fileExists(atPath: theirs + "/app")
+                      && Projects.sh("git branch", in: repo).out.contains("theirs"), refused.err)
+                _ = Projects.sh("git worktree remove --force '\(theirs)'", in: repo)
                 let gone = Projects.sh(ProjectReports.discardScript(branch: second?.branch ?? ""), in: repo)
                 check("reports: discarded, its commit said", gone.ok && gone.out.count >= 7 && !fm.fileExists(atPath: second?.folder ?? "/")
                       && !Projects.sh("git branch", in: repo).out.contains("docs-2"), gone.err)

@@ -101,6 +101,13 @@ enum ProjectTools {
     /// let another (new files, say) work in the Lead's folder on files of its own.
     static let worktreeProperty: [String: Any] = ["worktree": ["type": "boolean", "description": "This worker only: true, its own worktree and branch (a risky change, one easy to throw away); false, it works in your folder on its files (new files that should land with your checkout). Without it, the plan's worktrees."]]
 
+    /// A folder that's there already, for a worker to work in (ProjectFolders). Not on Windows yet.
+    #if os(Windows)
+    static let folderProperty: [String: Any] = [:]
+    #else
+    static let folderProperty: [String: Any] = ["folder": ["type": "string", "description": "An existing checkout (a git worktree) of this repository for this worker to work in, on the branch it's on, instead of your folder or a new worktree: absolute, or relative to yours. Use it whenever the work belongs in a folder that's already there, rather than telling the worker to cd. Its edits to your checkout are refused, and merging or discarding it leaves the folder and branch."]]
+    #endif
+
     static let contextProperty: [String: Any] = ["type": "string", "description":
         "What you know that this worker in particular needs, beyond the handoff: what you found about its part (where things are, how they work, what's broken and why), decisions, dead ends to skip. Write it so it can start on the change, not on finding its way."]
 
@@ -130,7 +137,7 @@ enum ProjectTools {
                             "files": ["type": "array", "items": ["type": "string"], "description": "Working in your folder (worktrees: false, or its own worktree: false), the files it may change."],
                             "context": contextProperty,
                             "read_first": readFirstProperty,
-                          ].merging(worktreeProperty) { a, _ in a }.merging(workerEngineProperties) { a, _ in a }]],
+                          ].merging(worktreeProperty) { a, _ in a }.merging(folderProperty) { a, _ in a }.merging(workerEngineProperties) { a, _ in a }]],
               "keep": ["type": "string", "description": "What you'll do yourself, and why (or empty)."],
               "handoff": handoffProperty,
               "worktrees": ["type": "boolean", "description": "As for start_workers (default true)."]].merging(projectEngineProperties) { a, _ in a },
@@ -144,7 +151,7 @@ enum ProjectTools {
                             "files": ["type": "array", "items": ["type": "string"], "description": "For workers sharing your folder: the files it may change (paths, folders or globs like src/api/**, relative to your folder). Its edits elsewhere are refused."],
                             "context": contextProperty,
                             "read_first": readFirstProperty,
-                          ].merging(worktreeProperty) { a, _ in a }.merging(workerEngineProperties) { a, _ in a }]],
+                          ].merging(worktreeProperty) { a, _ in a }.merging(folderProperty) { a, _ in a }.merging(workerEngineProperties) { a, _ in a }]],
               "handoff": handoffProperty,
               "setup": ["type": "string", "description": "A shell command each worker's folder runs before its Claude Code starts, with its environment set (SOLANUM_WORKER, SOLANUM_WORKER_INDEX, SOLANUM_PORT and env): to give each its own copy of what it runs, e.g. \"cp test.db test-$SOLANUM_WORKER.db\" or \"npm ci\". Without it, the project's last setup is used."],
               "env": ["type": "object", "additionalProperties": ["type": "string"], "description": "Environment variables for every worker (values may use $SOLANUM_PORT, $SOLANUM_WORKER…): e.g. {\"PORT\": \"$SOLANUM_PORT\", \"DATABASE_URL\": \"sqlite:test-$SOLANUM_WORKER.db\"}."],
@@ -482,9 +489,11 @@ enum ProjectTools {
 
     static func brief(name: String, task: String, project: String, worktree: Worktree? = nil, files: [String] = [], handoff: String = "",
                       index: Int? = nil, setup: String = "", context: String = "", excerpts: String = "", leadTranscript: String? = nil,
-                      forked: Bool = false, forkedFrom: String? = nil, contextByUser: Bool = false, borrowed: String = "") -> String {
+                      forked: Bool = false, forkedFrom: String? = nil, contextByUser: Bool = false, borrowed: String = "", place given: String? = nil) -> String {
         var place: String
-        if let w = worktree {
+        if let given {
+            place = given
+        } else if let w = worktree {
             place = "You work in a git worktree of your own (this folder), on the branch \(w.branch), made from the Lead's commit \(w.base); nobody else works here."
         } else if !files.isEmpty {
             place = "Other workers are working in this folder at the same time, each on its own files. Yours: \(files.joined(separator: ", ")). Solanum refuses your edits to other files (claim_files claims more that no one has), and don't change files through the shell either (sed, mv, rm, formatters) outside yours."
