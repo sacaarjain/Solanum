@@ -116,6 +116,8 @@ enum Projects {
         case "read_tab": return readTab(req)
         case "rename_tab": return renameTab(req)
         case "close_tab": return closeTab(req)
+        case "open_file": return openFile(req)
+        case "highlight_tab": return highlightTab(req)
         case "list_agents": return onMain { caller(req) == nil ? notInSolanum : ProjectTools.reply(listAgents()) }
         default: return ProjectTools.reply("Solanum has no tool named \(req.tool).", error: true)
         }

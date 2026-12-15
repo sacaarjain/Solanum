@@ -150,6 +150,8 @@ struct WindowChrome {
     var sendTarget: Int?
     /// A group dragged by its chip: its tabs, and how far it's been moved.
     var liftedGroup: (first: Int, last: Int, dx: Float)?
+    /// Tabs an agent asks the user to look at (highlight_tab), by index: how far through its first beats each is (0 at rest).
+    var lit: [Int: Float] = [:]
     var hoveredCrumb: Int?
     /// The host the active tab is connected to over ssh.
     var sshHost: String?
@@ -195,6 +197,7 @@ struct WindowChrome {
             for i in range where i != draggedTab && !isLifted(i) && layout.tab(i).width > 0 && layout.tab(i).maxX > v.x && layout.tab(i).x < v.maxX { drawTab(i) }
             drawSeparators(range)
             drawGroups(range, lifted: false)
+            drawChipAttention(range)
             // What's being dragged is a little see-through, as on the Mac, so what's behind it shows.
             if let draggedTab, range.contains(draggedTab), !draggedTabLifted {
                 sol_canvas_push_opacity(canvas.raw, 0.8)
@@ -300,10 +303,27 @@ struct WindowChrome {
         }
     }
 
-    /// Lines between tabs at rest, as on the Mac: one before the first, one between each two and one after the last, but
-    /// none beside the active or hovered tab, which stand out by themselves.
+    /// A collapsed group hiding a tab an agent lit (highlight_tab), as on the Mac: a ring in the accent around its chip, and
+    /// a dot at its top right on a ring of the bar's own color, so it stands off the chip.
+    private func drawChipAttention(_ range: Range<Int>) {
+        for (first, group) in chips where range.contains(first) && group.collapsed && !isLifted(first) {
+            let hidden = (first...max(first, group.last)).filter { lit[$0] != nil && layout.tab($0).width == 0 }
+            guard !hidden.isEmpty, let r = layout.chip(first) else { continue }
+            let beat = hidden.compactMap { lit[$0] }.max() ?? 0, out = (2.25 + beat) * scale
+            sol_canvas_stroke_rounded(canvas.raw, r.x - out, r.y - out, r.width + out * 2, r.height + out * 2, (8 + beat) * scale,
+                                      TerminalPalette.accent, 0.75 + 0.25 * beat, 1.5 * scale)
+            let cx = r.maxX, cy = r.y + 1 * scale
+            sol_canvas_fill_ellipse(canvas.raw, cx, cy, 5.5 * scale, 5.5 * scale, TerminalPalette.chrome, 1)
+            sol_canvas_fill_ellipse(canvas.raw, cx, cy, 4 * scale, 4 * scale, TerminalPalette.accent, 1)
+        }
+    }
+
+    /// Lines between tabs at rest, as on the Mac: one before the first, one between each two and one after the last, and
+    /// one before each group's chip, but none beside the active, hovered or lit tab, which stand out by themselves.
     private func drawSeparators(_ range: Range<Int>) {
-        func quiet(_ i: Int) -> Bool { i == activeTab || i == otherActiveTab || i == draggedTab || picked.contains(i) || hovered == .tab(i) || hovered == .tabClose(i) }
+        func quiet(_ i: Int) -> Bool {
+            i == activeTab || i == otherActiveTab || i == draggedTab || picked.contains(i) || hovered == .tab(i) || hovered == .tabClose(i) || lit[i] != nil
+        }
         func line(atX x: Float, midY: Float) {
             let height = (16 * scale).rounded(), width = max(scale.rounded(), 1)
             sol_canvas_fill_rect(canvas.raw, x.rounded(), (midY - height / 2).rounded(), width, height, fg, 0.18)
@@ -320,6 +340,14 @@ struct WindowChrome {
             } else if !quiet(i) {
                 line(atX: r.maxX + 2 * scale, midY: r.midY)
             }
+        }
+        // Before each group's chip, unless it starts the strip or the tab just before it is set apart already: that tab's
+        // own edge is the divide. Only the tab before the chip counts (the group's own first tab is past the chip), and a
+        // collapsed group's hidden tabs don't.
+        for first in chips.keys where range.contains(first) && first > range.lowerBound && !isLifted(first) {
+            guard let c = layout.chip(first) else { continue }
+            if let before = shown.last(where: { $0 < first }), quiet(before) { continue }
+            line(atX: c.x - 3 * scale, midY: c.midY)
         }
     }
 
@@ -358,6 +386,17 @@ struct WindowChrome {
             sol_canvas_fill_rounded(canvas.raw, r.x + inset, r.y + inset, r.width - inset * 2, r.height - inset * 3, radius - 2,
                                     TerminalPalette.surface, 0.55)
         }
+        // An agent asks the user to look here (highlight_tab), as on the Mac: the accent's tint and outline, beating softly
+        // at first.
+        let beat = active ? nil : lit[i]
+        if let beat, r.width > 4 * scale {
+            let inset = 2 * scale, box = UIRect(x: r.x + inset, y: r.y + inset, width: r.width - inset * 2, height: r.height - inset * 3)
+            sol_canvas_fill_rounded(canvas.raw, box.x, box.y, box.width, box.height, radius - 2, TerminalPalette.accent,
+                                    (TerminalPalette.isDark ? 0.16 : 0.11) + 0.14 * beat)
+            let half = 0.75 * scale
+            sol_canvas_stroke_rounded(canvas.raw, box.x + half, box.y + half, box.width - half * 2, box.height - half * 2, radius - 2 - half,
+                                      TerminalPalette.accent, 0.7 + 0.3 * beat, 1.5 * scale)
+        }
 
         if i == sendTarget, r.width > 2 * scale {
             let color = chips.first { $0.key <= i && i <= $0.value.last }?.value.color ?? TerminalPalette.accent
@@ -366,7 +405,7 @@ struct WindowChrome {
             sol_canvas_stroke_rounded(canvas.raw, r.x + inset, r.y + inset, r.width - inset * 2, r.height - inset * 3, radius - 2, color, 1, 1.5 * scale)
         }
 
-        let textAlpha: Float = active ? 1 : 0.55
+        let textAlpha: Float = active || beat != nil ? 1 : 0.55
         let promptX = r.x + 12 * scale
         var titleX = promptX + 22 * scale
         switch tabIcons.indices.contains(i) ? tabIcons[i] : .prompt {
@@ -387,7 +426,8 @@ struct WindowChrome {
         case .prompt:
             drawPrompt(atX: promptX, midY: r.midY, active: active)
         }
-        let closes = (active || hover) && r.width >= 60 * scale && draggedTab == nil && liftedGroup == nil
+        // A lit tab's dot is in the close button's place, which it takes back on hover.
+        let closes = (hover || (active && lit[i] == nil)) && r.width >= 60 * scale && draggedTab == nil && liftedGroup == nil
         let room = closeRect(i).x - titleX - 4 * scale
         if let editing = editingTab, editing.index == i {
             let box = UIRect(x: titleX - 4 * scale, y: r.y + 6 * scale, width: max(room + 4 * scale, 60 * scale), height: r.height - 12 * scale)
@@ -398,6 +438,10 @@ struct WindowChrome {
                 .draw(editing.field, in: inner, focused: true, placeholder: tabs[i], placeholderAlpha: 0.4, caretInset: 4, id: "name")
         } else {
             label(tabs[i], UIRect(x: titleX, y: r.y, width: max(room, 0), height: r.height), pixels: 12.5 * scale, color: fg, alpha: textAlpha)
+        }
+        if lit[i] != nil, !closes, r.width >= 44 * scale {
+            let c = closeRect(i)
+            sol_canvas_fill_ellipse(canvas.raw, c.x + c.width / 2, c.y + c.height / 2, 3.5 * scale, 3.5 * scale, TerminalPalette.accent, 1)
         }
         if closes {
             let c = closeRect(i)

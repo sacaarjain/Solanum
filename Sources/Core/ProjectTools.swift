@@ -35,18 +35,12 @@ enum ProjectTools {
         return lines.isEmpty ? "" : "Showing the user things (use these, not the older ways):\n" + lines + "\n"
     }()
 
-    #if os(Windows)
-    // Not on Windows yet: open_file and highlight_tab.
-    static let showFileInstructions = ""
-    static let highlightInstructions = ""
-    #else
     static let showFileInstructions = "- open_file: an image, PDF or Markdown shown as itself, instead of printing it or its path.\n"
     static let highlightInstructions = """
     - highlight_tab (or the highlight option of open_file, open_page, open_tab): a tab the user asked to see or must \
     act in. Not for routine tabs.
 
     """
-    #endif
 
     #if os(Windows)
     // Not on Windows yet: open_page and the page tools.
@@ -315,11 +309,6 @@ enum ProjectTools {
     ]
     #endif
 
-    #if os(Windows)
-    // Not on Windows yet: open_file, highlight_tab and the highlight option.
-    static let showDefinitions: [[String: Any]] = []
-    static let openTabEngineProperties: [String: Any] = [:]
-    #else
     /// open_file's, open_tab's: light the tab it opens for the user (highlight_tab's note).
     static let highlightProperty: [String: Any] = ["type": "string", "description":
         "Light the tab up for the user, with this short note (why to look, or what to do there), until they go to it: only when they asked to see it or must act on it, not for routine tabs. As highlight_tab."]
@@ -341,7 +330,6 @@ enum ProjectTools {
               "clear": ["type": "boolean", "description": "Take its highlight away instead (no note needed)."]],
              required: ["tab"], readOnly: false),
     ]
-    #endif
 
     #if os(Windows)
     // Not on Windows yet: open_page and the page tools.
