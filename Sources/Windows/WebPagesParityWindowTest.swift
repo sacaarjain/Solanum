@@ -49,10 +49,10 @@ func webPagesParityWindowTest(window: TerminalWindow, pane main: TerminalPane, s
     })
 
     // Each way in: a tab of its own, the sidebar aside; back on the tab before it, the sidebar's back; the tab closes.
-    func entry(_ name: String, site: String?, open: @escaping () -> Void) {
+    func entry(_ name: String, site: String?, go: @escaping () -> Void) {
         step("\(name): Web Pages in a tab of its own, the sidebar aside", {
             select(home)
-            open()
+            go()
         }, done: {
             window.redrawNowForTest()
             let a = window.activePane, web = a.panel as? WebPagesPanel
@@ -87,6 +87,22 @@ func webPagesParityWindowTest(window: TerminalWindow, pane main: TerminalPane, s
         // (The Extensions page stays in the tab it was opened in.)
         if let home, let ext = home.editors.first(where: { $0.panel is ExtensionsPanel })?.panel { window.closeEditor(ext, in: home) }
     }
+    step("the marketplace's pin takes Web Pages' icon off the edge strip, and puts it back", {
+        select(home)
+        window.showExtensions()
+        (window.activePane.panel as? ExtensionsPanel)?.press("pin:" + WindowsExtensions.webPages.id)
+    }, done: {
+        window.redrawNowForTest()
+        return !WindowsExtensions.isPinned(WindowsExtensions.webPages.id) && window.edgeStrip.testRect(ExtensionTiles.webPagesTile) == nil
+            && (window.activePane.panel as? ExtensionsPanel)?.buttonsForTest.contains("pin2:" + WindowsExtensions.webPages.id) == true
+    })
+    step("(pinned again, from its details' button)", {
+        (window.activePane.panel as? ExtensionsPanel)?.press("pin2:" + WindowsExtensions.webPages.id)
+        if let home, let ext = home.editors.first(where: { $0.panel is ExtensionsPanel })?.panel { window.closeEditor(ext, in: home) }
+    }, done: {
+        window.redrawNowForTest()
+        return WindowsExtensions.isPinned(WindowsExtensions.webPages.id) && window.edgeStrip.testRect(ExtensionTiles.webPagesTile) != nil && home?.editors.isEmpty == true
+    })
     entry("the palette's Web: Open Docs", site: siteID) {
         window.webPagesPaletteItems().first { $0.title == "Web: Open Docs" }?.run()
     }

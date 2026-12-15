@@ -1498,6 +1498,20 @@ enum CoreSelfTest {
               && WebSites.downloadName("notes", exists: taken.contains) == "notes (2)" && WebSites.downloadName(".hidden", exists: taken.contains) == "hidden"
               && WebSites.downloadName("", exists: taken.contains) == "Download (2)" && WebSites.downloadName("a:b?.txt", exists: taken.contains) == "b.txt",
               WebSites.downloadName("a:b?.txt", exists: taken.contains))
+        // Extension shortcuts (SiteShortcuts.swift): one file layout and one order for both apps.
+        let cfg = URL(fileURLWithPath: "/c")
+        check("shortcuts: the pinned sites, in the sites' order", SiteShortcuts.pinned([site, pinnedSite, other]).map(\.id) == ["2"])
+        check("shortcuts: favicons kept by the site's data id",
+              SiteShortcuts.iconFile("0F7A2C3E-1111-2222-3333-444455556666", in: cfg).path == "/c/extensions/web-pages/icons/0F7A2C3E-1111-2222-3333-444455556666.icon"
+              && SiteShortcuts.noneFile("parity-docs", in: cfg).lastPathComponent == "3E64E1B4-ED0E-EF9E-043B-9442758836C2.none",
+              SiteShortcuts.noneFile("parity-docs", in: cfg).lastPathComponent)
+        check("shortcuts: what's a picture", SiteShortcuts.pictureKind(Data([0x89, 0x50, 0x4E, 0x47, 0x0D])) == "png"
+              && SiteShortcuts.pictureKind(Data([0, 0, 1, 0, 1, 0])) == "ico" && SiteShortcuts.pictureKind(Data("<?xml?><svg>".utf8)) == "svg"
+              && SiteShortcuts.pictureKind(Data("<!doctype html><p>404".utf8)) == nil)
+        check("shortcuts: pinned extensions", ExtensionPins.pinned(installed: ["a", "b"], stored: nil) == ["a", "b"]
+              && ExtensionPins.pinned(installed: ["a", "b", "c"], stored: ["c", "gone", "a"]) == ["a", "c"]
+              && ExtensionPins.setting("b", true, pinned: ["c"], installed: ["a", "b", "c"]) == ["b", "c"]
+              && ExtensionPins.setting("c", false, pinned: ["b", "c"], installed: ["a", "b", "c"]) == ["b"])
     }
 
     /// CSV and .xlsx files read as spreadsheets (Spreadsheet.swift).

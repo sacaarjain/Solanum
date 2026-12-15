@@ -838,7 +838,7 @@ final class WebPagesPanel: ColumnPanel {
 
     func typed(_ text: String) {
         guard addressEdit != nil else { return }
-        let clean = text.filter { !$0.isNewline && $0 != "\t" && !($0.asciiValue.map { $0 < 32 } ?? false) }
+        let clean = text.filter { c in !c.isNewline && c != "\t" && (c.asciiValue ?? 32) >= 32 }
         guard !clean.isEmpty else { return }
         addressEdit?.insert(clean)
         invalidate()

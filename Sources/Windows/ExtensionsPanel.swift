@@ -143,7 +143,8 @@ final class ExtensionsPanel: ColumnPanel {
         if !installed {
             button(p, "Install", id: "install:" + ext.id, right: r.maxX - 10 * s, y: r.y + 9 * s, height: 22, style: .primary)
         } else {
-            pill(p, "Installed", right: r.maxX - 10 * s, y: r.y + 11 * s, color: TerminalPalette.ansi[2])
+            let pw = pill(p, "Installed", right: r.maxX - 10 * s, y: r.y + 11 * s, color: TerminalPalette.ansi[2])
+            pinToggle(ext, p: p, right: r.maxX - 10 * s - pw - 6 * s, y: r.y + 8 * s)
         }
         return r.maxY
     }
@@ -162,6 +163,9 @@ final class ExtensionsPanel: ColumnPanel {
         let by = y + 58 * s
         if WindowsExtensions.isInstalled(ext.id) {
             bx += button(p, "Open \(ext.pageTitle)", id: "open:" + ext.id, x: bx, y: by, glyph: 0xE8A7, style: .primary) + 8 * s
+            let pinned = WindowsExtensions.isPinned(ext.id)
+            bx += button(p, pinned ? "Unpin from Edge Strip" : "Pin to Edge Strip", id: "pin2:" + ext.id, x: bx, y: by,
+                         glyph: pinned ? 0xE77A : 0xE718, style: .secondary) + 8 * s
             bx += button(p, "Uninstall", id: "uninstall:" + ext.id, x: bx, y: by, style: .danger) + 8 * s
         } else {
             bx += button(p, "Install", id: "install:" + ext.id, x: bx, y: by, glyph: 0xE896, style: .primary) + 8 * s
@@ -237,6 +241,18 @@ final class ExtensionsPanel: ColumnPanel {
         return w
     }
 
+    /// An installed extension's pin, just left of its Installed mark (`right` its right edge), as the Mac's: filled in the
+    /// accent while its icon is on the edge strip, a click pinning or unpinning it.
+    private func pinToggle(_ ext: WindowsExtension, p: PanelPaint, right: Float, y: Float) {
+        let s = p.scale, id = "pin:" + ext.id, pinned = WindowsExtensions.isPinned(ext.id), hot = hovered == id
+        let r = UIRect(x: right - 24 * s, y: y, width: 24 * s, height: 24 * s)
+        if pinned || hot {
+            p.fill(r, pinned ? TerminalPalette.accent : TerminalPalette.foreground, hot && pressed == id ? 0.28 : hot ? 0.2 : 0.14, radius: 6)
+        }
+        p.icon(pinned ? 0xE840 : 0xE718, r, pixels: 11, color: pinned ? TerminalPalette.accent : nil, alpha: pinned ? 1 : 0.55)
+        buttons.append((id, r))
+    }
+
     /// A rounded label in `color`, faint behind its text, as the Mac's pills: `x` its left edge, or `right` its right.
     /// Returns its width.
     @discardableResult
@@ -263,7 +279,7 @@ final class ExtensionsPanel: ColumnPanel {
         guard let ext = WindowsExtensions.find(id) else { return }
         WindowsExtensions.install(id)
         selected = id
-        messages[id] = ("Installed. Open \(ext.pageTitle) shows its page, above this tab's terminal.", true)
+        messages[id] = ("Installed. Open \(ext.pageTitle) shows its page in a tab of its own, and its icon is pinned to the edge strip.", true)
     }
 
     /// Turns it off and closes its pages, as the Mac's Uninstall does.
@@ -601,6 +617,7 @@ final class ExtensionsPanel: ColumnPanel {
         case "install": install(parts[1])
         case "open": open(parts[1])
         case "uninstall": uninstall(parts[1])
+        case "pin", "pin2": WindowsExtensions.setPinned(parts[1], !WindowsExtensions.isPinned(parts[1]))
         case "tab":
             showsThemes = parts[1] == "themes"
             scrollY = 0
