@@ -87,7 +87,20 @@ final class WebPagesPanel: ColumnPanel {
         Self.all = Self.all.filter { $0.panel != nil } + [Weak(panel: self)]
     }
 
+    /// Its page or tab is closed: the keyboard comes back to the window first, wherever in a page it was (a page's
+    /// window going while it has the keyboard leaves it with no window at all, and what's typed next goes nowhere), and
+    /// the pages go at once rather than when the tab finally does (once its shell has exited).
+    func closePages() {
+        let focus = GetFocus()
+        if hasKeyboard || (focus != nil && focus != parent && IsChild(parent, focus)) { SetFocus(parent) }
+        hasKeyboard = false
+        webShown = false
+        addressEdit = nil
+        webs.values.forEach { $0.close() }
+    }
+
     deinit {
+        if hasKeyboard { SetFocus(parent) }
         webs.values.forEach { $0.close() }
         // An agent's own sites (by address) go with their page.
         for id in webs.keys where WebPagesStore.isAgentSite(id) { WebPagesStore.removeAgentSite(id) }
@@ -1171,4 +1184,11 @@ final class WebPagesPanel: ColumnPanel {
     func certificateForTest(_ url: String, der: [UInt8]) -> Bool { siteID.map { certificate(url, der, for: $0, shown: true) } ?? false }
     func finishedForTest(ok: Bool, error: Int32) { finished(ok, error) }
     func navigateForTest(_ url: String) { web?.navigate(url) }
+    /// Gives the page the keyboard, as a click in it does.
+    func focusPageForTest() { web?.focus() }
+    /// Whether the keyboard is in one of its pages' windows.
+    var pageHasFocusForTest: Bool {
+        guard let focus = GetFocus() else { return false }
+        return webs.values.contains { w in w.hostForTest.map { $0 == focus || IsChild($0, focus) } ?? false }
+    }
 }

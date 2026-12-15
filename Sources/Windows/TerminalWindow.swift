@@ -1199,6 +1199,8 @@ final class TerminalWindow {
         closedTabs.append(ClosedTab(index: i, folder: terminal.cwd, text: terminal.restorableText(maxLines: 5000), place: panes[i].sidebarPlace,
                                     column: panes[i].column))
         if closedTabs.count > 25 { closedTabs.removeFirst() }
+        // Its web pages go now, the keyboard back with the window (the tab itself goes once its shell has exited).
+        for item in panes[i].editors { (item.panel as? WebPagesPanel)?.closePages() }
         panes[i].terminate()
     }
 
@@ -4359,6 +4361,7 @@ final class TerminalWindow {
             return
         }
         pane.editors.remove(at: i)
+        (item.panel as? WebPagesPanel)?.closePages()
         if pane.editors.isEmpty {
             pane.activeEditor = 0
             // A file tab left with nothing closes, as on the Mac.

@@ -39,14 +39,10 @@ func extensionsWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots:
         return b.contains("open:" + id) && b.contains("uninstall:" + id) && !b.contains("install:" + id)
             && snapshot("extensions-installed.png")
     })
-    // Open puts it in a tab of its own beside this one, the page alone (as its icon on the edge strip does).
-    step("Open shows its page, in a tab of its own", { page?.press("open:" + id) }, done: {
-        window.activePane !== pane && window.activePane.panel is WebPagesPanel && !window.activePane.showsTerminal
-    })
-    step("back to Extensions", { if let i = window.panes.firstIndex(where: { $0 === pane }) { window.selectTab(i) } },
-         done: { page != nil && window.activePane === pane })
+    step("Open shows its page", { page?.press("open:" + id) }, done: { pane.panel is WebPagesPanel })
+    step("back to Extensions", { window.showExtensions() }, done: { page != nil })
     step("Uninstall closes its page, and it's back in the Marketplace", { page?.press("uninstall:" + id) }, done: {
-        guard !WindowsExtensions.isInstalled(id), !window.panes.contains(where: { $0.editors.contains { $0.key == id } }), page?.messageForTest(id) == nil else { return false }
+        guard !WindowsExtensions.isInstalled(id), !pane.editors.contains(where: { $0.key == id }), page?.messageForTest(id) == nil else { return false }
         let b = drawn()
         return b.contains("install:" + id) && !b.contains("uninstall:" + id) && snapshot("extensions-uninstalled.png")
     })

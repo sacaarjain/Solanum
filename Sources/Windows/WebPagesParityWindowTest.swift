@@ -2,10 +2,11 @@ import Foundation
 import WinSDK
 
 /// The window test's "web parity:" steps (WindowSelfTest runs them after the parity scenes'). First every way of opening
-/// Web Pages, each as on the Mac: in a tab of its own beside the active one, the page alone, the left sidebar stepping
-/// aside (and back on the tab before it, the tabs sliding), and Ctrl-click opening it in the active tab instead: the
-/// edge strip's Web Pages icon and a pinned site's, the status bar's icons, the Extensions popover and menu, the
-/// marketplace's Open and the palette. Then Web Pages' scenes for scripts/parity/run.sh, set up as it sets up the Mac's
+/// Web Pages, each as on the Mac: the edge strip's Web Pages icon and a pinned site's, the status bar's icons, the
+/// Extensions popover and an icon's Open in New Tab give it a tab of its own beside the active one, the page alone, the
+/// left sidebar stepping aside (and back on the tab before it); the status bar's Extensions menu, a new tab above its
+/// terminal; the marketplace's Open, the palette and Ctrl-click (Open Here), the active tab, above its terminal. And
+/// closing a web page's tab and typing at once, the keyboard back with the terminal. Then Web Pages' scenes for scripts/parity/run.sh, set up as it sets up the Mac's
 /// (one pinned site, Docs, at an address nothing answers), each saved as parity-<scene>.png: the page in its own tab,
 /// a site's menu, many sites (the "N more" chip), no sites, the edge strip's Extensions popover and Web Pages' icon menu,
 /// the status bar's Extensions menu, the certificate page; and the edge strip at 150%.
@@ -48,6 +49,32 @@ func webPagesParityWindowTest(window: TerminalWindow, pane main: TerminalPane, s
         return window.currentLayout.leftWidth > 0 && window.edgeStrip.testRect(ExtensionTiles.webPagesTile) != nil && window.edgeStrip.testRect(docs) != nil
     })
 
+    // Closing a web page's tab, then typing straight away: the keyboard is the window's again at once (a page's window
+    // going while it has the keyboard would leave it with none), and what's typed reaches the terminal. A few times over.
+    for n in 1...3 {
+        var hadFocus = false
+        step("closing a web page's tab, then typing at once (\(n)): a page with the keyboard", {
+            select(home)
+            page = window.openWebPagesInOwnTab(site: siteID)
+        }, done: {
+            guard let web = page?.panel as? WebPagesPanel, web.isReady else { return false }
+            web.focusPageForTest()
+            return true
+        })
+        step("closing a web page's tab, then typing at once (\(n)): the keyboard back, the command run", {
+            hadFocus = (page?.panel as? WebPagesPanel)?.pageHasFocusForTest ?? false
+            if let i = index(page) { window.closeTab(i) }
+            select(home)
+            home?.type("echo web-closed-\(n)")
+            home?.pressEnter()
+        }, done: {
+            let focus = GetFocus(), hwnd = window.hwnd
+            let stuck = focus.map { $0 != hwnd && IsChild(hwnd, $0) } ?? false
+            return tell("close and type \(n): page had the keyboard \(hadFocus), focus stuck in a child \(stuck)")
+                && !stuck && (!hadFocus || focus == hwnd) && (home?.visibleText.contains("\nweb-closed-\(n)") ?? false) && index(page) == nil
+        })
+    }
+
     // Each way in: a tab of its own, the sidebar aside; back on the tab before it, the sidebar's back; the tab closes.
     func entry(_ name: String, site: String?, go: @escaping () -> Void) {
         step("\(name): Web Pages in a tab of its own, the sidebar aside", {
@@ -81,12 +108,6 @@ func webPagesParityWindowTest(window: TerminalWindow, pane main: TerminalPane, s
         if let items = ExtensionTiles.menu(ExtensionTiles.webPagesTile, in: window, unpin: "Unpin from Edge Strip"),
            let open = items.first(where: { $0.title == "Open in New Tab" }) { open.run() }
     }
-    entry("the marketplace's Open", site: nil) {
-        window.showExtensions()
-        (window.activePane.panel as? ExtensionsPanel)?.press("open:" + WindowsExtensions.webPages.id)
-        // (The Extensions page stays in the tab it was opened in.)
-        if let home, let ext = home.editors.first(where: { $0.panel is ExtensionsPanel })?.panel { window.closeEditor(ext, in: home) }
-    }
     step("the marketplace's pin takes Web Pages' icon off the edge strip, and puts it back", {
         select(home)
         window.showExtensions()
@@ -103,19 +124,27 @@ func webPagesParityWindowTest(window: TerminalWindow, pane main: TerminalPane, s
         window.redrawNowForTest()
         return WindowsExtensions.isPinned(WindowsExtensions.webPages.id) && window.edgeStrip.testRect(ExtensionTiles.webPagesTile) != nil && home?.editors.isEmpty == true
     })
-    entry("the palette's Web: Open Docs", site: siteID) {
-        window.webPagesPaletteItems().first { $0.title == "Web: Open Docs" }?.run()
+    // The Mac's other ways: above this tab's terminal (the marketplace's Open, the palette), the sidebar staying.
+    func here(_ name: String, site: String?, go: @escaping () -> Void) {
+        step("\(name): Web Pages above this tab's terminal, the sidebar staying", {
+            select(home)
+            go()
+        }, done: {
+            guard let home, window.activePane === home, let web = home.editors.first(where: { $0.panel is WebPagesPanel })?.panel as? WebPagesPanel else { return false }
+            if let site, web.siteID != site { return false }
+            return home.showsTerminal && !window.sidebarStepsAsideForTest && window.leftSidebarVisible
+        })
+        step("\(name): (the page closes)", {
+            guard let home else { return }
+            for e in home.editors where e.panel is WebPagesPanel || e.panel is ExtensionsPanel { window.closeEditor(e.panel, in: home) }
+        }, done: { home?.editors.isEmpty == true })
     }
-    step("Ctrl-click (Open Here): the page above this tab's terminal, the sidebar staying", {
-        select(home)
-        window.openTile(ExtensionTiles.webPagesTile, here: true)
-    }, done: {
-        guard let home, window.activePane === home, home.editors.contains(where: { $0.panel is WebPagesPanel }) else { return false }
-        return home.showsTerminal && !window.sidebarStepsAsideForTest && window.leftSidebarVisible
-    })
-    step("(the page above the terminal closes)", {
-        if let home, let web = home.editors.first(where: { $0.panel is WebPagesPanel })?.panel { window.closeEditor(web, in: home) }
-    }, done: { home?.editors.isEmpty == true })
+    here("the marketplace's Open", site: nil) {
+        window.showExtensions()
+        (window.activePane.panel as? ExtensionsPanel)?.press("open:" + WindowsExtensions.webPages.id)
+    }
+    here("the palette's Web: Open Docs", site: siteID) { window.webPagesPaletteItems().first { $0.title == "Web: Open Docs" }?.run() }
+    here("Ctrl-click (Open Here)", site: nil) { window.openTile(ExtensionTiles.webPagesTile, here: true) }
     step("the status bar's icons, with the pills over the terminal", {
         AppSettings.shared.set("pill-placement", "over")
         window.agentsChanged()
@@ -126,10 +155,17 @@ func webPagesParityWindowTest(window: TerminalWindow, pane main: TerminalPane, s
     entry("the status bar's Web Pages icon", site: nil) {
         if let r = window.siteTileRects.first(where: { $0.id == ExtensionTiles.webPagesTile })?.rect { window.click(r) }
     }
-    entry("the status bar's Extensions menu", site: nil) {
+    step("the status bar's Extensions menu: Web Pages in a new tab, above its terminal, the sidebar staying", {
+        select(home)
         window.clickExtensionsForTest()
         if let r = window.menuRow("Web Pages") { window.click(r) }
-    }
+    }, done: {
+        let a = window.activePane
+        guard a !== home, a.panel is WebPagesPanel else { return false }
+        page = a
+        return a.showsTerminal && !window.sidebarStepsAsideForTest && window.leftSidebarVisible
+    })
+    step("(its tab closes)", { if let i = index(page) { window.closeTab(i) } }, done: { index(page) == nil })
 
     // The parity scenes (scripts/parity/run.sh's "webpages-…"), the pills on the edge strip again.
     step("(the pills back on the edge strip)", {

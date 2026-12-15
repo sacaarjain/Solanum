@@ -34,8 +34,8 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
     let closed = WebPagesTestServer(replies: [:])
     let closedPort = closed?.port ?? 9
     closed?.stop()
-    // Open puts the page in a tab of its own (as on the Mac): the tab it's in.
-    var page: TerminalPane = pane
+    // The tab the page is in (Open shows it above this tab's terminal, as on the Mac).
+    let page: TerminalPane = pane
     var web: WebPagesPanel? { page.panel as? WebPagesPanel }
     var captured: Int32?
 
@@ -44,8 +44,7 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
         window.showExtensions()
         (pane.panel as? ExtensionsPanel)?.press("install:" + WindowsExtensions.webPages.id)
         (pane.panel as? ExtensionsPanel)?.press("open:" + WindowsExtensions.webPages.id)
-        page = window.activePane
-    }, done: { page !== pane && web != nil && WindowsExtensions.isInstalled("web-pages") && web?.state == .empty && !page.showsTerminal })
+    }, done: { web != nil && WindowsExtensions.isInstalled("web-pages") && web?.state == .empty })
     step("with no sites, it says how to add one", done: { snapshot("web-empty.png") })
     step("Extensions lists it as installed", done: { window.installedExtensionItems().map(\.title) == ["Web Pages"] })
 
@@ -74,7 +73,7 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
     guard runtime != nil else {
         step("without WebView2, the page says so", done: { web?.state == .noRuntime && snapshot("web-no-runtime.png") })
         step("closes", {
-            if let i = window.panes.firstIndex(where: { $0 === page }) { window.closeTab(i) }
+            if let w = web { window.closeEditor(w, in: pane) }
             if let ext = pane.editors.first(where: { $0.panel is ExtensionsPanel })?.panel { window.closeEditor(ext, in: pane) }
         }, done: { pane.editors.isEmpty && !pane.editorFocused })
         return steps
@@ -159,8 +158,7 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
     step("says so, with Retry", done: { snapshot("web-unreachable.png") })
     step("its chip goes back to the first", { web?.press("site:" + (WebPagesStore.sites.first?.id ?? "")) },
          done: { web?.state == .page && web?.site?.name == "Test page" && web?.title == "Solanum web test" })
-    step("closes with its tab", { if let i = window.panes.firstIndex(where: { $0 === page }) { window.closeTab(i) } },
-         done: { !window.panes.contains { $0 === page } })
+    step("closes", { if let w = web { window.closeEditor(w, in: pane) } }, done: { web == nil })
     step("(the server stops, and Extensions closes)", {
         server?.stop()
         if let ext = pane.editors.first(where: { $0.panel is ExtensionsPanel })?.panel { window.closeEditor(ext, in: pane) }

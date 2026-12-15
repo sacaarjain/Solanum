@@ -279,7 +279,7 @@ final class ExtensionsPanel: ColumnPanel {
         guard let ext = WindowsExtensions.find(id) else { return }
         WindowsExtensions.install(id)
         selected = id
-        messages[id] = ("Installed. Open \(ext.pageTitle) shows its page in a tab of its own, and its icon is pinned to the edge strip.", true)
+        messages[id] = ("Installed. Open \(ext.pageTitle) shows its page; its icon is on the edge strip while it's pinned.", true)
     }
 
     /// Turns it off and closes its pages, as the Mac's Uninstall does.

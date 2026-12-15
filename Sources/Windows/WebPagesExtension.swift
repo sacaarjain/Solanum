@@ -166,26 +166,21 @@ extension TerminalWindow {
     func webPagesPaletteItems() -> [PaletteItem] {
         guard WindowsExtensions.isInstalled(WindowsExtensions.webPages.id) else { return [] }
         var items = WebPagesStore.sites.map { site in
-            PaletteItem(title: "Web: Open \(site.name)", category: site.url) { [weak self] in self?.openWebPages(site: site.id) }
+            PaletteItem(title: "Web: Open \(site.name)", category: site.url) { [weak self] in self?.showWebPages(site: site.id) }
         }
         items.append(PaletteItem(title: "Web: Add Site\u{2026}", category: "Web Pages") { [weak self] in
             guard let self else { return }
-            self.openWebPages()
+            self.showWebPages()
             (self.activePane.panel as? WebPagesPanel)?.addSite()
         })
         return items
     }
 
-    /// Web Pages, as the palette opens it: in the active tab when that's showing it already, else in a tab of its own.
-    func openWebPages(site: String? = nil) {
-        if activePane.panel is WebPagesPanel { showWebPages(site: site) } else { openWebPagesInOwnTab(site: site) }
-    }
-
-    /// The status bar's Extensions menu, as the Mac's: each installed extension with its icon, opening its page in a tab
-    /// of its own.
+    /// The status bar's Extensions menu, as the Mac's: each installed extension with its icon, opening its page in a new
+    /// tab, above that tab's terminal (the Mac's openExtensionInNewTab).
     func installedExtensionItems() -> [MenuItem] {
         WindowsExtensions.installed.compactMap(WindowsExtensions.find).map { ext in
-            var item = MenuItem(title: ext.name) { [weak self] in self?.showExtension(ext.id) }
+            var item = MenuItem(title: ext.name) { [weak self] in self?.openExtensionInNewTab(ext.id) }
             item.picture = { canvas, r in ExtensionIconWindows.draw(ext.id, on: canvas, in: r) }
             return item
         }
@@ -219,10 +214,17 @@ extension TerminalWindow {
         return out
     }
 
-    /// An extension's page, in a tab of its own beside the active one (its terminal tucked away, the left sidebar
-    /// stepping aside), as its icon on the edge strip opens it: from the Extensions menu and the marketplace's Open.
+    /// An extension's page above the active tab's terminal, as the marketplace's Open shows it on the Mac.
     func showExtension(_ id: String) {
-        if id == WindowsExtensions.webPages.id { openWebPagesInOwnTab() }
+        if id == WindowsExtensions.webPages.id { showWebPages() }
+    }
+
+    /// An installed extension's page in a new tab (in the active tab's folder), above its terminal, as the Mac's status
+    /// bar Extensions menu opens it.
+    func openExtensionInNewTab(_ id: String) {
+        guard WindowsExtensions.isInstalled(id), id == WindowsExtensions.webPages.id else { return }
+        newTab()
+        showWebPages(in: activePane)
     }
 
     /// Closes an extension's pages in every tab, as uninstalling it does.
