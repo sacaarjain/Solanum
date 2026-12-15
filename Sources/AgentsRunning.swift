@@ -981,14 +981,20 @@ final class AgentsPill: PageCanvas {
         hit(r, "agents") { [weak self] in self?.onClick?() }
         if s.canFold {
             // The arrow that opens every project out into its Lead and workers (or folds them back), as the edge
-            // strip's handle does: pointing right while folded, left while open.
+            // strip's handle does: pointing right while folded, left while open, morphing through a line (› | ‹) as
+            // the projects open or fold (the strip's openness, eased over a quarter second).
             let a = NSRect(x: x + 4, y: r.midY - 4, width: 4, height: 8)
             if !measuring {
-                let open = EdgeStripView.allOpen
+                let flip = 1 - 2 * EdgeStripView.openness()      // 1 pointing right, 0 a line, -1 pointing left
+                let half = a.width / 2 * flip
                 let path = NSBezierPath()
-                path.move(to: NSPoint(x: open ? a.maxX : a.minX, y: a.minY))
-                path.line(to: NSPoint(x: open ? a.minX : a.maxX, y: a.midY))
-                path.line(to: NSPoint(x: open ? a.maxX : a.minX, y: a.maxY))
+                path.move(to: NSPoint(x: a.midX - half, y: a.minY))
+                path.line(to: NSPoint(x: a.midX + half, y: a.midY))
+                path.line(to: NSPoint(x: a.midX - half, y: a.maxY))
+                // Still morphing: drawn again next frame.
+                if EdgeStripView.isFolding {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in self?.needsDisplay = true }
+                }
                 path.lineWidth = 1.5
                 path.lineCapStyle = .round
                 path.lineJoinStyle = .round

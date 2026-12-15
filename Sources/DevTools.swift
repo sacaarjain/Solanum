@@ -2714,7 +2714,7 @@ enum SnapshotHelper {
                             + "clip=\(clip.map { "\($0.frame) \(type(of: $0))" } ?? "-") field=\(field.map { "\($0.bounds) \(type(of: $0))" } ?? "-") "
                             + "bounds.origin=\(clip?.bounds.origin ?? .zero)\n").data(using: .utf8)!)
                     }
-                    if action == "pill-fold" { EdgeStripView.allOpen.toggle(); AgentsRunning.shared.relayoutPills() }
+                    if action == "pill-fold" { c.rootView.edgeStrip.toggleFold(); AgentsRunning.shared.relayoutPills() }
                     if action == "print-edge" { FileHandle.standardError.write((c.rootView.edgeStrip.devState + "\n").data(using: .utf8)!) }
                     if action.hasPrefix("edge-hover:") { let id = String(action.dropFirst(11)); c.rootView.edgeStrip.hover = id == "off" ? nil : id }
                     // edge-scroll:<points|top|bottom>: scrolls the strip's part above the extensions' icons.

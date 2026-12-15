@@ -202,7 +202,10 @@ final class EdgeStripView: PageCanvas {
     private var foldTimer: Timer?
 
     /// How far open the projects are drawn (1 open, 0 folded), easing while they move.
-    private static func openness() -> CGFloat {
+    /// The projects opening out or folding right now (the pill's arrow morphs along).
+    static var isFolding: Bool { folding.map { Date().timeIntervalSince($0.start) < foldTime } ?? false }
+
+    static func openness() -> CGFloat {
         guard let f = folding else { return allOpen ? 1 : 0 }
         let t = min(1, Date().timeIntervalSince(f.start) / foldTime)
         let eased = CGFloat(1 - pow(1 - t, 3))
