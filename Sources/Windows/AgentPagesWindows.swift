@@ -900,7 +900,7 @@ extension Projects {
         switch PageTools.parseActions(req.args) { case .failure(let p): return ProjectTools.reply(p.message, error: true); case .success(let a): actions = a }
         let r: AgentPageRef
         switch resolvePage(req) { case .failure(let d): return d.data; case .success(let x): r = x }
-        let before = onMain { r.session?.consoleCounts ?? (0, 0) }
+        let before: (all: Int, errors: Int) = onMain { r.session?.consoleCounts ?? (all: 0, errors: 0) }
         var said: [String] = []
         var failed = false
         for (i, a) in actions.enumerated() {
@@ -913,7 +913,7 @@ extension Projects {
             }
             if failed { break }
         }
-        let after = onMain { r.session?.consoleCounts ?? (0, 0) }
+        let after: (all: Int, errors: Int) = onMain { r.session?.consoleCounts ?? (all: 0, errors: 0) }
         var text = said.joined(separator: "\n") + "\nNow " + status(r)
         if after.errors > before.errors { text += "\nIts console has \(after.errors - before.errors) new error\(after.errors - before.errors == 1 ? "" : "s") since: page_console shows them." }
         return ProjectTools.reply(text, error: failed)
