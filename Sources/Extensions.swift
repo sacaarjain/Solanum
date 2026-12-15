@@ -137,15 +137,12 @@ enum Extensions {
     /// Which installed extensions are pinned, from what extensions.json says: with no "pinned" list (written before
     /// pinning was a choice) every installed one is, so nothing leaves the strip; otherwise those on the list that are
     /// still installed, in the installed order.
-    static func pinnedSet(installed: [String], stored: [String]?) -> [String] {
-        guard let stored else { return installed }
-        return installed.filter(stored.contains)
-    }
+    static func pinnedSet(installed: [String], stored: [String]?) -> [String] { ExtensionPins.pinned(installed: installed, stored: stored) }
 
     /// Pins `id` to the edge strip, or takes it off (it stays installed, and still listed by the strip's Extensions button).
     static func setPinned(_ id: String, _ on: Bool) {
         guard isInstalled(id), on != isPinned(id) else { return }
-        _pinned = on ? installed.filter { $0 == id || _pinned.contains($0) } : _pinned.filter { $0 != id }
+        _pinned = ExtensionPins.setting(id, on, pinned: _pinned, installed: installed)
         save()
     }
 

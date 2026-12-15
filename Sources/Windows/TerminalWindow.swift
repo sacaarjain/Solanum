@@ -412,7 +412,16 @@ final class TerminalWindow {
         activate(i)
     }
 
-    private var dpi: Float { Float(GetDpiForWindow(hwnd)) }
+    private var dpi: Float { dpiForTest ?? Float(GetDpiForWindow(hwnd)) }
+    /// For tests: the window drawn at another scale (1.5 for 150%), as on a monitor set so; nil for the monitor's own.
+    private var dpiForTest: Float?
+    func setScaleForTest(_ s: Float?) {
+        dpiForTest = s.map { $0 * 96 }
+        applyFont(to: canvas)
+        canvas.padding = scaledPadding()
+        layoutChanged()
+        invalidate()
+    }
     private var scale: Float { dpi / 96 }
     private func fontPixels() -> Float { Float(AppSettings.shared.fontSize) * dpi / 72 }
     private func scaledPadding() -> Float { (Float(AppSettings.shared.padding) * scale).rounded() }
@@ -1190,6 +1199,8 @@ final class TerminalWindow {
         closedTabs.append(ClosedTab(index: i, folder: terminal.cwd, text: terminal.restorableText(maxLines: 5000), place: panes[i].sidebarPlace,
                                     column: panes[i].column))
         if closedTabs.count > 25 { closedTabs.removeFirst() }
+        // Its web pages go now, the keyboard back with the window (the tab itself goes once its shell has exited).
+        for item in panes[i].editors { (item.panel as? WebPagesPanel)?.closePages() }
         panes[i].terminate()
     }
 
@@ -1285,6 +1296,7 @@ final class TerminalWindow {
         if layout.dropGap != nil, let g = dragGhost { chrome.dropGhost = (g.title, g.glyph) }
         chrome.tabIcons = panes.map { p -> TabIcon in
             if let agent = p.agentShown { return .agent(agent) }
+            if !p.showsTerminal, p.editors.indices.contains(p.activeEditor), let ext = p.editors[p.activeEditor].extensionIcon { return .extensionIcon(ext) }
             if !p.showsTerminal, p.editors.indices.contains(p.activeEditor) {
                 return .file(p.editors[p.activeEditor].glyph, name: p.editors[p.activeEditor].fileName)
             }
@@ -3733,31 +3745,38 @@ final class TerminalWindow {
     /// (the marketplace). With none installed, it says so above Add More.
     private func extensionsClicked(_ r: UIRect) {
         let installed = installedExtensionItems()
-        var items: [MenuItem] = installed.isEmpty ? [.header("No extensions yet")] : installed
+        var items: [MenuItem] = [.header(installed.isEmpty ? "No extensions yet" : "Extensions")] + installed
         items += [.separator, MenuItem(title: "Add More\u{2026}", icon: 0xE719, shortcut: "Ctrl+Shift+X", run: { [weak self] in self?.showExtensions() })]
         openMenu(items, x: r.x, y: r.y - 4 * scale, above: true, minWidth: 240 * scale)
     }
 
-    /// A pinned site's icon (the edge strip's or the status bar's, see ExtensionTiles): its page in a new tab beside the
-    /// active one, that tab's terminal tucked away under it, or `here`, in the active tab.
-    func openSiteShortcut(_ id: String, here: Bool) {
-        // An extension's own icon (Web Pages'): its page here, else in a tab of its own, as on the Mac.
-        if id == ExtensionTiles.webPagesTile {
-            if here { showWebPages() } else { openWebPagesInOwnTab() }
-            return
-        }
-        guard id.hasPrefix("site.") else { return }
-        let site = String(id.dropFirst(5))
+    /// An icon at the foot of the edge strip or in the status bar (a pinned extension's or site's, see ExtensionTiles):
+    /// its page in a new tab beside the active one, that tab's terminal tucked away under it, or `here`, in the active tab.
+    func openTile(_ id: String, here: Bool) {
+        let site: String? = id.hasPrefix("site.") ? String(id.dropFirst(5)) : nil
+        guard site != nil || id == "ext." + WindowsExtensions.webPages.id else { return }
         if here { return showWebPages(site: site) }
-        newTab()
-        let pane = activePane
-        showWebPages(site: site, in: pane)
-        becomeFileTab(pane)
+        openWebPagesInOwnTab(site: site)
     }
 
     /// The edge strip's Extensions button and its icons' menus open just left of the strip.
     private func edgeMenu(_ items: [MenuItem], beside r: UIRect, width: Float) {
         openMenu(items, x: r.x - width - 8 * scale, y: r.maxY, above: true, minWidth: width)
+    }
+
+    /// The edge strip's Extensions button's popover, as the Mac's: beside the strip, level with the button's foot, a
+    /// search box ("Search extensions") over every installed extension, pinned or not, and the sites pinned as shortcuts,
+    /// each with its icon (see extensionsPopoverRows). Typing filters them (Enter opens the first); a click opens one as
+    /// its icon on the strip does (Ctrl-click: here), a right-click pins or unpins it, the popover staying open; Browse
+    /// extensions… at its foot opens the Extensions page.
+    func openExtensionsPopover(beside r: UIRect) {
+        // A site unpinned here stays listed until the popover closes, to pin it back.
+        let sites = WindowsExtensions.isInstalled(WindowsExtensions.webPages.id) ? WebShortcuts.pinned.map(\.id) : []
+        let rows = { [weak self] () -> [MenuItem] in self?.extensionsPopoverRows(sites: sites) ?? [] }
+        let width = 250 * scale
+        openMenu(rows(), x: r.x - width - 8 * scale, y: r.maxY, above: true, search: "Search extensions", minWidth: width)
+        menu?.source = rows
+        menu?.footer = ("Browse extensions\u{2026}", { [weak self] in self?.showExtensions() })
     }
 
     /// For tests: what a tab's saved session keeps of its pages (a page's kind, else its path).
@@ -4342,6 +4361,7 @@ final class TerminalWindow {
             return
         }
         pane.editors.remove(at: i)
+        (item.panel as? WebPagesPanel)?.closePages()
         if pane.editors.isEmpty {
             pane.activeEditor = 0
             // A file tab left with nothing closes, as on the Mac.
@@ -4851,16 +4871,10 @@ final class TerminalWindow {
         }
         e.openAgents = { [weak self] in self?.agentsPill.expand() }
         e.openFiles = { [weak self] in self?.promptPanel.expand() }
-        e.openSite = { [weak self] id, here in self?.openSiteShortcut(id, here: here) }
-        e.showExtensions = { [weak self] r in
-            guard let self else { return }
-            let installed = self.installedExtensionItems()
-            var items: [MenuItem] = installed.isEmpty ? [.header("No extensions yet")] : installed
-            items += [.separator, MenuItem(title: "Add More\u{2026}", icon: 0xE719, shortcut: "Ctrl+Shift+X", run: { [weak self] in self?.showExtensions() })]
-            self.edgeMenu(items, beside: r, width: 240 * self.scale)
-        }
+        e.openSite = { [weak self] id, here in self?.openTile(id, here: here) }
+        e.showExtensions = { [weak self] r in self?.openExtensionsPopover(beside: r) }
         e.showTileMenu = { [weak self] id, r in
-            guard let self, let items = ExtensionTiles.menu(id, in: self) else { return }
+            guard let self, let items = ExtensionTiles.menu(id, in: self, unpin: "Unpin from Edge Strip") else { return }
             self.edgeMenu(items, beside: r, width: 220 * self.scale)
         }
         return e
@@ -6006,16 +6020,41 @@ final class TerminalWindow {
         switch message {
         case Win.WM_MOUSEMOVE:
             // The arrow over it, whatever's under it, as a menu has.
-            if menu.frame.contains(x, y) { SetCursor(LoadCursorW(nil, menu.search != nil && menu.searchBox.contains(x, y) ? Win.ibeamCursor : Win.arrowCursor)) }
+            let onFooter = menu.footerRect?.contains(x, y) ?? false
+            if menu.frame.contains(x, y) {
+                SetCursor(LoadCursorW(nil, onFooter ? Win.handCursor : menu.search != nil && menu.searchBox.contains(x, y) ? Win.ibeamCursor : Win.arrowCursor))
+            }
             if row != menu.highlighted {
                 menu.highlight(row)
+                invalidate()
+            }
+            if onFooter != menu.footerHot {
+                menu.footerHot = onFooter
                 invalidate()
             }
         case Win.WM_LBUTTONDOWN, Win.WM_RBUTTONDOWN:
             // Outside it dismisses. The click stops there.
             if !menu.frame.contains(x, y) { closeMenu() }
         case Win.WM_LBUTTONUP:
-            if let row, menu.items[row].isEnabled { pickMenuItem(row) }
+            if let footer = menu.footer, menu.footerRect?.contains(x, y) == true {
+                closeMenu()
+                footer.run()
+            } else if let row, menu.items[row].isEnabled {
+                // Ctrl-click: the row's other way (open here, the Mac's ⌘-click), where it has one.
+                if isDown(Win.VK_CONTROL), let run = menu.items[row].ctrlRun {
+                    closeMenu()
+                    run()
+                } else {
+                    pickMenuItem(row)
+                }
+            }
+        case Win.WM_RBUTTONUP:
+            // A right-click on a row that has one (pin or unpin): done, the menu staying open with its rows made again.
+            if let row, let run = menu.items[row].secondaryRun {
+                run()
+                menu.reload()
+                invalidate()
+            }
         default: break
         }
     }
@@ -6152,8 +6191,8 @@ final class TerminalWindow {
         }
         if let tile {
             // A click opens its page in a new tab (Ctrl-click: here), a right-click shows its menu.
-            if message == Win.WM_LBUTTONUP { openSiteShortcut(tile.tile.id, here: GetKeyState(Win.VK_CONTROL) < 0) }
-            if message == Win.WM_RBUTTONUP, let items = ExtensionTiles.menu(tile.tile.id, in: self) {
+            if message == Win.WM_LBUTTONUP { openTile(tile.tile.id, here: GetKeyState(Win.VK_CONTROL) < 0) }
+            if message == Win.WM_RBUTTONUP, let items = ExtensionTiles.menu(tile.tile.id, in: self, unpin: "Unpin") {
                 openMenu(items, x: tile.rect.x, y: tile.rect.y - 4 * scale, above: true, minWidth: 220 * scale)
             }
             return message != Win.WM_MOUSEMOVE
@@ -6322,6 +6361,8 @@ final class TerminalWindow {
 
     var themeSpotRect: UIRect { chrome(on: canvas, layout: layout).themeSpot() }
     var extensionsSpotRect: UIRect { chrome(on: canvas, layout: layout).extensionsSpot() }
+    /// For tests: a click on the status bar's Extensions button.
+    func clickExtensionsForTest() { extensionsClicked(extensionsSpotRect) }
     /// The pinned sites' icons in the status bar, for tests.
     var siteTileRects: [(id: String, rect: UIRect)] {
         chrome(on: canvas, layout: layout).tileSpots().tiles.filter { $0.tile.id.hasPrefix("site.") }.map { ($0.tile.id, $0.rect) }
