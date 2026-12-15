@@ -630,6 +630,17 @@ final class ChatLog {
         return nil
     }
 
+    /// How many background shells Claude Code's footer says it has ("auto mode on · 1 shell · ↓ to manage"), from the
+    /// rows under its input box; 0 when it says none.
+    static func backgroundShells(_ rows: [String]) -> Int {
+        guard let re = try? NSRegularExpression(pattern: #"(?:^|[·•|]\s*)(\d{1,3}) (?:background )?(?:bash )?shells?\b"#) else { return 0 }
+        for row in rows {
+            let ns = row as NSString
+            if let m = re.firstMatch(in: row, range: NSRange(location: 0, length: ns.length)), let n = Int(ns.substring(with: m.range(at: 1))) { return n }
+        }
+        return 0
+    }
+
     /// What's in Claude Code's input box, from its screen: the rows from its "❯ " (or "> ") down to the cursor's row,
     /// box drawing taken off. nil when it's empty.
     static func promptBox(_ rows: [String], cursorRow: Int) -> String? {

@@ -731,6 +731,14 @@ final class AgentRailView: PageCanvas {
         }
         let dotRect = NSRect(x: Self.dotX, y: mid - 3.5, width: 7, height: 7)
         fill(dotRect, dot, radius: 3.5)
+        // Stopped with something it left running (a server, a watcher): the right half in the working color, as its dot
+        // in the pill and on the edge strip.
+        if !tasks.isEmpty, dot != AgentStatus.working.color, !measuring, let ctx = NSGraphicsContext.current?.cgContext {
+            ctx.saveGState()
+            ctx.clip(to: NSRect(x: dotRect.midX, y: dotRect.minY, width: dotRect.width / 2, height: dotRect.height))
+            fill(dotRect, AgentStatus.working.color, radius: 3.5)
+            ctx.restoreGState()
+        }
         lastDot = mid - 3.5
         var rightW: CGFloat = 0
         // The right column is for short things (+42 −7, 38s): one that would take more than ~40% of the row is left out
@@ -775,7 +783,7 @@ final class AgentRailView: PageCanvas {
             ty += chipH
         }
         for l in lines {
-            text("▸ " + l, Self.taskFont, th.dimText, x: Self.nameX, y: ty, width: w - Self.innerX - Self.nameX)
+            text(l, Self.taskFont, th.dimText, x: Self.nameX, y: ty, width: w - Self.innerX - Self.nameX)
             ty += 17
         }
         hit(r, id) { [weak self] in self?.go(id) }

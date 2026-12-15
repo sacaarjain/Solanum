@@ -131,14 +131,27 @@ final class AgentsRunning {
             var bg = background[id, default: []].intersection(running)
             if idle { bg.formUnion(running) }
             background[id] = bg
-            let shown = now.filter { bg.contains($0.pid) }
+            var shown = now.filter { bg.contains($0.pid) }
             let before = tasks[id] ?? []
+            // Claude Code's own footer says how many background shells it has ("· 1 shell ·"): ones the scan didn't
+            // find (out of its reach, or started some other way) still count, as "a background shell" (pids below 0).
+            if idle {
+                let t = pane.terminal
+                let rows = t.rows > 0 ? (max(0, t.cursorY)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() } : []
+                let missing = ChatLog.backgroundShells(rows) - shown.count
+                if missing > 0 {
+                    for i in 1...missing {
+                        let p = pid_t(-i)
+                        shown.append(before.first { $0.pid == p } ?? AgentTask(pid: p, command: "a background shell", started: Date()))
+                    }
+                }
+            }
             // One that's finished while the agent's stopped, in a tab you're not looking at: news.
-            if idle, !pane.isWatched, let done = before.first(where: { !running.contains($0.pid) }), let status = pane.agent?.status {
+            if idle, !pane.isWatched, let done = before.first(where: { t in !shown.contains { $0.pid == t.pid } }), let status = pane.agent?.status {
                 let note = Note(status: status, prompt: nil, reply: nil, worked: Date().timeIntervalSince(done.started), task: TaskLines.compact(done.shown))
                 announce(note, from: pane)
             }
-            if shown != before { tasks[id] = shown; changed = true }
+            if shown != before { tasks[id] = shown; changed = true; pane.chat?.view.bar.needsDisplay = true }
         }
         // Panes whose agent has gone (or that aren't on this Mac) have none, unless set by hand (DevTools).
         for id in tasks.keys where !live.contains(id) && !devTasks.contains(id) { tasks[id] = nil; background[id] = nil; changed = true }
@@ -150,6 +163,7 @@ final class AgentsRunning {
     func devSetTasks(_ list: [AgentTask], for pane: TerminalView) {
         devTasks.insert(ObjectIdentifier(pane))
         tasks[ObjectIdentifier(pane)] = list
+        pane.chat?.view.bar.needsDisplay = true
         setNeedsRefresh()
     }
 
