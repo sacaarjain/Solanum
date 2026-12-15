@@ -79,6 +79,8 @@ final class Config {
     /// Claude Code in a pane opens as a chat (drawn from its session) rather than its terminal; the switch over the pane
     /// goes between them either way.
     var claudeChat = false
+    /// Safari's Web Inspector (its Develop menu) can attach to the user's own Web Pages sites (an agent's pages always).
+    var webInspector = false
     /// By an agent's command, what continues it where that's not the default; empty for not at all.
     var continueCommands: [String: String] = [:]
 
@@ -178,6 +180,7 @@ final class Config {
         case "agents-pill": showAgentsPill = bool()
         case "pill-placement": pillPlacement = value.lowercased() == "edge" ? "edge" : "over"
         case "claude-chat": claudeChat = bool()
+        case "web-inspector": webInspector = bool()
         case "new-tab-folder": newTabFolder = value.lowercased() == "home" ? "home" : "current"
         case "check-for-updates": checkForUpdates = bool()
         case "transfer-folder": transferFolder = value
@@ -273,6 +276,10 @@ final class Config {
         # between them either way).
         claude-chat = \(claudeChat)
         \(continueCommands.sorted { $0.key < $1.key }.map { "continue-command-\($0.key) = \($0.value)" }.joined(separator: "\n"))
+
+        # Safari's Web Inspector (Develop menu, in Safari) can inspect the pages of your saved Web Pages sites: their
+        # network, script debugger, timelines and layers. Pages an agent opens can always be inspected.
+        web-inspector = \(webInspector)
 
         # Where ⌘T opens a new tab: current (the focused terminal's folder) | home
         new-tab-folder = \(newTabFolder)
