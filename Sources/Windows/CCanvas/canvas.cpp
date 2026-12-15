@@ -813,23 +813,23 @@ int32_t sol_canvas_set_wallpaper(SolCanvas *canvas, const uint16_t *path, int32_
             std::vector<float> full(static_cast<size_t>(width) * height * 3);
             for (size_t i = 0, n = static_cast<size_t>(width) * height; i < n; i++)
                 for (int c = 0; c < 3; c++) full[i * 3 + c] = light[px[i * 4 + c]];
-            std::vector<float> small = full;
+            std::vector<float> reduced = full;
             const bool shrunk = ow < width || oh < height;
             if (shrunk) {
                 std::vector<float> rows(static_cast<size_t>(ow) * height * 3);
                 for (int y = 0; y < height; y++) shrinkLine(&full[static_cast<size_t>(y) * width * 3], width, 3, &rows[static_cast<size_t>(y) * ow * 3], ow, 3);
-                small.assign(static_cast<size_t>(ow) * oh * 3, 0);
-                for (int x = 0; x < ow; x++) shrinkLine(&rows[static_cast<size_t>(x) * 3], height, static_cast<size_t>(ow) * 3, &small[static_cast<size_t>(x) * 3], oh, static_cast<size_t>(ow) * 3);
+                reduced.assign(static_cast<size_t>(ow) * oh * 3, 0);
+                for (int x = 0; x < ow; x++) shrinkLine(&rows[static_cast<size_t>(x) * 3], height, static_cast<size_t>(ow) * 3, &reduced[static_cast<size_t>(x) * 3], oh, static_cast<size_t>(ow) * 3);
             }
             full.clear();
             full.shrink_to_fit();
             // Averaging into a smaller pixel spreads by a twelfth of one, and drawing it larger (linearly) by a sixth.
             const float extra = shrunk ? 0.25f : 0.0f;
             const float kx = static_cast<float>(ow) / width, ky = static_cast<float>(oh) / height;
-            gaussianBlur(small, ow, oh, std::sqrt((std::max)(0.0f, blur * kx * blur * kx - extra)), std::sqrt((std::max)(0.0f, blur * ky * blur * ky - extra)));
+            gaussianBlur(reduced, ow, oh, std::sqrt((std::max)(0.0f, blur * kx * blur * kx - extra)), std::sqrt((std::max)(0.0f, blur * ky * blur * ky - extra)));
             px.assign(static_cast<size_t>(ow) * oh * 4, 255);
             for (size_t i = 0, n = static_cast<size_t>(ow) * oh; i < n; i++)
-                for (int c = 0; c < 3; c++) px[i * 4 + c] = linearToSrgb(small[i * 3 + c]);
+                for (int c = 0; c < 3; c++) px[i * 4 + c] = linearToSrgb(reduced[i * 3 + c]);
         }
         if (FAILED(canvas->wic->CreateBitmapFromMemory(static_cast<UINT>(ow), static_cast<UINT>(oh), GUID_WICPixelFormat32bppPBGRA,
                                                        static_cast<UINT>(ow) * 4, static_cast<UINT>(px.size()), px.data(), &canvas->wallpaper))) {

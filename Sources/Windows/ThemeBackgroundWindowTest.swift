@@ -1,5 +1,6 @@
 import Foundation
 import WinSDK
+import CCanvas
 
 /// The window test's "theme picture:" steps (WindowSelfTest runs them after the dialogs'): a theme's background picture
 /// drawn as the Mac draws it (ThemeBackdrop). A theme with ThemeBackdrop's test picture, the background #32080E fading
