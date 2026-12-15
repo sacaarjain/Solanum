@@ -7,7 +7,7 @@ import WinSDK
 /// left sidebar stepping aside (and back on the tab before it); the status bar's Extensions menu, a new tab above its
 /// terminal; the marketplace's Open, the palette and Ctrl-click (Open Here), the active tab, above its terminal. And
 /// closing a web page's tab and typing at once, the keyboard back with the terminal. Then Web Pages' scenes for scripts/parity/run.sh, set up as it sets up the Mac's
-/// (one pinned site, Docs, at an address nothing answers), each saved as parity-<scene>.png: the page in its own tab,
+/// (one pinned site, Docs, at an address nothing answers: 127.0.0.1:41029), each saved as parity-<scene>.png: the page in its own tab,
 /// a site's menu, many sites (the "N more" chip), no sites, the edge strip's Extensions popover and Web Pages' icon menu,
 /// the status bar's Extensions menu, the certificate page; and the edge strip at 150%.
 func webPagesParityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots: String?) -> [(name: String, action: () -> Void, done: () -> Bool)] {
@@ -37,7 +37,7 @@ func webPagesParityWindowTest(window: TerminalWindow, pane main: TerminalPane, s
         WindowsExtensions.install(WindowsExtensions.webPages.id)
         WindowsExtensions.setPinned(WindowsExtensions.webPages.id, true)
         otherSites = WebPagesStore.sites.filter { $0.id != siteID }
-        _ = WebPagesStore.update { $0 = [WebSite(id: siteID, name: "Docs", url: "http://127.0.0.1:9/", pinned: true)] }
+        _ = WebPagesStore.update { $0 = [WebSite(id: siteID, name: "Docs", url: "http://127.0.0.1:41029/", pinned: true)] }
         AppSettings.shared.set("pill-placement", "edge")
         window.newTab()
         window.showLeftSidebarForTest(true)
@@ -202,7 +202,7 @@ func webPagesParityWindowTest(window: TerminalWindow, pane main: TerminalPane, s
     step("webpages-empty: no sites", { _ = WebPagesStore.update { $0 = [] } }, done: { web?.state == .empty && snapshot("parity-webpages-empty.png") })
     step("(its tab closes, Docs back)", {
         if let i = index(page) { window.closeTab(i) }
-        _ = WebPagesStore.update { $0 = [WebSite(id: siteID, name: "Docs", url: "http://127.0.0.1:9/", pinned: true)] }
+        _ = WebPagesStore.update { $0 = [WebSite(id: siteID, name: "Docs", url: "http://127.0.0.1:41029/", pinned: true)] }
         select(home)
     }, done: { index(page) == nil && WebPagesStore.sites.count == 1 })
     step("webpages-popover: the edge strip's Extensions popover", {
