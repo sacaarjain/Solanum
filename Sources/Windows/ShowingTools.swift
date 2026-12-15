@@ -52,7 +52,7 @@ extension Projects {
 
     /// Who's asking, as the user knows it: a worker's name, "Lead", or its tab's name.
     private static func askerName(_ pane: TerminalPane) -> String {
-        if let w = ProjectBook.worker(pane) { return w.name }
+        if let w = ProjectBook.worker(pane) { return w.worker.name }
         if ProjectBook.led(by: pane) != nil { return "Lead" }
         return title(pane)
     }
@@ -60,7 +60,7 @@ extension Projects {
     /// How the tools name a tab: its id (and name), a worker's name, or its name.
     private static func toolName(_ t: TerminalPane) -> String {
         if let id = ProjectBook.opener(of: t)?.id { return t.customTitle.map { "\(id) (\"\($0)\")" } ?? id }
-        return ProjectBook.worker(t)?.name ?? title(t)
+        return ProjectBook.worker(t)?.worker.name ?? title(t)
     }
 
     /// Lights `t` for the user (or takes its light away), as `pane`'s agent asked. What to tell the agent.
