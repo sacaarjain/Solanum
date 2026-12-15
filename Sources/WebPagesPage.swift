@@ -749,7 +749,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
     /// A message from a page's capture (AgentPageScripts.capture): its console, or a request that ended.
     func consoleMessage(_ m: WKScriptMessage) {
         guard let w = m.webView, consoles[ObjectIdentifier(w)] != nil, let d = m.body as? [String: Any] else { return }
-        if d["kind"] as? String == "request" { return networkMessage(w, d) }
+        if d["kind"] as? String == "requests" { (d["list"] as? [[String: Any]] ?? []).forEach { networkMessage(w, $0) }; return }
         var source = d["source"] as? String ?? ""
         if source.isEmpty, !m.frameInfo.isMainFrame { source = "frame " + (m.frameInfo.request.url?.absoluteString ?? "") }
         consoles[ObjectIdentifier(w)]?.add(level: d["level"] as? String ?? "log", text: d["text"] as? String ?? "", source: source)
@@ -772,6 +772,8 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         e.requestBody = d["reqBody"] as? String
         e.responseBody = d["resBody"] as? String
         if let n = (d["resLength"] as? NSNumber)?.intValue, let b = e.responseBody, n > b.count { e.responseLength = n }
+        // When it was asked for (it reaches Solanum later, in a batch).
+        if let at = (d["at"] as? NSNumber)?.doubleValue, at > 0 { e.time = Date(timeIntervalSince1970: at / 1000) }
         networks[ObjectIdentifier(w)]?.add(e)
     }
 

@@ -44,7 +44,8 @@ extension Projects {
             return ProjectTools.reply((said + [PageTools.capped(text, more: "page_network with id and file: true saves all of it.")]).joined(separator: "\n"))
         }
 
-        // A request that just ended may still be on its way from the page.
+        // What the page has yet to send (it sends in batches), and a moment for it to arrive.
+        _ = runJS(r.web, "if (window.__solanumPage && window.__solanumPage.flush) window.__solanumPage.flush(); return true;", timeout: 3)
         pause(0.15)
         let all = req.args["all"] as? Bool ?? false
         let failedOnly = req.args["failed_only"] as? Bool ?? false
@@ -53,11 +54,12 @@ extension Projects {
             return ProjectTools.reply("This page's network isn't caught.", error: true)
         }
         var text = status(r) + "\n" + said.map { $0 + "\n" }.joined()
-        let which = (failedOnly ? "failed " : "") + "requests" + (filter.map { $0.isEmpty ? "" : " to addresses with \"\($0)\"" } ?? "")
+        let n = got.entries.count
+        let which = (failedOnly ? "failed " : "") + (n == 1 ? "request" : "requests") + (filter.map { $0.isEmpty ? "" : " to addresses with \"\($0)\"" } ?? "")
         if got.entries.isEmpty {
             text += "No \(which) " + (all ? "since it opened." : "new since you last read.")
         } else {
-            text += "\(got.entries.count) \(which) \(all ? "kept since it opened" : "new since you last read") (#number for id; seconds since it opened):\n"
+            text += "\(n) \(which) \(all ? "kept since it opened" : "new since you last read") (#number for id; seconds since it opened):\n"
                 + PageTools.capped(PageNetwork.format(got.entries, since: got.start), more: "Give filter or failed_only to narrow it.")
         }
         if got.missed > 0 { text += "\n(\(got.missed) older ones were dropped: only the last 500 are kept.)" }

@@ -73,7 +73,17 @@ enum AgentPageScripts {
       const bodyOf = b => b == null ? null : typeof b === 'string' ? b : (typeof URLSearchParams !== 'undefined' && b instanceof URLSearchParams) ? b.toString()
         : '[' + ((b.constructor && b.constructor.name) || typeof b) + ']';
       const cut = t => t == null ? null : t.length > CAP ? t.slice(0, CAP) : t;
-      const send = e => { if (page.off) return; try { h.postMessage(Object.assign({ kind: 'request' }, e)); } catch (x) {} };
+      // Sent in batches (a message to Solanum each costs more than the request's own bookkeeping): at most every
+      // 250 ms, as the page goes, and when page_network reads (page.flush).
+      let queue = [], timer = 0;
+      page.flush = () => {
+        if (timer) { clearTimeout(timer); timer = 0; }
+        if (!queue.length || page.off) { queue = []; return; }
+        const list = queue; queue = [];
+        try { h.postMessage({ kind: 'requests', list }); } catch (x) {}
+      };
+      const send = e => { if (page.off) return; queue.push(e); if (!timer) timer = setTimeout(page.flush, 250); };
+      addEventListener('pagehide', page.flush);
       const bodies = () => window.__solanumBodies === true;
       const f = window.fetch;
       const ourFetch = function (input, init) {
@@ -81,7 +91,7 @@ enum AgentPageScripts {
         const url = typeof input === 'string' ? input : (input && input.url) || String(input);
         const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
         const want = bodies(), t0 = performance.now();
-        const e = { type: 'fetch', method, url: abs(url), reqHeaders: pairs((init && init.headers) || (input && input.headers)) };
+        const e = { type: 'fetch', method, url: abs(url), at: Date.now(), reqHeaders: pairs((init && init.headers) || (input && input.headers)) };
         if (want) e.reqBody = cut(bodyOf(init && init.body));
         net.inflight++; net.last = Date.now();
         return f.apply(this, arguments).then(
@@ -112,6 +122,7 @@ enum AgentPageScripts {
           const e = this.__solanum;
           if (e && !page.off) {
             const want = bodies(), t0 = performance.now();
+            e.at = Date.now();
             if (want) e.reqBody = cut(bodyOf(body));
             net.inflight++; net.last = Date.now();
             this.addEventListener('loadend', () => {
@@ -145,6 +156,7 @@ enum AgentPageScripts {
         if (X) { if (X.open === ours.open) X.open = xo; if (X.send === ours.send) X.send = xs; if (X.setRequestHeader === ours.setRequestHeader) X.setRequestHeader = xh; }
         window.removeEventListener('error', onError, true);
         window.removeEventListener('unhandledrejection', onRejection);
+        removeEventListener('pagehide', page.flush);
         if (po) po.disconnect();
       };
     })();
