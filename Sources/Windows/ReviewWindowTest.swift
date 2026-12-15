@@ -5,7 +5,7 @@ import WinSDK
 /// work, as on the Mac. A repository with a worker's branch in a worktree of its own (one commit: a line changed, one
 /// added, a new file), its Lead and worker in real tabs (stand-in agents, both done), put in a project by hand. The
 /// Lead's files-changed pill counts the worker's work; clicking it opens the review on the worker, its files listed;
-/// a file unfolds into its diff; a click on a line and a Shift-click on the next start a comment on both, typed through
+/// a file unfolds into its diff; a click on a line and a Shift-click on the next start a comment on both ("+2" and "three": lines 2–3), typed through
 /// the window's keys and kept with Enter; Send goes to the worker (waiting for messages) through tell_worker; Approve &
 /// merge merges its branch through merge_worker, the worker's tab and worktree gone, the pill with it.
 func reviewWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots: String?) -> [(name: String, action: () -> Void, done: () -> Bool)] {
@@ -93,26 +93,27 @@ func reviewWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
     })
 
     step("a click on a line starts a comment on it", {
-        if panel.testRows.count > 1 { window.click(panel.testRows[1]) }
+        // "+2" (the diff's fourth row, after its header, "one" and the removed "two").
+        if panel.testRows.count > 2 { window.click(panel.testRows[2]) }
     }, done: {
         window.redrawNowForTest()
-        return tell("composing=\(panel.testComposing ?? "-")") && panel.testComposing == "rev-w1:notes.txt 2...2 " && panel.takesCharacters
+        return tell("composing=\(panel.testComposing ?? "-")") && panel.testComposing == "rev-w1:notes.txt 3...3 " && panel.takesCharacters
     })
 
     step("and a Shift-click on the next takes it in", {
         panel.testShift = true
-        if panel.testRows.count > 2 { window.click(panel.testRows[2]) }
+        if panel.testRows.count > 3 { window.click(panel.testRows[3]) }
         panel.testShift = nil
     }, done: {
         window.redrawNowForTest()
-        return tell("composing=\(panel.testComposing ?? "-")") && panel.testComposing == "rev-w1:notes.txt 2...3 "
+        return tell("composing=\(panel.testComposing ?? "-")") && panel.testComposing == "rev-w1:notes.txt 3...4 "
     })
 
     step("what's typed goes into the comment, not the terminal", {
         window.typeIntoWindow("Spell it out: two")
     }, done: {
         window.redrawNowForTest()
-        return tell("composing=\(panel.testComposing ?? "-")") && panel.testComposing == "rev-w1:notes.txt 2...3 Spell it out: two"
+        return tell("composing=\(panel.testComposing ?? "-")") && panel.testComposing == "rev-w1:notes.txt 3...4 Spell it out: two"
             && snapshot("review-typing.png")
     })
 
