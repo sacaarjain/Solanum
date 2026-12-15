@@ -1121,6 +1121,7 @@ extension TerminalView {
         if chatShown { DispatchQueue.main.async { [weak self] in self?.chat?.focusInput() } }
         if terminal.focusEvents { send("\u{1b}[I") }
         blinkOn = true
+        startBlinking()
         needsDisplay = true
         tab?.paneDidFocus(self)
         return true

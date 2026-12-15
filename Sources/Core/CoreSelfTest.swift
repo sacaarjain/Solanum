@@ -1472,6 +1472,7 @@ enum CoreSelfTest {
             projectReview(results)
             reviewState(results)
             themeSharing(results)
+            terminalPaths(results)
             snippetsAndPaste(results)
             spreadsheets(results)
             windowsProjects(results)
