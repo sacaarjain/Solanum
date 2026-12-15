@@ -225,6 +225,7 @@ final class TerminalView: NSView, TerminalDelegate {
     var dimmed = false { didSet { if dimmed != oldValue { needsDisplay = true } } }
     var blinkOn = true
     private var blinkTimer: Timer?
+    private var blinkWanted = false
     private var titleTimer: Timer?
     var lastScrollTime = Date.distantPast
     /// The scrollbar widens under the pointer and can be dragged; `scrollbarGrab` is where the thumb was
@@ -1081,6 +1082,7 @@ final class TerminalView: NSView, TerminalDelegate {
             windowObservers.append(NotificationCenter.default.addObserver(forName: name, object: w, queue: .main) { [weak self] _ in
                 guard let self else { return }
                 self.blinkOn = true
+                self.startBlinking()
                 self.needsDisplay = true
             })
         }
@@ -1093,9 +1095,20 @@ final class TerminalView: NSView, TerminalDelegate {
         blinkTimer?.invalidate()
         blinkTimer = nil
         blinkOn = true
-        guard cursorBlinks else { return }
-        blinkTimer = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: true) { [weak self] _ in
-            guard let self, self.isActiveForInput else { return }
+        blinkWanted = cursorBlinks
+        startBlinking()
+    }
+
+    /// Runs only in the pane being typed in: it stops itself at its first tick anywhere else (with many tabs, a timer
+    /// in each was most of what an idle Solanum did), and getting the focus or its window becoming key starts it again.
+    func startBlinking() {
+        guard blinkWanted, blinkTimer == nil, !exited else { return }
+        blinkTimer = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: true) { [weak self] timer in
+            guard let self, self.isActiveForInput else {
+                timer.invalidate()
+                self?.blinkTimer = nil
+                return
+            }
             self.blinkOn.toggle()
             self.redrawChanges()
         }
