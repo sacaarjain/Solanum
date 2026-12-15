@@ -852,6 +852,15 @@ final class ThemedField: NSTextField, NSTextFieldDelegate {
         recenterEditor()
     }
 
+    // And as it takes the keyboard: a sheet's first field, focused as it opened, had its text a little low and right
+    // until you clicked away and back.
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        recenterEditor()
+        DispatchQueue.main.async { [weak self] in self?.recenterEditor() }
+        return ok
+    }
+
     private func updateBorder() {
         let th = Config.shared.theme
         layer?.borderColor = (editing ? th.accent.withAlphaComponent(0.9) : hovering ? th.foreground.withAlphaComponent(0.35) : th.border).cgColor
@@ -2291,5 +2300,14 @@ extension NSTextField {
         guard let editor = currentEditor(), let clip = editor.superview, clip !== self, let cell else { return }
         let r = cell.titleRect(forBounds: bounds)
         if clip.frame != r { clip.frame = r }
+        // The editor itself at its box's corner: AppKit can leave it at the padding's offset with its box scrolled
+        // less than that (8, 7 in a box scrolled 5.5, 5), which put the text a couple of points low and right.
+        // Any scrolling past that (long text typed at its end) is kept.
+        let o = editor.frame.origin
+        if o != .zero { editor.setFrameOrigin(.zero) }
+        // As wide as its box at least: a narrower editor was centred in it, a couple of points to the right.
+        if editor.frame.width < clip.bounds.width { editor.setFrameSize(NSSize(width: clip.bounds.width, height: editor.frame.height)) }
+        let b = NSPoint(x: max(0, clip.bounds.origin.x - o.x), y: 0)
+        if clip.bounds.origin != b { clip.setBoundsOrigin(b) }
     }
 }

@@ -740,8 +740,17 @@ final class WebBar: PageCanvas, DropdownAnchor, NSTextFieldDelegate {
             let secure = s.address?.scheme?.lowercased() == "https"
             symbol(secure ? "lock.fill" : "network", NSRect(x: r.minX + 10, y: r.minY, width: 14, height: r.height),
                    on ? th.accent : th.dimText, size: 9.5, weight: .semibold)
-            text(s.name, on ? bold : font, on ? th.foreground : th.foreground.withAlphaComponent(0.85), x: r.minX + 27, y: r.minY + 6, width: tw - 35)
+            // Hovered: an × at its end to remove the site (asked first), over the end of its name.
+            let hovered = hover == "chip." + s.id || hover == "chipx." + s.id
+            text(s.name, on ? bold : font, on ? th.foreground : th.foreground.withAlphaComponent(0.85), x: r.minX + 27, y: r.minY + 6,
+                 width: tw - 35 - (hovered ? 14 : 0))
             hit(r, "chip." + s.id) { [weak page] in page?.select(s.id) }
+            if hovered {
+                let xr = NSRect(x: r.maxX - 22, y: r.midY - 8, width: 16, height: 16)
+                if hover == "chipx." + s.id { fill(xr, th.foreground.withAlphaComponent(0.14), radius: 8) }
+                symbol("xmark", xr, th.foreground.withAlphaComponent(hover == "chipx." + s.id ? 0.95 : 0.6), size: 8, weight: .bold)
+                hit(xr.insetBy(dx: -2, dy: -2), "chipx." + s.id) { [weak page] in page?.confirmRemove(s) }
+            }
             chips.append((s.id, r))
             x += tw + 6
         }
@@ -814,6 +823,13 @@ final class WebBar: PageCanvas, DropdownAnchor, NSTextFieldDelegate {
     func beginEditingAddress() {
         guard let page, let shown = page.shownAddress else { return }
         if addressField.superview == nil {
+            // Its text centred in the box, top to bottom, as the address reads in the bar when not editing.
+            let cell = CenteredTextFieldCell()
+            cell.horizontalInset = 6
+            cell.isEditable = true
+            cell.isScrollable = true
+            cell.wraps = false
+            addressField.cell = cell
             addressField.isBordered = false
             addressField.drawsBackground = true
             addressField.focusRingType = .none
@@ -861,6 +877,7 @@ final class WebBar: PageCanvas, DropdownAnchor, NSTextFieldDelegate {
         case "add": return "Save a site by name and address"
         case "address": return "Click to type an address"
         default:
+            if id.hasPrefix("chipx."), let s = page?.store.site(String(id.dropFirst(6))) { return "Remove \(s.name)…" }
             if id.hasPrefix("chip."), let s = page?.store.site(String(id.dropFirst(5))) { return s.url + " · right-click for more" }
             return nil
         }
@@ -1056,7 +1073,12 @@ final class WebSiteSheet: NSView {
             f.action = #selector(fieldReturn)
         }
         switch kind {
-        case .add: addSubview(name); addSubview(address)
+        case .add:
+            addSubview(name)
+            addSubview(address)
+            // Tab goes from the name to the address and back.
+            name.nextKeyView = address
+            address.nextKeyView = name
         case .rename(let s): name.stringValue = s.name; addSubview(name)
         case .remove: break
         }
@@ -1110,17 +1132,20 @@ final class WebSiteSheet: NSView {
         let top: CGFloat = { if case .add = kind { return 98 }; return 82 }()
         name.frame = NSRect(x: c.minX + 28, y: c.minY + top, width: c.width - 56, height: 30)
         address.frame = NSRect(x: c.minX + 28, y: c.minY + top + 64, width: c.width - 56, height: 30)
-        // The text being typed stays centred in its box: the editor AppKit puts in a field keeps the place it was
-        // given when typing began, before the sheet had laid itself out.
-        for f in [name, address] {
-            if let ed = f.currentEditor(), let cell = f.cell { ed.frame = cell.titleRect(forBounds: f.bounds) }
-        }
+        // (The text being typed keeps centred as the fields get their size: ThemedField moves its editor's box. Moving
+        // the editor too, inside that box, put the name's text low when the sheet opened.)
     }
 
     func appear() {
         needsLayout = true
         layoutSubtreeIfNeeded()
-        if case .remove = kind { window?.makeFirstResponder(canvas) } else { window?.makeFirstResponder(name) }
+        if case .remove = kind { window?.makeFirstResponder(canvas); return }
+        // Focused once the first layout pass is through: focused during it, the name's text sat a little low and right
+        // until you clicked away and back.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil else { return }
+            self.window?.makeFirstResponder(self.name)
+        }
     }
 
     @objc private func fieldReturn() { submit() }
