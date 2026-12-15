@@ -132,7 +132,6 @@ extension ChatCanvas {
     /// The turn picked: outlined in the accent, lit faintly, its place among them at its top left. A turn just copied
     /// from is outlined for a moment.
     func drawTurnSelection() {
-        let ids = turnIDs
         for f in turnFrames {
             let picked = f.id == selectedTurnID
             let flashing = flashed.map { $0.id == f.id && Date().timeIntervalSince($0.at) < 0.45 } ?? false
@@ -145,7 +144,9 @@ extension ChatCanvas {
             th.accent.withAlphaComponent(0.85).setStroke()
             p.lineWidth = 1.5
             p.stroke()
-            if picked, let n = ids.firstIndex(of: f.id) {
+            guard picked else { continue }
+            let ids = turnIDs
+            if let n = ids.firstIndex(of: f.id) {
                 text("Prompt \(n + 1) of \(ids.count)", .systemFont(ofSize: 11.5, weight: .medium), th.accent, x: r.minX + 12, y: r.minY + 8, width: 160)
             }
         }
