@@ -1001,8 +1001,9 @@ extension TerminalView {
     /// Pointing hand over things you click (Copy buttons, links), I-beam over text.
     func updateCursor() {
         // Over something drawn on top of the terminal (the find bar, a corner notice), that view picks the cursor.
+        // Off the window altogether, nobody's here to pick one.
         if let w = window, let content = w.contentView,
-           let hit = content.hitTest(content.superview?.convert(w.mouseLocationOutsideOfEventStream, from: nil) ?? .zero), hit !== self {
+           content.hitTest(content.superview?.convert(w.mouseLocationOutsideOfEventStream, from: nil) ?? .zero) !== self {
             return
         }
         // Normal arrow over the scrollbar and the jump-to-bottom button; a hand over copy buttons and links.

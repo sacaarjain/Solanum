@@ -1540,6 +1540,11 @@ final class ChatView: NSView, NSTextViewDelegate {
 final class ChatInputView: NSTextView {
     weak var chat: ChatView?
 
+    /// Focused, it hears every move of the mouse in the window, and would set its I-beam over whatever's there (the status
+    /// bar's hand flickered with it).
+    override func mouseMoved(with e: NSEvent) { if isUnderPointer(e) { super.mouseMoved(with: e) } }
+    override func cursorUpdate(with e: NSEvent) { if isUnderPointer(e) { super.cursorUpdate(with: e) } }
+
     override func keyDown(with e: NSEvent) {
         let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
         // Claude Code's menu showing: its keys go to it (Esc whatever's typed; the rest with nothing typed).

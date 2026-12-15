@@ -152,9 +152,15 @@ enum ProjectsSelfTest {
             }, {
                 probe.until("\nagain-ok", "read_tab", ["tab": "probe", "last_command": true], for: lead)
             }),
-            ("projects: a tab the Lead didn't open isn't its to read", {
+            ("projects: the Lead reads its worker's tab", {
                 probe.ask("read_tab", ["tab": "w1"], for: lead)
-            }, { probe.says("isn't a tab you opened", error: true) || probe.says("There's no tab w1", error: true) }),
+            }, { probe.says("w1 (") && probe.says("worker-started") }),
+            ("projects: but can't run commands in it", {
+                probe.ask("run_in_tab", ["tab": "w1", "command": "echo no"], for: lead)
+            }, { probe.says("There's no tab w1", error: true) }),
+            ("projects: a worker can't read its Lead's tab", {
+                probe.ask("read_tab", ["tab": "probe"], for: worker)
+            }, { probe.says("isn't a tab you opened", error: true) }),
             ("projects: tell_lead from the worker waits for the Lead", {
                 probe.ask("tell_lead", ["message": "halfway there"], for: worker)
             }, {

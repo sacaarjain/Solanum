@@ -2506,12 +2506,12 @@ final class EditorTextView: NSTextView, NSLayoutManagerDelegate {
 
     override func mouseMoved(with e: NSEvent) {
         if coveredBy?(e.locationInWindow) == true { return NSCursor.pointingHand.set() }
-        super.mouseMoved(with: e)
+        if isUnderPointer(e) { super.mouseMoved(with: e) }
     }
 
     override func cursorUpdate(with e: NSEvent) {
         if coveredBy?(e.locationInWindow) == true { return NSCursor.pointingHand.set() }
-        super.cursorUpdate(with: e)
+        if isUnderPointer(e) { super.cursorUpdate(with: e) }
     }
 
     /// What Tab inserts and how wide a level is (see `FileEditorView.updateIndentation`).

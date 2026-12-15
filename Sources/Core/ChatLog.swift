@@ -32,6 +32,8 @@ struct ChatPlan: Equatable {
         var readFirst: [ReadFirst] = []
         /// Its own worktree (true) or the Lead's folder (false), over the plan's `worktrees`; nil, as the plan says.
         var worktree: Bool?
+        /// A folder that's there already, which it works in (ProjectFolders).
+        var folder = ""
     }
     struct ReadFirst: Equatable {
         let path: String
@@ -61,7 +63,8 @@ struct ChatPlan: Equatable {
             return Worker(name: ProjectTools.cleanName(name) ?? name, task: w["task"] as? String ?? "", files: w["files"] as? [String] ?? [],
                           why: (w["why"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
                           context: (w["context"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), readFirst: reads,
-                          worktree: w["worktree"] as? Bool)
+                          worktree: w["worktree"] as? Bool,
+                          folder: (w["folder"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
         }
         keep = (input["keep"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         handoff = (input["handoff"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -77,6 +80,7 @@ struct ChatPlan: Equatable {
             var d: [String: Any] = ["name": w.name, "task": w.task]
             if !w.files.isEmpty { d["files"] = w.files }
             if let own = w.worktree { d["worktree"] = own }
+            if !w.folder.isEmpty { d["folder"] = w.folder }
             if !w.context.isEmpty { d["context"] = w.context }
             if !w.readFirst.isEmpty {
                 d["read_first"] = w.readFirst.map { r -> [String: Any] in

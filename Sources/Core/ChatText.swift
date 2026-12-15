@@ -131,8 +131,10 @@ enum ChatText {
     }
 
     /// Where a planned worker works, as its chip on the plan card says it: its own worktree and the branch it will be
-    /// on ("own worktree · solanum/fix-login"), or the Lead's folder ("Lead's folder · Sources/Export/**").
+    /// on ("own worktree · solanum/fix-login"), a folder that's there
+    /// already ("in app-auth"), or the Lead's folder ("Lead's folder · Sources/Export/**").
     static func planChip(_ w: ChatPlan.Worker, in p: ChatPlan) -> (own: Bool, text: String) {
+        if !w.folder.isEmpty { return (true, "in " + (w.folder.split(separator: "/").last.map(String.init) ?? w.folder)) }
         if p.ownWorktree(w) { return (true, "own worktree · solanum/" + w.name) }
         return (false, "Lead's folder" + (w.files.isEmpty ? "" : " · " + w.files.joined(separator: ", ")))
     }

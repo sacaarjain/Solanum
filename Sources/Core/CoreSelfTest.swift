@@ -939,8 +939,8 @@ enum CoreSelfTest {
                 .init(id: nil, title: "api", worker: "api", inProject: true, needsDiscard: true),
                 .init(id: nil, title: "iPad fixes", worker: "ipad", inProject: true), .init(id: nil, title: "notes", inProject: true),
                 .init(id: "tab-4", title: "elsewhere"), .init(id: "tab-5", title: "twin", inProject: true), .init(id: "tab-6", title: "twin", inProject: true)]
-            func closing(_ k: String, leads: Bool = true) -> Int? { if case .success(let i) = ProjectTabs.toClose(k, in: open, leads: leads) { return i }; return nil }
-            func whyNot(_ k: String, leads: Bool = true) -> String { if case .failure(let e) = ProjectTabs.toClose(k, in: open, leads: leads) { return e.message }; return "" }
+            func closing(_ k: String, leads: Bool = true, use: ProjectTabs.Use = .close) -> Int? { if case .success(let i) = ProjectTabs.find(k, in: open, leads: leads, to: use) { return i }; return nil }
+            func whyNot(_ k: String, leads: Bool = true, use: ProjectTabs.Use = .close) -> String { if case .failure(let e) = ProjectTabs.find(k, in: open, leads: leads, to: use) { return e.message }; return "" }
             check("projects: a Lead closes any tab in its project", closing("tab-2") == 2 && closing("Backend") == 2 && closing("tab-3") == 3
                   && closing("ipad") == 5 && closing("ipad fixes") == 5 && closing("notes") == 6)
             check("projects: its own tab comes first by name", closing("dev") == 1)
@@ -949,6 +949,26 @@ enum CoreSelfTest {
             check("projects: two of one name are told apart by id", whyNot("twin").contains("tab-5, tab-6") && closing("tab-6") == 9)
             check("projects: anyone else closes only its own", closing("tab-1", leads: false) == 1 && closing("tab-2", leads: false) == nil
                   && whyNot("notes", leads: false).contains("isn't a tab you opened") && !whyNot("gone", leads: false).contains("backend"))
+            check("projects: a Lead reads any tab in its project, its workers' own too", closing("api", use: .read) == 4 && closing("backend", use: .read) == 2
+                  && closing("tab-4", use: .read) == nil && whyNot("tab-4", use: .read).contains("you can read the tabs you opened")
+                  && closing("tab-2", leads: false, use: .read) == nil && whyNot("gone", use: .read).contains("You can read: tab-1 (dev), tab-2 (backend)"))
+            // A worker in a folder that's there already: which it may be, and which files it may change.
+            let home = ProjectFolders.Place(top: "/r/app", branch: "main", common: "/r/app/.git", base: "abc", changes: 0)
+            let auth = ProjectFolders.parse("/r/app-auth\u{1F}auth\u{1F}/r/app/.git\u{1F}abc\n\u{1F}2")
+            func wrong(_ p: ProjectFolders.Place?, taken: [(name: String, folder: String)] = []) -> String { ProjectFolders.problem("w", folder: "/f", place: p, lead: home, taken: taken) ?? "" }
+            check("folders: another checkout of the repository will do", auth?.branch == "auth" && auth?.changes == 2 && wrong(auth).isEmpty)
+            check("folders: not the Lead's, another repository's, one on no branch or one taken", wrong(home).contains("your own checkout") && wrong(nil).contains("isn't in a git repository")
+                  && wrong(.init(top: "/x", branch: "main", common: "/x/.git", base: "", changes: 0)).contains("another repository")
+                  && wrong(.init(top: "/r/b", branch: "HEAD", common: "/r/app/.git", base: "abc", changes: 0)).contains("isn't on a branch")
+                  && wrong(auth, taken: [("api", "/r/app-auth")]).contains("api already works"))
+            func may(_ path: String, own: String = "/r/app-auth") -> Bool {
+                ProjectFolders.decide(path: path, own: own, lead: "/r/app", others: [("docs", "/r/app/.claude/worktrees/docs")]) == .allow
+            }
+            check("folders: its own files and files elsewhere, not the Lead's or another worker's", may("/r/app-auth/a.swift") && may("/tmp/x") && !may("/r/app/a.swift")
+                  && !may("/r/app/.claude/worktrees/docs/a") && may("/r/app/.claude/worktrees/mine/a", own: "/r/app/.claude/worktrees/mine") && !may("/r/app/a", own: "/r/app/.claude/worktrees/mine"))
+            let foldered = ChatPlan(id: "f", input: ["summary": "s", "workers": [["name": "auth", "task": "t", "folder": "../app-auth"]]])
+            check("folders: kept from the plan card to its start", ChatText.planChip(foldered.workers[0], in: foldered).text == "in app-auth"
+                  && (foldered.startArguments["workers"] as? [[String: Any]])?.first?["folder"] as? String == "../app-auth")
             // A worker's question: the Lead's answer picks an option by number or words, or goes where it takes words.
             let opts: [(key: String, label: String)] = [("1", "Yes"), ("2", "Yes, and don't ask again for git commands"), ("3", "No, and tell Claude what to do differently (esc)")]
             check("projects: answer by number", ProjectTools.pick("2", from: opts)?.index == 1 && ProjectTools.pick("1.", from: opts)?.index == 0)

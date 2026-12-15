@@ -82,6 +82,8 @@ final class WorkerInfo {
     /// It was a session of its own that joined the project (join_project): merging or discarding it lets it go,
     /// leaving its tab, folder and branch, which the project didn't make.
     var joined = false
+    /// The Lead started it in a folder that was there already (start_workers' folder): that and its branch stay when it goes.
+    var keepsFolder = false
     /// The folder it started in (in its worktree, where the Lead's folder is in the Lead's checkout): checks run there.
     var cwd: String?
     /// How the project's checks went on it, last time they ran (ProjectChecks).
@@ -323,6 +325,8 @@ enum Projects {
         let cwd: String
         let brought: [String]
         let memory: Bool
+        /// It's a folder that was there already (ProjectFolders), not a worktree made for it.
+        var kept = false
     }
 
     static func startWorkers(_ req: ProjectTools.Request) -> Data {
@@ -331,7 +335,7 @@ enum Projects {
         // Their permission mode: auto unless the Lead asked for another (the user wanting one).
         let mode = (req.args["mode"] as? String).flatMap { ProjectTools.workerModes.contains($0) ? $0 : nil } ?? "auto"
         typealias Ask = (pane: String, folder: String, workers: [(name: String, task: String)], root: String, claims: [String: [String]],
-                         session: String?, settings: [String: Any])
+                         session: String?, settings: [String: Any], folders: [(name: String, folder: String)])
         // Whose context each worker starts with (context_from), by its name: found with the app's tabs.
         var sources: [String: ContextSource] = [:]
         let checked: Result<Ask, ProjectTools.ProjectError> = onMain {
@@ -350,6 +354,7 @@ enum Projects {
             let folder = pane.currentDirectory ?? NSHomeDirectory()
             var claims: [String: [String]] = [:]
             if let g = lead.group { for t in column.tabs(in: g) { if let w = t.worker, !w.claims.isEmpty { claims[w.name] = w.claims } } }
+            let folders = (lead.group.map { column.tabs(in: $0) } ?? []).compactMap { t in t.worker.flatMap { w in w.worktree.map { (name: w.name, folder: $0.folder) } } }
             let session = leadSession(pane)
             for w in asked {
                 guard let from = (w["context_from"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !from.isEmpty,
@@ -363,7 +368,7 @@ enum Projects {
                 }
             }
             return ProjectTools.validate(asked, existing: existing, room: ProjectTools.maxWorkers - running).map {
-                (pane.paneID, folder, $0, lead.group?.project?.folder ?? folder, claims, session, settings)
+                (pane.paneID, folder, $0, lead.group?.project?.folder ?? folder, claims, session, settings, folders)
             }
         }
         let ask: Ask
@@ -380,7 +385,36 @@ enum Projects {
         var prepared: [String: Prepared] = [:]
         var failed: [String] = []
         var checkout: ProjectWorktrees.Checkout?
-        if ask.workers.contains(where: { ownSay[$0.name] ?? planOwn }) {
+        // Those given a folder that's there already: looked at before anything's made, so a wrong one starts nothing.
+        var given: [String: String] = [:]
+        for w in asked {
+            guard let n = (w["name"] as? String).flatMap(ProjectTools.cleanName),
+                  let raw = (w["folder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { continue }
+            let expanded = (raw as NSString).expandingTildeInPath
+            given[n] = ((expanded.hasPrefix("/") ? expanded : (ask.folder as NSString).appendingPathComponent(expanded)) as NSString).standardizingPath
+        }
+        if !given.isEmpty {
+            let head = sh("git rev-parse -q --verify HEAD", in: ask.folder).out.trimmingCharacters(in: .whitespacesAndNewlines)
+            let script = ProjectFolders.script(lead: head)
+            let leads = ProjectFolders.parse(sh(script, in: ask.folder).out)
+            var taken = ask.folders
+            for w in ask.workers {
+                guard let folder = given[w.name] else { continue }
+                var dir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: folder, isDirectory: &dir), dir.boolValue else {
+                    return ProjectTools.reply("\(w.name)'s folder, \(folder), doesn't exist. Nothing was started.", error: true)
+                }
+                let place = ProjectFolders.parse(sh(script, in: folder).out)
+                if let why = ProjectFolders.problem(w.name, folder: folder, place: place, lead: leads, taken: taken) {
+                    return ProjectTools.reply(why + " Nothing was started.", error: true)
+                }
+                guard let place else { continue }
+                taken.append((w.name, place.top))
+                prepared[w.name] = Prepared(worktree: .init(branch: place.branch, folder: place.top, base: place.base), cwd: folder, brought: [], memory: false, kept: true)
+                if place.changes > 0 { notes.append("\(w.name)'s folder has \(place.changes) file\(place.changes == 1 ? "" : "s") with uncommitted changes already; it's told to leave them.") }
+            }
+        }
+        if ask.workers.contains(where: { given[$0.name] == nil && (ownSay[$0.name] ?? planOwn) }) {
             let r = sh(ProjectWorktrees.checkoutScript, in: ask.folder)
             checkout = r.ok ? ProjectWorktrees.parseCheckout(r.out) : nil
             if checkout == nil {
@@ -391,7 +425,7 @@ enum Projects {
             }
         }
         /// It works in the Lead's folder: no repository to make it a worktree in, or it (or the plan) said so.
-        func shares(_ name: String) -> Bool { checkout == nil || !(ownSay[name] ?? planOwn) }
+        func shares(_ name: String) -> Bool { given[name] == nil && (checkout == nil || !(ownSay[name] ?? planOwn)) }
 
         // Sharing the folder: the files each such worker asked for, relative to the project's folder, clashing with no
         // one's (before any worktree is made, so a clash starts nothing).
@@ -418,7 +452,7 @@ enum Projects {
             let included = ProjectWorktrees.parseIncluded(sh(ProjectWorktrees.includeScript, in: c.top).out)
             carry.folders += included.folders.filter { !carry.folders.contains($0) }
             carry.files += included.files.filter { !carry.files.contains($0) }
-            for w in ask.workers where !shares(w.name) {
+            for w in ask.workers where !shares(w.name) && given[w.name] == nil {
                 let r = sh(ProjectWorktrees.addScript(top: c.top, name: w.name), in: c.top)
                 guard r.ok, let added = ProjectWorktrees.parseAdded(r.out) else {
                     let why = r.err.split(separator: "\n").first.map(String.init) ?? "git failed"
@@ -432,7 +466,7 @@ enum Projects {
                 let memory = ProjectWorktrees.shareMemory(lead: ask.folder, worker: cwd, home: NSHomeDirectory())
                 prepared[w.name] = Prepared(worktree: .init(branch: added.branch, folder: added.folder, base: c.head), cwd: cwd, brought: brought, memory: memory)
             }
-            if c.changes > 0, !prepared.isEmpty {
+            if c.changes > 0, prepared.values.contains(where: { !$0.kept }) {
                 notes.append("Your checkout has \(c.changes) file\(c.changes == 1 ? "" : "s") with uncommitted changes; they aren't in the workers' worktrees.")
             }
         }
@@ -508,6 +542,7 @@ enum Projects {
                 tab.worker = WorkerInfo(name: w.name, task: w.task, worktree: ready?.worktree)
                 tab.worker?.claims = claimed[w.name] ?? []
                 tab.worker?.cwd = ready?.cwd ?? ask.folder
+                tab.worker?.keepsFolder = ready?.kept ?? false
                 if (asked.first { ($0["name"] as? String).flatMap(ProjectTools.cleanName) == w.name }?["reports"] as? Bool) == false { tab.worker?.reports = false }
                 let fork = warm[w.name] != nil ? forkOf[w.name] : nil
                 if let id = fork {
@@ -523,8 +558,9 @@ enum Projects {
                 // Warm: a fork of the Lead's session, its brief the first message.
                 if let id = fork { agent = WarmStart.command(agent, session: id) }
                 if agent.hasPrefix("claude") { agent += " --permission-mode " + mode }
-                // Sharing the folder, its edits are checked against the workers' claims first (ProjectClaims).
-                if agent.hasPrefix("claude"), ready == nil, let hook = claimHookSettings() { agent += " --settings " + shellQuote(hook) }
+                // Sharing the folder, its edits are checked against the workers' claims first (ProjectClaims); in a folder that
+                // was there already, against the Lead's checkout and the others' folders (ProjectFolders).
+                if agent.hasPrefix("claude"), ready == nil || ready?.kept == true, let hook = claimHookSettings() { agent += " --settings " + shellQuote(hook) }
                 // What the Lead knows of its part, and the code it points to, read from the Lead's folder as it is now.
                 let raw = asked.first { ($0["name"] as? String).flatMap(ProjectTools.cleanName) == w.name } ?? [:]
                 let excerpts = ProjectTools.excerpts(raw["read_first"] as? [[String: Any]] ?? []) { path in
@@ -534,7 +570,8 @@ enum Projects {
                 let brief = ProjectTools.brief(name: w.name, task: w.task, project: project.name, worktree: ready?.worktree, files: claimed[w.name] ?? [], handoff: project.handoff,
                                                 index: index, setup: project.setup, context: raw["context"] as? String ?? "", excerpts: excerpts, leadTranscript: leadTranscript,
                                                 forked: fork != nil, forkedFrom: forkName[w.name], contextByUser: raw["context_by"] as? String == "user",
-                                                borrowed: borrowed[w.name]?.text ?? "")
+                                                borrowed: borrowed[w.name]?.text ?? "",
+                                                place: ready.flatMap { r in r.kept ? ProjectFolders.brief(branch: r.worktree.branch, folder: r.cwd, lead: ask.folder) : nil })
                 tab.focusedPane.pendingCommand = ProjectTools.launch(agent + " " + briefArgument(brief, project: project.name, worker: w.name), name: w.name, index: index, env: project.env, setup: project.setup)
                 column.startInBackground(tab)
                 if let r = ready {
@@ -542,11 +579,12 @@ enum Projects {
                     var extras: [String] = []
                     if fork != nil { extras.append("warm: a fork of \(forkName[w.name].map { "\($0)'s" } ?? "your") conversation") }
                     if let b = borrowed[w.name] { extras.append("with a digest of \(b.from == "you" ? "your" : b.from + "'s") context") }
+                    if r.kept { extras.append("a checkout that was there already: it and its branch stay when the worker goes") }
                     if !r.brought.isEmpty { extras.append("brought over " + r.brought.joined(separator: ", ")) }
                     if r.memory { extras.append("your Claude Code memory shared") }
                     if !extras.isEmpty { line += " (" + extras.joined(separator: "; ") + ")" }
                     lines.append(line)
-                } else if checkout != nil {
+                } else if checkout != nil || !given.isEmpty {
                     let files = claimed[w.name] ?? []
                     lines.append("- \(w.name): in your folder, " + (files.isEmpty ? "with no files of its own" : "on " + files.joined(separator: ", ")))
                 }
@@ -562,7 +600,9 @@ enum Projects {
             let names = starting.map(\.name).joined(separator: ", ")
             let one = starting.count == 1
             var text: String
-            if let c = checkout, starting.contains(where: { prepared[$0.name] == nil }) {
+            if !given.isEmpty {
+                text = "Started \(ProjectTools.plural(starting.count, "worker")):\n" + lines.joined(separator: "\n")
+            } else if let c = checkout, starting.contains(where: { prepared[$0.name] == nil }) {
                 text = "Started \(ProjectTools.plural(starting.count, "worker")): those with worktrees of their own made from your commit \(c.head), the rest in your folder on their own files:\n" + lines.joined(separator: "\n")
             } else if let c = checkout {
                 text = "Started \(ProjectTools.plural(starting.count, "worker")) in \(one ? "a worktree of its own" : "worktrees of their own"), made from your commit \(c.head):\n" + lines.joined(separator: "\n")
@@ -583,7 +623,7 @@ enum Projects {
             if project.budgetTokens > 0 { text += " The workers' budget: \(ProjectReports.tokens(project.budgetTokens)) tokens." }
             text += " Carry on with your own part; their reports come to you (wait_for waits for one)."
             if project.handoff.isEmpty, warm.count + borrowed.count < starting.count { text += " (No handoff given: a worker started cold begins from its task alone, and explores what it needs.)" }
-            if checkout != nil { text += " When one is done, look at its branch and merge it." }
+            if checkout != nil || !given.isEmpty { text += " When one is done, look at its branch and merge it." }
             return ProjectTools.reply(text)
         }
     }
@@ -1101,23 +1141,48 @@ enum Projects {
 
     /// `path` (absolute, or relative to `cwd`) relative to `root`, symlinks resolved; nil when it's outside.
     static func relative(_ path: String, cwd: String?, root: String) -> String? {
-        var abs = path.hasPrefix("/") ? path : ((cwd ?? root) as NSString).appendingPathComponent(path)
-        abs = (abs as NSString).standardizingPath
-        // The file may not exist yet (a Write): its folder's resolved instead.
-        let dir = ((abs as NSString).deletingLastPathComponent as NSString).resolvingSymlinksInPath
-        abs = (dir as NSString).appendingPathComponent((abs as NSString).lastPathComponent)
+        let abs = resolved(path, cwd: cwd ?? root)
         let r = (root as NSString).resolvingSymlinksInPath
         if abs == r { return "" }
         return abs.hasPrefix(r + "/") ? String(abs.dropFirst(r.count + 1)) : nil
     }
 
-    /// From the hook in a sharing worker's Claude Code, before an edit: allowed, or why not (as an error). Anyone else
-    /// (not a worker, or one with a worktree) is allowed.
+    /// `path` (absolute, or relative to `cwd`), symlinks in its folder resolved.
+    private static func resolved(_ path: String, cwd: String?) -> String {
+        var abs = path.hasPrefix("/") ? path : ((cwd ?? "/") as NSString).appendingPathComponent(path)
+        abs = (abs as NSString).standardizingPath
+        // The file may not exist yet (a Write): its folder's resolved instead.
+        let dir = ((abs as NSString).deletingLastPathComponent as NSString).resolvingSymlinksInPath
+        return (dir as NSString).appendingPathComponent((abs as NSString).lastPathComponent)
+    }
+
+    /// The checkout `folder` is in: the nearest folder up from it with a .git (a worktree's is a file); `folder` in none.
+    private static func checkoutTop(of folder: String) -> String {
+        var dir = folder
+        while dir != "/", !dir.isEmpty {
+            if FileManager.default.fileExists(atPath: dir + "/.git") { return dir }
+            dir = (dir as NSString).deletingLastPathComponent
+        }
+        return folder
+    }
+
+    /// From the hook in a worker's Claude Code, before an edit: allowed, or why not (as an error). For one sharing the
+    /// Lead's folder, or in a folder that was there already; anyone else (not a worker, or one with a worktree made for it)
+    /// is allowed.
     static func checkClaim(_ req: ProjectTools.Request) -> Data {
         onMain {
-            guard let pane = caller(req), let tab = pane.tab, let w = tab.worker, w.worktree == nil,
+            guard let pane = caller(req), let tab = pane.tab, let w = tab.worker, w.worktree == nil || w.keepsFolder,
                   let column = tab.owner as? TabColumn, let g = tab.group, let p = g.project,
                   let file = req.args["file"] as? String else { return ProjectTools.reply("allow") }
+            if let wt = w.worktree {
+                func root(_ f: String) -> String { (f as NSString).resolvingSymlinksInPath }
+                let others = column.tabs(in: g).compactMap { t in t.worker.flatMap { o in o === w ? nil : o.worktree.map { (name: o.name, folder: root($0.folder)) } } }
+                switch ProjectFolders.decide(path: resolved(file, cwd: req.args["cwd"] as? String ?? wt.folder), own: root(wt.folder),
+                                             lead: root(checkoutTop(of: p.folder)), others: others) {
+                case .allow: return ProjectTools.reply("allow")
+                case .deny(let why): return ProjectTools.reply(why, error: true)
+                }
+            }
             var claims: [String: [String]] = [:]
             for t in column.tabs(in: g) { if let o = t.worker, !o.claims.isEmpty { claims[o.name] = o.claims } }
             let rel = relative(file, cwd: req.args["cwd"] as? String, root: p.folder)
@@ -1244,8 +1309,13 @@ enum Projects {
         }
         if working { return ProjectTools.reply("\(name) is still working. Wait for its report.", error: true) }
         var f = ProjectReports.Facts(name: name)
-        ProjectReports.parseFacts(sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 15).out, into: &f)
-        if f.uncommitted > 0 {
+        let facts = sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 45)
+        guard facts.ok else {
+            return ProjectTools.reply("Couldn't read \(name)'s branch in \(wt.folder): git failed or took too long (the Mac may be busy). Nothing was merged; try again.", error: true)
+        }
+        ProjectReports.parseFacts(facts.out, into: &f)
+        // In a folder that was there before it, some may be the user's, which it was told to leave: said, not refused.
+        if f.uncommitted > 0, !found.worker.keepsFolder {
             return ProjectTools.reply("\(name) has \(ProjectTools.plural(f.uncommitted, "file")) with uncommitted changes in \(wt.folder). Ask it to commit them (tell_worker), or commit them there yourself, then merge.", error: true)
         }
         if f.commits == 0 { return ProjectTools.reply("\(name)'s branch \(wt.branch) has no commits to merge.", error: true) }
@@ -1262,6 +1332,8 @@ enum Projects {
                 forced = r.why
             }
         }
+        // What's merged is the branch, without what's uncommitted there.
+        if f.uncommitted > 0 { f.shortstat = sh("git diff --shortstat \(shellQuote(wt.base)) \(shellQuote(wt.branch))", in: wt.folder, timeout: 15).out.trimmingCharacters(in: .whitespacesAndNewlines) }
         let check = ProjectReports.parseMergeCheck(sh(ProjectReports.mergeCheckScript(branch: wt.branch), in: lead, timeout: 20).out)
         if case .uncommitted(let files) = check.merge {
             return ProjectTools.reply("\(wt.branch) changes files you have uncommitted changes in: \(files.joined(separator: ", ")). git won't merge over them: commit them (or set them aside with git stash) first, then merge again. Nothing was changed.", error: true)
@@ -1275,6 +1347,7 @@ enum Projects {
             return ProjectTools.reply("Couldn't merge \(wt.branch) (nothing was changed): \(why.isEmpty ? "git failed" : why)", error: true)
         }
         var text = "Merged \(wt.branch) (\(ProjectTools.plural(f.commits, "commit")); \(f.shortstat)) into your checkout\(check.into.isEmpty ? "" : ", on \(check.into)"), now at \(merged.out.trimmingCharacters(in: .whitespacesAndNewlines))." + forced
+        if f.uncommitted > 0 { text += " \(ProjectTools.plural(f.uncommitted, "file")) with uncommitted changes in \(wt.folder) \(f.uncommitted == 1 ? "isn't" : "aren't") in it: see whether any of that is \(name)'s work (git status there)." }
         if found.worker.joined {
             text += " \(name) joined on its own, so it keeps its tab, folder and branch" + ((req.args["keep"] as? Bool ?? false) ? "; it's still in the project." : "; it's no longer in the project.")
             if !(req.args["keep"] as? Bool ?? false) { onMain { if let g = found.tab.group { release(found.tab, from: g, in: found.column) } } }
@@ -1334,6 +1407,9 @@ enum Projects {
     /// Closes a worker's tab and removes its worktree and branch; what was done, for the Lead.
     static func cleanUp(_ found: Found, branch: String, lead: String, merged: Bool) -> String {
         closeWorker(found)
+        if found.worker.keepsFolder, let wt = found.worker.worktree {
+            return "Closed \(found.worker.name)'s tab. Its folder, \(wt.folder), and its branch, \(wt.branch), were there before it, so they stay as they are\(merged ? "" : ", its changes too")."
+        }
         let r = sh(ProjectReports.discardScript(branch: branch), in: lead, timeout: 60)
         let last = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
         guard r.ok else {
@@ -1793,7 +1869,8 @@ enum Projects {
                     column.tabDidClose(t)
                 }
                 func removeWorktree(_ info: WorkerInfo) {
-                    guard let wt = info.worktree, let lf = leadFolder else { return }
+                    // Not one it came with, or was started in: the project didn't make that.
+                    guard let wt = info.worktree, !info.joined, !info.keepsFolder, let lf = leadFolder else { return }
                     DispatchQueue.global(qos: .utility).async { _ = sh(ProjectReports.discardScript(branch: wt.branch), in: lf, timeout: 60) }
                 }
                 func finish(keep: Bool) {
