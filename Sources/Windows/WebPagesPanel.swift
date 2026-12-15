@@ -607,39 +607,104 @@ final class WebPagesPanel: ColumnPanel {
 
     // MARK: Sites
 
-    /// Asks for a name, then an address, in the palette; the site is saved and shown.
-    func addSite() {
-        askText("Name for the site (such as Files at home)", "") { [weak self] typed in
-            let name = typed.trimmingCharacters(in: .whitespaces)
-            guard !name.isEmpty else { return [] }
-            switch WebSites.checkName(name, among: WebPagesStore.sites) {
-            case .failure(let problem): return [PaletteItem(title: problem.message, isHeader: true)]
-            case .success(let name):
-                return [PaletteItem(title: "Next: \(name)'s Address", category: "http:// or https://", shortcut: "Enter") { [weak self] in self?.askAddress(name: name) }]
-            }
+    /// Add Site: the Mac's dialog (WebSiteSheet), a name and an address; the site is saved and shown.
+    func addSite() { siteSheet(editing: nil) }
+
+    /// The dialog for adding a site, or for changing one's name and address (Rename…, Change Address…, and Change
+    /// Address on a page that couldn't load), as the Mac's: Name and Address fields, Tab from one to the other and back,
+    /// the keyboard in Name as it opens (in Address from Change Address), and what's wrong said in red under the field as
+    /// it's typed (WebSites.checkName and validate, Core's). Changing the address of a site whose certificate was
+    /// trusted asks whether to keep that trust. Enter saves; Esc, Cancel or a click outside closes.
+    private func siteSheet(editing id: String?, address focusAddress: Bool = false) {
+        guard let window = TerminalWindow.allWindows.first(where: { $0.hwnd == parent }) else { return }
+        let site = id.flatMap { WebPagesStore.site($0) }
+        if id != nil, site == nil { return }
+        let sheet = Sheet(width: 500)
+        sheet.closesOnOutsideClick = true
+        let name = sheet.field(site?.name ?? "", placeholder: "Home file drop")
+        let address = sheet.field(site?.url ?? "", placeholder: "http://192.168.1.20:8080")
+        // Once Add is pressed, an empty field says so too; before, only what's typed is judged.
+        var tried = false
+        var keepTrust = true
+        func checkedName() -> Result<String, WebSiteProblem> { WebSites.checkName(name.text, among: WebPagesStore.sites, except: id) }
+        func checkedAddress() -> Result<URL, WebSiteProblem> { WebSites.validate(address.text) }
+        func problem<T>(_ r: Result<T, WebSiteProblem>, typed: String) -> String? {
+            guard tried || !typed.trimmingCharacters(in: .whitespaces).isEmpty, case .failure(let e) = r else { return nil }
+            return e.message
         }
+        let submit: () -> Void = { [weak self] in
+            tried = true
+            guard case .success(let n) = checkedName(), case .success(let url) = checkedAddress() else { return sheet.redraw() }
+            sheet.close()
+            self?.saveSite(name: n, url: url.absoluteString, editing: id, keepTrust: keepTrust)
+        }
+        sheet.onSubmit = submit
+        sheet.content = { p in
+            let pad: Float = 28, inner = p.width - pad * 2
+            var y: Float = 24
+            p.text(site.map { "Edit \u{201C}\($0.name)\u{201D}" } ?? "Add a site", x: pad, y: y, width: inner, pixels: 17, semibold: true)
+            y += 28
+            p.text("A name and an address, to open it here from its chip or the command palette.", x: pad, y: y, width: inner, pixels: 12, alpha: 0.6)
+            y += 31
+            func label(_ s: String) {
+                p.text(s, x: pad, y: y, width: 200, pixels: 10, semibold: true, alpha: 0.6)
+                y += 17
+            }
+            func field(_ f: Sheet.Field, _ problem: String?) {
+                p.place(f, x: pad, y: y, width: inner, height: 32)
+                y += 32
+                if let problem {
+                    y += 6
+                    if !p.measuring { sol_canvas_draw_icon(p.canvas.raw, p.rect(pad, y, 14, 16).x, p.rect(pad, y, 14, 16).y, 14 * p.scale, 16 * p.scale, 0xE7BA, 10 * p.scale, p.red, 1) }
+                    y += p.error(problem, x: pad + 20, y: y, width: inner - 20)
+                }
+                y += 17
+            }
+            label("NAME")
+            field(name, problem(checkedName(), typed: name.text))
+            label("ADDRESS")
+            field(address, problem(checkedAddress(), typed: address.text))
+            // A certificate trusted for it: kept, or forgotten with the old address.
+            if let site, !site.pins.isEmpty, address.text.trimmingCharacters(in: .whitespaces) != site.url {
+                let origins = site.pins.keys.sorted().joined(separator: ", ")
+                y += p.checkbox("Keep the certificate you trusted for it", detail: "Trusted for \(origins)", on: keepTrust, id: "keepTrust",
+                                x: pad, y: y, width: inner) { keepTrust.toggle(); sheet.redraw() } + 14
+            }
+            y += p.hint("Starts with http:// or https://. Plain http:// is only for addresses on your own network (192.168.x.x, 10.x.x.x, name.local); a self-signed https certificate is shown to you to trust the first time.",
+                        x: pad, y: y, width: inner) + 20
+            p.footer(y)
+            y += 16
+            let pw = p.button(site == nil ? "Add Site" : "Save", id: "primary", right: pad + inner + 4, y: y, primary: true) { submit() }
+            p.button("Cancel", id: "cancel", right: pad + inner + 4 - pw - 8, y: y, primary: false) { sheet.close() }
+            p.text("esc to close", x: pad, y: y + 8, width: 200, pixels: 11, alpha: 0.45)
+            return y + 32 + 16
+        }
+        window.showSheet(sheet)
+        if focusAddress { sheet.focus(address, selectAll: true) }
+        siteSheetShown = (sheet, name, address)
     }
 
-    private func askAddress(name: String, editing id: String? = nil, current: String = "") {
-        askText("Address of \(name), starting http:// or https://", current) { [weak self] typed in
-            let text = typed.trimmingCharacters(in: .whitespaces)
-            guard !text.isEmpty else { return [] }
-            switch WebSites.validate(text) {
-            case .failure(let problem): return [PaletteItem(title: problem.message, isHeader: true)]
-            case .success(let url):
-                let title = id == nil ? "Add \(name)" : "Change \(name)'s Address"
-                return [PaletteItem(title: title, category: url.absoluteString, shortcut: "Enter") { [weak self] in
-                    self?.saveSite(name: name, url: url.absoluteString, editing: id)
-                }]
-            }
-        }
+    /// The site dialog last shown, for tests.
+    private var siteSheetShown: (sheet: Sheet, name: Sheet.Field, address: Sheet.Field)?
+
+    var siteSheetForTest: (name: String, address: String, focused: Int?)? {
+        guard let s = siteSheetShown, window?.sheet === s.sheet else { return nil }
+        return (s.name.text, s.address.text, s.sheet.focusedIndex)
     }
 
-    private func saveSite(name: String, url: String, editing id: String?) {
+    private var window: TerminalWindow? { TerminalWindow.allWindows.first { $0.hwnd == parent } }
+
+    private func saveSite(name: String, url: String, editing id: String?, keepTrust: Bool = true) {
         if let id {
+            let moved = WebPagesStore.site(id)?.url != url
             WebPagesStore.update { sites in
-                if let i = sites.firstIndex(where: { $0.id == id }) { sites[i].url = url }
+                guard let i = sites.firstIndex(where: { $0.id == id }) else { return }
+                sites[i].name = name
+                sites[i].url = url
+                if moved, !keepTrust { sites[i].pins = [:] }
             }
+            // A new address loads afresh; a new name alone leaves the page as it is.
+            guard moved else { return invalidate() }
             WebPagesStore.lastURL[id] = nil
             siteID = id
             show(id)
@@ -650,10 +715,8 @@ final class WebPagesPanel: ColumnPanel {
         }
     }
 
-    private func editAddress(_ id: String) {
-        guard let site = WebPagesStore.site(id) else { return }
-        askAddress(name: site.name, editing: id, current: site.url)
-    }
+    /// Change Address: the site's dialog, the keyboard in its address.
+    func editAddress(_ id: String) { siteSheet(editing: id, address: true) }
 
     private func siteMenu(_ id: String, x: Float, y: Float) {
         guard let site = WebPagesStore.site(id) else { return }
@@ -667,22 +730,7 @@ final class WebPagesPanel: ColumnPanel {
         ], x, y)
     }
 
-    private func rename(_ id: String) {
-        guard let site = WebPagesStore.site(id) else { return }
-        askText("New name for \(site.name)", site.name) { typed in
-            let name = typed.trimmingCharacters(in: .whitespaces)
-            guard !name.isEmpty else { return [] }
-            switch WebSites.checkName(name, among: WebPagesStore.sites, except: id) {
-            case .failure(let problem): return [PaletteItem(title: problem.message, isHeader: true)]
-            case .success(let name):
-                return [PaletteItem(title: "Rename to \(name)", shortcut: "Enter") {
-                    WebPagesStore.update { sites in
-                        if let i = sites.firstIndex(where: { $0.id == id }) { sites[i].name = name }
-                    }
-                }]
-            }
-        }
-    }
+    private func rename(_ id: String) { siteSheet(editing: id) }
 
     private func remove(_ id: String) {
         guard let site = WebPagesStore.site(id) else { return }
