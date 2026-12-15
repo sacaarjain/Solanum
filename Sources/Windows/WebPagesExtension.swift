@@ -166,14 +166,19 @@ extension TerminalWindow {
     func webPagesPaletteItems() -> [PaletteItem] {
         guard WindowsExtensions.isInstalled(WindowsExtensions.webPages.id) else { return [] }
         var items = WebPagesStore.sites.map { site in
-            PaletteItem(title: "Web: Open \(site.name)", category: site.url) { [weak self] in self?.showWebPages(site: site.id) }
+            PaletteItem(title: "Web: Open \(site.name)", category: site.url) { [weak self] in self?.openWebPages(site: site.id) }
         }
         items.append(PaletteItem(title: "Web: Add Site\u{2026}", category: "Web Pages") { [weak self] in
             guard let self else { return }
-            self.showWebPages()
+            self.openWebPages()
             (self.activePane.panel as? WebPagesPanel)?.addSite()
         })
         return items
+    }
+
+    /// Web Pages, as the palette opens it: in the active tab when that's showing it already, else in a tab of its own.
+    func openWebPages(site: String? = nil) {
+        if activePane.panel is WebPagesPanel { showWebPages(site: site) } else { openWebPagesInOwnTab(site: site) }
     }
 
     /// The status bar's Extensions menu, as the Mac's: each installed extension with its icon, opening its page in a tab

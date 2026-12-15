@@ -34,7 +34,9 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
     let closed = WebPagesTestServer(replies: [:])
     let closedPort = closed?.port ?? 9
     closed?.stop()
-    var web: WebPagesPanel? { pane.panel as? WebPagesPanel }
+    // Open puts the page in a tab of its own (as on the Mac): the tab it's in.
+    var page: TerminalPane = pane
+    var web: WebPagesPanel? { page.panel as? WebPagesPanel }
     var captured: Int32?
 
     step("a server to load from", done: { server != nil })
@@ -42,7 +44,8 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
         window.showExtensions()
         (pane.panel as? ExtensionsPanel)?.press("install:" + WindowsExtensions.webPages.id)
         (pane.panel as? ExtensionsPanel)?.press("open:" + WindowsExtensions.webPages.id)
-    }, done: { web != nil && WindowsExtensions.isInstalled("web-pages") && web?.state == .empty })
+        page = window.activePane
+    }, done: { page !== pane && web != nil && WindowsExtensions.isInstalled("web-pages") && web?.state == .empty && !page.showsTerminal })
     step("with no sites, it says how to add one", done: { snapshot("web-empty.png") })
     step("Extensions lists it as installed", done: { window.installedExtensionItems().map(\.title) == ["Web Pages"] })
 
@@ -52,26 +55,26 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
         return window.sheet?.testErrors ?? []
     }
     step("Add Site opens its dialog, the keyboard in Name", { web?.press("add") }, done: { web?.siteSheetForTest?.focused == 0 })
-    step("a name", { pane.type("Test page") }, done: { web?.siteSheetForTest?.name == "Test page" })
+    step("a name", { window.typeIntoWindow("Test page") }, done: { web?.siteSheetForTest?.name == "Test page" })
     step("Tab goes to its address", { key(Win.VK_TAB) }, done: { web?.siteSheetForTest?.focused == 1 })
-    step("a public http address is refused under it", { pane.type("http://203.0.113.5/") },
+    step("a public http address is refused under it", { window.typeIntoWindow("http://203.0.113.5/") },
          done: { web?.siteSheetForTest?.address == "http://203.0.113.5/" && problems().count == 1 })
     step("a local one is taken", {
         for _ in 0..<40 { key(Win.VK_BACK) }
-        pane.type(server?.url ?? "")
+        window.typeIntoWindow(server?.url ?? "")
     }, done: { web?.siteSheetForTest?.address == server?.url && problems().isEmpty })
     step("Enter saves it and shows it", { key(Win.VK_RETURN) }, done: {
         window.sheet == nil && WebPagesStore.sites.map(\.name) == ["Test page"] && web?.site?.name == "Test page"
             && FileManager.default.fileExists(atPath: WebPagesStore.file.path)
     })
-    step("the palette offers it", { key(0x50, ctrl: true, shift: true); pane.type("web: open test") },
+    step("the palette offers it", { key(0x50, ctrl: true, shift: true); window.typeIntoWindow("web: open test") },
          done: { window.paletteSelection?.title == "Web: Open Test page" })
     step("(the palette closes)", { key(Win.VK_ESCAPE) }, done: { !window.isPaletteOpen })
 
     guard runtime != nil else {
         step("without WebView2, the page says so", done: { web?.state == .noRuntime && snapshot("web-no-runtime.png") })
         step("closes", {
-            if let w = web { window.closeEditor(w, in: pane) }
+            if let i = window.panes.firstIndex(where: { $0 === page }) { window.closeTab(i) }
             if let ext = pane.editors.first(where: { $0.panel is ExtensionsPanel })?.panel { window.closeEditor(ext, in: pane) }
         }, done: { pane.editors.isEmpty && !pane.editorFocused })
         return steps
@@ -88,11 +91,11 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
     step("and back after", { key(Win.VK_ESCAPE) }, done: { !window.isPaletteOpen && web?.webShown == true })
     var editorsBefore = 0
     step("a file dropped on the page is left to it", {
-        editorsBefore = pane.editors.count
+        editorsBefore = page.editors.count
         let file = scratch + "\\dropped.txt"
         FileManager.default.createFile(atPath: file, contents: Data("dropped".utf8))
         if let r = web?.webArea { window.dropFilesForTest([file], atX: r.x + r.width / 2, y: r.y + r.height / 2) }
-    }, done: { pane.editors.count == editorsBefore && web != nil && web?.webShown == true && !pane.visibleText.contains("dropped.txt") })
+    }, done: { page.editors.count == editorsBefore && web != nil && web?.webShown == true && !page.visibleText.contains("dropped.txt") })
     step("kept with the tab", done: { window.savedPagesForTest(of: window.activeIndex).contains("web-pages") })
 
     // A download goes to Downloads, under its own name, with a note that shows it.
@@ -108,7 +111,7 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
 
     // Plain http to a public address isn't loaded (stopped before it connects).
     step("plain http to a public address is refused", { web?.navigateForTest("http://203.0.113.5/") }, done: {
-        if case .refused = web?.state { return web?.webShown == false && (server?.asked.count ?? 0) >= 1 }
+        if case .insecure = web?.state { return web?.webShown == false && (server?.asked.count ?? 0) >= 1 }
         return false
     })
     step("its page", done: { snapshot("web-refused.png") })
@@ -156,7 +159,8 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
     step("says so, with Retry", done: { snapshot("web-unreachable.png") })
     step("its chip goes back to the first", { web?.press("site:" + (WebPagesStore.sites.first?.id ?? "")) },
          done: { web?.state == .page && web?.site?.name == "Test page" && web?.title == "Solanum web test" })
-    step("closes", { if let w = web { window.closeEditor(w, in: pane) } }, done: { web == nil })
+    step("closes with its tab", { if let i = window.panes.firstIndex(where: { $0 === page }) { window.closeTab(i) } },
+         done: { !window.panes.contains { $0 === page } })
     step("(the server stops, and Extensions closes)", {
         server?.stop()
         if let ext = pane.editors.first(where: { $0.panel is ExtensionsPanel })?.panel { window.closeEditor(ext, in: pane) }

@@ -85,29 +85,12 @@ enum WebShortcuts {
     }
 }
 
-/// Web Pages' own icon, as the Mac draws it (WebPagesExtension.drawIcon): a white globe on a blue rounded tile.
-enum WebPagesIcon {
-    static func draw(on canvas: Canvas, in r: UIRect) {
-        let c = canvas.raw
-        let colors: [UInt32] = [0x408FF5, 0x1A54C7], alphas: [Float] = [1, 1], stops: [Float] = [0, 1]
-        sol_canvas_fill_linear(c, r.x, r.y, r.width, r.height, r.width * 0.22, r.x, r.y, r.x, r.maxY, colors, alphas, stops, 2)
-        let s = r.width * 0.64, cx = r.x + r.width / 2, cy = r.y + r.height / 2
-        let lw = max(0.8, r.width * 0.055), white: UInt32 = 0xFFFFFF, a: Float = 0.95
-        func ellipse(_ rx: Float, _ ry: Float) {
-            var xy: [Float] = []
-            for k in 0..<48 {
-                let t = Float(k) / 48 * 2 * .pi
-                xy += [cx + rx * cos(t), cy + ry * sin(t)]
-            }
-            xy.withUnsafeBufferPointer { sol_canvas_stroke_polyline(c, $0.baseAddress, 48, 1, white, a, lw) }
-        }
-        ellipse(s / 2, s / 2)
-        ellipse(s / 2 - s * 0.27, s / 2)
-        sol_canvas_line(c, cx - s / 2, cy, cx + s / 2, cy, white, a, lw)
-        sol_canvas_line(c, cx, cy - s / 2, cx, cy + s / 2, white, a, lw)
-        for f: Float in [0.22, 0.78] {
-            let y = cy - s / 2 + s * f, half = s * 0.42
-            sol_canvas_line(c, cx - half, y, cx + half, y, white, a, lw)
-        }
+/// An extension's own icon in `r` (in pixels), as the Mac draws it (Web Pages: a white globe on a blue rounded tile),
+/// wherever it shows outside the Extensions page: the edge strip, the status bar, the Extensions popover and menu, its
+/// sub-tab, Web Pages' empty page. Core's ExtensionIcons, painted by the Extensions page's ExtensionIconPaint.
+enum ExtensionIconWindows {
+    static func draw(_ id: String, on canvas: Canvas, in r: UIRect) {
+        let glyph = WindowsExtensions.find(id)?.glyph ?? 0xEA86
+        ExtensionIconPaint.draw(id, glyph: glyph, canvas: canvas, x: r.x, y: r.y, size: min(r.width, r.height))
     }
 }

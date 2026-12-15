@@ -10,9 +10,16 @@ import WinSDK
 final class EditorItem {
     /// Tells one page from another, so opening the same thing again goes back to it.
     let key: String
-    var title: String
+    /// What its sub-tab (and a tab of its own) says: Web Pages' says the site showing ("PiDrop"), as the Mac's does.
+    var title: String {
+        get { (panel as? WebPagesPanel)?.tabTitle ?? storedTitle }
+        set { storedTitle = newValue }
+    }
+    private var storedTitle: String
     /// Its icon in the strip (Segoe Fluent Icons).
     let glyph: UInt16
+    /// An extension's page shows the extension's own icon instead, as on the Mac (Web Pages' globe on its blue tile).
+    var extensionIcon: String? { panel is WebPagesPanel ? WindowsExtensions.webPages.id : nil }
     let panel: ColumnPanel
 
     /// The file it shows, for its icon from an icon pack; nil for pages that aren't a file (git's).
@@ -27,7 +34,7 @@ final class EditorItem {
 
     init(key: String, title: String, glyph: UInt16, panel: ColumnPanel) {
         self.key = key
-        self.title = title
+        storedTitle = title
         self.glyph = glyph
         self.panel = panel
     }
@@ -256,7 +263,11 @@ struct EditorStrip {
             let item = items[i]
             // A file's icon from the icon pack in use, else Solanum's own.
             let side = (14 * scale).rounded()
-            if !(item.fileName.map { FileIcons.draw(name: $0, directory: false, x: r.x + 8 * scale, y: (r.midY - side / 2).rounded(), size: side, on: canvas, alpha: faint) } ?? false) {
+            if let ext = item.extensionIcon {
+                if faint < 1 { sol_canvas_push_opacity(c, faint) }
+                ExtensionIconWindows.draw(ext, on: canvas, in: UIRect(x: (r.x + 8 * scale).rounded(), y: (r.midY - side / 2).rounded(), width: side, height: side))
+                if faint < 1 { sol_canvas_pop_opacity(c) }
+            } else if !(item.fileName.map { FileIcons.draw(name: $0, directory: false, x: r.x + 8 * scale, y: (r.midY - side / 2).rounded(), size: side, on: canvas, alpha: faint) } ?? false) {
                 sol_canvas_draw_icon(c, r.x + 6 * scale, r.y, 18 * scale, r.height, item.glyph, 10.5 * scale, isActive ? TerminalPalette.accent : fg, (isActive ? 0.95 : 0.55) * faint)
             }
             let units = Array(item.title.utf16)

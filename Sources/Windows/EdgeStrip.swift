@@ -392,7 +392,7 @@ enum ExtensionTiles {
     /// Its icon in `r`: the extension's own (Web Pages' globe on its blue tile), or the site's favicon, else its first
     /// letter on the accent.
     static func draw(_ t: Tile, _ p: PanelPaint, _ r: UIRect) {
-        if t.id.hasPrefix("ext.") { return WebPagesIcon.draw(on: p.canvas, in: r) }
+        if t.id.hasPrefix("ext.") { return ExtensionIconWindows.draw(String(t.id.dropFirst(4)), on: p.canvas, in: r) }
         if let site = WebPagesStore.site(String(t.id.dropFirst(5))) { WebShortcuts.draw(site, on: p.canvas, in: r) } else { WebShortcuts.letter(t.name, on: p.canvas, in: r) }
     }
 
