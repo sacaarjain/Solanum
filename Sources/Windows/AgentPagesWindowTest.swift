@@ -135,7 +135,7 @@ func agentPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots:
         }
         let r = hole ?? UIRect(x: area.x + 20, y: area.y + 20, width: 90, height: 30)
         hole = r
-        WebPagesPanel.drawnOver(r, radius: 0)
+        WebPagesPanel.cardForTest = (r, 0)
         window.invalidateForWebPages()
         let region = CreateRectRgn(0, 0, 0, 0)
         defer { DeleteObject(region) }
@@ -144,7 +144,7 @@ func agentPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots:
         let beside = PtInRegion(region, Int32(r.maxX - area.x + 40), Int32(r.y - area.y + 10))
         return !inHole && beside
     })
-    step("and none once it's gone", done: {
+    step("and none once it's gone", { WebPagesPanel.cardForTest = nil }, done: {
         window.invalidateForWebPages()
         guard let host = panel?.agentWeb?.hostForTest else { return false }
         let region = CreateRectRgn(0, 0, 0, 0)

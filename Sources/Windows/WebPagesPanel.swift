@@ -352,7 +352,13 @@ final class WebPagesPanel: ColumnPanel {
     static func drawnOver(_ r: UIRect, radius: Float) { cards.append((r, radius)) }
 
     /// A paint starts: the cards are this paint's (one that only redraws the status bar doesn't place pages).
-    static func paintBegins() { cards.removeAll(keepingCapacity: true) }
+    static func paintBegins() {
+        cards.removeAll(keepingCapacity: true)
+        if let card = cardForTest { cards.append(card) }
+    }
+
+    /// For tests: a card each paint draws (as the agents pill would).
+    nonisolated(unsafe) static var cardForTest: (rect: UIRect, radius: Float)?
 
     /// Whether a point of the window is on a web page that's showing.
     static func covers(_ x: Float, _ y: Float, in panes: [TerminalPane]) -> Bool {
