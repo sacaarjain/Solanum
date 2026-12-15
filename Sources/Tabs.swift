@@ -2060,6 +2060,15 @@ final class WindowRootView: NSView {
         }
     }
     private var splitObserver: NSObjectProtocol?
+
+    /// Held strongly, the last squared card kept a closed window's terminal (and its scrollback) for good.
+    deinit {
+        for o in backdropObservers {
+            NotificationCenter.default.removeObserver(o)
+            NSWorkspace.shared.notificationCenter.removeObserver(o)
+        }
+        for o in [splitObserver, squared?.observer] { if let o { NotificationCenter.default.removeObserver(o) } }
+    }
     /// The pointer is where two dividers meet, showing the move cursor (see `SashJunction`).
     var overJunction = false
 
@@ -2263,8 +2272,8 @@ final class WindowRootView: NSView {
             }
             squared = square.map { v in
                 v.postsFrameChangedNotifications = true
-                return (v, NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: v, queue: nil) { _ in
-                    Cards.refreshMask(v)
+                return (v, NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: v, queue: nil) { [weak v] _ in
+                    if let v { Cards.refreshMask(v) }
                 })
             }
         }
@@ -2396,6 +2405,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
 
     deinit {
         if let o = configObserver { NotificationCenter.default.removeObserver(o) }
+        if let o = themeFadeObserver { NotificationCenter.default.removeObserver(o) }
         if let o = extensionSidebarObserver { NotificationCenter.default.removeObserver(o) }
     }
 
