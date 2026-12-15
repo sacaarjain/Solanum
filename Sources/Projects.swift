@@ -1281,7 +1281,11 @@ enum Projects {
         }
         if working { return ProjectTools.reply("\(name) is still working. Wait for its report.", error: true) }
         var f = ProjectReports.Facts(name: name)
-        ProjectReports.parseFacts(sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 15).out, into: &f)
+        let facts = sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 45)
+        guard facts.ok else {
+            return ProjectTools.reply("Couldn't read \(name)'s branch in \(wt.folder): git failed or took too long (the Mac may be busy). Nothing was merged; try again.", error: true)
+        }
+        ProjectReports.parseFacts(facts.out, into: &f)
         // In a folder that was there before it, some may be the user's, which it was told to leave: said, not refused.
         if f.uncommitted > 0, !found.worker.keepsFolder {
             return ProjectTools.reply("\(name) has \(ProjectTools.plural(f.uncommitted, "file")) with uncommitted changes in \(wt.folder). Ask it to commit them (tell_worker), or commit them there yourself, then merge.", error: true)
