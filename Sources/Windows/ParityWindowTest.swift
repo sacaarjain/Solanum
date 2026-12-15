@@ -238,7 +238,11 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         for t in tabs { if let i = index(t) { window.closeTab(i) } }
         lead?.group = nil
         lead?.customTitle = nil
-    }, done: { !window.isSplit && ProjectBook.projects.isEmpty && tabs.allSatisfy { index($0) == nil } })
+    }, done: {
+        // (Its header goes once its Claude Code has been gone a moment.)
+        lead?.chat.update()
+        return !window.isSplit && ProjectBook.projects.isEmpty && tabs.allSatisfy { index($0) == nil } && lead?.chat.running == false
+    })
 
     // Web Pages, on the pinned site, and its Add Site dialog.
     var web: WebPagesPanel? { lead?.editors.first { $0.panel is WebPagesPanel }?.panel as? WebPagesPanel }

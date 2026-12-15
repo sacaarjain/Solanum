@@ -118,7 +118,7 @@ scene() {
     new-project) side=agents; actions="new-project-sheet" ;;
     new-worker) side=agents project=1; actions="$project_states,add-worker-sheet" ;;
     clean-up) side=agents; actions="sleep:2,clean-up-worktrees" ;;
-    split) project=1; actions="$project_states,split-columns,right-sidebar" ;;
+    split) project=1; actions="$project_states,split-columns" ;;
     *) echo "No scene $1" >&2; return 1 ;;
   esac
   if [ "$project" = 1 ]; then session="$(project_session)"; else session="$(plain_session)"; fi

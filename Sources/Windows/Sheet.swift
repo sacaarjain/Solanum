@@ -525,9 +525,9 @@ final class SheetPaint {
     enum Align { case left, center, right }
 
     /// A width of text, in points.
-    func measure(_ s: String, pixels: Float = 13, semibold: Bool = false) -> Float {
+    func measure(_ s: String, pixels: Float = 13, semibold: Bool = false, mono: Bool = false) -> Float {
         let units = Array(s.utf16)
-        return sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels * scale, semibold ? 1 : 0) / scale
+        return sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels * scale, (semibold ? 1 : 0) | (mono ? 4 : 0)) / scale
     }
 
     /// A rectangle filled (`r` in the window's pixels; the radius in points).
@@ -539,14 +539,15 @@ final class SheetPaint {
 
     /// A line of text from (x, y), cut with "…" to `width`. Its width, in points.
     @discardableResult
+    /// `mono`: in the monospaced font, as the Mac's sheets show branches, folders and what removing one loses.
     func text(_ s: String, x: Float, y: Float, width w: Float, pixels: Float = 13, semibold: Bool = false, color: UInt32? = nil,
-              alpha: Float = 1, align: Align = .left) -> Float {
-        let units = Array(s.utf16)
-        let tw = min(sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels * scale, semibold ? 1 : 0) / scale, w)
+              alpha: Float = 1, align: Align = .left, mono: Bool = false) -> Float {
+        let units = Array(s.utf16), flags: Int32 = (semibold ? 1 : 0) | (mono ? 4 : 0)
+        let tw = min(sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels * scale, flags) / scale, w)
         guard !measuring, w > 0, !s.isEmpty else { return tw }
         let dx: Float = align == .left ? 0 : align == .center ? (w - tw) / 2 : w - tw
         let r = rect(x + dx, y, tw + 2, (pixels * 1.45).rounded())
-        sol_canvas_draw_label(canvas.raw, r.x, r.y, max(r.width, 1), r.height, units, Int32(units.count), pixels * scale, semibold ? 1 : 0, color ?? fg, alpha)
+        sol_canvas_draw_label(canvas.raw, r.x, r.y, max(r.width, 1), r.height, units, Int32(units.count), pixels * scale, flags, color ?? fg, alpha)
         return tw
     }
 
@@ -653,12 +654,14 @@ final class SheetPaint {
 
     /// A checkbox with its title and, under it, a dim line. Its height, in points.
     @discardableResult
-    func checkbox(_ title: String, detail: String?, on: Bool, id: String, x: Float, y: Float, width w: Float, toggle: @escaping () -> Void) -> Float {
+    /// `monoDetail`: the line under it in the monospaced font (a branch), as the Mac's.
+    func checkbox(_ title: String, detail: String?, on: Bool, id: String, x: Float, y: Float, width w: Float, monoDetail: Bool = false,
+                  toggle: @escaping () -> Void) -> Float {
         checkMark(rect(x, y + 1, 16, 16), on: on)
         text(title, x: x + 26, y: y - 1, width: w - 26)
         var h: Float = 18
         if let detail {
-            text(detail, x: x + 26, y: y + 18, width: w - 26, pixels: 11.5, alpha: 0.55)
+            text(detail, x: x + 26, y: y + 18, width: w - 26, pixels: 11.5, alpha: 0.55, mono: monoDetail)
             h += 17
         }
         hit(rect(x, y - 2, w, h + 4), id, toggle)
