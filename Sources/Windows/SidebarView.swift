@@ -44,8 +44,9 @@ enum SidebarModeSwitch {
     /// The files and the agents going by under it, as on the Mac.
     static let contentTime = 0.3
 
-    /// The strip along the bottom that holds the switch, under the sidebar's area.
-    static func foot(_ scale: Float) -> Float { (36 * scale).rounded() }
+    /// The strip along the bottom that holds the switch, under the sidebar's area: the Mac's 36 points, and the 3 the
+    /// sidebar's card stops short of its area (so the switch sits 6 points above the card's edge, as the Mac's).
+    static func foot(_ scale: Float) -> Float { (36 * scale).rounded() + (3 * scale).rounded() }
 
     static func rect(_ l: SidebarLayout) -> UIRect {
         UIRect(x: l.area.x + 8 * l.scale, y: (l.area.maxY + 6 * l.scale).rounded(), width: max(l.area.width - 16 * l.scale, 0), height: (24 * l.scale).rounded())

@@ -309,8 +309,10 @@ final class AgentRail {
     private func footer(_ d: Paint, _ p: ProjectInfo, ready: [WorkerInfo], y y0: Float, top: Float, area: UIRect, window: TerminalWindow) -> Float {
         guard let lead = p.lead, lead.sshArguments == nil else { return y0 }
         let s = d.s, h = (30 * s).rounded(), x = area.x + 10 * s, w = area.width - 20 * s
-        // Kept at the bottom of the rail while the rows above leave room.
-        let y = max(y0 + 16 * s, area.maxY - h - 10 * s)
+        // Kept at the bottom of the rail while the rows above leave room; past them otherwise, as the Mac's, but never
+        // with a sliver of it showing at the rail's foot (wholly in view, or wholly under it until scrolled to).
+        var y = max(y0 + 16 * s, area.maxY - h - 10 * s)
+        if y < area.maxY, y + h > area.maxY - 10 * s, y > area.maxY - h - 10 * s { y = area.maxY + 2 * s }
         let addWorker = { [weak window, weak lead] in
             guard let window, let lead else { return }
             ProjectSheetsWindows.addWorker(to: lead, in: window)

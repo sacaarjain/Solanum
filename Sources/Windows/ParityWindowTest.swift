@@ -147,12 +147,12 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         window.redrawNowForTest()
         let st = window.agentRail.statuses
         return tell("lead=\(st["lead"] ?? "-") w1=\(st["worker.w1"] ?? "-") w2=\(st["worker.w2"] ?? "-") w3=\(st["worker.w3"] ?? "-")")
-            && st["worker.w3"] != nil && window.agentRail.testRect("addWorker") != nil && snapshot("agents-project")
+            && st["worker.w3"] != nil && snapshot("agents-project")
     })
     step("new-worker: its sheet", {
         ProjectSheetsWindows.startWorkerForTest = { _ in ("", false) }
-        if let r = window.agentRail.testRect("addWorker") { window.click(r) }
-        window.agentRail.leave()
+        // (As its "+ New worker" does: the rows push it below the rail's foot here, as on the Mac.)
+        if let lead { ProjectSheetsWindows.addWorker(to: lead, in: window) }
     }, done: { window.sheet != nil && snapshot("new-worker") })
     step("(Esc)", {
         key(Win.VK_ESCAPE)
