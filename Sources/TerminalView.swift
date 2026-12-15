@@ -148,7 +148,10 @@ final class TerminalView: NSView, TerminalDelegate {
     private var started = false
     private(set) var exited = false
 
-    var fonts = FontSet.current
+    var fonts = FontSet.current { didSet { textAttributes = Self.textAttributes(fonts) } }
+    /// `fonts.attrs` as Core Text takes them: as Swift dictionaries they'd be converted again for every string drawn.
+    private lazy var textAttributes = Self.textAttributes(fonts)
+    private static func textAttributes(_ f: FontSet) -> [CFDictionary] { f.attrs.map { NSDictionary(dictionary: $0) } }
     var palette = RenderPalette(theme: Config.shared.theme, boldIsBright: Config.shared.boldIsBright)
     var padX: CGFloat { Config.shared.padding }
     /// Under Claude Code's header (its name and the Chat | Terminal switch), while that's showing.
@@ -2010,6 +2013,8 @@ final class TerminalView: NSView, TerminalDelegate {
     private var drawingRects: [CGRect] = []
     private var rowFG: [CGColor] = []
     private var rowBG: [CGColor?] = []
+    /// The text run being put together (UTF-16), kept between rows for its storage.
+    private var runText: [UniChar] = []
 
     private func drawCells(_ ctx: CGContext) {
         let cols = terminal.cols
@@ -2019,6 +2024,10 @@ final class TerminalView: NSView, TerminalDelegate {
             rowBG = Array(repeating: nil, count: cols)
         }
         let reverse = terminal.reverseVideo
+        // Read once: Core is a module of its own, so each of these is a call, and this runs for every cell.
+        let bold = CellFlags.bold.rawValue, italic = CellFlags.italic.rawValue, dim = CellFlags.dim.rawValue
+        let inverse = CellFlags.inverse.rawValue, invisible = CellFlags.invisible.rawValue
+        let decorated = CellFlags([.underline, .doubleUnderline, .curlyUnderline, .strike]).rawValue
 
         for r in 0..<rowMap.count {
             let a = rowMap[r]
@@ -2039,19 +2048,19 @@ final class TerminalView: NSView, TerminalDelegate {
             // Resolve colors
             for x in 0..<nb {
                 let c = line.cell(x)
-                let bold = c.flags.contains(.bold)
-                var fg = c.fg == 0 ? palette.fg : palette.color(c.fg, bold: bold)
+                let flags = c.flags.rawValue
+                var fg = c.fg == 0 ? palette.fg : palette.color(c.fg, bold: flags & bold != 0)
                 var bg: CGColor? = c.bg == 0 || promptPlain[a] == c.bg ? nil : palette.color(c.bg)
-                if c.flags.contains(.inverse) != reverse {
+                if (flags & inverse != 0) != reverse {
                     let f = fg
                     fg = bg ?? palette.bg
                     bg = f
                 }
                 // Block characters (a progress bar, a Powerline arrow) are shapes, not text: their colors stay.
                 if palette.adjustsContrast, c.ch > 32, !(c.ch >= 0x2580 && c.ch <= 0x259F), !(c.ch >= 0xE0B0 && c.ch <= 0xE0B6) {
-                    fg = palette.readable(fg, over: bg, dim: c.flags.contains(.dim))
+                    fg = palette.readable(fg, over: bg, dim: flags & dim != 0)
                 }
-                if c.flags.contains(.dim) { fg = fg.copy(alpha: 0.5) ?? fg }
+                if flags & dim != 0 { fg = fg.copy(alpha: 0.5) ?? fg }
                 if let lm = lineMatches {
                     for mi in lm {
                         let m = searchMatches[mi]
@@ -2079,39 +2088,42 @@ final class TerminalView: NSView, TerminalDelegate {
 
             // Text
             let baseY = y + fonts.baseline
-            var run = String.UnicodeScalarView()
+            var hasDecoration = false
             var runStart = 0
             var runStyle = -1
             var runColor: CGColor = palette.fg
             func flush() {
-                if !run.isEmpty {
-                    drawString(String(run), style: runStyle, color: runColor, x: padX + CGFloat(runStart) * cw, baseline: baseY, ctx)
-                    run.removeAll(keepingCapacity: true)
+                if !runText.isEmpty {
+                    let text = CFStringCreateWithCharacters(nil, runText, runText.count) ?? "" as CFString
+                    drawString(text, style: runStyle, color: runColor, x: padX + CGFloat(runStart) * cw, baseline: baseY, ctx)
+                    runText.removeAll(keepingCapacity: true)
                 }
                 runStyle = -1
             }
             for x in 0..<n {
                 let c = line.cells[x]
+                let flags = c.flags.rawValue
+                if flags & decorated != 0 { hasDecoration = true }
                 if c.width == 0 { continue }
                 let v = c.ch
-                if v == 0 || v == 32 || c.flags.contains(.invisible) { flush(); continue }
-                let style = fonts.styleIndex(c.flags)
+                if v == 0 || v == 32 || flags & invisible != 0 { flush(); continue }
+                let style = (flags & bold != 0 ? 1 : 0) + (flags & italic != 0 ? 2 : 0)
                 let fg = rowFG[x]
                 let isBox = (v >= 0x2500 && v <= 0x259F) || (v >= 0xE0B0 && v <= 0xE0B6)
                 if isBox, drawBoxChar(v, x: padX + CGFloat(x) * cw, y: y, w: cw, h: ch, color: fg, ctx) {
                     flush()
                     continue
                 }
-                let simple = c.width == 1 && fonts.hasGlyph(v) && line.extras?[x] == nil
+                let simple = c.width == 1 && (v < 0x7F || fonts.hasGlyph(v)) && line.extras?[x] == nil
                 if simple {
-                    if runStyle == style && run.count > 0 && (runColor === fg || runColor == fg) {
-                        run.append(Unicode.Scalar(v)!)
+                    if runStyle == style && !runText.isEmpty && (runColor === fg || runColor == fg) {
+                        runText.append(UniChar(v))
                     } else {
                         flush()
                         runStyle = style
                         runColor = fg
                         runStart = x
-                        run.append(Unicode.Scalar(v) ?? " ")
+                        runText.append(UniChar(v))
                     }
                 } else {
                     flush()
@@ -2127,7 +2139,7 @@ final class TerminalView: NSView, TerminalDelegate {
             flush()
 
             // Decorations
-            for x in 0..<n {
+            for x in 0..<(hasDecoration ? n : 0) {
                 let c = line.cells[x]
                 guard !c.flags.intersection([.underline, .doubleUnderline, .curlyUnderline, .strike]).isEmpty else { continue }
                 let w = CGFloat(c.width == 2 ? 2 : 1) * cw
@@ -2166,7 +2178,11 @@ final class TerminalView: NSView, TerminalDelegate {
     }
 
     func drawString(_ s: String, style: Int, color: CGColor, x: CGFloat, baseline: CGFloat, _ ctx: CGContext, fitWidth: CGFloat? = nil) {
-        let attr = NSAttributedString(string: s, attributes: fonts.attrs[max(0, style)])
+        drawString(s as CFString, style: style, color: color, x: x, baseline: baseline, ctx, fitWidth: fitWidth)
+    }
+
+    private func drawString(_ s: CFString, style: Int, color: CGColor, x: CGFloat, baseline: CGFloat, _ ctx: CGContext, fitWidth: CGFloat? = nil) {
+        guard let attr = CFAttributedStringCreate(nil, s, textAttributes[max(0, style)]) else { return }
         let line = CTLineCreateWithAttributedString(attr)
         var dx: CGFloat = 0
         if let fit = fitWidth {
