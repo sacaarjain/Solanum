@@ -282,26 +282,36 @@ enum Projects {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
         env["GIT_TERMINAL_PROMPT"] = "0"
+        // Looking at a worktree doesn't rewrite its index, which lives in the Lead's .git: each look woke the sidebar's
+        // watch there, for a git status of its own.
+        env["GIT_OPTIONAL_LOCKS"] = "0"
         p.environment = env
         let out = Pipe(), err = Pipe()
         p.standardOutput = out
         p.standardError = err
         p.standardInput = FileHandle.nullDevice
         do { try p.run() } catch { return (false, "", "\(error)") }
-        var errData = Data()
+        var outData = Data(), errData = Data()
         let reading = DispatchGroup()
-        reading.enter()
-        DispatchQueue.global().async {
-            errData = err.fileHandleForReading.readDataToEndOfFile()
-            reading.leave()
+        for (pipe, isOut) in [(out, true), (err, false)] {
+            reading.enter()
+            DispatchQueue.global().async {
+                let d = pipe.fileHandleForReading.readDataToEndOfFile()
+                if isOut { outData = d } else { errData = d }
+                reading.leave()
+            }
         }
         // Weak, so a finished command's pipes don't stay open until the time it was allowed is up.
         let timer = DispatchWorkItem { [weak p] in if let p, p.isRunning { p.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
-        let outData = out.fileHandleForReading.readDataToEndOfFile()
+        // Past the limit, whatever still holds the pipes open is given up on (as in GitRunner): waited for, one command
+        // stopped every worker's facts, token counts and collision checks for good.
+        guard reading.wait(timeout: .now() + timeout + 2) == .success else {
+            if p.isRunning { p.terminate() }
+            return (false, "", "Timed out.")
+        }
         p.waitUntilExit()
         timer.cancel()
-        reading.wait()
         return (p.terminationStatus == 0, String(decoding: outData, as: UTF8.self), String(decoding: errData, as: UTF8.self))
     }
 
@@ -800,6 +810,11 @@ enum Projects {
 
     private static var liveTimer: Timer?
     private static var liveRunning = false
+    private static var liveTicks = 0
+    private static var seenObserver: NSObjectProtocol?
+    private static var anyWindowSeen: Bool {
+        ((NSApp.delegate as? AppDelegate)?.windows ?? []).contains { $0.window?.occlusionState.contains(.visible) == true }
+    }
 
     /// Keeps workers' live facts fresh while any project runs: every 5 seconds, off the main thread.
     static func startLive() {
@@ -812,7 +827,16 @@ enum Projects {
                 liveTimer = nil
                 return
             }
-            refreshLive(workers)
+            // Only the views show these (a report reads its own), so seldom while every window is covered, minimized or
+            // on another Space, and at once when one is seen again.
+            liveTicks += 1
+            if anyWindowSeen || liveTicks % 6 == 0 { refreshLive(workers) }
+        }
+        if seenObserver == nil {
+            seenObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { n in
+                guard liveTimer != nil, (n.object as? NSWindow)?.windowController is TerminalWindowController, anyWindowSeen else { return }
+                refreshLive(allWorkers())
+            }
         }
         DispatchQueue.main.async { refreshLive(allWorkers()) }
     }
@@ -838,7 +862,10 @@ enum Projects {
                 var live = WorkerInfo.Live()
                 if let wt = info.worktree, FileManager.default.fileExists(atPath: wt.folder) {
                     var f = ProjectReports.Facts(name: info.name)
-                    ProjectReports.parseFacts(sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 10).out, into: &f)
+                    let out = sh(ProjectReports.factsScript(base: wt.base), in: wt.folder, timeout: 10).out
+                    // Nothing at all: it ran out of time. What's shown stays.
+                    if out.isEmpty { continue }
+                    ProjectReports.parseFacts(out, into: &f)
                     let n = ProjectReports.lineCounts(f.shortstat)
                     (live.added, live.removed, live.commits, live.uncommitted, live.files) = (n.added, n.removed, f.commits, f.uncommitted, n.files)
                 } else if let dir = shared, !info.claims.isEmpty {
