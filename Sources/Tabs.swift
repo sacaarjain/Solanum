@@ -1836,9 +1836,14 @@ final class WindowRootView: NSView {
         didSet {
             guard sidebarStepsAside != oldValue else { return }
             statusBar.sidebarVisible = sidebarShowing
-            slideSidebars()
+            // Going to or from a page's tab, it's simply there or not, as the rest of the tab changes: no slide (and no
+            // laying out a chat at every width on the way). ⌘B over the page still slides it (stepAsideSlides).
+            slideSidebars(animated: stepAsideSlides)
+            stepAsideSlides = false
         }
     }
+    /// The next step aside (or back) slides: the user showed the sidebar over a page with ⌘B or its button.
+    var stepAsideSlides = false
     var sidebarShowing: Bool { sidebarVisible && !sidebarStepsAside }
     var sidebarWidth: CGFloat = 240 {
         didSet { sidebarWidth = min(max(sidebarWidth, 160), 640).rounded() }
@@ -1860,9 +1865,15 @@ final class WindowRootView: NSView {
     private var leftTarget: CGFloat { sidebarShowing ? 1 : 0 }
     private var rightTarget: CGFloat { columns.count > 1 && rightSidebarVisible ? 1 : 0 }
 
-    private func slideSidebars() {
+    private func slideSidebars(animated: Bool = true) {
         needsLayout = true
-        guard window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        guard animated, window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            if !animated, let link = slideLink {
+                // A slide under way ends where it's going, at once.
+                link.invalidate()
+                slideLink = nil
+                TerminalView.releasePTYSize()
+            }
             leftShown = leftTarget
             rightShown = rightTarget
             return
@@ -2718,6 +2729,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
         // Stepped aside for an extension's page: showing it again is for that page only, the user's choice unchanged.
         if rootView.sidebarStepsAside {
             sidebarShownOverPage = true
+            rootView.stepAsideSlides = true
+            defer { rootView.stepAsideSlides = false }
             if rootView.sidebarVisible { return updateFileChrome() }
         }
         rootView.sidebarVisible.toggle()
