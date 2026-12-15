@@ -52,7 +52,7 @@ final class Line {
         cells = Array(repeating: fill, count: cols)
     }
 
-    private init(cells: [Cell]) {
+    init(cells: [Cell]) {
         self.cells = cells
     }
 
@@ -133,6 +133,31 @@ final class Line {
         if wrapped || extras != nil { return false }
         for c in cells where !c.isBlank { return false }
         return true
+    }
+
+    /// Whether wrapping to `cols` leaves this line exactly as it is. `last`: it ends its text; otherwise it runs on
+    /// into the next one, so it has to fill the width.
+    func staysAsIs(last: Bool, cols: Int) -> Bool {
+        guard extras == nil, links == nil, last ? !wrapped && cells.count <= cols : cells.count == cols else { return false }
+        return cells.withUnsafeBufferPointer { b in
+            guard let end = b.last else { return true }
+            // Blanks at the end are dropped from the text.
+            if last, end.isBlank, end.width != 0 { return false }
+            var plain = true
+            for c in b where c.width != 1 { plain = false; break }
+            if plain { return true }
+            // A wide character is a head and its tail, side by side.
+            var x = 0
+            while x < b.count {
+                if b[x].width == 1 { x += 1; continue }
+                var tail = b[x]
+                tail.ch = 0
+                tail.width = 0
+                guard b[x].width == 2, x + 1 < b.count, b[x + 1] == tail else { return false }
+                x += 2
+            }
+            return true
+        }
     }
 
     /// Number of cells up to and including the last non-blank cell.
