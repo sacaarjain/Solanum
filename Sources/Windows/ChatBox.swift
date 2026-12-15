@@ -70,7 +70,7 @@ extension ChatController {
                 paint.fill(UIRect(x: tx + x0, y: ly + 1 * s, width: max(x1 - x0, 2 * s), height: lineH - 2 * s), TerminalPalette.accent, 0.35)
             }
             if l.end > l.start { paint.label(String(chars[l.start..<l.end]), UIRect(x: tx, y: ly, width: width + 6 * s, height: lineH), pixels: px, color: ChatLook.fg) }
-            if focused, input.selection == nil, ChatText.line(of: input.caret, in: lines) == k {
+            if focused, CaretBlink.shown, input.selection == nil, ChatText.line(of: input.caret, in: lines) == k {
                 paint.fill(UIRect(x: tx + x(l, input.caret), y: ly + 2 * s, width: max(1.5 * s, 1), height: lineH - 4 * s), TerminalPalette.accent, 1)
             }
         }
