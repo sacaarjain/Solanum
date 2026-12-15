@@ -885,16 +885,12 @@ final class SettingsWindow {
         draftChanged(d.with(image: .some(ThemeImage(file: file, blur: old?.blur ?? 24, tint: old?.tint ?? 0.7))))
     }
 
-    /// Theme pictures as small images to draw on the cards, by canvas and file.
-    private var thumbnails: [String: Int32] = [:]
-
+    /// A theme's picture as a small image to draw on its card.
     private func thumbnail(_ image: ThemeImage, on target: Canvas) -> Int32? {
         guard let url = ThemeFiles.imageURL(image) else { return nil }
-        let key = "\(ObjectIdentifier(target))|\(url.path)"
-        if let known = thumbnails[key] { return known >= 0 ? known : nil }
-        let made = wide(url.path).withUnsafeBufferPointer { sol_canvas_load_image_file(target.raw, $0.baseAddress, 480) }
-        thumbnails[key] = made
-        return made >= 0 ? made : nil
+        return target.picture("theme|" + url.path) {
+            wide(url.path).withUnsafeBufferPointer { sol_canvas_load_image_file(target.raw, $0.baseAddress, 480) }
+        }
     }
 
     // MARK: Icon packs

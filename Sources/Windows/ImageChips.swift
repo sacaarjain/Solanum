@@ -107,15 +107,11 @@ enum ClaudeImages {
         return f
     }
 
-    /// Images to draw, by canvas, file and when it was written, made no bigger than they're shown.
-    private static var images: [String: Int32] = [:]
-
+    /// An image to draw, by file and when it was written, made no bigger than it's shown.
     static func image(_ f: Found, on canvas: Canvas) -> Int32? {
-        let key = "\(ObjectIdentifier(canvas))|\(f.path)|\(f.modified.timeIntervalSince1970)"
-        if let known = images[key] { return known >= 0 ? known : nil }
-        let made = wide(f.path).withUnsafeBufferPointer { sol_canvas_load_image_file(canvas.raw, $0.baseAddress, 900) }
-        images[key] = made
-        return made >= 0 ? made : nil
+        canvas.picture("claude|\(f.path)|\(f.modified.timeIntervalSince1970)") {
+            wide(f.path).withUnsafeBufferPointer { sol_canvas_load_image_file(canvas.raw, $0.baseAddress, 900) }
+        }
     }
 }
 

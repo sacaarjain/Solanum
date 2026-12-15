@@ -176,6 +176,45 @@ final class Canvas {
         if sol_canvas_set_font(raw, Array(family.utf16) + [0], pixels, lineHeight) >= 0 { metrics = sol_canvas_metrics(raw) }
     }
 
+    // MARK: Pictures
+
+    /// Pictures from files loaded to draw here (the chat's, those in Claude Code's screen, themes'), by what each was
+    /// loaded as (-1 for one that can't be), with its size in memory and the last whole frame it was drawn in.
+    private var pictures: [String: (image: Int32, bytes: Int, frame: Int)] = [:]
+    private var pictureBytes = 0, frame = 0
+    /// Past this, those not on screen are let go, the longest unseen first: loaded again if they come back. (The graphics
+    /// device holds as much again.)
+    private static let pictureLimit = 24 * 1_048_576
+
+    /// A whole frame begins: what was drawn neither in it nor in the one before isn't on screen.
+    func frameBegins() { frame += 1 }
+
+    /// The picture kept as `key`, loaded by `load` (which gives its number, below 0 for none) the first time.
+    func picture(_ key: String, load: () -> Int32) -> Int32? {
+        if let known = pictures[key] {
+            pictures[key]!.frame = frame
+            return known.image >= 0 ? known.image : nil
+        }
+        let image = load()
+        var w: Int32 = 0, h: Int32 = 0
+        if image >= 0 { sol_canvas_image_size(raw, image, &w, &h) }
+        let bytes = Int(w) * Int(h) * 4
+        pictures[key] = (image, bytes, frame)
+        pictureBytes += bytes
+        while pictureBytes > Self.pictureLimit,
+              let oldest = pictures.filter({ $0.value.bytes > 0 && $0.value.frame < frame - 1 }).min(by: { $0.value.frame < $1.value.frame }) {
+            dropPicture(oldest.key)
+        }
+        return image >= 0 ? image : nil
+    }
+
+    /// Lets a picture go now.
+    func dropPicture(_ key: String) {
+        guard let p = pictures.removeValue(forKey: key) else { return }
+        pictureBytes -= p.bytes
+        if p.image >= 0 { sol_canvas_free_image(raw, p.image) }
+    }
+
     private var loadedArt: [String: Int32] = [:]
     /// Theme icon pictures' frames and delays, by file and version (see ThemeIcons.swift).
     var loadedFrames: [String: (images: [Int32], delays: [Int32])] = [:]

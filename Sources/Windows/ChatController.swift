@@ -180,10 +180,8 @@ final class ChatController {
     // MARK: The box (ChatBox.swift)
 
     var input = ChatInputText()
-    /// Pictures going with the next message, each with its number ("[Image #N]" in the text), and their thumbnails on
-    /// the window's canvas (ChatPictureBox.swift).
+    /// Pictures going with the next message, each with its number ("[Image #N]" in the text; ChatPictureBox.swift).
     var pictures: [(path: String, n: Int)] = []
-    var thumbnails: [String: Int32] = [:]
     var suggestions: [ChatComplete.Suggestion] = []
     var suggestionRange: (Int, Int)?
     var suggestionSelected = 0

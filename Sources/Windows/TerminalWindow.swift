@@ -102,6 +102,8 @@ final class TerminalWindow {
     private let runLock = NSLock()
     private var runQueue: [() -> Void] = []
     private var lastLook = Date.distantPast
+    /// The window was minimized when it was last time to look (see `lookForChanges`).
+    private var owesLook = false
 
     /// Tabs picked with Ctrl or Shift, by pane.
     private var pickedTabs: Set<UInt> = []
@@ -1484,6 +1486,7 @@ final class TerminalWindow {
         if part { statusBarPaints += 1 }
         // Fields and scrollbars drawn in the part not drawn keep where they were.
         if !part {
+            canvas.frameBegins()
             DrawnFields.clear(canvas)
             ScrollBars.clear(canvas)
         }
@@ -2810,8 +2813,13 @@ final class TerminalWindow {
 
     /// Files change behind the sidebars' backs, so they look again every few seconds while they're showing.
     private func lookForChanges() {
-        guard Date().timeIntervalSince(lastLook) > 3 else { return }
+        // Minimized, nothing of this shows, and each look runs git and lists every open folder: left until it's back, and
+        // then done at once. (Settings still follow their file: they're for more than what shows.)
+        let minimized = IsIconic(hwnd)
+        guard Date().timeIntervalSince(lastLook) > 3 || (owesLook && !minimized) else { return }
         lastLook = Date()
+        owesLook = minimized
+        if minimized { return AppSettings.shared.reloadIfChanged() }
         for sidebar in [left, right] where sidebar.isVisible {
             sidebar.tree.refresh()
             refreshSidebarGit(sidebar)

@@ -72,15 +72,11 @@ extension ChatController {
 
     // MARK: Thumbnails
 
-    /// A picture file as an image on this canvas: kept for the window's own canvas, loaded afresh on another (a
-    /// snapshot's), whose images go with it.
+    /// A picture file as an image on this canvas, which keeps it while it shows.
     func image(_ path: String, on canvas: Canvas, side: Int32 = 256) -> Int32? {
-        let own = canvas === pane?.host?.canvas, key = "\(side)|" + path
-        if own, let id = thumbnails[key] { return id >= 0 ? id : nil }
-        let id = sol_canvas_load_image_file(canvas.raw, Array(path.utf16) + [0], side)
-        if own { thumbnails[key] = id }
-        return id >= 0 ? id : nil
+        canvas.picture(Self.pictureKey(path, side)) { sol_canvas_load_image_file(canvas.raw, Array(path.utf16) + [0], side) }
     }
+    static func pictureKey(_ path: String, _ side: Int32) -> String { "chat|\(side)|" + path }
 
     /// The row of pictures in `r`, each with its "Image #N" and its × to take it away; one just added is scrolled to.
     func drawPictures(_ paint: ChatPaint, in r: UIRect) {

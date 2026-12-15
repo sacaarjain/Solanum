@@ -167,7 +167,7 @@ extension ChatController {
         guard let p = preview else { return false }
         preview = nil
         // The larger copy isn't kept.
-        if let canvas = pane?.host?.canvas, let id = thumbnails.removeValue(forKey: "\(Self.previewSide)|" + p.path), id >= 0 { sol_canvas_free_image(canvas.raw, id) }
+        pane?.host?.canvas?.dropPicture(Self.pictureKey(p.path, Self.previewSide))
         invalidate()
         return true
     }
