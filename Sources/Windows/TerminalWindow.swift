@@ -1316,6 +1316,7 @@ final class TerminalWindow {
             : sol_canvas_begin(canvas.raw, TerminalPalette.background)
         guard begun >= 0 else { return }
         let part = barOnly && begun == 0
+        WebPagesPanel.paintBegins()
         if part { statusBarPaints += 1 }
         // Fields and scrollbars drawn in the part not drawn keep where they were.
         if !part {

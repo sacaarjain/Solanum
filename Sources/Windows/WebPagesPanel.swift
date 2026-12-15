@@ -351,6 +351,9 @@ final class WebPagesPanel: ColumnPanel {
     /// A card drawn over the window's content this frame (see `cards`).
     static func drawnOver(_ r: UIRect, radius: Float) { cards.append((r, radius)) }
 
+    /// A paint starts: the cards are this paint's (one that only redraws the status bar doesn't place pages).
+    static func paintBegins() { cards.removeAll(keepingCapacity: true) }
+
     /// Whether a point of the window is on a web page that's showing.
     static func covers(_ x: Float, _ y: Float, in panes: [TerminalPane]) -> Bool {
         panes.contains { pane in
