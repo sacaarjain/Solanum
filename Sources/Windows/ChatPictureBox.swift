@@ -2,13 +2,14 @@ import CCanvas
 import Foundation
 
 // Pictures going with the chat's next message, as the Mac's: pasted (Ctrl+V with a picture on the clipboard) or
-// attached (+, From Clipboard or Files…), each one an "[Image #N]" in the text and a thumbnail in a strip at the top of
-// the box (× takes it away, as does deleting its "[Image #N]"). Sent, each one's path is pasted on its own where its
+// attached (+, From Clipboard or Files…), each one an "[Image #N]" in the text and a picture in a row at the top of the
+// box, as tall as the terminal draws them, tagged "Image #N" and scrolling sideways (the wheel) when they don't all fit
+// (× takes one away, as does deleting its "[Image #N]"). Sent, each one's path is pasted on its own where its
 // "[Image #N]" is, which Claude Code takes as a picture (Core's ChatPictures).
 
 extension ChatController {
-    /// The strip of thumbnails' height, with pictures in the box.
-    func pictureStripHeight(_ s: Float) -> Float { pictures.isEmpty ? 0 : 62 * s }
+    /// The row of pictures' height, with pictures in the box (their height as last measured, see boxFrame).
+    func pictureStripHeight(_ s: Float) -> Float { pictures.isEmpty ? 0 : boxPictureHeight + 12 * s }
 
     /// A picture going with the message: its "[Image #N]" put in at the caret.
     func addPicture(_ path: String) {
@@ -81,35 +82,38 @@ extension ChatController {
         return id >= 0 ? id : nil
     }
 
-    /// The strip of thumbnails in `r`, each with its × to take it away.
+    /// The row of pictures in `r`, each with its "Image #N" and its × to take it away; one just added is scrolled to.
     func drawPictures(_ paint: ChatPaint, in r: UIRect) {
-        let s = paint.s, h = r.height - 8 * s
-        var x = r.x
-        for (i, p) in pictures.enumerated() {
-            var w = h
-            if let id = image(p.path, on: paint.canvas) {
-                var iw: Int32 = 0, ih: Int32 = 0
-                sol_canvas_image_size(paint.canvas.raw, id, &iw, &ih)
-                if iw > 0, ih > 0 { w = min(120 * s, max(36 * s, h * Float(iw) / Float(ih))) }
-                guard x + w <= r.maxX else { break }
-                // Filled, keeping its shape (cut at the sides when it's wider than its tile).
-                let k = max(w / Float(max(iw, 1)), h / Float(max(ih, 1)))
-                let dw = Float(iw) * k, dh = Float(ih) * k
-                sol_canvas_fill_rounded_image(paint.canvas.raw, id, x, r.y, w, h, 6 * s, x + (w - dw) / 2, r.y + (h - dh) / 2, dw, dh)
-            } else {
-                guard x + w <= r.maxX else { break }
-                paint.fill(UIRect(x: x, y: r.y, width: w, height: h), ChatLook.fg, 0.08, radius: 6 * s)
-                paint.icon(0xEB9F, UIRect(x: x, y: r.y, width: w, height: h), pixels: 16 * s, color: ChatLook.dim)
-            }
-            let tile = UIRect(x: x, y: r.y, width: w, height: h)
-            paint.stroke(tile, ChatLook.fg, 0.15, radius: 6 * s)
-            paint.label(ChatPictures.token(p.n), UIRect(x: x + 4 * s, y: tile.maxY - 16 * s, width: w - 8 * s, height: 14 * s), pixels: 10 * s, flags: 1,
-                        color: 0xFFFFFF, alpha: 0.9)
-            let close = UIRect(x: tile.maxX - 18 * s, y: tile.y + 2 * s, width: 16 * s, height: 16 * s)
-            paint.fill(close, 0x000000, hover == "unpic.\(i)" ? 0.8 : 0.55, radius: 8 * s)
-            paint.icon(0xE711, close, pixels: 8 * s, color: 0xFFFFFF)
-            hits.append(("unpic.\(i)", close))
-            x += w + 8 * s
+        let s = paint.s, h = boxPictureHeight, gap = 8 * s
+        let laid = ImageTokens.row(pictures.map { p -> (width: Double, height: Double) in
+            let z = pictureSize(p.path, on: paint.canvas)
+            return (Double(z?.w ?? 0), Double(z?.h ?? 0))
+        }, height: Double(h), gap: Double(gap))
+        let overflow = max(0, Float(laid.width) - r.width)
+        if pictures.count > boxStripCount { boxStripOffset = overflow }
+        boxStripCount = pictures.count
+        boxStripOffset = max(0, min(boxStripOffset, overflow))
+        boxStrip = (r, overflow)
+        sol_canvas_push_clip(paint.canvas.raw, r.x, r.y - 1, r.width, r.height + 2)
+        defer { sol_canvas_pop_clip(paint.canvas.raw) }
+        for (i, (p, place)) in zip(pictures, laid.xs).enumerated() {
+            let tile = UIRect(x: r.x + Float(place.x) - boxStripOffset, y: r.y, width: Float(place.width), height: h)
+            guard tile.maxX > r.x, tile.x < r.maxX else { continue }
+            drawPicture(p.path, in: tile, radius: 8 * s, lit: false, paint: paint)
+            paint.imageTag(p.n, in: tile)
+            let close = UIRect(x: tile.maxX - 24 * s, y: tile.y + 4 * s, width: 20 * s, height: 20 * s)
+            paint.fill(close, 0x000000, hover == "unpic.\(i)" ? 0.8 : 0.6, radius: 10 * s)
+            paint.stroke(close, 0xFFFFFF, 0.35, radius: 10 * s)
+            paint.icon(0xE711, close, pixels: 8.5 * s, color: 0xFFFFFF)
+            if close.x >= r.x, close.maxX <= r.maxX { hits.append(("unpic.\(i)", close)) }
         }
+    }
+
+    /// The wheel over the box's row of pictures, when they don't all fit: the row moves sideways. False when it isn't over it.
+    func wheelPictures(notches: Float, x: Float, y: Float) -> Bool {
+        guard !pictures.isEmpty, let st = boxStrip, st.overflow > 0, st.rect.contains(x, y) else { return false }
+        boxStripOffset = max(0, min(st.overflow, boxStripOffset - notches * 60 * scale))
+        invalidate()
+        return true
     }
 }

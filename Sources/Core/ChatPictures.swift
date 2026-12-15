@@ -15,6 +15,20 @@ enum ChatPictures {
 
     static func token(_ n: Int) -> String { "[Image #\(n)]" }
 
+    /// The numbers of the "[Image #N]" in a message, in order: Claude Code's own numbers for its pictures, so each
+    /// picture drawn under the message can be tagged with the one in its text.
+    static func numbers(in text: String) -> [Int] {
+        var out: [Int] = []
+        var rest = text[...]
+        while let r = rest.range(of: "[Image #") {
+            let digits = rest[r.upperBound...].prefix { $0.isASCII && $0.isNumber }
+            let end = digits.endIndex
+            if !digits.isEmpty, end < rest.endIndex, rest[end] == "]", let n = Int(digits) { out.append(n) }
+            rest = rest[r.upperBound...]
+        }
+        return out
+    }
+
     /// The next picture's number: one more than any in the box.
     static func nextNumber(_ pictures: [(path: String, n: Int)]) -> Int { (pictures.map(\.n).max() ?? 0) + 1 }
 
@@ -99,6 +113,8 @@ enum ChatPictures {
         let parts = pieces("look [Image #1] and [Image #2]", pictures: pics)
         report("chat view: a message's pictures where their tokens are", parts == [.image("C:\\loose.png"), .text("look "), .image("C:\\a.png"), .text(" and "), .image("C:\\b c.png")], "\(parts)")
         report("chat view: a picture whose token's gone goes too", kept(pics, in: "only [Image #2] here").map(\.n) == [2] && nextNumber(pics) == 4, "")
+        report("chat view: the pictures' numbers in a message, in order", numbers(in: "[Image #64] and [Image #65], not [Image #x] or [Image #7") == [64, 65]
+               && numbers(in: "none") == [], "\(numbers(in: "[Image #64] and [Image #65]"))")
         report("chat view: a path with spaces pasted in quotes", pastedPath("C:\\b c.png") == "\"C:\\b c.png\"" && pastedPath("C:\\a.png") == "C:\\a.png"
                && isImage("x.JPG") && !isImage("x.swift"), "")
         // A 2x2 24-bit bitmap, bottom row first: blue, green / red, white.

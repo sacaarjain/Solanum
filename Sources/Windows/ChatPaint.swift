@@ -27,6 +27,10 @@ enum ChatOp {
     case link(String, id: String, UIRect, pixels: Float)
     /// Somewhere a click does something, by its id.
     case hit(String, UIRect)
+    /// "Image #N" on a picture's foot (`UIRect` is the picture's tile), to match it with the "[Image #N]" in the text.
+    case imageTag(Int, UIRect)
+    /// What follows drawn only within `UIRect` (a row of pictures scrolled sideways), until a `clip(nil)`.
+    case clip(UIRect?)
 }
 
 enum ChatButtonStyle { case primary, secondary, plain, danger }
@@ -119,6 +123,17 @@ struct ChatPaint {
         label(title, UIRect(x: r.x + (r.width - w) / 2, y: r.y, width: w + 2, height: r.height), pixels: 12.5 * s, flags: 1, color: ink)
     }
 
+    /// "Image #N" at a picture's foot, as the Mac's ChatCanvas.drawImageTag: white on a dark pill, so the picture can be
+    /// matched with the "[Image #N]" in the text. Left off a picture too small to hold it.
+    func imageTag(_ n: Int, in r: UIRect) {
+        let words = "Image #\(n)", px = 10.5 * s
+        let tw = width(words, pixels: px, flags: 1)
+        guard r.width >= tw + 20 * s, r.height >= 30 * s else { return }
+        let pill = UIRect(x: r.x + 6 * s, y: r.maxY - 24 * s, width: tw + 12 * s, height: 18 * s)
+        fill(pill, 0x000000, 0.62, radius: 6 * s)
+        label(words, UIRect(x: pill.x + 6 * s, y: pill.y, width: tw + 2, height: pill.height), pixels: px, flags: 1, color: 0xFFFFFF, alpha: 0.92)
+    }
+
     /// Ops moved by (dx, dy) and drawn; `hover` is the id under the pointer.
     func draw(_ ops: [ChatOp], dx: Float, dy: Float, hover: String?, clip: UIRect) {
         for op in ops {
@@ -156,6 +171,11 @@ struct ChatPaint {
                 guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
                 label(t, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), pixels: pixels,
                       color: hover == id ? ChatLook.fg : TerminalPalette.accent)
+            case let .imageTag(n, r):
+                guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
+                imageTag(n, in: UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height))
+            case let .clip(r):
+                if let r { sol_canvas_push_clip(canvas.raw, r.x + dx, r.y + dy, r.width, r.height) } else { sol_canvas_pop_clip(canvas.raw) }
             case .hit:
                 continue
             }

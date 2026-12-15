@@ -94,8 +94,37 @@ final class ChatController {
     var sentPictures: [String: [String]] = [:]
     var pictureSizes: [String: (w: Float, h: Float)] = [:]
     var preview: (id: String, path: String)?
-    /// A question Claude Code asks on its screen, its busy line, and a menu it shows (/model, /mcp).
-    var question: (text: [String], options: [(key: String, label: String)])?
+    /// Rows of pictures that don't all fit, scrolled sideways (ChatConversation.swift): how far each is (by its message's
+    /// id), when it last moved (a bar shows where it is for a moment after), how much of it is out of sight, and where
+    /// each was drawn.
+    var stripOffsets: [String: Float] = [:]
+    var stripScrolledAt: [String: Date] = [:]
+    var stripOverflow: [String: Float] = [:]
+    var strips: [(key: String, rect: UIRect)] = []
+    /// The box's row of pictures: how far it's scrolled, how tall its pictures are, and where it was drawn.
+    var boxStripOffset: Float = 0
+    var boxPictureHeight: Float = 0
+    var boxStrip: (rect: UIRect, overflow: Float)?
+    var boxStripCount = 0
+    /// The width the conversation was last laid out at, the width it was last given, and when that changed (see
+    /// layoutWidth).
+    var laidWidth: Float = 0
+    var widthSeen: Float = 0
+    var widthChangedAt = Date.distantPast
+    /// A size for Claude Code's terminal held back while the window's being resized under the chat (see holdsResize).
+    var heldSize: (cols: Int, rows: Int)?
+    var sizeAskedAt = Date.distantPast
+    var releasingSize = false
+    /// A question Claude Code asks on its screen (read by Core's ChatAsk: a permission, AskUserQuestion's choice, another
+    /// menu), its busy line, and a menu it shows (/model, /mcp).
+    var question: ChatAsk.Question? { didSet { if let a = answering, a.question != question { answering = nil } } }
+    /// The question on screen just answered from the chat, and the answer: shown on its card until it goes.
+    var answering: (question: ChatAsk.Question, answer: String, settled: Int)?
+    /// Questions answered from the chat, each settled into a line after what came before it (by item id).
+    var settled: [ChatSettled] = []
+    /// The "/" command just sent from the chat, while what it opened is up: a menu then is its (a question of Claude's
+    /// still comes as a card).
+    var menuCommand: String?
     var busy: String?
     var screenMenu: ChatLog.ScreenMenu?
     /// The session's model (from its transcript) and one just picked, until Claude answers with it; its permission mode
@@ -106,6 +135,10 @@ final class ChatController {
     var usage: ChatLog.Usage?
     /// The usage bars as last drawn (for the window test).
     var usageBars: [UIRect] = []
+    /// How many background shells Claude Code's footer says it has ("· 2 shells ·"), from under its box; and where the
+    /// bar's chip for them was drawn.
+    var footerShells = 0
+    var shellsRect: UIRect?
     private var modeTarget: String?
 
     /// Scrolled up from the end by this much (pixels), and where it's gliding to.
@@ -268,6 +301,32 @@ final class ChatController {
 
     func showTerminal() { pick(chat: false) }
 
+    /// Whether a new size for Claude Code's terminal waits (see TerminalPane.resize). While the chat shows in its place,
+    /// its screen isn't seen, and each size it's given makes it draw all of it again: so of a run of sizes (a window
+    /// being dragged to a new size), the first goes through at once and the rest are held, the last given once they've
+    /// stopped a moment. As the Mac holds the terminal's size while a sidebar slides.
+    func holdsResize(cols: Int, rows: Int) -> Bool {
+        guard !releasingSize, shown, let pane else { return false }
+        guard cols != pane.terminal.cols || rows != pane.terminal.rows else {
+            // Back to the size it has: nothing to give it.
+            heldSize = nil
+            return false
+        }
+        let now = Date(), settle = 0.3
+        let running = now.timeIntervalSince(sizeAskedAt) < settle
+        sizeAskedAt = now
+        guard running else { return false }
+        heldSize = (cols, rows)
+        later(settle) { [weak self] in
+            guard let self, let size = self.heldSize, Date().timeIntervalSince(self.sizeAskedAt) >= settle - 0.01 else { return }
+            self.heldSize = nil
+            self.releasingSize = true
+            self.pane?.resize(cols: size.cols, rows: size.rows)
+            self.releasingSize = false
+        }
+        return true
+    }
+
     // MARK: Following the transcript
 
     /// Where a Claude Code session's transcript is: %USERPROFILE%\.claude\projects\<folder>\<session>.jsonl.
@@ -306,6 +365,9 @@ final class ChatController {
                 withdrawn = []
                 resending = nil
                 preview = nil
+                settled = []
+                answering = nil
+                stripOffsets = [:]
                 setItems([], version: -1)
             }
         }
@@ -388,14 +450,26 @@ final class ChatController {
     func refreshScreen() {
         guard pane != nil, devPath == nil || devStatus != nil else { return }
         let rows = screenRows, cursor = cursorRow
-        var q: (text: [String], options: [(key: String, label: String)])?
+        var q: ChatAsk.Question?
         var menu: ChatLog.ScreenMenu?
-        if status == .waiting {
-            if let found = ChatLog.question(rows) { q = (found.text, found.options.map { ($0.key, $0.label) }) }
-            else { menu = ChatLog.screenMenu(rows) }
-        } else {
-            // A menu a command opened (/mcp, /agents): Claude Code isn't asking anything, so it counts as idle (or at work).
+        // A "/" command sent from here owns what follows it, until Claude Code's prompt is back.
+        if menuCommand != nil, opening == nil, ChatLog.hasPrompt(rows) { menuCommand = nil }
+        if status == .working {
+            // A menu a command opened (/mcp, /agents) while Claude works.
             menu = ChatLog.screenMenu(rows)
+        } else {
+            switch ChatAsk.read(rows, waiting: status == .waiting, fromCommand: menuCommand != nil) {
+            case .question(let found)?: q = found
+            case .menu(let m)?: menu = m
+            case nil:
+                if status == .waiting {
+                    // No menu to read: what's on screen above the cursor, so it's clear what it's waiting for.
+                    let lo = max(0, min(cursor - 8, rows.count)), hi = max(lo, min(rows.count, cursor + 3))
+                    let near = rows[lo..<hi].map { $0.trimmingCharacters(in: .whitespaces) }
+                        .filter { !$0.isEmpty && !$0.allSatisfy { "─│╭╮╰╯ ".contains($0) } }
+                    q = ChatAsk.Question(kind: .other, title: "", options: [], text: Array(near.suffix(6)))
+                }
+            }
         }
         // Anything else in its prompt's place, once it's been there a moment (it's drawn again between the two).
         var shownPage: Range<Int>?
@@ -419,9 +493,7 @@ final class ChatController {
             let near = (min(max(0, cursor - 10), rows.count)..<min(rows.count, max(cursor, 0) + 2)).map { rows[$0].trimmingCharacters(in: .whitespaces) }
             b = near.last { $0.contains("esc to interrupt") || ($0.contains("…") && $0.contains("(")) }.map(ChatCards.busy) ?? "Working…"
         }
-        let qText = q.map { $0.text + $0.options.map { $0.key + $0.label } }
-        let oldText = question.map { $0.text + $0.options.map { $0.key + $0.label } }
-        if qText != oldText || b != busy || menu != screenMenu {
+        if q != question || b != busy || menu != screenMenu {
             question = q
             busy = b
             screenMenu = menu
@@ -433,6 +505,7 @@ final class ChatController {
     /// Just after a command: Claude Code's screen looked at often, for a few seconds, so a menu it opens shows at once.
     private func watchForMenu(_ command: String) {
         opening = command
+        menuCommand = command
         let known = Set(items.map(\.id))
         func look(_ tries: Int) {
             later(0.1) { [weak self] in
@@ -457,15 +530,41 @@ final class ChatController {
         for d in [0.08, 0.2, 0.45] { later(d) { [weak self] in self?.refreshScreen() } }
     }
 
+    /// Its status line and footer, under its input box by the cursor (at the screen's foot only once output has filled it):
+    /// its usage, its permission mode, and how many shells it has in the background.
     func readMode() {
-        guard let t = pane?.terminal, devPath == nil else { return }
-        let rows = (max(0, t.cursorY - 3)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
-        let u = ChatLog.usage(rows), m = ChatLog.permissionMode(rows)
-        if u != usage || m != mode {
+        guard pane != nil, devPath == nil || devRows != nil else { return }
+        let all = screenRows, cursor = cursorRow
+        func rows(_ from: Int, _ to: Int) -> [String] { from < to ? Array(all[from..<to]) : [] }
+        let near = rows(max(0, min(all.count, cursor - 3)), min(all.count, cursor + 8))
+        let under = rows(max(0, min(all.count, cursor + 1)), min(all.count, cursor + 8))
+        // A status line with no limits on it still says the context ("ez581-wt | ▓▓▓ 86% | $100.15").
+        let u = ChatLog.usage(near) ?? ChatLog.statusContext(under).map { ChatLog.Usage(context: $0) }
+        let m = ChatLog.permissionMode(near)
+        // Counted while it isn't working (as the Mac's AgentsRunning does): at work, its footer shows other things.
+        let f = status == .working ? footerShells : ChatLog.backgroundShells(rows(max(0, min(all.count, cursor)), min(all.count, cursor + 8)))
+        if u != usage || m != mode || f != footerShells {
             usage = u
             mode = m
+            footerShells = f
             invalidate()
         }
+    }
+
+    /// What Claude Code left running in the background, as the bar's chip lists it: the commands AgentsRunning found
+    /// under it, and one line for each shell its footer counts that the scan didn't find (out of its reach, or started
+    /// some other way), as the Mac counts them.
+    var shellLines: [String] {
+        let found = pane.map { AgentsRunning.shared.tasks(of: $0) } ?? []
+        let missing = max(0, footerShells - found.count)
+        let lines = TaskLines.group(found.map { ($0.shown, $0.started) }).map { $0.shown() }
+        return lines + Array(repeating: "▸ a background shell", count: missing)
+    }
+
+    /// How many shells it has in the background (the chip's number).
+    var shellCount: Int {
+        let found = pane.map { AgentsRunning.shared.tasks(of: $0).count } ?? 0
+        return max(found, footerShells)
     }
 
     // MARK: Sending
@@ -497,7 +596,8 @@ final class ChatController {
             return true
         }
         if status == .waiting, submit {
-            if let q = ChatLog.question(screenRows), let picked = ProjectTools.pick(text, from: q.options.map { ($0.key, $0.label) }) {
+            if let q = ChatAsk.question(screenRows)?.question ?? question, !q.options.isEmpty,
+               let picked = ProjectTools.pick(text, from: q.options.map { ($0.key, $0.label) }) {
                 answer(q.options[picked.index].key)
                 if let words = picked.typeIn {
                     later(0.6) { [weak self] in
@@ -552,6 +652,7 @@ final class ChatController {
     /// An option of the question on screen, pressed in the terminal: its number, or for a menu without numbers, the
     /// arrow keys to it and Return.
     func answer(_ key: String) {
+        answered(key)
         let parts = key.split(separator: ":")
         guard parts.count == 3, parts[0] == "nav", let from = Int(parts[1]), let to = Int(parts[2]) else { return keys(key) }
         keys(String(repeating: to > from ? "\u{1b}[B" : "\u{1b}[A", count: abs(to - from)))

@@ -31,6 +31,11 @@ extension ChatController {
     /// Where the box goes at the foot of `a`, as tall as its lines (a few at most).
     func boxFrame(_ paint: ChatPaint, in a: UIRect) -> UIRect {
         let s = paint.s, pad = 14 * s
+        if !pictures.isEmpty {
+            // As tall as the terminal draws pictures, no taller than the tallest (Core's ImageTokens); unknown, the most.
+            let tallest = pictures.compactMap { pictureSize($0.path, on: paint.canvas)?.h }.max().map { Double($0 * s) } ?? .infinity
+            boxPictureHeight = Float(ImageTokens.thumbnailHeight(cell: Double(paint.cellHeight), tallest: tallest)).rounded()
+        }
         let lines = boxLines(paint, width: a.width - pad * 2 - 28 * s)
         let inputH = max(42 * s, Float(min(lines.count, maxBoxLines)) * lineH + 18 * s), barH = 40 * s, stripH = pictureStripHeight(s)
         return UIRect(x: a.x + pad, y: a.maxY - pad - inputH - barH - stripH, width: a.width - pad * 2, height: inputH + barH + stripH)
@@ -135,6 +140,22 @@ extension ChatController {
             }
             x += 10 * s
         }
+        // What it left running in the background, after the week's limit: "● 2 shells", its dot in the working orange;
+        // the pointer on it lists them (drawShellsTip).
+        let shells = shellCount
+        shellsRect = nil
+        if shells > 0 {
+            let f: Float = 11.5 * s, label = shells == 1 ? "1 shell" : "\(shells) shells"
+            let sx = x + (usage == nil ? 0 : 2 * s), lw = paint.width(label, pixels: f)
+            let r = UIRect(x: sx, y: bar.y, width: 11 * s + lw + 2 * s, height: bar.height)
+            if r.maxX <= bar.maxX - 44 * s {
+                paint.fill(UIRect(x: sx, y: bar.y + bar.height / 2 - 3 * s, width: 6 * s, height: 6 * s), AgentStatus.working.rgb, 1, radius: 3 * s)
+                paint.label(label, UIRect(x: sx + 11 * s, y: bar.y, width: lw + 2, height: bar.height), pixels: f, color: hover == "shells" ? ChatLook.fg : ChatLook.dim)
+                hits.append(("shells", r))
+                shellsRect = r
+                x = r.maxX + 10 * s
+            }
+        }
         // Send at the right (Stop while Claude works and nothing's typed), and the hint before it.
         let empty = input.trimmed.isEmpty && pictures.isEmpty
         let stop = empty && busy != nil
@@ -146,6 +167,23 @@ extension ChatController {
         hits.append((id, send))
         let hint = "@ files · / commands", hw = paint.width(hint, pixels: 11.5 * s)
         if send.x - 12 * s - hw > x { paint.label(hint, UIRect(x: send.x - 12 * s - hw, y: bar.y, width: hw + 2, height: bar.height), pixels: 11.5 * s, color: ChatLook.dim) }
+    }
+
+    /// With the pointer on the shells chip: what's still running, a line each, in a tip over it.
+    func drawShellsTip(_ paint: ChatPaint, within a: UIRect) {
+        guard hover == "shells", let chip = shellsRect else { return }
+        let s = paint.s, px: Float = 12 * s, lineH = (px * 1.45).rounded()
+        let lines = ["Still running in the background (↓ in the terminal to manage):"] + shellLines
+        let w = min((lines.map { paint.width($0, pixels: px) }.max() ?? 0) + 22 * s, a.width - 12 * s)
+        let h = Float(lines.count) * lineH + 14 * s
+        let box = UIRect(x: max(a.x + 6 * s, min(chip.x - 8 * s, a.maxX - w - 6 * s)).rounded(), y: max(a.y + 6 * s, chip.y - h - 4 * s).rounded(), width: w.rounded(), height: h)
+        paint.fill(UIRect(x: box.x, y: box.y + 2 * s, width: box.width, height: box.height), 0x000000, 0.25, radius: 6 * s)
+        paint.fill(box, TerminalPalette.mix(ChatLook.fg, TerminalPalette.chrome, 0.12), 1, radius: 6 * s)
+        paint.stroke(box, ChatLook.fg, 0.18, radius: 6 * s)
+        for (i, line) in lines.enumerated() {
+            paint.label(line, UIRect(x: box.x + 11 * s, y: box.y + 7 * s + Float(i) * lineH, width: box.width - 22 * s, height: lineH), pixels: px,
+                        color: i == 0 ? ChatLook.dim : ChatLook.fg)
+        }
     }
 
     private func listCard(_ paint: ChatPaint, _ r: UIRect) {
