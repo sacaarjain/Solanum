@@ -36,7 +36,7 @@ enum ProjectTools {
     static let showInstructions = """
     Showing the user things (use these, not the older ways):
     - open_file: an image, PDF or Markdown shown as itself, instead of printing it or its path.
-    - open_page, then page_screenshot, page_read, page_console, page_eval, page_act: a web page (a dev server, a \
+    - open_page, then page_screenshot, page_read, page_console, page_network, page_perf, page_eval, page_act: a web page (a dev server, a \
     design preview) in Solanum's Web Pages, to check it yourself and show the user, instead of curl or another browser.
     - highlight_tab (or the highlight option of open_file, open_page, open_tab): a tab the user asked to see or must \
     act in. Not for routine tabs.
@@ -319,7 +319,7 @@ enum ProjectTools {
 
     static let pageDefinitions: [[String: Any]] = [
         tool("open_page", "Open a web page",
-             "Opens a web page in Solanum's Web Pages, in a tab of its own beside yours (in the background, listed under you in the Agents side), for you to look at and drive with page_screenshot, page_read, page_console, page_eval and page_act: your dev server's page, a local dashboard, a docs page. Plain http:// works only for addresses on this machine or the local network (localhost, 127.0.0.1, 192.168.x.x, name.local); everything else needs https:// with a certificate macOS trusts, or one the user trusted for that address on one of their saved sites (you can't trust certificates: ask the user). A page opened by url keeps its cookies in a store of yours, apart from the user's sites and forgotten when Solanum quits; a site opened by name is the user's saved site, signed in as they are. Returns the tab's id; close_tab closes it.",
+             "Opens a web page in Solanum's Web Pages, in a tab of its own beside yours (in the background, listed under you in the Agents side), for you to look at and drive with page_screenshot, page_read, page_console, page_network, page_perf, page_eval and page_act: your dev server's page, a local dashboard, a docs page. Plain http:// works only for addresses on this machine or the local network (localhost, 127.0.0.1, 192.168.x.x, name.local); everything else needs https:// with a certificate macOS trusts, or one the user trusted for that address on one of their saved sites (you can't trust certificates: ask the user). A page opened by url keeps its cookies in a store of yours, apart from the user's sites and forgotten when Solanum quits; a site opened by name is the user's saved site, signed in as they are. The user can inspect it with Safari's Web Inspector (Safari's Develop menu). Returns the tab's id; close_tab closes it.",
              ["url": ["type": "string", "description": "The address (http://localhost:3000/login). Without a scheme: https://, or http:// for a local address."],
               "site": ["type": "string", "description": "Instead of url: the name of a site the user saved in Web Pages, opened as theirs (its cookies and sign-in)."],
               "tab": ["type": "string", "description": "A page you opened (its id or name): go to this address there instead of opening another."],
@@ -350,26 +350,48 @@ enum ProjectTools {
               "levels": ["type": "array", "items": ["type": "string", "enum": PageConsole.levels], "description": "Only these: log, info, debug, warn, error, uncaught (errors nobody caught), rejection (promises), network (failed requests), page (pages loaded)."]],
              readOnly: true),
         tool("page_eval", "Run JavaScript in a page",
-             "Runs JavaScript in a page you opened, as the page's own script, and returns its result as JSON. An expression (document.title) or a function body with return; await works, and a promise is waited for (up to timeout_seconds). For network timing: performance.getEntriesByType('resource').",
+             "Runs JavaScript in a page you opened, as the page's own script, and returns its result as JSON. An expression (document.title) or a function body with return; await works, and a promise is waited for (up to timeout_seconds). For requests, page_network; for speed, page_perf.",
              ["tab": pageTabProperty,
               "script": ["type": "string", "description": "The JavaScript."],
               "timeout_seconds": ["type": "integer", "description": "How long to wait for it (default 10, at most 60)."],
               "file": ["type": "boolean", "description": "Save the result to a file and say where, instead of returning it."]],
              required: ["script"], readOnly: false),
         tool("page_act", "Act on a page",
-             "Does what a user would on a page you opened: click, fill a field, press a key, scroll, pick an option, hover, go somewhere, or wait for something. Elements are found by CSS selector, or by the text they show (a button's label, a link's words, a field's label or placeholder). Give one action, or steps: a list of them done in order (stopping at the first that fails). Says what it did, and where the page is after. Events come from the page's script (not the system), so :hover styles and file pickers don't happen.",
+             "Does what a user would on a page you opened: click, fill a field, press a key, scroll, pick an option, hover, go somewhere, or wait for something. Elements are found by CSS selector, or by the text they show (a button's label, a link's words, a field's label or placeholder). Give one action, or steps: a list of them done in order (stopping at the first that fails). Says what it did, and where the page is after. Events come from the page's script, except hover, drag, and click or press with real: true, which are the system's own mouse and key events sent to the page (trusted, :hover styles apply, a user gesture), without moving the user's pointer or taking their keyboard. File pickers aren't driven.",
              ["tab": pageTabProperty,
-              "action": ["type": "string", "enum": PageTools.actions, "description": "click; fill (value into a field; submit: true then submits its form); press (key, to selector or what has focus); scroll (to selector or text, or value top or bottom, or by points); select (an option, by value or the words it shows, in a select); hover; navigate (url: an address, relative ones from the page's own, or back, forward, reload); wait (until selector or text appears, or with gone: true is gone; with neither, until the page has loaded and its network is quiet)."],
+              "action": ["type": "string", "enum": PageTools.actions, "description": "click; fill (value into a field; submit: true then submits its form); press (key, to selector or what has focus); scroll (to selector or text, or value top or bottom, or by points); select (an option, by value or the words it shows, in a select); hover (the pointer over it, so :hover styles apply); drag (selector or text, to a place: to or to_text, or by dx and dy points; draggable elements get drag events); navigate (url: an address, relative ones from the page's own, or back, forward, reload); wait (until selector or text appears, or with gone: true is gone; with neither, until the page has loaded and its network is quiet)."],
               "selector": ["type": "string", "description": "The element: a CSS selector."],
               "text": ["type": "string", "description": "Or the element by the words it shows (exact first, then the shortest that contains them)."],
               "value": ["type": "string", "description": "fill: the text. select: the option. scroll: top or bottom."],
               "submit": ["type": "boolean", "description": "fill: then submit the field's form (as Return would)."],
-              "key": ["type": "string", "description": "press: Enter, Escape, Tab, Backspace, ArrowDown, a letter…"],
+              "key": ["type": "string", "description": "press: Enter, Escape, Tab, Backspace, ArrowDown, a letter…, with modifiers as Cmd+K, Ctrl+Shift+P."],
+              "real": ["type": "boolean", "description": "click, press: the system's own events (trusted, as a user's; timed by page_perf's Event Timing) instead of the page's script; real press sends keydown and keyup but types no text (fill types). hover is real unless false."],
+              "to": ["type": "string", "description": "drag: where to drop, a CSS selector."],
+              "to_text": ["type": "string", "description": "drag: or where to drop, by the words it shows."],
+              "dx": ["type": "number", "description": "drag: or how far right, in points (negative: left)."],
+              "dy": ["type": "number", "description": "drag: and how far down, in points (negative: up)."],
+              "moves": ["type": "integer", "description": "drag: how many pointer moves on the way (default 12)."],
               "url": ["type": "string", "description": "navigate: where to, or back, forward, reload."],
               "by": ["type": "number", "description": "scroll: how far, in points (negative: up)."],
               "gone": ["type": "boolean", "description": "wait: until the selector or text is gone."],
               "timeout_seconds": ["type": "number", "description": "wait: how long at most (default 10, at most 60)."],
               "steps": ["type": "array", "items": ["type": "object"], "description": "Several actions in order, each an object with these same fields ({\"action\": \"fill\", \"selector\": \"#email\", \"value\": \"a@b.c\"})."]],
+             readOnly: false),
+        tool("page_network", "Read a page's network",
+             "The requests a page you opened made, instead of guessing from page_console or timing in page_eval: each fetch and XMLHttpRequest with its method, status, time and size, and the pages and frames it loaded, what's new since you last read (or all: the last 500). id shows one in full: its request and response headers, and its bodies if they were kept (bodies: true keeps them from then on, 64 KB each, 2 MB a page). Images, scripts and styles are listed from the page's resource timing (with all or filter), without a status; the ones that failed are in page_console.",
+             ["tab": pageTabProperty,
+              "filter": ["type": "string", "description": "Only requests whose address contains this (any case): /api/, graphql."],
+              "failed_only": ["type": "boolean", "description": "Only those that failed: no answer, or a status of 400 or more."],
+              "all": ["type": "boolean", "description": "Everything kept since the page opened, not just what's new since your last read."],
+              "id": ["type": "integer", "description": "One request in full, by its number in the list (#12)."],
+              "bodies": ["type": "boolean", "description": "true: keep the bodies of requests from now on (what was sent and what came back); false: stop. Off until asked."],
+              "file": ["type": "boolean", "description": "With id: save it in full to a file and say where."]],
+             readOnly: false),
+        tool("page_perf", "Measure a page's speed",
+             "How smoothly and fast a page you opened runs, instead of guessing with page_eval: watches it for seconds (default 3, at most 10), doing actions meanwhile if given (page_act's steps; real ones are timed), then tells its frames (how many a second, the slowest, stutters over 50 ms), interactions over 16 ms (Event Timing: from input to the next frame, with time in handlers), its loading (first byte, first and largest contentful paint, DOM ready, loaded) and its slowest loads. Not a profiler: for call stacks and layers the user can attach Safari's Web Inspector.",
+             ["tab": pageTabProperty,
+              "seconds": ["type": "number", "description": "How long to watch (default 3, at most 10)."],
+              "actions": ["type": "array", "items": ["type": "object"], "description": "What to do while it watches: page_act steps ({\"action\": \"click\", \"text\": \"Open\", \"real\": true})."]],
              readOnly: false),
     ]
     #endif

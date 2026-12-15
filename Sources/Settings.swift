@@ -1833,6 +1833,13 @@ enum SettingsPages {
                        accessory: pillPlacement, width: 170),
         ])
 
+        v.add(sectionHeader("Web Pages"), height: 16, gap: 10)
+        card(v, [
+            SettingRow(icon: "ladybug", title: "Safari's Web Inspector for your sites",
+                       detail: "Safari's Develop menu can inspect your saved sites' pages in Web Pages: their network, script debugger, timelines and layers. Pages an agent opens can always be inspected.",
+                       accessory: toggle(c.webInspector) { [weak ctl] on in Config.shared.webInspector = on; ctl?.commit() }),
+        ])
+
         v.add(sectionHeader("Window Size"), height: 16, gap: 10)
         let picker = WindowSizePicker(columns: c.windowColumns, rows: c.windowRows)
         picker.onChange = { [weak ctl] cols, rows in

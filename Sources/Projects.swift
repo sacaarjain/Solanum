@@ -235,6 +235,8 @@ enum Projects {
         case "page_console": return pageConsole(req)
         case "page_eval": return pageEval(req)
         case "page_act": return pageAct(req)
+        case "page_network": return pageNetwork(req)
+        case "page_perf": return pagePerf(req)
         case "run_in_tab": return runInTab(req)
         case "read_tab": return readTab(req)
         case "rename_tab": return renameTab(req)

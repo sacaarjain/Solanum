@@ -37,6 +37,7 @@ enum SettingsSearch {
         "Include recent output": "restore-scrollback",
         "Files-changed pill": "files-changed-pill diffs",
         "Open Claude Code as a chat": "claude-chat chat view conversation",
+        "Safari's Web Inspector for your sites": "web-inspector develop devtools inspect safari",
         "Show edits in the files-changed pill": "hide-agent-edit-diffs",
         "Agents running pill": "agents-pill",
         "New tabs open in": "new-tab-folder home",
