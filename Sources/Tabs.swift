@@ -664,8 +664,16 @@ final class TabSession: NSObject {
         let wanted: [NSView] = (editors.isEmpty ? [] : [editorArea]) + (showsTerminal ? [root] : [])
         let current = view.arrangedSubviews
         guard current != wanted else { return }
+        // Taking out the view that has the keyboard (the terminal, as a page opens above it) gives it to the window;
+        // it goes back to that view once it's back in.
+        let window = view.window
+        let had = window?.firstResponder as? NSView
+        let hadMoved = had.map { h in current.contains { h === $0 || h.isDescendant(of: $0) } } ?? false
         current.forEach { $0.removeFromSuperview() }
         wanted.forEach { view.addArrangedSubview($0) }
+        if hadMoved, let had, let window, had.window === window, window.firstResponder === window || window.firstResponder == nil {
+            window.makeFirstResponder(had)
+        }
         // Files take a little over half the height when they first appear above the terminal.
         if wanted.count == 2 && current.count < 2 { view.pendingFraction = 0.55 }
         view.adjustSubviews()
@@ -1836,9 +1844,14 @@ final class WindowRootView: NSView {
         didSet {
             guard sidebarStepsAside != oldValue else { return }
             statusBar.sidebarVisible = sidebarShowing
-            slideSidebars()
+            // Going to or from a page's tab, it's simply there or not, as the rest of the tab changes: no slide (and no
+            // laying out a chat at every width on the way). ⌘B over the page still slides it (stepAsideSlides).
+            slideSidebars(animated: stepAsideSlides)
+            stepAsideSlides = false
         }
     }
+    /// The next step aside (or back) slides: the user showed the sidebar over a page with ⌘B or its button.
+    var stepAsideSlides = false
     var sidebarShowing: Bool { sidebarVisible && !sidebarStepsAside }
     var sidebarWidth: CGFloat = 240 {
         didSet { sidebarWidth = min(max(sidebarWidth, 160), 640).rounded() }
@@ -1860,9 +1873,15 @@ final class WindowRootView: NSView {
     private var leftTarget: CGFloat { sidebarShowing ? 1 : 0 }
     private var rightTarget: CGFloat { columns.count > 1 && rightSidebarVisible ? 1 : 0 }
 
-    private func slideSidebars() {
+    private func slideSidebars(animated: Bool = true) {
         needsLayout = true
-        guard window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        guard animated, window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            if !animated, let link = slideLink {
+                // A slide under way ends where it's going, at once.
+                link.invalidate()
+                slideLink = nil
+                TerminalView.releasePTYSize()
+            }
             leftShown = leftTarget
             rightShown = rightTarget
             return
@@ -1891,7 +1910,13 @@ final class WindowRootView: NSView {
             slideLink = nil
         }
         needsLayout = true
+        // The last frame lays everything out at its settled size (the chat too: it skips widths while sliding).
+        if done { TerminalView.holdingPTYSize = false }
+        let t0 = CACurrentMediaTime()
         layoutSubtreeIfNeeded()
+        if ProcessInfo.processInfo.environment["SOLANUM_DEBUG_SLIDE"] != nil {
+            FileHandle.standardError.write(String(format: "slide-frame: %.1fms\n", (CACurrentMediaTime() - t0) * 1000).data(using: .utf8)!)
+        }
         if done { TerminalView.releasePTYSize() }
     }
     var rightSidebarWidth: CGFloat = 240 {
@@ -2712,6 +2737,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
         // Stepped aside for an extension's page: showing it again is for that page only, the user's choice unchanged.
         if rootView.sidebarStepsAside {
             sidebarShownOverPage = true
+            rootView.stepAsideSlides = true
+            defer { rootView.stepAsideSlides = false }
             if rootView.sidebarVisible { return updateFileChrome() }
         }
         rootView.sidebarVisible.toggle()

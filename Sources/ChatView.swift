@@ -1071,8 +1071,14 @@ final class ChatView: NSView, NSTextViewDelegate {
         // Under the header: what's scrolled up out of view shows in the header, blurred (the backdrop), never itself.
         scroll.frame = NSRect(x: 0, y: Self.headerHeight, width: bounds.width, height: max(0, box.minY - 8 - Self.headerHeight))
         backdrop.frame = header.frame
-        canvas.frame.size.width = scroll.contentSize.width
-        canvas.resize(stickToBottom: atBottom)
+        // While a sidebar slides, the conversation (Markdown, code, pictures: ~9ms to lay out a long one) is laid out
+        // again only every 48pt of width, not every frame, and exactly once the slide ends; in between it's clipped or
+        // a little short of the edge. Laid out each frame, it dropped most of the slide's frames.
+        let target = scroll.contentSize.width
+        if !TerminalView.holdingPTYSize || canvas.frame.width == 0 || abs(target - canvas.frame.width) >= 48 {
+            canvas.frame.size.width = target
+            canvas.resize(stickToBottom: atBottom)
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
