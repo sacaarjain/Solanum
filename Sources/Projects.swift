@@ -329,11 +329,9 @@ enum Projects {
             }
             // The plan's warm, checks and budget (propose_plan), unless this call says otherwise.
             var settings = planSettings[pane.paneID] ?? [:]
-            for k in ["warm", "checks", "budget_tokens"] { if let v = req.args[k] { settings[k] = v } }
-            if let p = lead.group?.project, p.budgetLevel == .spent {
-                let raised = ProjectWaits.number(settings["budget_tokens"]).map { ProjectUsage.level(used: usage(of: p).total, budget: Int($0)) != .spent } ?? false
-                if !raised { return .failure(.init("The project's token budget is spent (\(ProjectReports.tokens(usage(of: p).total)) of \(ProjectReports.tokens(p.budgetTokens))), so no more workers start. Raise it with budget_tokens (here or in project_settings) if the user agrees. Nothing was started.")) }
-            }
+            for k in ProjectSettings.keys { if let v = req.args[k] { settings[k] = v } }
+            if let p = lead.group?.project, p.budgetLevel == .spent,
+               let why = ProjectSettings.spentRefusal(used: usage(of: p).total, budget: p.budgetTokens, args: settings) { return .failure(.init(why)) }
             let existing = lead.group.map { g in column.tabs(in: g).compactMap { $0.worker?.name } } ?? []
             let running = lead.group.map { g in column.tabs(in: g).filter { $0.worker != nil }.count } ?? 0
             let folder = pane.currentDirectory ?? NSHomeDirectory()
@@ -1020,7 +1018,7 @@ enum Projects {
             }
             // Its warm, checks and budget go with the workers when they start (the card's Start passes the workers only).
             var settings: [String: Any] = [:]
-            for k in ["warm", "checks", "budget_tokens"] { if let v = req.args[k] { settings[k] = v } }
+            for k in ProjectSettings.keys { if let v = req.args[k] { settings[k] = v } }
             planSettings[pane.paneID] = settings.isEmpty ? nil : settings
             let chat = pane.chatShown ? "as a card in the chat with Start, Keep it all here and Edit buttons" : "in their terminal (in Solanum's chat view it's a card with buttons)"
             return ProjectTools.reply("The plan is in front of the user, \(chat). Stop here and wait for their answer. If they start it from the card, Solanum starts the workers and tells you in a \"[Solanum]\" message; if they answer in words, act on that.")
@@ -1228,23 +1226,10 @@ enum Projects {
         if !checksCommand.isEmpty {
             let head = sh("git rev-parse --short HEAD", in: wt.folder, timeout: 10).out.trimmingCharacters(in: .whitespacesAndNewlines)
             if let gate = ProjectChecks.gate(checkState, head: head) {
-                var why: String
-                switch gate {
-                case .running: why = "\(name)'s checks are still running"
-                case .failed: why = "\(name)'s checks failed on \(head)" + (checkState.map { "\n" + ProjectChecks.reportLine($0, command: checksCommand) } ?? "")
-                case .stale(let c): why = "\(name)'s branch has moved since its checks ran (on \(c); it's at \(head))"
-                case .notRun: why = "\(name)'s checks haven't run on it"
-                }
-                if case .stale = gate { onMain { recheck(found.worker, project: found.project) } }
-                if case .notRun = gate { onMain { recheck(found.worker, project: found.project) } }
-                if !force {
-                    switch gate {
-                    case .failed: why += "\nAsk it to fix them (tell_worker), or merge anyway with force: true."
-                    default: why += ". They're running now: wait_for worker \"\(name)\" returns when they're done, then merge; or merge now with force: true."
-                    }
-                    return ProjectTools.reply(why + " Nothing was merged.", error: true)
-                }
-                forced = " (Forced: " + (why.split(separator: "\n").first.map(String.init) ?? why) + ".)"
+                let r = ProjectChecks.refusal(gate, name: name, head: head, state: checkState, command: checksCommand, force: force)
+                if r.recheck { onMain { recheck(found.worker, project: found.project) } }
+                if !force { return ProjectTools.reply(r.why, error: true) }
+                forced = r.why
             }
         }
         let check = ProjectReports.parseMergeCheck(sh(ProjectReports.mergeCheckScript(branch: wt.branch), in: lead, timeout: 20).out)
@@ -1505,7 +1490,7 @@ enum Projects {
                 return (info.claims.isEmpty ? info.name : "\(info.name) (files: \(info.claims.joined(separator: ", ")))", state(w.focusedPane), info.started, info.worktree, info.session,
                         usage(of: info), info.check)
             }
-            let settings = (p.checks.isEmpty && p.budgetTokens == 0) ? "" : settingsText(p).split(separator: "\n").dropFirst().map { String($0.dropFirst(2)) }.joined(separator: " ")
+            let settings = ProjectSettings.brief(project: p.name, checks: p.checks, budget: p.budgetTokens, used: usage(of: p).total, spent: p.budgetLevel == .spent)
             return .success((header, rows, p.leadSession, (usage(of: p), settings, p.collisions, p.notes.count)))
         }
         switch gathered {

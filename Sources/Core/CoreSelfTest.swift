@@ -1289,14 +1289,12 @@ enum CoreSelfTest {
                   && ChatText.planChip(mixed.workers[1], in: mixed).text == "Lead's folder · Sources/Export/**"
                   && ChatText.planChip(allShared.workers[0], in: allShared).text == "Lead's folder"
                   && startArgs.first?["worktree"] == nil && startArgs.last?["worktree"] as? Bool == false, "\(startArgs)")
-            #if !os(Windows)
             let perWorker = ["propose_plan", "start_workers"].map { name -> Bool in
                 let t = ProjectTools.definitions.first { $0["name"] as? String == name }
                 let props = ((t?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])?["workers"] as? [String: Any]
                 return ((props?["items"] as? [String: Any])?["properties"] as? [String: Any])?["worktree"] != nil
             }
             check("projects: each worker can have its own worktree or not", perWorker == [true, true], "\(perWorker)")
-            #endif
             let fullBrief = ProjectTools.brief(name: "bump-deps", task: "Bump every dependency.\nKeep majors.", project: "p", worktree: .init(branch: "solanum/bump-deps", folder: "/x", base: "abc"))
             let handed = ProjectTools.brief(name: "a", task: "Do x.", project: "p", handoff: "Key file: Sources/X.swift (the parser).")
             check("projects: the handoff goes in the brief", handed.contains("What the Lead already knows") && handed.contains("Sources/X.swift")

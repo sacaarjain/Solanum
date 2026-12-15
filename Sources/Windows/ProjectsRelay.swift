@@ -22,6 +22,8 @@ final class ProjectRelay: MCPTools {
     var mcpServerInfo: [String: Any] { ["name": "solanum", "title": "Solanum projects", "version": "1.0.0"] }
     var mcpInstructions: String { ProjectTools.instructions }
     var mcpDefinitions: [[String: Any]] { ProjectTools.definitions }
+    /// wait_for can take minutes: answered on a thread of its own, so the session's other calls go on meanwhile.
+    var mcpLongTools: Set<String> { ["wait_for"] }
 
     func call(_ name: String, _ args: [String: Any]) throws -> Any {
         let env = ProcessInfo.processInfo.environment

@@ -20,7 +20,10 @@ extension Projects {
         let asked = req.args["workers"] as? [[String: Any]] ?? []
         // Their permission mode: auto unless the Lead asked for another (the user wanting one).
         let mode = (req.args["mode"] as? String).flatMap { ProjectTools.workerModes.contains($0) ? $0 : nil } ?? "auto"
-        typealias Ask = (pane: String, folder: String, workers: [(name: String, task: String)], root: String, claims: [String: [String]])
+        typealias Ask = (pane: String, folder: String, workers: [(name: String, task: String)], root: String, claims: [String: [String]],
+                         session: String?, settings: [String: Any])
+        // Whose context each worker starts with (context_from), by its name: found with the app's tabs.
+        var sources: [String: ContextSource] = [:]
         let checked: Result<Ask, ProjectTools.ProjectError> = onMain {
             guard let pane = caller(req) else { return .failure(.init(notInSolanumText)) }
             guard pane.host != nil, pane.sshArguments == nil else { return .failure(.init("This tab can't start workers.")) }
@@ -28,12 +31,28 @@ extension Projects {
                 return .failure(.init("You're a worker: only the project's Lead starts workers. Finish your task and summarize it instead."))
             }
             let project = ProjectBook.led(by: pane)
+            // The plan's warm, checks and budget (propose_plan), unless this call says otherwise.
+            var settings = planSettings[pane.paneID] ?? [:]
+            for k in ProjectSettings.keys { if let v = req.args[k] { settings[k] = v } }
+            if let p = project, p.budgetLevel == .spent,
+               let why = ProjectSettings.spentRefusal(used: usage(of: p).total, budget: p.budgetTokens, args: settings) { return .failure(.init(why)) }
             let existing = project?.workers.filter { $0.pane != nil }.map(\.name) ?? []
             let folder = folder(of: pane) ?? home
             var claims: [String: [String]] = [:]
             for w in project?.workers ?? [] where !w.claims.isEmpty { claims[w.name] = w.claims }
+            for w in asked {
+                guard let from = (w["context_from"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !from.isEmpty,
+                      let name = (w["name"] as? String).flatMap(ProjectTools.cleanName) else { continue }
+                if let d = w["context_depth"] as? String, !ContextDigest.depths.contains(d) {
+                    return .failure(.init("\(name)'s context_depth is summary or full. Nothing was started."))
+                }
+                switch contextSource(from, lead: pane) {
+                case .success(let src): sources[name] = src
+                case .failure(let e): return .failure(.init("\(name)'s context_from: " + e.message + " Nothing was started."))
+                }
+            }
             return ProjectTools.validate(asked, existing: existing, room: ProjectTools.maxWorkers - existing.count).map {
-                (pane.paneID, folder, $0, project?.folder ?? folder, claims)
+                (pane.paneID, folder, $0, project?.folder ?? folder, claims, leadSession(pane), settings)
             }
         }
         let ask: Ask
@@ -42,12 +61,15 @@ extension Projects {
         case .success(let a): ask = a
         }
 
-        // Their worktrees (git, here).
+        // Their worktrees (git, here): each worker's own say (its worktree), else the plan's (worktrees).
+        let planOwn = req.args["worktrees"] as? Bool ?? true
+        var ownSay: [String: Bool] = [:]
+        for w in asked { if let n = (w["name"] as? String).flatMap(ProjectTools.cleanName), let o = w["worktree"] as? Bool { ownSay[n] = o } }
         var notes: [String] = []
         var prepared: [String: Prepared] = [:]
         var failed: [String] = []
         var checkout: ProjectWorktrees.Checkout?
-        if req.args["worktrees"] as? Bool ?? true {
+        if ask.workers.contains(where: { ownSay[$0.name] ?? planOwn }) {
             let r = sh(ProjectWorktrees.checkoutScript, in: ask.folder)
             checkout = r.ok ? ProjectWorktrees.parseCheckout(r.out) : nil
             if checkout == nil {
@@ -57,12 +79,36 @@ extension Projects {
                 checkout = nil
             }
         }
+        /// It works in the Lead's folder: no repository to make it a worktree in, or it (or the plan) said so.
+        func shares(_ name: String) -> Bool { checkout == nil || !(ownSay[name] ?? planOwn) }
+
+        // Sharing the folder: the files each such worker asked for, relative to the project's folder, clashing with no
+        // one's (before any worktree is made, so a clash starts nothing).
+        var claimed: [String: [String]] = [:]
+        if ask.workers.contains(where: { shares($0.name) }) {
+            let rel = ProjectPaths.relative(ask.folder, cwd: nil, root: ask.root)
+            let prefix = rel.map { $0.isEmpty ? "" : $0 + "/" }
+            for w in asked {
+                guard let name = (w["name"] as? String).flatMap(ProjectTools.cleanName), shares(name) else { continue }
+                let files = ProjectTools.files(w)
+                guard !files.isEmpty else { continue }
+                guard let prefix else {
+                    return ProjectTools.reply("Workers' files are relative to the project's folder, \(ask.root), and you're outside it now: start them from there.", error: true)
+                }
+                claimed[name] = files.map { prefix + $0 }
+            }
+            let clashes = ProjectClaims.clashes(ask.workers.compactMap { w in claimed[w.name].map { (w.name, $0) } }, existing: ask.claims)
+            if !clashes.isEmpty {
+                return ProjectTools.reply("Workers sharing a folder need files of their own, and these overlap: " + clashes.joined(separator: "; ") + ". Nothing was started.", error: true)
+            }
+        }
+
         if let c = checkout {
             var carry = ProjectWorktrees.carryOver(in: c.top)
             let included = ProjectWorktrees.parseIncluded(sh(ProjectWorktrees.includeScript, in: c.top).out)
             carry.folders += included.folders.filter { !carry.folders.contains($0) }
             carry.files += included.files.filter { !carry.files.contains($0) }
-            for w in ask.workers {
+            for w in ask.workers where !shares(w.name) {
                 let r = sh(ProjectWorktrees.addScript(top: c.top, name: w.name), in: c.top)
                 guard r.ok, let added = ProjectWorktrees.parseAdded(r.out) else {
                     let why = r.err.split(separator: "\n").first.map(String.init) ?? "git failed"
@@ -81,45 +127,71 @@ extension Projects {
             }
         }
 
-        // Sharing the folder: the files each worker asked for, relative to the project's folder, clashing with no one's.
-        var claimed: [String: [String]] = [:]
-        if checkout == nil {
-            let rel = ProjectPaths.relative(ask.folder, cwd: nil, root: ask.root)
-            let prefix = rel.map { $0.isEmpty ? "" : $0 + "/" }
-            for w in asked {
-                guard let name = (w["name"] as? String).flatMap(ProjectTools.cleanName) else { continue }
-                let files = ProjectTools.files(w)
-                guard !files.isEmpty else { continue }
-                guard let prefix else {
-                    return ProjectTools.reply("Workers' files are relative to the project's folder, \(ask.root), and you're outside it now: start them from there.", error: true)
+        // Warm or cold (WarmStart): a fork of the Lead's conversation, its transcript put where each worker's Claude Code
+        // will look for it.
+        var warm: [String: [String]] = [:]
+        var warmNotes: [String] = []
+        // Started with another member's context (context_from): the session each forks (a worker's, or the Lead's), and
+        // whose that is when it isn't the Lead's; or the member's digest, for its brief.
+        var forkOf: [String: String] = [:]
+        var forkName: [String: String] = [:]
+        var borrowed: [String: (from: String, text: String)] = [:]
+        let leadContext = ask.session.flatMap(context(of:))
+        for w in ask.workers where shares(w.name) || prepared[w.name] != nil {
+            let raw = asked.first { ($0["name"] as? String).flatMap(ProjectTools.cleanName) == w.name } ?? [:]
+            let cwd = prepared[w.name]?.cwd ?? ask.folder
+            if let src = sources[w.name] {
+                let label = src.member.isLead ? "your" : "\(src.member.name)'s"
+                if raw["context_depth"] as? String == "full" {
+                    if let id = src.session, let copies = placeForFork(id, cwd: cwd) {
+                        warm[w.name] = copies
+                        forkOf[w.name] = id
+                        if !src.member.isLead { forkName[w.name] = src.member.name }
+                        if let c = context(of: id) {
+                            warmNotes.append("\(w.name) is a fork of \(label) conversation, which reads ~\(ProjectReports.tokens(c)) tokens of context every turn.")
+                        }
+                        continue
+                    }
+                    warmNotes.append("\(w.name) got a digest of \(label) context instead of a fork: " + (src.session == nil ? "its Claude Code session couldn't be found." : "its transcript couldn't be found or copied."))
                 }
-                claimed[name] = files.map { prefix + $0 }
+                borrowed[w.name] = (src.member.isLead ? "you" : src.member.name, contextText(src, depth: "summary"))
+                continue
             }
-            let clashes = ProjectClaims.clashes(ask.workers.compactMap { w in claimed[w.name].map { (w.name, $0) } }, existing: ask.claims)
-            if !clashes.isEmpty {
-                return ProjectTools.reply("Workers sharing a folder need files of their own, and these overlap: " + clashes.joined(separator: "; ") + ". Nothing was started.", error: true)
+            let choice = WarmStart.decide(asked: raw["warm"] as? Bool ?? ask.settings["warm"] as? Bool, session: ask.session, context: leadContext)
+            if let n = choice.note, !warmNotes.contains(n) { warmNotes.append(n) }
+            guard choice.warm, let id = ask.session else { continue }
+            if let copies = placeForFork(id, cwd: cwd) {
+                warm[w.name] = copies
+                forkOf[w.name] = id
+            } else {
+                warmNotes.append("\(w.name) started cold: your conversation's transcript couldn't be found or copied for it to fork.")
             }
         }
 
         // Their tabs (the window's thread again).
         return onMain {
             guard let pane = pane(ask.pane), let window = pane.host else {
+                warm.values.joined().forEach { try? FileManager.default.removeItem(atPath: $0) }
                 return ProjectTools.reply("Your tab closed before the workers could start.", error: true)
             }
-            let starting = ask.workers.filter { checkout == nil || prepared[$0.name] != nil }
+            let starting = ask.workers.filter { shares($0.name) || prepared[$0.name] != nil }
             guard !starting.isEmpty else { return ProjectTools.reply((failed + notes).joined(separator: "\n"), error: true) }
             let wasProject = ProjectBook.led(by: pane) != nil
+            let hadWorkers = ProjectBook.led(by: pane).map { !liveWorkers($0).isEmpty } ?? false
             let project = promote(pane, folder: ask.folder)
             // The Lead's handoff, kept for workers it adds later without one.
             if let h = (req.args["handoff"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty { project.handoff = h }
             if let s = (req.args["setup"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { project.setup = s }
             if let e = req.args["env"] as? [String: Any] { project.env = e.compactMapValues { $0 as? String ?? ($0 as? NSNumber)?.stringValue } }
+            applySettings(ask.settings, to: project)
+            planSettings[pane.paneID] = nil
             // Where this conversation is, for workers to search for what their brief leaves out.
             let leadTranscript = session(of: pane).flatMap(PromptChangesTracker.transcript)
             // Each worker's place in the project, for its ports: the lowest not taken.
             var taken = Set(project.workers.filter { $0.pane != nil }.map(\.index))
             guard let g = project.group else { return ProjectTools.reply("Couldn't make the project.", error: true) }
             var lines: [String] = []
+            var started: [String] = []
             for w in starting {
                 let ready = prepared[w.name]
                 let index = (1...ProjectTools.maxWorkers + 4).first { !taken.contains($0) } ?? 1
@@ -128,12 +200,20 @@ extension Projects {
                 guard let tab = window.openProjectTab(cwd: ready?.cwd ?? ask.folder, at: end, column: pane.column, group: g, select: false,
                                                       environment: WorkerLaunch.environment(name: w.name, index: index, env: project.env)) else {
                     failed.append("\(w.name) didn't start: its tab couldn't be opened.")
+                    warm[w.name]?.forEach { try? FileManager.default.removeItem(atPath: $0) }
                     continue
                 }
+                started.append(w.name)
                 tab.customTitle = w.name
                 let info = WorkerInfo(name: w.name, task: w.task, worktree: ready?.worktree, pane: tab)
                 info.claims = claimed[w.name] ?? []
                 info.index = index
+                info.cwd = ready?.cwd ?? ask.folder
+                let fork = warm[w.name] != nil ? forkOf[w.name] : nil
+                if let id = fork {
+                    info.forkedFrom = id
+                    info.forkCopies = warm[w.name] ?? []
+                }
                 project.workers.append(info)
                 // What the Lead knows of its part, and the code it points to, read from the Lead's folder as it is now.
                 let raw = asked.first { ($0["name"] as? String).flatMap(ProjectTools.cleanName) == w.name } ?? [:]
@@ -143,29 +223,49 @@ extension Projects {
                 }
                 let brief = ProjectTools.brief(name: w.name, task: w.task, project: project.name, worktree: ready?.worktree, files: claimed[w.name] ?? [],
                                                handoff: project.handoff, index: index, setup: project.setup, context: raw["context"] as? String ?? "",
-                                               excerpts: excerpts, leadTranscript: leadTranscript)
-                tab.pendingCommand = workerCommand(brief: brief, project: project, worker: w.name, mode: mode, sharing: ready == nil, shell: tab.shell)
+                                               excerpts: excerpts, leadTranscript: leadTranscript, forked: fork != nil, forkedFrom: forkName[w.name],
+                                               contextByUser: raw["context_by"] as? String == "user", borrowed: borrowed[w.name]?.text ?? "")
+                tab.pendingCommand = workerCommand(brief: brief, project: project, worker: w.name, mode: mode, sharing: ready == nil, shell: tab.shell, fork: fork)
                 if let r = ready {
                     var line = "- \(w.name): branch \(r.worktree.branch), in \(abbreviate(r.cwd))"
                     var extras: [String] = []
+                    if fork != nil { extras.append("warm: a fork of \(forkName[w.name].map { "\($0)'s" } ?? "your") conversation") }
+                    if let b = borrowed[w.name] { extras.append("with a digest of \(b.from == "you" ? "your" : b.from + "'s") context") }
                     if !r.brought.isEmpty { extras.append("brought over " + r.brought.joined(separator: ", ")) }
                     if r.memory { extras.append("your Claude Code memory shared") }
                     if !extras.isEmpty { line += " (" + extras.joined(separator: "; ") + ")" }
                     lines.append(line)
+                } else if checkout != nil {
+                    let files = claimed[w.name] ?? []
+                    lines.append("- \(w.name): in your folder, " + (files.isEmpty ? "with no files of its own" : "on " + files.joined(separator: ", ")))
                 }
             }
             changed()
-            let names = starting.map(\.name).joined(separator: ", ")
+            startEngine()
+            guard !started.isEmpty else { return ProjectTools.reply((failed + notes).joined(separator: "\n"), error: true) }
+            let one = started.count == 1
             var text: String
-            if let c = checkout {
-                text = "Started \(starting.count) worker\(starting.count == 1 ? "" : "s") in worktrees of their own, made from your commit \(c.head):\n" + lines.joined(separator: "\n")
+            if let c = checkout, started.contains(where: { prepared[$0] == nil }) {
+                text = "Started \(ProjectTools.plural(started.count, "worker")): those with worktrees of their own made from your commit \(c.head), the rest in your folder on their own files:\n" + lines.joined(separator: "\n")
+            } else if let c = checkout {
+                text = "Started \(ProjectTools.plural(started.count, "worker")) in \(one ? "a worktree of its own" : "worktrees of their own"), made from your commit \(c.head):\n" + lines.joined(separator: "\n")
             } else {
-                text = "Started \(starting.count) worker\(starting.count == 1 ? "" : "s"): \(names), each in a tab beside yours, in \(abbreviate(ask.folder))."
+                text = "Started \(ProjectTools.plural(started.count, "worker")): \(started.joined(separator: ", ")), \(one ? "in a tab" : "each in a tab") beside yours, in \(abbreviate(ask.folder))."
+                let forks = started.filter { warm[$0] != nil && forkName[$0] == nil }
+                if !forks.isEmpty { text += " Warm (forks of your conversation): " + forks.joined(separator: ", ") + "." }
+                for n in started {
+                    if let f = forkName[n] { text += " \(n) is a fork of \(f)'s conversation." }
+                    if let b = borrowed[n] { text += " \(n) starts with a digest of \(b.from == "you" ? "your" : b.from + "'s") context." }
+                }
             }
-            for n in failed + notes { text += "\n" + n }
-            text += "\n" + (wasProject ? "They joined the project \"\(project.name)\"." : "This tab is now the Lead of the project \"\(project.name)\".")
-            text += " Carry on with your own part; check on them with project_status."
-            if project.handoff.isEmpty { text += " (No handoff given: each worker starts from its task alone, and explores what it needs.)" }
+            for n in failed + notes + warmNotes { text += "\n" + n }
+            let they = one ? "It" : "They"
+            text += "\n" + (!wasProject ? "This tab is now the Lead of the project \"\(project.name)\"."
+                            : hadWorkers ? "\(they) joined your project \"\(project.name)\"." : "\(they) \(one ? "is" : "are") the first worker\(one ? "" : "s") of your project \"\(project.name)\".")
+            if !project.checks.isEmpty { text += " Checks (\(project.checks)) run in each worker's folder when it reports; its report says how they went." }
+            if project.budgetTokens > 0 { text += " The workers' budget: \(ProjectReports.tokens(project.budgetTokens)) tokens." }
+            text += " Carry on with your own part; their reports come to you (wait_for waits for one)."
+            if project.handoff.isEmpty, warm.count + borrowed.count < started.count { text += " (No handoff given: a worker started cold begins from its task alone, and explores what it needs.)" }
             if checkout != nil { text += " When one is done, look at its branch and merge it." }
             return ProjectTools.reply(text)
         }
@@ -176,11 +276,13 @@ extension Projects {
 
     /// The line typed into a worker's shell: its setup, then Claude Code (in auto mode, or the mode asked for; checked
     /// against the claims when sharing the folder) pointed at its brief, kept in a file in %TEMP%\solanum-briefs.
-    static func workerCommand(brief: String, project: ProjectInfo, worker: String, mode: String, sharing: Bool, shell: ShellOption?) -> String {
+    static func workerCommand(brief: String, project: ProjectInfo, worker: String, mode: String, sharing: Bool, shell: ShellOption?, fork: String? = nil) -> String {
         let kind: WorkerLaunch.Shell = shell?.isPowerShell != false ? .powerShell : shell?.id == "cmd" ? .cmd : .posix
         // Test runs start something other than Claude Code (no sessions, no tokens).
         let dev = devWorkerCommand ?? (CommandLine.arguments.contains("--window-test") ? ProcessInfo.processInfo.environment["SOLANUM_DEV_WORKER_COMMAND"] ?? "echo claude" : nil)
         var agent = dev ?? "claude"
+        // Warm: a fork of the Lead's session (or another member's), its brief the first message.
+        if let id = fork { agent = WarmStart.command(agent, session: id) }
         if dev == nil {
             agent += " --permission-mode " + mode
             if sharing, let hook = claimHookSettings() { agent += " --settings " + WorkerLaunch.quote(kind == .posix ? hook.replacingOccurrences(of: "\\", with: "/") : hook, for: kind) }
@@ -507,6 +609,19 @@ extension Projects {
             return ProjectTools.reply("\(name) has \(f.uncommitted) file\(f.uncommitted == 1 ? "" : "s") with uncommitted changes in \(wt.folder). Ask it to commit them (tell_worker), or commit them there yourself, then merge.", error: true)
         }
         if f.commits == 0 { return ProjectTools.reply("\(name)'s branch \(wt.branch) has no commits to merge.", error: true) }
+        // Its checks (ProjectChecks), on the commit it's at now.
+        let force = req.args["force"] as? Bool ?? false
+        var forced = ""
+        let (checksCommand, checkState) = onMain { (found.project.checks, found.worker.check) }
+        if !checksCommand.isEmpty {
+            let head = sh("git rev-parse --short HEAD", in: wt.folder, timeout: 10).out.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let gate = ProjectChecks.gate(checkState, head: head) {
+                let r = ProjectChecks.refusal(gate, name: name, head: head, state: checkState, command: checksCommand, force: force)
+                if r.recheck { onMain { recheck(found.worker, project: found.project) } }
+                if !force { return ProjectTools.reply(r.why, error: true) }
+                forced = r.why
+            }
+        }
         let check = ProjectReports.parseMergeCheck(sh(ProjectReports.mergeCheckScript(branch: wt.branch), in: lead, timeout: 20).out)
         if case .uncommitted(let files) = check.merge {
             return ProjectTools.reply("\(wt.branch) changes files you have uncommitted changes in: \(files.joined(separator: ", ")). git won't merge over them: commit them (or set them aside with git stash) first, then merge again. Nothing was changed.", error: true)
@@ -520,7 +635,7 @@ extension Projects {
             return ProjectTools.reply("Couldn't merge \(wt.branch) (nothing was changed): \(why.isEmpty ? "git failed" : why)", error: true)
         }
         let keep = req.args["keep"] as? Bool ?? false
-        var text = "Merged \(wt.branch) (\(f.commits) commit\(f.commits == 1 ? "" : "s"); \(f.shortstat)) into your checkout\(check.into.isEmpty ? "" : ", on \(check.into)"), now at \(merged.out.trimmingCharacters(in: .whitespacesAndNewlines))."
+        var text = "Merged \(wt.branch) (\(f.commits) commit\(f.commits == 1 ? "" : "s"); \(f.shortstat)) into your checkout\(check.into.isEmpty ? "" : ", on \(check.into)"), now at \(merged.out.trimmingCharacters(in: .whitespacesAndNewlines))." + forced
         if found.worker.joined {
             text += " \(name) joined on its own, so it keeps its tab, folder and branch" + (keep ? "; it's still in the project." : "; it's no longer in the project.")
             if !keep { onMain { release(found.worker, from: found.project) } }
@@ -677,21 +792,48 @@ extension Projects {
     }
 
     static func tellWorker(_ req: ProjectTools.Request) -> Data {
+        let message = (req.args["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // A worker telling another in its project (the Lead gets a copy).
+        let fromWorker: Data? = onMain {
+            guard let pane = caller(req), let mine = ProjectBook.worker(pane) else { return nil }
+            let (p, me) = (mine.project, mine.worker)
+            guard !message.isEmpty else { return ProjectTools.reply("Say what to tell it.", error: true) }
+            let name = (req.args["name"] as? String).flatMap(ProjectTools.cleanName) ?? ""
+            let others = liveWorkers(p).filter { $0 !== me }
+            guard let w = others.first(where: { $0.name == name }), let target = w.pane else {
+                if name == me.name { return ProjectTools.reply("That's you.", error: true) }
+                let names = others.map(\.name)
+                return ProjectTools.reply("There's no other worker named \"\(name)\" in this project" + (names.isEmpty ? "." : "; the others: " + names.joined(separator: ", ") + ".") + " tell_lead reaches the Lead.", error: true)
+            }
+            let waiting = waiters[target.paneID] != nil
+            if let why = send(withNotes("[From \(me.name), another worker in the project] " + message, for: w), to: target) {
+                return ProjectTools.reply("Couldn't tell \(name): \(why)", error: true)
+            }
+            p.pending.append("[Solanum] \"\(me.name)\" told \"\(name)\": \(message)")
+            deliverSoon()
+            target.refreshAgent()
+            return ProjectTools.reply("Sent to \(name)" + (waiting ? ", which was waiting for messages and has it now" : target.agent?.status == .working ? "; it reads it when it can" : "") + ". The Lead gets a copy.")
+        }
+        if let fromWorker { return fromWorker }
         let found: Found
         switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
-        let message = (req.args["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return ProjectTools.reply("Say what to tell it.", error: true) }
         return onMain {
             let p = found.pane
-            p.refreshAgent()
             let name = found.worker.name
+            // Waiting for messages (wait_for): it gets it there.
+            if waiters[p.paneID] != nil {
+                waiters[p.paneID, default: []].append(withNotes("[From the Lead] " + message, for: found.worker))
+                return ProjectTools.reply("Sent to \(name), which was waiting for messages (wait_for) and has it now.")
+            }
+            p.refreshAgent()
             guard p.host != nil, runsAgent(p), let a = p.agent else {
                 return ProjectTools.reply("Claude Code isn't running in \(name)'s tab any more.", error: true)
             }
             if a.status == .waiting {
                 return ProjectTools.reply("\(name) is waiting on a question in its tab (a permission or a choice): answer it with answer_worker; a message now would be taken as the answer.", error: true)
             }
-            p.sendPaste("[From the Lead] " + message)
+            p.sendPaste(withNotes("[From the Lead] " + message, for: found.worker))
             later(0.4) { [weak p] in p?.sendKeys("\r") }
             return ProjectTools.reply(a.status == .working ? "Sent; \(name) is working and will read it when it can." : "Sent to \(name).")
         }
@@ -715,11 +857,12 @@ extension Projects {
 
     /// project_status: who's in the caller's project and how each is doing, with each worktree's commits (read here).
     static func projectStatus(_ req: ProjectTools.Request) -> Data {
-        typealias Row = (name: String, state: String, started: Date, worktree: ProjectTools.Worktree?, session: String?)
-        let gathered: Result<(header: String, rows: [Row], lead: String?), ProjectTools.ProjectError> = onMain {
+        typealias Row = (name: String, state: String, started: Date, worktree: ProjectTools.Worktree?, session: String?, usage: ProjectUsage.Tokens?, check: ProjectChecks.State?)
+        typealias Extra = (usage: ProjectUsage.Tokens, settings: String, collisions: [ProjectCollisions.Collision], notes: Int)
+        let gathered: Result<(header: String, rows: [Row], lead: String?, extra: Extra?), ProjectTools.ProjectError> = onMain {
             guard let pane = caller(req) else { return .failure(.init(notInSolanumText)) }
             guard let p = ProjectBook.project(of: pane) else {
-                return .success(("This tab isn't in a project yet: it becomes one when you start workers (start_workers).", [], nil))
+                return .success(("This tab isn't in a project yet: it becomes one when you start workers (start_workers).", [], nil, nil))
             }
             let me = ProjectBook.worker(pane)?.worker
             var header = "Project \"\(p.name)\"" + (p.lead === pane ? " (you're its Lead)" : me.map { " (you're its worker \"\($0.name)\")" } ?? "") + ":"
@@ -732,9 +875,11 @@ extension Projects {
             let rows: [Row] = p.workers.compactMap { info in
                 guard let w = info.pane else { return nil }
                 if let id = session(of: w) { info.session = id }
-                return (info.claims.isEmpty ? info.name : "\(info.name) (files: \(info.claims.joined(separator: ", ")))", state(w), info.started, info.worktree, info.session)
+                return (info.claims.isEmpty ? info.name : "\(info.name) (files: \(info.claims.joined(separator: ", ")))", state(w), info.started, info.worktree, info.session,
+                        usage(of: info), info.check)
             }
-            return .success((header, rows, p.leadSession))
+            let settings = ProjectSettings.brief(project: p.name, checks: p.checks, budget: p.budgetTokens, used: usage(of: p).total, spent: p.budgetLevel == .spent)
+            return .success((header, rows, p.leadSession, (usage(of: p), settings, p.collisions, p.notes.count)))
         }
         switch gathered {
         case .failure(let e): return ProjectTools.reply(e.message, error: true)
@@ -747,10 +892,13 @@ extension Projects {
                 let mins = Int(now.timeIntervalSince(r.started) / 60)
                 var line = "- \(r.name): \(r.state), started \(mins == 0 ? "under a minute" : "\(mins) min") ago"
                 let t = transcript(r.session)
-                let progress = ProjectReports.progressLine(t.activity, usage: t.usage, now: now)
+                // Tokens from the running count (all of the transcript), else from its end.
+                let counted = r.usage.map { (output: $0.output, input: $0.read, context: t.usage?.context ?? 0) } ?? t.usage
+                let progress = ProjectReports.progressLine(t.activity, usage: counted, now: now)
                 if !progress.isEmpty { line += "; " + progress }
-                written += t.usage?.output ?? 0
-                read += t.usage?.input ?? 0
+                if let c = r.check { line += "; " + ProjectChecks.brief(c) }
+                written += counted?.output ?? 0
+                read += counted?.input ?? 0
                 if let wt = r.worktree {
                     line += "; branch \(wt.branch) in \(abbreviate(wt.folder))"
                     if !FileManager.default.fileExists(atPath: wt.folder) {
@@ -761,7 +909,15 @@ extension Projects {
                 }
                 lines.append(line)
             }
-            if !s.rows.isEmpty {
+            if let x = s.extra {
+                // Workers gone from the project still count.
+                let past = x.usage.total - (written + read)
+                if past > 0, x.usage.total > 0 { written = x.usage.output; read = x.usage.read }
+                if !x.settings.isEmpty { lines.append(x.settings) }
+                for c in x.collisions { lines.append("Both changed: " + ProjectCollisions.message(c).replacingOccurrences(of: "[Solanum] ", with: "")) }
+                if x.notes > 0 { lines.append("The notes board has \(ProjectTools.plural(x.notes, "note")) (read_notes).") }
+            }
+            if !s.rows.isEmpty || (s.extra?.usage.total ?? 0) > 0 {
                 let lead = transcript(s.lead).usage
                 var total = "Tokens so far: workers \(ProjectReports.tokens(written)) written, \(ProjectReports.tokens(read)) read"
                 if let lead {
@@ -810,6 +966,10 @@ extension Projects {
                 return ProjectTools.reply(e.message, error: true)
             }
             ProjectBook.plans[pane.paneID] = (req.args, Date())
+            // Its warm, checks and budget go with the workers when they start (the card's Start passes the workers only).
+            var settings: [String: Any] = [:]
+            for k in ProjectSettings.keys { if let v = req.args[k] { settings[k] = v } }
+            planSettings[pane.paneID] = settings.isEmpty ? nil : settings
             changed()
             if showsPlanCard(pane) {
                 return ProjectTools.reply("The plan is in front of the user, as a card in the chat with Start, Keep it all here and Edit buttons. Stop here and wait for their answer. If they start it from the card, Solanum starts the workers and tells you in a \"[Solanum]\" message; if they answer in words, act on that.")

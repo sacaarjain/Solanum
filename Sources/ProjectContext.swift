@@ -26,8 +26,7 @@ extension Projects {
         }
         let workers = p.map(projectWorkers) ?? []
         guard let clean = ProjectTools.cleanName(name), let w = workers.first(where: { $0.info.name == clean }) else {
-            let names = workers.map(\.info.name)
-            return .failure(.init("There's no member named \"\(name)\" in this project: \"lead\" for the Lead" + (names.isEmpty ? " (it has no workers yet)." : ", or a worker: " + names.joined(separator: ", ") + ".")))
+            return .failure(.init(ContextDigest.noMember(name, workers: workers.map(\.info.name))))
         }
         let info = w.info
         let folder = info.cwd ?? info.worktree?.folder
@@ -39,47 +38,14 @@ extension Projects {
     /// Its context at `depth` (summary or recent), labelled as another session's: its transcript read and its branch's
     /// commits and files asked of git. Off the main thread.
     static func contextText(_ src: ContextSource, depth: String) -> String {
-        var m = src.member
-        if let dir = src.gitFolder, FileManager.default.fileExists(atPath: dir) {
-            let script: String
-            if let base = src.base {
-                let b = shellQuote(base)
-                script = "git log --oneline -n 10 \(b)..HEAD 2>/dev/null; printf '\\036'; git diff --name-only \(b) 2>/dev/null | head -n 40; git ls-files --others --exclude-standard | head -n 20"
-            } else {
-                script = "git log --oneline -n 6 2>/dev/null; printf '\\036'; git status --porcelain 2>/dev/null | cut -c4- | head -n 40"
-            }
-            let r = sh(script, in: dir, timeout: 15)
-            let parts = r.out.components(separatedBy: "\u{1E}")
-            func lines(_ i: Int) -> [String] {
-                parts.indices.contains(i) ? parts[i].split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } : []
-            }
-            m.commits = lines(0)
-            var seen = Set<String>()
-            m.changed = lines(1).filter { seen.insert($0).inserted }
-            if m.isLead, m.branch == nil {
-                let b = sh("git rev-parse --abbrev-ref HEAD", in: dir, timeout: 5).out.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !b.isEmpty { m.branch = b }
-            }
-        }
-        var session = ContextDigest.Session()
-        if let id = src.session, let path = transcriptPath(id) {
-            let size = ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.intValue ?? 0
-            let limit = 8 << 20
-            if let data = ClaudeTranscript.tail(of: path, bytes: limit) {
-                // A worker's first prompt is its brief, when the transcript's read from its start.
-                session = ContextDigest.read(data, worker: !m.isLead && size <= limit, folder: m.folder)
-            }
-        }
-        let body = depth == "recent" ? ContextDigest.recent(session, of: m) : ContextDigest.summary(session, of: m)
-        return ContextDigest.labelled(body, of: m, depth: depth)
+        ContextDigest.text(src.member, transcript: src.session.flatMap(transcriptPath), gitFolder: src.gitFolder, base: src.base, depth: depth, sh: shell)
     }
 
     /// read_context: another member's context, for the Lead or a worker of the same project.
     static func readContext(_ req: ProjectTools.Request) -> Data {
         let name = (req.args["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return ProjectTools.reply("Say whose context (name): \"lead\", or a worker's name.", error: true) }
         let depth = (req.args["depth"] as? String)?.lowercased() ?? "summary"
-        guard ContextDigest.readDepths.contains(depth) else { return ProjectTools.reply("depth is summary or recent.", error: true) }
+        if let why = ContextDigest.readRefusal(name: name, depth: depth) { return ProjectTools.reply(why, error: true) }
         let found: Result<ContextSource, ProjectTools.ProjectError> = onMain {
             guard let pane = caller(req) else { return .failure(.init(notInSolanumText)) }
             guard let tab = pane.tab, let p = tab.group?.project, tab.worker != nil || pane.paneID == p.leadPane,
