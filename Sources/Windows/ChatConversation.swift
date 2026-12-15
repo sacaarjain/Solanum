@@ -350,7 +350,7 @@ extension ChatController {
         b.fill(pill, ChatLook.fg, 0.05, radius: 12 * s, hover: id, hoverAlpha: 0.09)
         b.stroke(pill, ChatLook.fg, 0.1, radius: 12 * s)
         b.icon(0xE895, UIRect(x: pill.x + 10 * s, y: pill.y, width: 14 * s, height: pill.height), pixels: 9.5 * s, color: ChatLook.dim)
-        let ty = pill.y + (pill.height - 15 * s) / 2
+        let ty = (pill.y + (pill.height - b.lineHeight(ChatLook.small * s)) / 2).rounded()
         b.text(label, x: pill.x + 30 * s, y: ty, width: lw + 2, pixels: ChatLook.small * s, color: ChatLook.dim)
         b.text(hint, x: pill.x + 44 * s + lw, y: ty, width: hw + 2, pixels: ChatLook.small * s, color: TerminalPalette.accent)
         b.icon(open ? 0xE70D : 0xE76C, UIRect(x: pill.maxX - 18 * s, y: pill.y, width: 10 * s, height: pill.height), pixels: 8 * s, color: ChatLook.dim)
