@@ -565,6 +565,8 @@ class PageCanvas: NSView {
     }
 
     private(set) var hits: [Hit] = []
+    /// Lets go of what its spots do, which often holds the view it's in (a sheet that's closed).
+    func dropHits() { hits = [] }
     var hover: String? { didSet { if hover != oldValue { needsDisplay = true } } }
     private var pressed: String?
     /// True while only measuring: nothing is drawn.

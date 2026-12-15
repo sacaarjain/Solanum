@@ -253,7 +253,7 @@ enum ChatCards {
         guard let open = s.firstIndex(of: "(") else { return s.trimmingCharacters(in: .whitespaces) }
         let head = s[..<open].trimmingCharacters(in: .whitespaces)
         let first = s[s.index(after: open)...].prefix { $0 != "·" && $0 != ")" && $0 != "•" }.trimmingCharacters(in: .whitespaces)
-        let isTime = !first.isEmpty && first.first?.isNumber == true && first.allSatisfy { $0.isNumber || "hms ".contains($0) }
+        let isTime = !first.isEmpty && first.first?.isNumber == true && first.allSatisfy { $0.isNumber || "dhms ".contains($0) }
         return isTime ? head + " " + first : head
     }
 }

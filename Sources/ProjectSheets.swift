@@ -263,6 +263,14 @@ final class ProjectSheet: NSView, NSTextFieldDelegate {
         let w = window, back = previousResponder
         removeFromSuperview()
         if let back { w?.makeFirstResponder(back) }
+        // What its buttons do and how it's drawn hold the sheet itself, which then was never freed. (Once the press that
+        // closed it is over.)
+        DispatchQueue.main.async { [self] in
+            onSubmit = nil
+            layoutCard = nil
+            devChoose = nil
+            canvas.dropHits()
+        }
     }
 
     /// Dev aid: the sheet over the active window, if one's up.

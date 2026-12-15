@@ -143,7 +143,8 @@ struct AgentInfo: Equatable {
 extension Terminal {
     /// Claude Code's busy line: a spinner glyph, a gerund ending in "…", then a timer, e.g.
     /// "✻ Sublimating… (1m 1s · ↓ 1.5k tokens)" or "✢ Scurrying… (43s · thought for 1s)".
-    private static let spinnerLine = try? NSRegularExpression(pattern: #"^\s*[·✢✳✶✻✽*+]\s+\S.*…\s+\((\d+[hm]\s+)?\d+s\b"#)
+    /// After an hour the timer has three parts: "(2h 24m 53s · …)".
+    private static let spinnerLine = try? NSRegularExpression(pattern: #"^\s*[·✢✳✶✻✽*+]\s+\S.*…\s+\((\d+[dhm]\s+)*\d+s\b"#)
     /// Other agents' busy hints with a running timer: "Working (5s • esc to interrupt)", "(esc to cancel, 12s)".
     private static let interruptHint = try? NSRegularExpression(pattern: #"\(\d+[hms][^)]*esc to (interrupt|cancel)|esc to (interrupt|cancel)[^)]*\d+s\)"#)
     /// The highlighted choice of an approval/question menu: "❯ 1. Yes", "› 2. No", "● 1. Yes, allow once".

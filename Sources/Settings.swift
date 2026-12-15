@@ -1767,10 +1767,11 @@ enum SettingsPages {
             Config.shared.continueCommands = [:]
             Config.shared.commit()
         }
-        refreshAgents = {
+        // Weak: the row's own toggle calls this, so holding it kept every Preferences page ever built.
+        refreshAgents = { [weak agentsRow] in
             let restoring = Config.shared.restoreSession
             agentsHeader.alphaValue = restoring ? 1 : 0.4
-            agentsRow.isDimmed = !restoring
+            agentsRow?.isDimmed = !restoring
             let on = restoring && Config.shared.continueAgents
             agentRows.forEach { $0.isDimmed = !on }
             agentsReset.isEnabled = on

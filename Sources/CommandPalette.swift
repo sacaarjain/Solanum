@@ -610,6 +610,11 @@ final class CommandPalette: NSView, NSTextFieldDelegate {
         removeFromSuperview()
         if CommandPalette.current === self { CommandPalette.current = nil }
         if restoreFocus, let r = previousResponder { w?.makeFirstResponder(r) }
+        // Search in Project Folder's buttons hold the palette, and Replace All everything found, so none of it was freed.
+        toggles.dropHits()
+        replaceAll.dropHits()
+        find?.onReplaceAll = nil
+        find?.onChange = nil
     }
 
     // MARK: Go to a folder

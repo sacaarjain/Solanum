@@ -610,6 +610,19 @@ enum SelfTest {
                 check("agent status: an old question far above isn't live", t.agentScreenStatus() == .done)
             }
             do {
+                // Claude Code's busy line, however long its turn has run: hours in, its timer has a third part.
+                let rule = String(repeating: "─", count: 30)
+                func status(_ line: String) -> AgentStatus {
+                    let (t, _) = make(80, 12)
+                    feed(t, "\(line)\r\n\r\n\(rule)\r\n❯\r\n\(rule)\r\n  auto mode on · 1 shell · esc to interrupt")
+                    return t.agentScreenStatus()
+                }
+                let timers = ["43s", "59m 12s", "1h 0m 5s", "2h 24m 53s", "1d 2h 3m 4s"]
+                let said = timers.map { status("· Hashing… (\($0) · ↓ 84.6k tokens)") }
+                check("agent status: Claude Code working, for seconds or hours", said.allSatisfy { $0 == .working }, "\(said)")
+                check("agent status: Claude Code's finished line isn't work", status("✻ Cooked for 2h 24m 53s") == .done)
+            }
+            do {
                 // Antigravity's screens: working (a braille spinner, "esc to cancel" at its foot), idle, and a menu.
                 let rule = String(repeating: "─", count: 30)
                 let (w, _) = make(60, 12)
