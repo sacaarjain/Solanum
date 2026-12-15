@@ -17,9 +17,29 @@ app="${SOLANUM_APP:-$root/build/Solanum.app/Contents/MacOS/Solanum}"
 work="${PARITY_WORK:-${TMPDIR:-/tmp}/solanum-parity}"
 windows="${1:-}"
 out="${2:-$work/side-by-side}"
+all="agents-empty agents-project agents-rows pill-folded pill-open edge-folded edge-open review chat chat-question chat-picture web web-add new-project new-worker clean-up split"
+
+# Puts each scene's Mac snapshot (from this run, or the last one) beside Windows'.
+compose() {
+  win=""
+  if [[ "$windows" =~ ^[0-9]+$ ]]; then
+    win="$work/windows-$windows"
+    [ -d "$win" ] || gh run download "$windows" -n snapshots -D "$win" -R "$(cd "$root" && gh repo view --json nameWithOwner -q .nameWithOwner)"
+  elif [ -n "$windows" ]; then
+    win="$windows"
+  fi
+
+  args=()
+  for name in ${SCENES:-$all}; do args+=("$name" "$work/mac/$name.png" "${win:-/nonexistent}/parity-$name.png"); done
+  swift "$here/sidebyside.swift" "$out" "${args[@]}" > /dev/null
+  echo "Side by side: $out"
+}
+# COMPOSE_ONLY=1: the last run's Mac snapshots beside another Windows run's, without taking them again.
+if [ -n "${COMPOSE_ONLY:-}" ]; then compose; exit 0; fi
+
 [ -x "$app" ] || { echo "No app at $app: run ./build.sh --no-install first." >&2; exit 1; }
 
-rm -rf "$work/mac" "$work/scratch"
+rm -rf "$work/scratch"
 mkdir -p "$work/mac" "$work/scratch/home" "$out"
 scratch="$(cd "$work/scratch" && pwd -P)"
 home="$scratch/home" repo="$scratch/Solanum"
@@ -53,17 +73,20 @@ picture="$root/Support/QuantumMoon.png"
 
 # MARK: Sessions
 
+# Each tab shows the sidebar's Files or Agents ($side), as the Windows test sets it for the scene.
 tab() { # <title> <cwd> [<extra json>]
-  printf '{"title":"%s","focused":0,"layout":{"pane":{"_0":{"cwd":"%s"}}}%s}' "$1" "$2" "${3:-}"
+  printf '{"title":"%s","sidebar":"%s","focused":0,"layout":{"pane":{"_0":{"cwd":"%s"}}}%s}' "$1" "${side:-files}" "$2" "${3:-}"
 }
-shell_tab="$(tab shell "$home")"
-project_group='{"name":"Solanum","color":"blue","collapsed":false,"project":{"name":"Solanum","folder":"'"$repo"'","ownsGroup":true,"leadTab":1,"leadPane":0}}'
-project_tabs="$shell_tab,$(tab Lead "$repo" ',"group":0'),$(tab w1 "$scratch/Solanum-w1" ',"group":0,"worker":{"name":"w1","task":"Fix the login page","index":1,"branch":"solanum/w1","folder":"'"$scratch/Solanum-w1"'","base":"'"$base"'"}'),$(tab w2 "$repo" ',"group":0,"worker":{"name":"w2","task":"Add the CSV export","index":2}'),$(tab w3 "$repo" ',"group":0,"worker":{"name":"w3","task":"Write the docs","index":3}'),$(tab notes "$repo" ',"group":0')"
 session() { # <active tab> <groups json> <tabs json>
   printf '{"version":1,"windows":[{"active":%s,"groups":[%s],"tabs":[%s]}]}' "$1" "$2" "$3"
 }
-project_session="$(session 1 "$project_group" "$project_tabs")"
-plain_session="$(session 1 "" "$shell_tab,$(tab Solanum "$repo")")"
+# The window test's own tabs come first there: "alpha" (its sidebar steps' folder) and "shell" (its main tab).
+first_tabs() { printf '%s,%s' "$(tab alpha "$home")" "$(tab shell "$home")"; }
+project_session() {
+  local group='{"name":"Solanum","color":"blue","collapsed":false,"project":{"name":"Solanum","folder":"'"$repo"'","ownsGroup":true,"leadTab":2,"leadPane":0}}'
+  session 2 "$group" "$(first_tabs),$(tab Lead "$repo" ',"group":0'),$(tab w1 "$scratch/Solanum-w1" ',"group":0,"worker":{"name":"w1","task":"Fix the login page","index":1,"branch":"solanum/w1","folder":"'"$scratch/Solanum-w1"'","base":"'"$base"'"}'),$(tab w2 "$repo" ',"group":0,"worker":{"name":"w2","task":"Add the CSV export","index":2}'),$(tab w3 "$repo" ',"group":0,"worker":{"name":"w3","task":"Write the docs","index":3}'),$(tab notes "$repo" ',"group":0')"
+}
+plain_session() { session 2 "" "$(first_tabs),$(tab Solanum "$repo")"; }
 # The project's agents: the Lead done, w1 working, w2 ready to review, w3 asking.
 project_states="pretend-claude:done,worker-pretend:w1:working:120:14:0:Edit Sources/Login.swift,worker-pretend:w2:done:48:6:2,worker-pretend:w3:waiting:5:1:0"
 
@@ -71,40 +94,41 @@ project_states="pretend-claude:done,worker-pretend:w1:working:120:14:0:Edit Sour
 # Each sets: session, placement (edge | over), actions, and optionally theme and delay.
 
 scene() {
-  session="$plain_session" placement=edge actions="" theme="" delay=7
+  side=files project=0 placement=edge actions="" theme="" delay=7
   case "$1" in
-    agents-empty) actions="sidebar-mode:agents" ;;
-    agents-project) session="$project_session"; actions="sidebar-mode:agents,$project_states" ;;
+    agents-empty) side=agents ;;
+    agents-project) side=agents project=1; actions="$project_states" ;;
     agents-rows)
-      session="$project_session"
-      actions="sidebar-mode:agents,$project_states,select-tab:2,pane-feed:$context_screen,select-tab:1"
+      side=agents project=1
+      actions="$project_states,select-tab:3,pane-feed:$context_screen,select-tab:2"
       actions="$actions,tool:open_tab:{\"title\":\"previews\"},tool:highlight_tab:{\"tab\":\"previews\"|\"note\":\"3 design previews to pick from\"}"
       actions="$actions,tool:open_page:{\"url\":\"http://127.0.0.1:9/\"|\"wait\":false}"
       ;;
-    pill-folded) session="$project_session"; placement=over; actions="$project_states" ;;
-    pill-open) session="$project_session"; placement=over; actions="$project_states,pill-fold" ;;
-    edge-folded) session="$project_session"; actions="$project_states" ;;
-    edge-open) session="$project_session"; actions="$project_states,pill-fold" ;;
-    review) session="$project_session"; placement=over; actions="$project_states,review-open" ;;
+    pill-folded) project=1 placement=over; actions="$project_states" ;;
+    pill-open) project=1 placement=over; actions="$project_states,pill-fold" ;;
+    edge-folded) project=1; actions="$project_states" ;;
+    edge-open) project=1; actions="$project_states,pill-fold" ;;
+    review) project=1 placement=over; actions="$project_states,review-open" ;;
     chat) actions="chat-transcript:$scratch/chat.jsonl,pane-feed:$status_screen,chat-read-mode,chat-attach:$picture,chat-type:[Image #1] see this" ;;
-    chat-question) actions="chat-transcript:$scratch/chat.jsonl,pane-feed:$ask_screen,chat-question" ;;
+    # (The shell's prompt is in first: drawn after the question, it would be what the screen ends with.)
+    chat-question) delay=10; actions="sleep:2,chat-transcript:$scratch/chat.jsonl,chat-question,sleep:1,pane-feed:$ask_screen,chat-question" ;;
     chat-picture) theme="Parity Picture"; actions="chat-transcript:$scratch/chat.jsonl,pane-feed:$status_screen,chat-read-mode" ;;
     web) actions="ext-page:web-pages,web-open:Docs" ;;
     web-add) actions="ext-page:web-pages,web-sheet" ;;
-    new-project) actions="sidebar-mode:agents,new-project-sheet" ;;
-    new-worker) session="$project_session"; actions="sidebar-mode:agents,$project_states,add-worker-sheet" ;;
-    clean-up) actions="sidebar-mode:agents,sleep:2,clean-up-worktrees" ;;
-    split) session="$project_session"; actions="$project_states,split-columns,right-sidebar" ;;
+    new-project) side=agents; actions="new-project-sheet" ;;
+    new-worker) side=agents project=1; actions="$project_states,add-worker-sheet" ;;
+    clean-up) side=agents; actions="sleep:2,clean-up-worktrees" ;;
+    split) project=1; actions="$project_states,split-columns,right-sidebar" ;;
     *) echo "No scene $1" >&2; return 1 ;;
   esac
+  if [ "$project" = 1 ]; then session="$(project_session)"; else session="$(plain_session)"; fi
 }
 
-all="agents-empty agents-project agents-rows pill-folded pill-open edge-folded edge-open review chat chat-question chat-picture web web-add new-project new-worker clean-up split"
 for name in ${SCENES:-$all}; do
   scene "$name"
   cfg="$work/mac/$name.config"
   rm -rf "$cfg" && mkdir -p "$cfg/extensions/web-pages" "$cfg/themes"
-  printf 'pill-placement = %s\n' "$placement" > "$cfg/config"
+  printf 'pill-placement = %s\nclaude-chat = true\n' "$placement" > "$cfg/config"
   [ -n "$theme" ] && printf 'theme = %s\n' "$theme" >> "$cfg/config"
   echo '{"installed":["web-pages"]}' > "$cfg/extensions.json"
   echo '{"sites":[{"id":"parity-docs","name":"Docs","pinned":true,"pins":{},"url":"http://127.0.0.1:9/"}]}' > "$cfg/extensions/web-pages/sites.json"
@@ -113,21 +137,9 @@ for name in ${SCENES:-$all}; do
   # Sleeps need the actions early and time after them.
   at=$((delay - 4))
   SOLANUM_CONFIG_DIR="$cfg" SOLANUM_SESSION_FILE="$work/mac/$name.session.json" SOLANUM_SNAPSHOT="$work/mac/$name.png" \
-    SOLANUM_SNAPSHOT_DELAY="$delay" SOLANUM_SNAPSHOT_ACTIONS_AT="$at" SOLANUM_SNAPSHOT_ACTIONS="window-size:935:631,sidebar-mode:files,$actions" \
+    SOLANUM_SNAPSHOT_DELAY="$delay" SOLANUM_SNAPSHOT_ACTIONS_AT="$at" SOLANUM_SNAPSHOT_ACTIONS="window-size:935:631,$actions" \
     "$app" > "$work/mac/$name.log" 2>&1 || echo "$name: the app said $(tail -1 "$work/mac/$name.log")" >&2
   [ -f "$work/mac/$name.png" ] && echo "mac: $name" || echo "mac: $name has no snapshot (see $work/mac/$name.log)" >&2
 done
 
-# MARK: Windows' side
-win=""
-if [[ "$windows" =~ ^[0-9]+$ ]]; then
-  win="$work/windows-$windows"
-  [ -d "$win" ] || gh run download "$windows" -n snapshots -D "$win" -R "$(cd "$root" && gh repo view --json nameWithOwner -q .nameWithOwner)"
-elif [ -n "$windows" ]; then
-  win="$windows"
-fi
-
-args=()
-for name in ${SCENES:-$all}; do args+=("$name" "$work/mac/$name.png" "${win:-/nonexistent}/parity-$name.png"); done
-swift "$here/sidebyside.swift" "$out" "${args[@]}" > /dev/null
-echo "Side by side: $out"
+compose

@@ -597,7 +597,7 @@ final class TerminalWindow {
         // Windows' shells, beside the ssh hosts button.
         l.hasShellButton = true
         // The pills' strip down the right edge, when they go there.
-        if showsEdgeStrip { l.edgeWidth = (EdgeStrip.width * scale).rounded() }
+        if showsEdgeStrip { l.edgeWidth = (EdgeStrip.frameWidth * scale).rounded() }
         return l
     }
 
@@ -2705,6 +2705,7 @@ final class TerminalWindow {
             }
             // The left one switches between its files and its agents (the Agents side, under its title row).
             view.showsModeSwitch = sidebar === left
+            view.groupChip = pane?.group.map { g in (ProjectBook.project(for: g)?.name ?? g.name, g.color.rgb) }
             view.agentsDot = sidebar === left && !TabLights.lit.isEmpty && panes.contains { $0.attention != nil }
             view.draw()
             let side = sidebar === left ? left.side() : 0
@@ -3739,6 +3740,11 @@ final class TerminalWindow {
     /// A pinned site's icon (the edge strip's or the status bar's, see ExtensionTiles): its page in a new tab beside the
     /// active one, that tab's terminal tucked away under it, or `here`, in the active tab.
     func openSiteShortcut(_ id: String, here: Bool) {
+        // An extension's own icon (Web Pages'): its page here, else in a tab of its own, as on the Mac.
+        if id == ExtensionTiles.webPagesTile {
+            if here { showWebPages() } else { openWebPagesInOwnTab() }
+            return
+        }
         guard id.hasPrefix("site.") else { return }
         let site = String(id.dropFirst(5))
         if here { return showWebPages(site: site) }
@@ -6316,7 +6322,9 @@ final class TerminalWindow {
     var themeSpotRect: UIRect { chrome(on: canvas, layout: layout).themeSpot() }
     var extensionsSpotRect: UIRect { chrome(on: canvas, layout: layout).extensionsSpot() }
     /// The pinned sites' icons in the status bar, for tests.
-    var siteTileRects: [(id: String, rect: UIRect)] { chrome(on: canvas, layout: layout).tileSpots().tiles.map { ($0.tile.id, $0.rect) } }
+    var siteTileRects: [(id: String, rect: UIRect)] {
+        chrome(on: canvas, layout: layout).tileSpots().tiles.filter { $0.tile.id.hasPrefix("site.") }.map { ($0.tile.id, $0.rect) }
+    }
     var keepAwakeButtonRect: UIRect { layout.keepAwakeButton }
 
     // MARK: - Dragging tabs

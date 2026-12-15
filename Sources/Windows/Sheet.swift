@@ -124,25 +124,18 @@ final class Sheet {
         let measure = SheetPaint(sheet: self, canvas: canvas, scale: s, x: 0, y: 0, width: cw / s, measuring: true)
         footerTop = nil
         let contentHeight = (content?(measure) ?? 0) * s
-        let footer = footerTop
         card = UIRect(x: ((w - cw) / 2).rounded(), y: max((20 * s).rounded(), ((h - contentHeight) / 2.4).rounded()), width: cw, height: contentHeight.rounded())
 
-        // The window behind dims; the card, its shadow, and the strip its buttons sit on.
+        // The window behind dims; the card and its shadow, one color throughout as the Mac's (no strip under its buttons).
         sol_canvas_fill_rect(c, 0, 0, w, h, 0x000000, TerminalPalette.isDark ? 0.45 : 0.3)
-        let r = card, radius = 8 * s
-        for k in 1...3 {
+        // As the Mac's: 14-point corners, a deep soft shadow below it, a faint outline.
+        let r = card, radius = 14 * s
+        for k in 1...4 {
             let k = Float(k)
-            sol_canvas_fill_rounded(c, r.x - k * 2 * s, r.y - k * s + 6 * s, r.width + k * 4 * s, r.height + k * 4 * s, radius + k * 2 * s, 0x000000, 0.08)
+            sol_canvas_fill_rounded(c, r.x - k * 3 * s, r.y - k * 2 * s + 10 * s, r.width + k * 6 * s, r.height + k * 6 * s, radius + k * 3 * s, 0x000000, 0.07)
         }
         sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, radius, Sheet.body, 1)
-        if let f = footer {
-            let top = (r.y + f * s).rounded()
-            sol_canvas_push_clip(c, r.x, top, r.width, r.maxY - top)
-            sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, radius, Sheet.strip, 1)
-            sol_canvas_pop_clip(c)
-            sol_canvas_fill_rect(c, r.x, top, r.width, 1, fg, 0.08)
-        }
-        sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, radius, fg, 0.12, 1)
+        sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, radius, fg, TerminalPalette.isDark ? 0.14 : 0.16, 1)
 
         hits = []
         testErrors = []
@@ -154,7 +147,8 @@ final class Sheet {
         if let f = focused, f.rect == nil { focused = fields.first { $0.rect != nil } }
     }
 
-    static var body: UInt32 { TerminalPalette.mix(TerminalPalette.foreground, TerminalPalette.background, TerminalPalette.isDark ? 0.07 : 0.0) }
+    /// The Mac's card: the background a little toward white (toward black, on a light theme).
+    static var body: UInt32 { TerminalPalette.mix(TerminalPalette.isDark ? 0xFFFFFF : 0x000000, TerminalPalette.background, TerminalPalette.isDark ? 0.07 : 0.02) }
     static var strip: UInt32 { TerminalPalette.mix(0x000000, body, TerminalPalette.isDark ? 0.18 : 0.04) }
 
     /// Where the focused field's caret is, in the window, for the system caret (which places an IME's window there).
@@ -578,9 +572,13 @@ final class SheetPaint {
     }
 
     /// The form's title, with a glyph before it when there's one.
-    func title(_ s: String, glyph: UInt16? = nil, x: Float, y: Float, width: Float) {
+    /// `branch`: git's branch mark before it (the Mac's arrow.triangle.branch), in place of a glyph.
+    func title(_ s: String, glyph: UInt16? = nil, branch: Bool = false, x: Float, y: Float, width: Float) {
         var tx = x
-        if let glyph {
+        if branch {
+            if !measuring { GitIcons.draw(.branch, in: rect(x, y, 18, 24), on: canvas, scale: scale, color: accent, alpha: 1, points: 17) }
+            tx += 26
+        } else if let glyph {
             if !measuring { sol_canvas_draw_icon(canvas.raw, rect(x, y, 18, 24).x, rect(x, y, 18, 24).y, 18 * scale, 24 * scale, glyph, 14 * scale, accent, 1) }
             tx += 26
         }

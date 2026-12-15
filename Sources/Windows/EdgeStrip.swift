@@ -17,8 +17,10 @@ import WinSDK
 // the Extensions button.
 
 final class EdgeStrip {
-    /// The strip's width at 100%.
+    /// The strip's column at 100%, and the room it takes at the window's edge: the column and, as the Mac's, the gap beside
+    /// the terminals (its icons 10 points in from the window's edge, clear of it).
     static let width: Float = 14
+    static let frameWidth: Float = width + 3
     private static let dot: Float = 7, step: Float = 14
     private static let lineH: Float = 30
     /// How far a news line slides in from, and how long it takes.
@@ -132,7 +134,8 @@ final class EdgeStrip {
         strip = r
         let p = PanelPaint(canvas: canvas, scale: s), c = canvas.raw, fg = TerminalPalette.foreground
         let agents = AppSettings.shared.agentsPill && !entries.isEmpty
-        let cx = (r.x + r.width / 2).rounded()
+        // The column's middle: 10 points past the terminals' cards (which end 3 short of the strip), as on the Mac.
+        let cx = (r.x + 7 * s).rounded()
         // A count across the strip, its middle on the dots' and the bar's (labels start at their rectangle's left).
         func centered(_ text: String, _ top: Float, _ alpha: Float) {
             let u = Array(text.utf16), w = sol_canvas_measure_label(c, u, Int32(u.count), 9 * s, 1)
@@ -380,14 +383,24 @@ enum ExtensionTiles {
         let url: String
     }
 
-    /// In the sites' order: the first nearest the Extensions button.
+    /// Web Pages' own icon, which opens its page: installed extensions are pinned there, as on the Mac.
+    static let webPagesTile = "ext." + WindowsExtensions.webPages.id
+
+    /// The extension's own icon, then the sites in their order: the first nearest the Extensions button.
     static func list() -> [Tile] {
         guard WindowsExtensions.isInstalled(WindowsExtensions.webPages.id) else { return [] }
-        return WebPagesStore.sites.filter(\.pinned).map { Tile(id: "site.\($0.id)", name: $0.name, url: $0.url) }
+        return [Tile(id: webPagesTile, name: WindowsExtensions.webPages.name, url: "")]
+            + WebPagesStore.sites.filter(\.pinned).map { Tile(id: "site.\($0.id)", name: $0.name, url: $0.url) }
     }
 
-    /// Its icon in `r`: its first letter on a rounded square in the theme's accent (the Mac's, when it has no favicon).
+    /// Its icon in `r`: a site's first letter on a rounded square in the theme's accent (the Mac's, when it has no
+    /// favicon); Web Pages', a globe on blue, as the Mac draws its icon.
     static func draw(_ t: Tile, _ p: PanelPaint, _ r: UIRect) {
+        if t.id == webPagesTile {
+            sol_canvas_fill_rounded(p.canvas.raw, r.x, r.y, r.width, r.height, r.width * 0.22, 0x2C6FDF, 1)
+            sol_canvas_draw_icon(p.canvas.raw, r.x, r.y, r.width, r.height, 0xE774, r.width * 0.62, 0xFFFFFF, 0.95)
+            return
+        }
         let accent = TerminalPalette.accent
         p.fill(r, accent, 1, radius: 3)
         let letter = t.name.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "?"
@@ -400,7 +413,7 @@ enum ExtensionTiles {
     /// A tile's right-click menu: open it in a new tab or here, then Remove Extension Shortcut and Copy Address. Nil when
     /// `id` isn't a pinned site.
     static func menu(_ id: String, in window: TerminalWindow) -> [MenuItem]? {
-        guard let t = list().first(where: { $0.id == id }) else { return nil }
+        guard id.hasPrefix("site."), let t = list().first(where: { $0.id == id }) else { return nil }
         let site = String(id.dropFirst(5))
         return [
             .header(t.name),

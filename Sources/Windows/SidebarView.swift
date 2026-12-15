@@ -36,7 +36,8 @@ struct SidebarPlace {
 /// switched on its title row, as on the Mac.
 enum SidebarMode: String { case files, agents }
 
-/// The Files | Agents switch at the right of the left sidebar's title row: a thumb that glides to the word picked.
+/// The Files | Agents switch at the right of the left sidebar's title row: a thumb that glides to the word picked. (The
+/// Mac has it along the sidebar's foot; on Windows it stays on the title row, by the user's choice.)
 enum SidebarModeSwitch {
     static let titles = ["Files", "Agents"]
     static let slideTime = 0.24
@@ -241,6 +242,9 @@ struct SidebarView {
     var titleField: (field: TextFieldState, placeholder: String)?
     /// The Files | Agents switch on its title row (the left sidebar's).
     var showsModeSwitch = false
+    /// The tab's group, as a chip before the title as on the Mac: its project's name (else its own) on its color; a dot
+    /// in its color when it has no name.
+    var groupChip: (label: String, color: UInt32)?
     /// A dot in the accent after "Agents" while Files shows: an agent asks the user to look at a tab in this window
     /// (highlight_tab), as on the Mac.
     var agentsDot = false
@@ -366,7 +370,25 @@ struct SidebarView {
     /// The heading: the tab's name (else the folder's), a soft box under it on hover to say a click renames the tab; while
     /// it's being renamed, a field with its caret.
     private func drawTitle(_ title: String) {
-        let t = showsModeSwitch ? SidebarModeSwitch.title(layout) : layout.title, pixels = 13.5 * scale, pad = 6 * scale
+        var t = showsModeSwitch ? SidebarModeSwitch.title(layout) : layout.title
+        let pixels = 13.5 * scale, pad = 6 * scale
+        if let g = groupChip {
+            let c = canvas.raw, chipPixels = 11.5 * scale, units = Array(g.label.utf16)
+            let fits = max(40 * scale, min(layout.area.width * 0.55 - 24 * scale, t.width * 0.6))
+            let cw = min(g.label.isEmpty ? 20 * scale : (sol_canvas_measure_label(c, units, Int32(units.count), chipPixels, 1) + 16 * scale).rounded(.up), fits)
+            let chip = UIRect(x: t.x, y: (t.y + (t.height - 20 * scale) / 2).rounded(), width: cw, height: (20 * scale).rounded())
+            if g.label.isEmpty {
+                sol_canvas_fill_ellipse(c, chip.x + chip.width / 2, chip.y + chip.height / 2, 6 * scale, 6 * scale, g.color, 1)
+            } else {
+                sol_canvas_fill_rounded(c, chip.x, chip.y, chip.width, chip.height, 6 * scale, g.color, 0.88)
+                let lum = (0.2126 * Float((g.color >> 16) & 0xFF) + 0.7152 * Float((g.color >> 8) & 0xFF) + 0.0722 * Float(g.color & 0xFF)) / 255
+                let tw = min(sol_canvas_measure_label(c, units, Int32(units.count), chipPixels, 1), chip.width - 12 * scale)
+                sol_canvas_draw_label(c, chip.x + (chip.width - tw) / 2, chip.y, tw + 1, chip.height, units, Int32(units.count), chipPixels, 1,
+                                      lum > 0.6 ? 0x1A1A1A : 0xFFFFFF, 1)
+            }
+            let tx = chip.maxX + 8 * scale
+            t = UIRect(x: tx, y: t.y, width: max(t.maxX - tx, 0), height: t.height)
+        }
         if let (field, placeholder) = titleField {
             let box = UIRect(x: t.x - pad, y: t.y - 1 * scale, width: t.width + pad * 2, height: t.height + 2 * scale)
             sol_canvas_fill_rounded(canvas.raw, box.x, box.y, box.width, box.height, 5 * scale, TerminalPalette.background, 1)

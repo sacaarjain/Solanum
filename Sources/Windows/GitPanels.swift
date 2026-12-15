@@ -36,18 +36,19 @@ struct PanelPaint {
     let canvas: Canvas, scale: Float
     var fg: UInt32 { TerminalPalette.foreground }
 
-    func label(_ text: String, _ r: UIRect, pixels: Float = 12.5, semibold: Bool = false, color: UInt32? = nil, alpha: Float = 1) {
+    /// `mono`: in the monospaced font (Cascadia Mono, else Consolas), where the Mac uses its monospaced system font.
+    func label(_ text: String, _ r: UIRect, pixels: Float = 12.5, semibold: Bool = false, mono: Bool = false, color: UInt32? = nil, alpha: Float = 1) {
         let units = Array(text.utf16)
-        sol_canvas_draw_label(canvas.raw, r.x, r.y, r.width, r.height, units, Int32(units.count), pixels * scale, semibold ? 1 : 0, color ?? fg, alpha)
+        sol_canvas_draw_label(canvas.raw, r.x, r.y, r.width, r.height, units, Int32(units.count), pixels * scale, (semibold ? 1 : 0) | (mono ? 4 : 0), color ?? fg, alpha)
     }
 
-    func width(_ text: String, pixels: Float = 12.5, semibold: Bool = false) -> Float {
+    func width(_ text: String, pixels: Float = 12.5, semibold: Bool = false, mono: Bool = false) -> Float {
         // Measured once for each text, size and weight: the pills and panels ask for the same widths every frame, and
         // laying text out to measure it is what took their time.
-        let key = PanelPaint.WidthKey(text: text, pixels: pixels * scale, semibold: semibold)
+        let key = PanelPaint.WidthKey(text: text, pixels: pixels * scale, semibold: semibold, mono: mono)
         if let known = PanelPaint.widths[key] { return known }
         let units = Array(text.utf16)
-        let w = sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels * scale, semibold ? 1 : 0).rounded(.up)
+        let w = sol_canvas_measure_label(canvas.raw, units, Int32(units.count), pixels * scale, (semibold ? 1 : 0) | (mono ? 4 : 0)).rounded(.up)
         if PanelPaint.widths.count > 4000 { PanelPaint.widths = [:] }
         PanelPaint.widths[key] = w
         return w
@@ -57,6 +58,7 @@ struct PanelPaint {
         let text: String
         let pixels: Float
         let semibold: Bool
+        var mono = false
     }
     nonisolated(unsafe) static var widths: [WidthKey: Float] = [:]
 

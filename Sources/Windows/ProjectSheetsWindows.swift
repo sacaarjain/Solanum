@@ -361,7 +361,7 @@ enum ProjectSheetsWindows {
         sheet.content = { p in
             let pad: Float = 26, inner = p.width - pad * 2
             var y: Float = 24
-            p.title("Clean up old worktrees", glyph: 0xE8D4, x: pad, y: y, width: inner - 200)
+            p.title("Clean up old worktrees", branch: true, x: pad, y: y, width: inner - 200)
             p.text(repoName, x: pad + inner - 180, y: y + 5, width: 180, pixels: 11.5, alpha: 0.55, align: .right)
             y += 36
             y += p.hint("Worktrees of this repository no one's in: no worker has one and no tab's shell is in it.", x: pad, y: y, width: inner) + 14

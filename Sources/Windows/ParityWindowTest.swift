@@ -3,7 +3,7 @@ import WinSDK
 
 /// The window test's "parity:" steps (WindowSelfTest runs them after the dialogs'): each scene scripts/parity/run.sh
 /// takes on the Mac, set up the same way here and saved as parity-<scene>.png, for the two to be put side by side. The
-/// same tabs (a "shell" tab first, then a project's Lead, w1 in a worktree of its own, w2 and w3 in the Lead's folder,
+/// same tabs (the window test's own two, "alpha" and "shell", then a project's Lead, w1 in a worktree of its own, w2 and w3 in the Lead's folder,
 /// and "notes"), the same worker states and lines changed, the same screen rows (Claude Code's status line, its question,
 /// its footer), the same pinned site, pictures and theme. Change a scene here, change it there.
 func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots: String?) -> [(name: String, action: () -> Void, done: () -> Bool)] {
@@ -37,6 +37,7 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
     var base = "", made = false
     var wasShown = false, hadWebPages = false, mainTitle: String?, placement: String?
     let siteID = "parity-docs"
+    var otherSites: [WebSite] = []
 
     // Claude Code's screens, as run.sh feeds the Mac's.
     let rule30 = String(repeating: "\u{2500}", count: 30), rule40 = String(repeating: "\u{2500}", count: 40)
@@ -58,10 +59,9 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         window.showLeftSidebarForTest(true)
         AppSettings.shared.set("pill-placement", "edge")
         WindowsExtensions.install(WindowsExtensions.webPages.id)
-        _ = WebPagesStore.update { sites in
-            sites.removeAll { $0.id == siteID }
-            sites.append(WebSite(id: siteID, name: "Docs", url: "http://127.0.0.1:9/", pinned: true))
-        }
+        // The Mac's one site alone: the earlier steps' put aside until the end.
+        otherSites = WebPagesStore.sites.filter { $0.id != siteID }
+        _ = WebPagesStore.update { sites in sites = [WebSite(id: siteID, name: "Docs", url: "http://127.0.0.1:9/", pinned: true)] }
         try? FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
         startThread {
             let set = Projects.sh("git init -q -b main && git config user.email parity@example.com && git config user.name Parity"
@@ -90,16 +90,19 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
     step("new-project: its sheet", {
         ProjectSheetsWindows.startProjectForTest = { _ in }
         if let r = window.agentRail.testRect("new") { window.click(r) }
+        window.agentRail.leave()
     }, done: { window.sheet != nil && snapshot("new-project") })
     step("(Esc)", { key(Win.VK_ESCAPE) }, done: { window.sheet == nil })
     step("clean-up: its sheet", {
         ProjectSheetsWindows.startProjectForTest = nil
         if let r = window.agentRail.testRect("oldWorktrees") { window.click(r) }
+        window.agentRail.leave()
     }, done: { window.sheet?.testHits.contains { $0.hasPrefix("wt.") } == true && snapshot("clean-up") })
     step("(Esc)", { key(Win.VK_ESCAPE) }, done: { window.sheet == nil })
 
     // The project: its Lead done, w1 working in its worktree, w2 ready to review, w3 asking, and a tab of notes.
     var tabs: [TerminalPane] = [], project: ProjectInfo?
+    let leadFile = WindowsPath.join(scratch, "lead.jsonl")
     step("(tabs for the workers and notes)", {
         tabs = []
         for cwd in [wt1, repo, repo, repo] {
@@ -129,10 +132,15 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         w1.live = WorkerInfo.Live(added: 120, removed: 14, commits: 0, uncommitted: 0, activity: "Edit Sources/Login.swift", files: 2)
         w2.live = WorkerInfo.Live(added: 48, removed: 6, commits: 2, uncommitted: 0, activity: nil, files: 1)
         w2.lastMerge = .clean
-        w3.live = WorkerInfo.Live(added: 5, removed: 1, commits: 0, uncommitted: 0, activity: nil, files: 1)
+        w3.live = WorkerInfo.Live(added: 5, removed: 1, commits: 0, uncommitted: 0, activity: nil, files: 0)
         p.workers = [w1, w2, w3]
         project = p
         ProjectBook.add(p)
+        // Its header over the terminal (the Terminal side picked), as the Mac's stand-in Claude Code has it.
+        try? "".write(toFile: leadFile, atomically: true, encoding: .utf8)
+        lead.chat.devPath = leadFile
+        lead.chat.chosen = false
+        lead.chat.update()
         select(lead)
         window.agentsChanged()
     }, done: {
@@ -144,6 +152,7 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
     step("new-worker: its sheet", {
         ProjectSheetsWindows.startWorkerForTest = { _ in ("", false) }
         if let r = window.agentRail.testRect("addWorker") { window.click(r) }
+        window.agentRail.leave()
     }, done: { window.sheet != nil && snapshot("new-worker") })
     step("(Esc)", {
         key(Win.VK_ESCAPE)
@@ -151,7 +160,12 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
     }, done: { window.sheet == nil })
 
     // Its rows: w1's context from its status line, a tab the Lead opened and lit, and a page it opened.
-    step("(w1's status line)", { feed(tabs.first, contextScreen) }, done: { true })
+    // (On w1's own screen once it's shown and sized, as the Mac's pane-feed puts it.)
+    step("(w1's tab)", { select(tabs.first) }, done: { window.activePane === tabs.first && tabs.first?.atPrompt == true })
+    step("(its status line)", {
+        feed(tabs.first, contextScreen)
+        select(lead)
+    }, done: { window.activePane === lead })
     step("(the Lead opens a tab)", { call("open_tab", ["title": "previews"], for: lead) }, done: { replies.last?.contains("Opened") == true })
     step("(and lights it)", { call("highlight_tab", ["tab": "previews", "note": "3 design previews to pick from"], for: lead) },
          done: { replies.last?.contains("lit for the user") == true })
@@ -216,6 +230,9 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         window.toggleRightSidebarForTest()
         if let i = index(right), right !== lead { window.closeTab(i) }
         Projects.devFrozenLive = false
+        lead?.chat.devPath = nil
+        lead?.chat.chosen = nil
+        lead?.chat.update()
         (tabs + [lead].compactMap { $0 }).forEach { $0.agentForTest = nil }
         if let p = project { ProjectBook.remove(p) }
         for t in tabs { if let i = index(t) { window.closeTab(i) } }
@@ -278,7 +295,7 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
     var themeShown = false
     step("chat-picture: the same chat over the theme's picture", {
         guard let chat else { return }
-        chat.devStatus = nil
+        chat.devStatus = .done
         (chat.devRows, chat.devCursor) = (statusRows, 3)
         chat.refreshScreen()
         chat.readMode()
@@ -301,7 +318,7 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         chat?.chosen = nil
         chat?.update()
         if let i = index(lead) { window.closeTab(i) }
-        _ = WebPagesStore.update { sites in sites.removeAll { $0.id == siteID } }
+        _ = WebPagesStore.update { sites in sites = otherSites }
         if !hadWebPages { WindowsExtensions.uninstall(WindowsExtensions.webPages.id) }
         if let placement { AppSettings.shared.set("pill-placement", placement) } else { AppSettings.shared.remove("pill-placement") }
         main.customTitle = mainTitle
