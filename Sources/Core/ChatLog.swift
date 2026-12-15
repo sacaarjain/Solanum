@@ -129,6 +129,10 @@ final class ChatLog {
     /// earlier one of yours was sent in its place (Esc and sent again, or rewound to), which goes, with what came after it.
     private var recordParent: String?
     private var userParent: [String: String] = [:]
+    /// Every parent one of your messages has had, and whether a plan's unanswered: without one, a prompt has no need to
+    /// go through every item (which, for each prompt, adds up in a long session).
+    private var parentsSeen = Set<String>()
+    private var planWaiting = false
 
     /// Everything from item `i` on taken out (a branch of the conversation left behind).
     private func truncate(at i: Int) {
@@ -155,7 +159,8 @@ final class ChatLog {
         var buf = partial + data
         partial = Data()
         if let lastNewline = buf.lastIndex(of: 10) {
-            partial = buf[(lastNewline + 1)...]
+            // Copied: a slice, even an empty one, keeps all that was read (a whole transcript) in memory with it.
+            partial = Data(buf[(lastNewline + 1)...])
             buf = buf[..<lastNewline]
         } else {
             partial = buf
@@ -227,6 +232,7 @@ final class ChatLog {
                     let input = p["input"] as? [String: Any] ?? [:]
                     let name = p["name"] as? String ?? "tool"
                     if name.hasSuffix("__propose_plan") {
+                        planWaiting = true
                         items.append(ChatItem(id: id + ".\(n)", kind: .plan(ChatPlan(id: p["id"] as? String ?? id, input: input))))
                         changed = true
                         continue
@@ -393,7 +399,8 @@ final class ChatLog {
         // Out of the queue now it's sent.
         if let i = queued.firstIndex(of: t) { queued.remove(at: i) }
         // Any answer settles the plans before it.
-        for i in items.indices { if case .plan(var plan) = items[i].kind, !plan.answered { plan.answered = true; items[i].kind = .plan(plan) } }
+        if planWaiting { for i in items.indices { if case .plan(var plan) = items[i].kind, !plan.answered { plan.answered = true; items[i].kind = .plan(plan) } } }
+        planWaiting = false
         if t.hasPrefix("[Solanum] The user started your plan from its card.") {
             // The plan it started names its workers.
             let plan = items.reversed().lazy.compactMap { item -> ChatPlan? in if case .plan(let p) = item.kind { return p } else { return nil } }.first
@@ -406,9 +413,9 @@ final class ChatLog {
             items.append(ChatItem(id: id, kind: .brief(t)))
         } else {
             // Sent in place of an earlier message (the same parent): that one, and what followed it, go.
-            if let p = recordParent, let i = items.lastIndex(where: { userParent[$0.id] == p }) { truncate(at: i) }
+            if let p = recordParent, parentsSeen.contains(p), let i = items.lastIndex(where: { userParent[$0.id] == p }) { truncate(at: i) }
             items.append(ChatItem(id: id, kind: .user(t)))
-            if let p = recordParent { userParent[id] = p }
+            if let p = recordParent { userParent[id] = p; parentsSeen.insert(p) }
         }
         return true
     }
@@ -426,7 +433,15 @@ final class ChatLog {
         return parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
     }
 
-    private static func cut(_ s: String) -> String { s.count > 4000 ? String(s.prefix(4000)) + "\n…" : s }
+    private static func cut(_ s: String) -> String {
+        // No more characters than UTF-16 units, which are quick to count: counting characters through every result was
+        // most of the time a long session took to open.
+        guard s.utf16.count > 4000 else { return s }
+        var s = s
+        s.makeContiguousUTF8()
+        guard let end = s.index(s.startIndex, offsetBy: 4000, limitedBy: s.endIndex), end < s.endIndex else { return s }
+        return String(s[..<end]) + "\n…"
+    }
 
     /// An edit's lines: added and removed (a new file's all added).
     static func editLines(_ name: String, _ input: [String: Any]) -> (Int, Int) {

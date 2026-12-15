@@ -2645,6 +2645,22 @@ enum SnapshotHelper {
                         v.input.string = String(action.dropFirst(10)).replacingOccurrences(of: "\\n", with: "\n")
                         v.textDidChange(Notification(name: NSText.didChangeNotification))
                     }
+                    // chat-bench:<scroll|type|redraw>:<n>: that many frames of it, drawn one after another, and the CPU each took.
+                    if action.hasPrefix("chat-bench:"), let v = c.activeTab?.focusedPane.chat?.view, let w = v.window, let sv = v.canvas.enclosingScrollView {
+                        let what = String(action.split(separator: ":")[1]), n = Int(action.split(separator: ":")[2]) ?? 1
+                        let wall = Date(), cpu = clock()
+                        for _ in 0..<n {
+                            switch what {
+                            case "scroll": sv.contentView.scroll(to: NSPoint(x: 0, y: max(0, sv.contentView.bounds.minY - 60))); sv.reflectScrolledClipView(sv.contentView)
+                            case "type": v.input.insertText("a ", replacementRange: v.input.selectedRange())
+                            default: v.canvas.needsDisplay = true
+                            }
+                            w.displayIfNeeded()
+                            CATransaction.flush()
+                        }
+                        FileHandle.standardError.write(String(format: "chat-bench %@: cpu=%.2fms wall=%.2fms a frame, items=%d shown=%d height=%d\n", what, Double(clock() - cpu) / 1000 / Double(n),
+                                                              Date().timeIntervalSince(wall) * 1000 / Double(n), v.canvas.items.count, v.canvas.shownCount, Int(v.canvas.frame.height)).data(using: .utf8)!)
+                    }
                     if action == "chat-question", let pane = c.activeTab?.focusedPane, let v = pane.chat?.view {
                         // As if Claude Code were asking what's on the screen now.
                         pane.devPretendClaude(.waiting)

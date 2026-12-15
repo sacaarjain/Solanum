@@ -153,9 +153,14 @@ final class ChatController {
                 if size < start { next = 0 }
                 if size > next {
                     try? h.seek(toOffset: next)
-                    let data = h.readDataToEndOfFile()
-                    log.feed(data)
-                    next += UInt64(data.count)
+                    // A piece at a time, each let go before the next: a long session's file read whole, then parsed,
+                    // took several times its size in memory.
+                    while autoreleasepool(invoking: {
+                        guard let data = try? h.read(upToCount: 4 << 20), !data.isEmpty else { return false }
+                        log.feed(data)
+                        next += UInt64(data.count)
+                        return true
+                    }) {}
                 }
             }
             let items = log.items, version = log.version, queued = log.queued, sent = log.images, withdrawn = log.withdrawn, summaries = log.summaries
@@ -1643,6 +1648,7 @@ final class ChatCanvas: PageCanvas {
     /// Your latest message, when it's been taken back to edit (greyed where it is).
     var editingID: String? { editingID(in: items) }
     private func editingID(in list: [ChatItem]) -> String? {
+        if takenBackIDs.isEmpty, logWithdrawn.isEmpty { return nil }
         guard let last = list.last(where: { if case .user = $0.kind { return true } else { return false } }) else { return nil }
         return takenBackIDs.contains(last.id) || logWithdrawn.contains(last.id) ? last.id : nil
     }
@@ -1658,9 +1664,9 @@ final class ChatCanvas: PageCanvas {
         resize(stickToBottom: isNearBottom)
     }
     /// The pictures sent with your messages (by item id), from the transcript; drawn in their bubbles.
-    var sentImages: [String: [Data]] = [:] { didSet { needsDisplay = true } }
+    var sentImages: [String: [Data]] = [:] { didSet { drawn = [:]; needsDisplay = true } }
     /// What Claude Code kept when it compacted the conversation, by its notice's id (ChatLog.summaries).
-    var summaries: [String: String] = [:] { didSet { needsDisplay = true } }
+    var summaries: [String: String] = [:] { didSet { drawn = [:]; needsDisplay = true } }
     private var decodedImages: [String: [NSImage]] = [:]
 
     /// A message's pictures as files (in the temporary folder), each with the number its "[Image #N]" has in `text`.
@@ -1745,12 +1751,12 @@ final class ChatCanvas: PageCanvas {
     /// Where the conversation starts: under what's over the pane's top right (the pills).
     var contentTop: CGFloat = 14 { didSet { if contentTop != oldValue { resize(stickToBottom: isNearBottom) } } }
     /// Tool groups opened (by item id), and tool calls showing their result (by call id).
-    private var openGroups = Set<String>()
-    private var openCalls = Set<String>()
+    private var openGroups = Set<String>() { didSet { drawn = [:] } }
+    private var openCalls = Set<String>() { didSet { drawn = [:] } }
     /// Tool results shown whole, past their first lines.
-    private var fullResults = Set<String>()
+    private var fullResults = Set<String>() { didSet { drawn = [:] } }
     /// Reports' summaries shown whole, past their first paragraph (by item id and worker).
-    private var fullSummaries = Set<String>()
+    private var fullSummaries = Set<String>() { didSet { drawn = [:] } }
     /// How many of the latest messages are drawn.
     var shownCount = 150
     /// Where each message was drawn, and its text (for copying it).
@@ -1801,6 +1807,7 @@ final class ChatCanvas: PageCanvas {
         if items.isEmpty {
             seen = []
             appeared = [:]
+            drawn = [:]
             return
         }
         let first = seen.isEmpty, now = Date()
@@ -1920,7 +1927,9 @@ final class ChatCanvas: PageCanvas {
         let off = glideOffset
         if off != 0 {
             ctx.translateBy(x: 0, y: off)
-            super.draw(bounds)
+            // What lands in the part being redrawn (and a little around it, for what's sliding in), not the whole
+            // conversation: that drew every message shown on every frame of it.
+            super.draw(dirtyRect.offsetBy(dx: 0, dy: -off).insetBy(dx: 0, dy: -Self.around))
         } else {
             super.draw(dirtyRect)
         }
@@ -2182,6 +2191,104 @@ final class ChatCanvas: PageCanvas {
     /// A card's width: in from Claude's mark, and not the whole pane.
     private func cardWidth(_ w: CGFloat) -> CGFloat { w - Self.indent }
 
+    // MARK: Drawn before
+
+    /// What drawing a message came to: where it was, and the text, spots and places it added. Every pass (a scroll's
+    /// frame, a key typed, the header's blur) went through the Markdown of every message shown to find the few in view;
+    /// one that's out of it adds what it did before instead.
+    private struct Drawn {
+        let item: ChatItem
+        let width: CGFloat, top: CGFloat, end: CGFloat
+        /// The pictures' height goes by the terminal's font.
+        let cell: CGFloat
+        /// Drawn, not only measured: measuring adds none of what's below but `places`.
+        let whole: Bool
+        let places: [(NSRect, String)]
+        var runs: [(rect: NSRect, text: NSAttributedString)] = []
+        var kinds: [RunKind] = []
+        var hits: [Hit] = []
+        var copies: [NSRect] = []
+        var strips: [(rect: NSRect, key: String, overflow: CGFloat)] = []
+        /// A report's workers, and how each was doing (its card says, and has its buttons).
+        var workers: [String] = []
+        var doing: [String] = []
+    }
+    private var drawn: [String: Drawn] = [:]
+    /// How far past its place something may draw (a message sliding in, an output's hook).
+    private static let around: CGFloat = 60
+    private var cellHeight: CGFloat { chat?.controller?.pictureHeight(tallest: 10_000) ?? 0 }
+
+    /// What a report's card shows of a worker besides the report itself, looked up once a pass.
+    private var workersDoing: [String: String] = [:]
+    private func doing(_ name: String) -> String {
+        if let d = workersDoing[name] { return d }
+        guard let c = chat?.controller else { return "" }
+        let d = "\(c.liveWorkers.contains(name)) \(c.workerState[name] ?? "") \(c.arming == name) \(c.workerTab(name)?.worker?.claims ?? [])"
+        workersDoing[name] = d
+        return d
+    }
+
+    private func reportWorkers(_ item: ChatItem) -> [String] {
+        guard case .solanum(let t) = item.kind, t.hasPrefix("[Solanum]") else { return [] }
+        let body = t.dropFirst("[Solanum]".count).trimmingCharacters(in: .whitespacesAndNewlines)
+        return parsedNotices(body).isEmpty ? parsedReport(body).workers.map(\.name) : []
+    }
+
+    /// The same each time it's drawn at one width: not on its way in, being edited, or a plan's card.
+    private func settledIn(_ item: ChatItem) -> Bool {
+        switch item.kind {
+        case .plan, .started: return false
+        case .user where item.id == editingID: return false
+        default: return appeared[item.id] == nil && turningSolid[item.id] == nil
+        }
+    }
+
+    /// Adds what `item` did when it was last drawn, if it'd be the same and isn't in the part being drawn; its end.
+    private func drawnBefore(_ item: ChatItem, y: CGFloat, width w: CGFloat) -> CGFloat? {
+        guard let d = drawn[item.id], d.width == w, d.cell == cellHeight, settledIn(item), d.item == item,
+              d.workers.isEmpty || d.workers.map(doing) == d.doing else { return nil }
+        if measuring {
+            messageRects += d.places.map { ($0.0.offsetBy(dx: 0, dy: y - d.top), $0.1) }
+            return y + (d.end - d.top)
+        }
+        // Its spots act where they were drawn, so one that's moved is drawn again.
+        guard d.whole, d.top == y, !NSRect(x: 0, y: y - Self.around, width: bounds.width, height: d.end - y + Self.around * 2).intersects(dirty) else { return nil }
+        if findExpression == nil {
+            runs += d.runs
+            runKinds += d.kinds
+        } else {
+            for (r, k) in zip(d.runs, d.kinds) {
+                runs.append(r)
+                runKinds.append(k)
+                _ = findIn(run: runs.count - 1, r.text.string)
+            }
+        }
+        messageRects += d.places
+        for h in d.hits { hit(h.rect, h.id, h.action) }
+        copyRects += d.copies
+        strips += d.strips
+        return d.end
+    }
+
+    private func recording() -> (places: Int, runs: Int, hits: Int, copies: Int, strips: Int) {
+        (messageRects.count, runs.count, hits.count, copyRects.count, strips.count)
+    }
+
+    private func keep(_ item: ChatItem, since n: (places: Int, runs: Int, hits: Int, copies: Int, strips: Int), top: CGFloat, end: CGFloat, width: CGFloat) {
+        guard settledIn(item) else { return drawn[item.id] = nil }
+        var d = Drawn(item: item, width: width, top: top, end: end, cell: cellHeight, whole: !measuring, places: Array(messageRects[n.places...]))
+        if !measuring {
+            d.runs = Array(runs[n.runs...])
+            d.kinds = Array(runKinds[n.runs...])
+            d.hits = Array(hits[n.hits...])
+            d.copies = Array(copyRects[n.copies...])
+            d.strips = Array(strips[n.strips...])
+        }
+        d.workers = reportWorkers(item)
+        d.doing = d.workers.map(doing)
+        drawn[item.id] = d
+    }
+
     override func render() -> CGFloat {
         let w = bounds.width - 32
         let x0 = ((bounds.width - w) / 2).rounded()
@@ -2189,6 +2296,7 @@ final class ChatCanvas: PageCanvas {
         let lift = measuring ? 0 : max(0, (enclosingScrollView?.contentSize.height ?? bounds.height) - measured)
         var y: CGFloat = contentTop + lift
         messageRects = []
+        workersDoing = [:]
         if !measuring { runs = []; runKinds = []; layouts = [:]; copyRects = []; drawnFinds = []; strips = [] }
         if items.isEmpty && question == nil && busy == nil {
             y += paragraph("Claude Code is running in this pane. Type below to talk to it; Terminal, at the top right, shows its screen.",
@@ -2230,7 +2338,14 @@ final class ChatCanvas: PageCanvas {
                 continue  // folded: not drawn
             }
             runKind = isUser ? .prompt : .response
-            y = entering(p, distance: slideFrom[item.id] ?? (isUser ? 30 : 12)) { draw(item, after: previous, x: x0, y: y, width: w) }
+            if let end = drawnBefore(item, y: y, width: w) {
+                y = end
+            } else {
+                let start = recording()
+                let top = y
+                y = entering(p, distance: slideFrom[item.id] ?? (isUser ? 30 : 12)) { draw(item, after: previous, x: x0, y: y, width: w) }
+                keep(item, since: start, top: top, end: y, width: w)
+            }
             if isUser, let r = messageRects.last?.0 {
                 userRects.append((r, item.id))
                 if collapsedTurns.contains(item.id) { y = foldedChip(item.id, x: r.maxX, y: y + 6) }
@@ -4157,7 +4272,8 @@ final class ChatHeaderBackdrop: NSView {
 
     /// Once per pass, however often it's asked.
     func refreshSoon() {
-        guard !pending else { return }
+        // In a tab behind another there's no one to see it: made when its tab's shown (viewDidMoveToWindow).
+        guard !pending, window != nil else { return }
         pending = true
         // Each refresh draws the conversation above the view again and blurs it: no more than about 8 a second
         // (a scroll asked for one every frame, doubling the cost of drawing it).
@@ -4170,6 +4286,11 @@ final class ChatHeaderBackdrop: NSView {
         }
     }
     private var lastRefresh: CFTimeInterval = 0
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refreshSoon()
+    }
 
     private func refresh() {
         let pad = Self.radius * 2 + Self.margin
