@@ -1891,7 +1891,13 @@ final class WindowRootView: NSView {
             slideLink = nil
         }
         needsLayout = true
+        // The last frame lays everything out at its settled size (the chat too: it skips widths while sliding).
+        if done { TerminalView.holdingPTYSize = false }
+        let t0 = CACurrentMediaTime()
         layoutSubtreeIfNeeded()
+        if ProcessInfo.processInfo.environment["SOLANUM_DEBUG_SLIDE"] != nil {
+            FileHandle.standardError.write(String(format: "slide-frame: %.1fms\n", (CACurrentMediaTime() - t0) * 1000).data(using: .utf8)!)
+        }
         if done { TerminalView.releasePTYSize() }
     }
     var rightSidebarWidth: CGFloat = 240 {
