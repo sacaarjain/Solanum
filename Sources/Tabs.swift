@@ -2518,7 +2518,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
             sidebarShownOverPage = false
         }
         let wish = shown.map { DevExtensionSidebar.forced(for: $0.page) ?? $0.page.sidebar } ?? .standard
-        if case .hidden = wish {
+        // Hidden only in a tab of the page's own (its terminal tucked away): a page opened in a chat or terminal tab
+        // leaves that tab's sidebar alone.
+        if case .hidden = wish, columns.first?.activeTab?.showsTerminal == false {
             rootView.sidebarStepsAside = !sidebarShownOverPage
         } else {
             rootView.sidebarStepsAside = false

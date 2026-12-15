@@ -55,7 +55,9 @@ protocol ExtensionPage: AnyObject {
 /// column's, when split), the sidebar does what the page's `sidebar` says.
 ///
 /// - `standard` (what a page that says nothing gets): Files | Agents, as for any other tab.
-/// - `hidden`: the sidebar steps aside while the page shows, as if hidden with ⌘B, but the user's own choice is kept:
+/// - `hidden`: in a tab of the page's own (opened as a new tab, its terminal tucked away), the sidebar steps aside while
+///   the page shows; in a tab that shows its terminal or chat too, it stays. Stepping aside is as if hidden with ⌘B, but
+///   the user's own choice is kept:
 ///   it comes back on another sub-tab or tab, and showing it with ⌘B (or its button) keeps it for this page until
 ///   they leave it.
 /// - `custom(view)`: the sidebar shows `view` in place of the Files | Agents content, the view's `title` on its title

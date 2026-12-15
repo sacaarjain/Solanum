@@ -55,6 +55,8 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
 
     /// The tab says the site's name ("PiDrop"), not "Web".
     var tabTitle: String? { currentSite?.name }
+    /// A site gets the whole width in a tab of its own; the sidebar comes back on any other tab.
+    var sidebar: ExtensionSidebar { .hidden }
 
     var subtitle: String {
         guard let s = currentSite else { return store.sites.isEmpty ? "Web Pages · add a site" : "Web Pages" }
