@@ -1,4 +1,5 @@
 import AppKit
+import JavaScriptCore
 import WebKit
 
 // Web pages an agent opens and drives: open_page, page_screenshot, page_read, page_console, page_eval and page_act
@@ -258,6 +259,7 @@ enum AgentPageScripts {
       const focusables = () => Array.from(document.querySelectorAll('a[href], button, input, select, textarea, [tabindex], [contenteditable=""], [contenteditable=true]'))
         .filter(e => !e.disabled && e.tabIndex >= 0 && visible(e));
       const press = (el, key, code) => {
+        if (el && el.focus && el !== document.activeElement) el.focus({ preventScroll: true });
         el = el || document.activeElement || document.body;
         const o = { key, code, bubbles: true, cancelable: true, composed: true };
         const ok = el.dispatchEvent(new KeyboardEvent('keydown', o));
@@ -375,6 +377,21 @@ enum AgentPageScripts {
     })();
     """#
 
+    /// The scripts that don't parse, with why (the self-tests): the capture script, and the library inside an async
+    /// function as page tools run it. Parsed only (JavaScriptCore), never run.
+    static func syntaxProblems() -> [String] {
+        guard let ctx = JSContext() else { return ["no JavaScript context"] }
+        var out: [String] = []
+        for (name, src) in [("capture", capture), ("library", "(async function (__a) {\n" + wrap("return __S.outline(document);") + "\n})"),
+                            ("eval", "(async function (__a) {\n" + wrap("const __v = await (async () => {\nreturn (\n1 + 1\n);\n})();\nreturn __S.json(__v);") + "\n})")] {
+            ctx.exception = nil
+            // Wrapped in a function never called: parsed, not run.
+            _ = ctx.evaluateScript("(function () {\n" + src + "\n})")
+            if let e = ctx.exception { out.append("\(name): \(e)") }
+        }
+        return out
+    }
+
     /// A function body run with the library, its value (or the error it threw) back as JSON text.
     static func wrap(_ body: String) -> String {
         library + "\ntry { const __r = await (async () => {\n" + body + "\n})(); return JSON.stringify({ ok: __r === undefined ? null : __r }); }\n"
@@ -437,8 +454,8 @@ extension Projects {
     }
 
     /// Runs a function body (with the library, `__a` its arguments) in the page's world and waits for its value.
-    static func runJS(_ w: WKWebView, _ body: String, args: [String: Any] = [:], timeout: TimeInterval = 10, wrapped: Bool = true) -> JSOutcome {
-        let src = wrapped ? AgentPageScripts.wrap(body) : body
+    static func runJS(_ w: WKWebView, _ body: String, args: [String: Any] = [:], timeout: TimeInterval = 10) -> JSOutcome {
+        let src = AgentPageScripts.wrap(body)
         let r: Result<Any, Error>? = awaitMain(timeout: timeout) { done in
             w.callAsyncJavaScript(src, arguments: ["__a": args], in: nil, in: .page) { done($0) }
         }
@@ -987,7 +1004,7 @@ extension Projects {
                     }
                     pause(0.2)
                 }
-                return .failure(.init("It still hadn't loaded with its network quiet after \(Int(timeout)) seconds."))
+                return .failure(.init("It still hadn't loaded with its network quiet after " + seconds(timeout) + "."))
             case .target(let t, let gone):
                 let what = t.selector ?? "\"\(t.text ?? "")\""
                 while Date() < end {
@@ -1001,9 +1018,13 @@ extension Projects {
                     }
                     pause(0.2)
                 }
-                return .failure(.init("\(what) \(gone ? "was still there" : "hadn't shown") after \(Int(timeout)) seconds."))
+                return .failure(.init("\(what) \(gone ? "was still there" : "hadn't shown") after " + seconds(timeout) + "."))
             }
         }
+    }
+
+    private static func seconds(_ t: Double) -> String {
+        t == 1 ? "1 second" : t == t.rounded() ? "\(Int(t)) seconds" : String(format: "%.1f seconds", t)
     }
 
     /// After a click or a key: a moment for what it set off, and if that's a new page, until it's loaded.

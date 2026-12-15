@@ -37,6 +37,16 @@ enum SelfTest {
             check("extensions: an empty pinned list pins nothing", Extensions.pinnedSet(installed: ["sleeper"], stored: []).isEmpty)
         }
         do {
+            // The page tools (AgentPages.swift): the scripts put in agents' pages parse, and what an agent may open is what
+            // Web Pages' own policy allows.
+            let bad = AgentPageScripts.syntaxProblems()
+            check("page tools: the scripts put in pages parse", bad.isEmpty, bad.joined(separator: "; "))
+            let asked = ["http://127.0.0.1:41010/", "localhost:3000", "https://example.com/a", "http://example.com", "http://10.0.0.2", "file:///etc/hosts", "data:text/html,x", "ws://localhost"]
+            let opened = asked.compactMap { a -> String? in if case .success(let u) = PageTools.address(a) { return u.absoluteString }; return nil }
+            check("page tools: agents open what Web Pages allows, and nothing else", opened == ["http://127.0.0.1:41010/", "http://localhost:3000", "https://example.com/a", "http://10.0.0.2"]
+                  && opened.allSatisfy { WebPagesView.policy(URL(string: $0)!) == .allow } && WebPagesView.policy(URL(string: "http://example.com")!) == .insecure, "\(opened)")
+        }
+        do {
             // Sleeper: points under a league's own scoring, with projections' kicking buckets matched to the league's.
             let scoring: [String: Double] = ["rec": 0.5, "rec_yd": 0.1, "rush_att": 0.2, "fgm_50_59": 5, "fgmiss": -1]
             check("sleeper scoring", Sleeper.points(["rec": 4, "rec_yd": 50, "rush_att": 10, "pass_yd": 300], scoring) == 9)
