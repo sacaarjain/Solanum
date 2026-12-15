@@ -246,7 +246,10 @@ final class Terminal {
                     printScalar(0xFFFD)
                 }
                 if b >= 0x20 && b < 0x7F {
-                    printScalar(UInt32(b))
+                    var end = i
+                    while end < n && buf[end] >= 0x20 && buf[end] < 0x7F { end += 1 }
+                    printASCII(UnsafeBufferPointer(rebasing: buf[(i - 1)..<end]))
+                    i = end
                 } else if b < 0x20 {
                     if b == 0x1B { pstate = .escape; inter = 0 } else { execute(b) }
                 } else if b == 0x7F {
@@ -431,6 +434,52 @@ final class Terminal {
         } else {
             cursorX += w
         }
+    }
+
+    /// Prints a run of plain ASCII, as `printScalar` would one by one: most output is this, and writing each row's
+    /// cells in one go takes a fraction of the time.
+    private func printASCII(_ run: UnsafeBufferPointer<UInt8>) {
+        guard run.count > 1, !insertMode, hyperlink == nil, (gl == 0 ? g0 : g1) == .ascii else {
+            for b in run { printScalar(UInt32(b)) }
+            return
+        }
+        var cell = attr
+        cell.width = 1
+        var i = 0
+        while i < run.count {
+            if pendingWrap {
+                if autowrap {
+                    screen[cursorY].wrapped = true
+                    cursorX = 0
+                    index()
+                }
+                pendingWrap = false
+            }
+            let line = screen[cursorY], x = cursorX
+            let count = min(run.count - i, cols - x)
+            let written = line.extras == nil && line.links == nil && line.cells.withUnsafeMutableBufferPointer { cells in
+                // Over wide characters, marks or links, `printScalar` sorts out what's left of them.
+                for c in x..<(x + count) where cells[c].width != 1 { return false }
+                for k in 0..<count {
+                    cell.ch = UInt32(run[i + k])
+                    cells[x + k] = cell
+                }
+                return true
+            }
+            guard written else {
+                for k in i..<(i + count) { printScalar(UInt32(run[k])) }
+                i += count
+                continue
+            }
+            i += count
+            if x + count >= cols {
+                cursorX = cols - 1
+                pendingWrap = true
+            } else {
+                cursorX = x + count
+            }
+        }
+        lastPrinted = UInt32(run[run.count - 1])
     }
 
     private func clearWide(_ line: Line, _ x: Int, _ w: Int) {
