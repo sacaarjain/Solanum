@@ -949,6 +949,8 @@ enum CoreSelfTest {
             """ + "\n").utf8)
             check("projects: a turn that only answered a notice didn't act", !ClaudeTranscript.lastTurnActed(acted)
                   && ClaudeTranscript.lastTurnActed(Data(acted.split(separator: UInt8(ascii: "\n")).prefix(2).joined(separator: [UInt8(ascii: "\n")]))))
+            check("projects: the server's instructions fit what Claude Code keeps (\(ProjectTools.instructions.count) of \(ProjectTools.instructionsLimit))",
+                  ProjectTools.instructions.count <= ProjectTools.instructionsLimit && ProjectTools.instructions.contains("Most requests should not be split"))
             check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["propose_plan", "start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "answer_worker", "tell_worker", "join_project", "leave_project", "tell_lead", "claim_files", "list_agents", "open_tab", "run_in_tab", "read_tab", "rename_tab", "close_tab"]
                   + ProjectTools.engineDefinitions.map { $0["name"] as? String ?? "" })
             #if !os(Windows)

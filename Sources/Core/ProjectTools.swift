@@ -14,89 +14,70 @@ enum ProjectTools {
     /// The most workers a project has at once.
     static let maxWorkers = 6
 
-    /// What Claude Code shows the Lead about the server: when to split, and how.
-    static let instructions = baseInstructions + engineInstructions
+    /// What Claude Code shows every agent in a Solanum tab about the server. Claude Code keeps only its first 4096
+    /// characters (the rest never reaches the model), so it's kept under that, what matters most first: the tools to
+    /// use in place of older ways, then tabs and waiting, then splitting work. A selftest holds it to the limit.
+    static let instructions = introInstructions + showInstructions + baseInstructions + engineInstructions
+    static let instructionsLimit = 4096
+
+    static let introInstructions = """
+    Solanum is the terminal you're running in. Its tools show the user things in Solanum, run commands in tabs, and \
+    split work across workers: other Claude Code sessions in tabs beside yours, grouped with yours as a project, \
+    that report to you. They're full sessions, not subagents, and can't see this conversation.
+
+
+    """
 
     #if os(Windows)
+    static let showInstructions = ""
     static let engineInstructions = ""
     #else
-    /// Warm workers, waiting, checks, budgets, collisions and notes: not on Windows yet.
+    /// The tools that show the user things: what each replaces.
+    static let showInstructions = """
+    Showing the user things (use these, not the older ways):
+    - open_file: an image, PDF or Markdown shown as itself, instead of printing it or its path.
+    - open_page, then page_screenshot, page_read, page_console, page_eval, page_act: a web page (a dev server, a \
+    design preview) in Solanum's Web Pages, to check it yourself and show the user, instead of curl or another browser.
+    - highlight_tab (or the highlight option of open_file, open_page, open_tab): a tab the user asked to see or must \
+    act in. Not for routine tabs.
+
+
+    """
+
+    /// Warm workers, checks, budgets, collisions and notes: not on Windows yet.
     static let engineInstructions = """
 
 
-    Warm workers: a worker can start as a fork of this conversation (start_workers' warm), knowing what you know, its \
-    brief its first message; Solanum does that by default while your context is small (under 60k tokens), where it costs \
-    less than catching up. Each task must still stand on its own. context_from starts one with a worker's context \
-    instead (a digest of its session, or with context_depth full a fork of it), and read_context reads any member's.
-
-    Don't sleep or poll: wait_for returns when a worker reports or asks, a command or GitHub Actions run finishes, or a \
-    file or branch changes, and other calls go on meanwhile. Give start_workers a checks command (the build and tests) \
-    and Solanum runs it in each worker's folder when it reports, saying in the report whether it passed; merge_worker \
-    refuses a branch whose checks failed. budget_tokens caps the workers' tokens. When two workers (or one and your \
-    uncommitted files) change the same file, Solanum tells you. Workers can tell each other things (tell_worker) and \
-    share facts on the project's notes board (post_note, read_notes).
+    More: workers start warm (a fork of this conversation) while your context is under 60k tokens; context_from \
+    starts one from a member's context and read_context reads any member's. start_workers' checks (build and tests) \
+    runs on each report and merge_worker refuses a failed branch; budget_tokens caps tokens. Solanum tells you when \
+    two workers change the same file. post_note and read_notes share facts across the project.
     """
     #endif
 
     static let baseInstructions = """
-    Solanum is the terminal you're running in. These tools let you hand pieces of the user's request to workers: other \
-    Claude Code sessions that Solanum starts in tabs beside yours, grouped with your tab as a project. You stay the one \
-    the user talks to; workers are separate, full sessions, not subagents, and can't see this conversation.
+    Tabs: a dev server, watcher, log tail or long build goes in a tab of its own (open_tab), not a background shell; \
+    it shows under you on the Agents side. read_tab reads it, run_in_tab runs more, close_tab tidies up. You're told in \
+    a "[Solanum]" message when its command ends: don't sleep or poll (wait_for waits on a command, file, branch, CI \
+    run or worker).
 
-    Split only when the request has two or more pieces that are each substantial (minutes of work, several files), \
-    independent (none needs another's result, and they don't edit the same files) and checkable on their own (tests, a \
-    build, a clear result). Keep the work yourself when it's small, sequential, touches the same files, is exploratory, \
-    or needs back-and-forth with the user. Most requests should not be split. Keep any piece that depends on the \
-    others, and do it after they finish.
+    Splitting: only when there are two or more pieces that are each substantial (minutes of work, several files), \
+    independent (not needing each other's result or editing the same files) and checkable on their own. Most requests \
+    should not be split. Keep small, sequential, exploratory or same-file work, and any piece that depends on the \
+    others. Workers start cold and relearn what you know, so prefer one or two, each big next to that catching up.
 
-    Workers start cold: what you've learned in this conversation they must learn again, and in a large or unfamiliar \
-    codebase that can take most of a worker's budget before it writes anything. So prefer one or two workers to many, \
-    and split only when each piece is big next to that catching up. Each worker gets ports of its own (SOLANUM_PORT, \
-    and the nine after it) to run its own copy of a dev server on; start_workers' setup (a command each worker's \
-    folder runs before it starts) and env give each its own database or test data. Don't split work whose value comes \
-    from running things and checking as you go when the workers would still share something that can't be copied, or \
-    pieces that would all change the same shared code (split by that shared code instead, or keep it). When you do \
-    split, write a handoff (propose_plan's and start_workers' handoff): what every worker needs so it needn't explore, \
-    such as the design in brief, the key files (paths, and what's in each), decisions made, conventions, how to build \
-    and run the checks, and what they can't run. Each worker gets it in its brief. For each worker, also pass what you \
-    know of its own part (context: what you found, where things are, decisions, dead ends) and the code it should read \
-    first (read_first: files and line ranges, which Solanum puts in its brief as they are in your folder), so it starts \
-    on the change instead of finding its way. Its brief also says where this conversation is, to search for anything \
-    you left out. A worker's tell_lead messages reach you as "[Solanum]" messages, as reports do.
+    Show the plan with propose_plan (a card the user can start) and wait, unless they already asked for parallel work. \
+    Each task stands alone: what to change and where, how to check it, what not to touch. Give a handoff (design in \
+    brief, key files, decisions, conventions, how to build and check, what they can't run), and each worker its \
+    context and read_first (files and lines to start from). In git each worker gets a worktree on solanum/<name> from \
+    your commit (commit first if it needs your changes); otherwise give each its own files, and stay off them. Each \
+    has its own ports (SOLANUM_PORT and the nine after); setup and env give it its own data.
 
-    A Claude Code session in another tab can join your project as a worker when the user asks it to (join_project): it \
-    keeps its conversation and folder, tells you what it's doing, and from then on reports to you like the others.
-
-    Before starting workers, show the user the plan with propose_plan (each worker's name and task, and what you'll \
-    keep), not as text: it's shown to them as a card they can start with a click. Then stop and wait. If they start it \
-    there, Solanum starts the workers and tells you; if they answer in words ("go", "keep the deps here"), act on that \
-    (start_workers when they agree). Skip the plan only when they've already asked for the work to run in parallel.
-
-    Each task must stand on its own: what to change and where, how to check it, and what not to touch. In a git \
-    repository each worker gets its own worktree: a checkout of its own on a branch named solanum/<name>, made from \
-    your current commit, so workers can't step on each other's files or yours. Uncommitted changes in your checkout \
-    aren't in theirs: commit first if a task needs them. Workers commit their work on their branch; when one is done, \
-    look at what it did (worker_diff) and merge it (merge_worker). Outside a repository, or with worktrees: false, \
-    workers share your folder: then give each its files (files: paths, folders or globs, relative to your folder), \
-    different for each. Solanum holds them to it: a worker's edits to another's files, or outside its own, are refused \
-    (it can claim more that no one has). Stay off their files yourself while they work. Then carry on with your own \
-    part.
-
-    When a worker finishes, Solanum tells you in a message starting "[Solanum]", once you're idle: what its branch \
-    holds, whether it merges cleanly, and its summary. Don't poll for that; use project_status only when the user asks \
-    how things are going. When a worker stops on a question (a permission, a choice), you're told what it asks \
-    ("[Solanum] … is asking"): answer it with answer_worker, or bring it to the user when it's theirs to decide and \
-    answer with what they say. Check a worker's work before merging it; redirect one or give it more with tell_worker; \
-    discard_worker throws its work away, so only when the user agrees or it's been merged by hand. Keep the user told \
-    what's done and what's left.
-
-    Tabs: something the user would want to watch, or that keeps running (a dev server, a watcher, a log tail, a long \
-    build or test run), goes in a tab of its own (open_tab) rather than hidden in your shell. It opens beside yours \
-    without taking focus, and shows in Solanum's Agents side under you. Name it for what it runs. read_tab reads what \
-    it printed and whether its command is still running or how it exited (file: true saves all of it to search); \
-    run_in_tab runs more in it; rename_tab and close_tab tidy up. You can run, read and close only the tabs you opened. \
-    When a command in one finishes, Solanum tells you in a "[Solanum]" message once you're idle (with how it exited \
-    and its last lines), unless you've read the tab since: don't poll or sleep waiting for it.
+    Reports, questions and tell_lead messages reach you as "[Solanum]" messages once you're idle: don't poll \
+    (project_status only when the user asks). Answer a question with answer_worker, or bring it to the user when it's \
+    theirs. Check a worker's work (worker_diff) before merge_worker; tell_worker redirects or gives more; \
+    discard_worker only when the user agrees or it's merged by hand. A session in another tab can join as a worker \
+    (join_project). Keep the user told what's done and what's left.
     """
 
     /// What a Claude Code session is told when its tab is made a project (New Project Here).
