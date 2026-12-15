@@ -723,7 +723,6 @@ struct WindowChrome {
     private func drawStatusBar() {
         let bar = layout.statusBar
         sol_canvas_backdrop_rect(canvas.raw, bar.x, bar.y, bar.width, bar.height, TerminalPalette.chrome)
-        sol_canvas_fill_rect(canvas.raw, bar.x, bar.y, bar.width, 1, fg, 0.10)
         let pixels = 12 * scale
 
         // The theme's name on the right, with its flower. While split, the right column's folder has that half.
