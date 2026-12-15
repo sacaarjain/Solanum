@@ -939,8 +939,8 @@ enum CoreSelfTest {
                 .init(id: nil, title: "api", worker: "api", inProject: true, needsDiscard: true),
                 .init(id: nil, title: "iPad fixes", worker: "ipad", inProject: true), .init(id: nil, title: "notes", inProject: true),
                 .init(id: "tab-4", title: "elsewhere"), .init(id: "tab-5", title: "twin", inProject: true), .init(id: "tab-6", title: "twin", inProject: true)]
-            func closing(_ k: String, leads: Bool = true) -> Int? { if case .success(let i) = ProjectTabs.toClose(k, in: open, leads: leads) { return i }; return nil }
-            func whyNot(_ k: String, leads: Bool = true) -> String { if case .failure(let e) = ProjectTabs.toClose(k, in: open, leads: leads) { return e.message }; return "" }
+            func closing(_ k: String, leads: Bool = true, use: ProjectTabs.Use = .close) -> Int? { if case .success(let i) = ProjectTabs.find(k, in: open, leads: leads, to: use) { return i }; return nil }
+            func whyNot(_ k: String, leads: Bool = true, use: ProjectTabs.Use = .close) -> String { if case .failure(let e) = ProjectTabs.find(k, in: open, leads: leads, to: use) { return e.message }; return "" }
             check("projects: a Lead closes any tab in its project", closing("tab-2") == 2 && closing("Backend") == 2 && closing("tab-3") == 3
                   && closing("ipad") == 5 && closing("ipad fixes") == 5 && closing("notes") == 6)
             check("projects: its own tab comes first by name", closing("dev") == 1)
@@ -949,6 +949,9 @@ enum CoreSelfTest {
             check("projects: two of one name are told apart by id", whyNot("twin").contains("tab-5, tab-6") && closing("tab-6") == 9)
             check("projects: anyone else closes only its own", closing("tab-1", leads: false) == 1 && closing("tab-2", leads: false) == nil
                   && whyNot("notes", leads: false).contains("isn't a tab you opened") && !whyNot("gone", leads: false).contains("backend"))
+            check("projects: a Lead reads any tab in its project, its workers' own too", closing("api", use: .read) == 4 && closing("backend", use: .read) == 2
+                  && closing("tab-4", use: .read) == nil && whyNot("tab-4", use: .read).contains("you can read the tabs you opened")
+                  && closing("tab-2", leads: false, use: .read) == nil && whyNot("gone", use: .read).contains("You can read: tab-1 (dev), tab-2 (backend)"))
             // A worker's question: the Lead's answer picks an option by number or words, or goes where it takes words.
             let opts: [(key: String, label: String)] = [("1", "Yes"), ("2", "Yes, and don't ask again for git commands"), ("3", "No, and tell Claude what to do differently (esc)")]
             check("projects: answer by number", ProjectTools.pick("2", from: opts)?.index == 1 && ProjectTools.pick("1.", from: opts)?.index == 0)

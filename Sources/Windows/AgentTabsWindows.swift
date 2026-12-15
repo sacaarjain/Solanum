@@ -3,7 +3,7 @@ import Foundation
 // Tabs an agent opens on Windows (the Mac's AgentTabs.swift; the tools' definitions are in Core's ProjectTools): a
 // terminal tab beside the agent's, opened in the background, for what the user should see or what keeps running (a dev
 // server, a watcher, a log tail). Each remembers who opened it (TabOpener, in ProjectBook), so only that agent can type
-// into or read it (its project's Lead can close it too), and it's told when a command there finishes.
+// into it (its project's Lead can read and close it too), and it's told when a command there finishes.
 
 extension Projects {
     /// The last tab id given (open_tab's, and open_file's in ShowingTools.swift).
@@ -51,10 +51,31 @@ extension Projects {
             return .success((t, o))
         }
         if ProjectBook.openers.contains(where: { $0.id == k || $0.tab.map(title)?.caseInsensitiveCompare(k) == .orderedSame }) {
-            return .failure(.init("\(k) isn't a tab you opened: you can only run in, read and close the tabs you opened (open_tab)."))
+            return .failure(.init("\(k) isn't a tab you opened: you can only run commands in or rename the tabs you opened (open_tab). A project's Lead can read and close any in its project (read_tab, close_tab), and ask a worker to run something in its own (tell_worker)."))
         }
         let list = mine.map { "\($0.id) (\($0.tab.map(title) ?? ""))" }
         return .failure(.init("There's no tab \(k) open." + (list.isEmpty ? " You haven't opened any (open_tab)." : " Yours: " + list.joined(separator: ", ") + ".")))
+    }
+
+    /// A tab the caller may close or read (ProjectTabs): one it opened or, for a project's Lead, any in its project; and how
+    /// the tools name it.
+    private static func projectTab(_ key: String?, of pane: TerminalPane, to use: ProjectTabs.Use) -> Result<(tab: TerminalPane, name: String), ProjectTools.ProjectError> {
+        // A Lead's project: its group's tabs, those its workers opened wherever they are, and those it let go.
+        let project = ProjectBook.led(by: pane)
+        let letGo = project?.letGo ?? [:]
+        let members = Set(letGo.keys).union(project?.workers.compactMap { $0.pane?.paneID } ?? [])
+        let all = allPanes
+        let listed = all.map { t -> ProjectTabs.Tab in
+            let o = ProjectBook.opener(of: t), w = project?.workers.first { $0.pane === t }
+            let of = ProjectBook.project(for: t.group) ?? ProjectBook.project(of: t)
+            let here = project != nil && (w != nil || of === project)
+            // Let go, and nobody else's since: not in (or leading) another project.
+            let gone = w == nil && of == nil ? letGo[t.paneID] : nil
+            let theirs = o.map { members.contains($0.pane) } == true && (of == nil || here)
+            return ProjectTabs.Tab(id: o?.id, title: title(t), worker: w?.name ?? gone, mine: o?.pane == pane.paneID,
+                                   inProject: t !== pane && (here || gone != nil || theirs), needsDiscard: w?.joined == false)
+        }
+        return ProjectTabs.find(key, in: listed, leads: project != nil, to: use).map { (all[$0], listed[$0].name) }
     }
 
     // MARK: open_tab
@@ -217,12 +238,14 @@ extension Projects {
     static func readTab(_ req: ProjectTools.Request) -> Data {
         onMain {
             guard let pane = caller(req) else { return notInSolanum }
-            let t: TerminalPane, o: TabOpener
-            switch ownTab(req.args["tab"] as? String, of: pane) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let x): (t, o) = x }
-            o.lastRead = Date()
+            let t: TerminalPane
+            switch projectTab(req.args["tab"] as? String, of: pane, to: .read) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let x): t = x.tab }
+            // Its opener's own read makes a notice old news; its Lead's doesn't, as the worker still hasn't seen it.
+            let o = ProjectBook.opener(of: t)
+            if o?.pane == pane.paneID { o?.lastRead = Date() }
             let want = min(400, max(1, (req.args["lines"] as? NSNumber)?.intValue ?? 60))
             let term = t.terminal
-            let name = o.id
+            let name = o?.id ?? ProjectBook.worker(t)?.worker.name ?? title(t)
             let toFile = req.args["file"] as? Bool ?? false
             let onlyLast = req.args["last_command"] as? Bool ?? false
 
@@ -255,7 +278,7 @@ extension Projects {
             if term.usingAlt { head += " A full-screen program is showing; this is its screen." }
 
             if toFile {
-                let path = outputFile(name)
+                let path = outputFile(o?.id ?? ProjectTools.cleanName(name) ?? "tab")
                 do {
                     try (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
                 } catch {
@@ -379,31 +402,12 @@ extension Projects {
     static func closeTab(_ req: ProjectTools.Request) -> Data {
         onMain {
             guard let pane = caller(req) else { return notInSolanum }
-            // A Lead's project: its group's tabs, those its workers opened wherever they are, and those it let go.
-            let project = ProjectBook.led(by: pane)
-            let letGo = project?.letGo ?? [:]
-            let members = Set(letGo.keys).union(project?.workers.compactMap { $0.pane?.paneID } ?? [])
-            let all = allPanes
-            let listed = all.map { t -> ProjectTabs.Tab in
-                let o = ProjectBook.opener(of: t), w = project?.workers.first { $0.pane === t }
-                let of = ProjectBook.project(for: t.group) ?? ProjectBook.project(of: t)
-                let here = project != nil && (w != nil || of === project)
-                // Let go, and nobody else's since: not in (or leading) another project.
-                let gone = w == nil && of == nil ? letGo[t.paneID] : nil
-                let theirs = o.map { members.contains($0.pane) } == true && (of == nil || here)
-                return ProjectTabs.Tab(id: o?.id, title: title(t), worker: w?.name ?? gone, mine: o?.pane == pane.paneID,
-                                       inProject: t !== pane && (here || gone != nil || theirs), needsDiscard: w?.joined == false)
-            }
-            let i: Int
-            switch ProjectTabs.toClose(req.args["tab"] as? String, in: listed, leads: project != nil) {
-            case .failure(let e): return ProjectTools.reply(e.message, error: true)
-            case .success(let x): i = x
-            }
-            let t = all[i]
+            let t: TerminalPane, name: String
+            switch projectTab(req.args["tab"] as? String, of: pane, to: .close) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let x): (t, name) = x }
             guard let host = t.host else { return ProjectTools.reply("Couldn't close it.", error: true) }
             // What a worker that's closed had opened stays, and is still the Lead's to close.
             var left = ""
-            if let p = project, let w = p.workers.first(where: { $0.pane === t }) {
+            if let p = ProjectBook.led(by: pane), let w = p.workers.first(where: { $0.pane === t }) {
                 p.letGo[t.paneID] = w.name
                 left = ProjectTabs.leftOpen(ProjectBook.opened(by: t).map(closeName))
                 release(w, from: p)
@@ -411,7 +415,7 @@ extension Projects {
             if ProjectBook.opener(of: t) != nil { closedByOpener.insert(t.paneID) }
             host.closePane(t)
             changed()
-            return ProjectTools.reply("Closed \(listed[i].name)." + left)
+            return ProjectTools.reply("Closed \(name)." + left)
         }
     }
 }
