@@ -1038,6 +1038,23 @@ enum SnapshotHelper {
                     DispatchQueue.main.asyncAfter(deadline: .now() + (Double(action.dropFirst(6)) ?? 0.5)) { run(i + 1) }
                     return
                 }
+                if action.hasPrefix("tool:"), let pane = wc()?.activeTab?.focusedPane {
+                    // A Solanum MCP tool called from the active tab's pane: tool:<name>[:<json arguments>]. On a thread of
+                    // its own, as a call from the socket is (a page tool waits on WebKit, which answers on the main
+                    // thread); the next action waits for its answer.
+                    let rest = action.dropFirst(5)
+                    let name = String(rest.prefix { $0 != ":" })
+                    // Actions are split at commas, so the JSON's are written as "|".
+                    let json = rest.dropFirst(name.count + 1).replacingOccurrences(of: "|", with: ",")
+                    let args = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
+                    let line = ProjectTools.request(tool: name, args: args, pane: pane.paneID, ancestors: [])
+                    Thread.detachNewThread {
+                        let reply = ProjectTools.Request(line.dropLast()).flatMap { ProjectTools.parseReply(Projects.handle($0)) }
+                        FileHandle.standardError.write("tool \(name)\(reply?.error == true ? " (error)" : ""):\n\(reply?.text ?? "-")\n--\n".data(using: .utf8)!)
+                        DispatchQueue.main.async { run(i + 1) }
+                    }
+                    return
+                }
                 defer { run(i + 1) }
                 // These work with no window open.
                 if action == "app-quit" { NSApp.terminate(nil) }
@@ -2494,17 +2511,6 @@ enum SnapshotHelper {
                     if action.hasPrefix("agent-news:"), let i = Int(action.dropFirst(11)), c.focused.tabs.indices.contains(i) {
                         // News from tab i's agent, as if it finished while you were elsewhere (the ring on its dot).
                         c.focused.tabs[i].focusedPane.agentNote = AgentsRunning.Note(status: .done, prompt: nil, reply: nil, worked: 60)
-                    }
-                    if action.hasPrefix("tool:"), let pane = c.activeTab?.focusedPane {
-                        // A Solanum MCP tool called from the active tab's pane: tool:<name>[:<json arguments>].
-                        let rest = action.dropFirst(5)
-                        let name = String(rest.prefix { $0 != ":" })
-                        // Actions are split at commas, so the JSON's are written as "|".
-                        let json = rest.dropFirst(name.count + 1).replacingOccurrences(of: "|", with: ",")
-                        let args = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
-                        let line = ProjectTools.request(tool: name, args: args, pane: pane.paneID, ancestors: [])
-                        let reply = ProjectTools.Request(line.dropLast()).flatMap { ProjectTools.parseReply(Projects.handle($0)) }
-                        FileHandle.standardError.write("tool \(name)\(reply?.error == true ? " (error)" : ""):\n\(reply?.text ?? "-")\n--\n".data(using: .utf8)!)
                     }
                     if action.hasPrefix("project-report:"), let t = c.allTabs.first(where: { $0.worker?.name == String(action.dropFirst(15)) }),
                        let w = t.worker, let p = t.group?.project {

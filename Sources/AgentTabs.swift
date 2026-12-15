@@ -50,7 +50,7 @@ extension TabSession {
 }
 
 extension Projects {
-    private static var tabCount = 0
+    static var tabCount = 0
 
     /// A tab's id taken (restored ones too), so new ones count on from it.
     static func noteTabID(_ id: String) {
@@ -122,13 +122,13 @@ extension Projects {
     // MARK: open_tab
 
     /// Just after the last tab of group `g`.
-    private static func end(of g: TabGroup, in column: TabColumn) -> Int {
+    static func end(of g: TabGroup, in column: TabColumn) -> Int {
         (column.tabs.lastIndex { $0.group === g } ?? column.tabs.count - 1) + 1
     }
 
     /// Where a tab the caller opens goes: after the caller's group, or (outside any) after the caller and the tabs it
     /// opened beside it.
-    private static func besideCaller(_ tab: TabSession, at mineAt: Int, pane: TerminalView, in column: TabColumn) -> Int {
+    static func besideCaller(_ tab: TabSession, at mineAt: Int, pane: TerminalView, in column: TabColumn) -> Int {
         if let g = tab.group { return end(of: g, in: column) }
         var at = mineAt + 1
         while at < column.tabs.count, column.tabs[at].group == nil, column.tabs[at].opener?.pane == pane.paneID { at += 1 }

@@ -216,7 +216,47 @@ final class WebSiteStore {
 
     private init() { sites = WebSites.load(from: file) }
 
-    func site(_ id: String?) -> WebSite? { sites.first { $0.id == id } }
+    func site(_ id: String?) -> WebSite? { sites.first { $0.id == id } ?? agentSites[id ?? ""]?.site }
+
+    // MARK: Agents' pages
+
+    /// Pages agents opened by address (open_page, AgentPages.swift): sites of their own, kept in memory only and never
+    /// in the bar's chips, each with its agent's pane, whose own website data store it uses.
+    private(set) var agentSites: [String: (site: WebSite, pane: String)] = [:]
+    /// An agent's website data, by its pane: in memory only, apart from every saved site's, and gone when Solanum quits.
+    private var agentStores: [String: WKWebsiteDataStore] = [:]
+
+    func isAgentSite(_ id: String?) -> Bool { agentSites[id ?? ""] != nil }
+
+    /// A site for an address an agent opened: named for its host (and port).
+    func addAgentSite(_ url: URL, pane: String) -> WebSite {
+        let host = WebSites.host(of: url) ?? url.absoluteString
+        let port = url.port.map { ":\($0)" } ?? ""
+        let site = WebSite(id: "agent-" + UUID().uuidString, name: host + port, url: url.absoluteString)
+        agentSites[site.id] = (site, pane)
+        return site
+    }
+
+    func removeAgentSite(_ id: String) {
+        agentSites[id] = nil
+        lastURL[id] = nil
+    }
+
+    /// The website data store a site's page uses: an agent's own for its pages, else the site's (dataStore(for:)).
+    func dataStore(for site: WebSite) -> WKWebsiteDataStore {
+        guard let pane = agentSites[site.id]?.pane else { return Self.dataStore(for: site.id) }
+        if let s = agentStores[pane] { return s }
+        let s = WKWebsiteDataStore.nonPersistent()
+        agentStores[pane] = s
+        return s
+    }
+
+    /// Whether the certificate with this SHA-256 is trusted for this site at this host and port: one the user trusted
+    /// for it, or, for an agent's page, one the user trusted for that host and port on any of their saved sites.
+    func trusts(_ site: WebSite, _ fingerprint: String, host: String, port: Int) -> Bool {
+        if site.trusts(fingerprint, host: host, port: port) { return true }
+        return isAgentSite(site.id) && sites.contains { $0.trusts(fingerprint, host: host, port: port) }
+    }
 
     func add(_ site: WebSite) { sites.append(site); save() }
 
