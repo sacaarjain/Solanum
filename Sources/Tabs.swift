@@ -1845,7 +1845,9 @@ final class WindowRootView: NSView {
             guard sidebarStepsAside != oldValue else { return }
             statusBar.sidebarVisible = sidebarShowing
             // Going to or from a page's tab, it's simply there or not, as the rest of the tab changes: no slide (and no
-            // laying out a chat at every width on the way). ⌘B over the page still slides it (stepAsideSlides).
+            // laying out a chat at every width on the way). ⌘B over the page still slides it (stepAsideSlides). The tabs,
+            // which start at the sidebar's edge, slide to their new place rather than jump.
+            if !stepAsideSlides { columns.forEach { $0.tabBar.slideStripMove = true; $0.tabBar.needsDisplay = true } }
             slideSidebars(animated: stepAsideSlides)
             stepAsideSlides = false
         }
@@ -3483,6 +3485,9 @@ final class TabBarView: NSView, NSTextFieldDelegate {
     /// changes when the ‹ › arrows come or go, as opening a group can make them, and that slides as any other change.
     private var stripLeft: CGFloat = 0
     private var lastStripLeft: CGFloat = .nan
+    /// The next move of where the tabs start slides them there: the sidebar came or went at once (going to or from a
+    /// page's tab), and the tabs jumping with it was jarring.
+    var slideStripMove = false
     private static let animDuration: CFTimeInterval = 0.2
     /// A group opening or closing slides its tabs out of its chip or under it: longer, and eased at both ends, so it's
     /// seen as a slide rather than a snap.
@@ -3848,7 +3853,9 @@ final class TabBarView: NSView, NSTextFieldDelegate {
             guard let old = targets[k] else { return true }
             return abs(old.minX - r.minX) > 0.5 || abs(old.width - r.width) > 0.5
         }
-        let animate = changed && !targets.isEmpty && bounds.width == lastLayoutWidth && stripLeft == lastStripLeft
+        let stripSlides = slideStripMove && stripLeft != lastStripLeft
+        if stripLeft != lastStripLeft || bounds.width != lastLayoutWidth { slideStripMove = false }
+        let animate = changed && !targets.isEmpty && (stripSlides || bounds.width == lastLayoutWidth && stripLeft == lastStripLeft)
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if animate {
             let folding = foldedNow != folded.intersection(Set(next.keys))
