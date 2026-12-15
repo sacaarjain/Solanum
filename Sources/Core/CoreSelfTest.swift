@@ -1143,11 +1143,14 @@ enum CoreSelfTest {
             // A compacted conversation: the summary Claude Code goes on from isn't a message of yours, but what the
             // "Conversation compacted" notice opens, without the opening line, reminders or closing instructions.
             let compactLog = ChatLog()
-            compactLog.feed(Data((#"{"type":"user","uuid":"u0","message":{"content":"hello"}}"# + "\n"
-                + #"{"type":"system","subtype":"compact_boundary","uuid":"cb","content":"Conversation compacted"}"# + "\n"
-                + #"{"type":"user","uuid":"cs","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"message":{"role":"user","content":"This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n<system-reminder>\nnotes\n</system-reminder>\nSummary:\n1. Primary Request: fix the chat.\n\nIf you need specific details from before compaction, read the transcript."}}"# + "\n").utf8))
-            check("chat: a compaction's summary opens from its notice, not a message of yours",
-                  compactLog.items.map(\.kind) == [.user("hello"), .notice("Conversation compacted")] && compactLog.summaries["cb"] == "1. Primary Request: fix the chat.",
+            // In pieces: as one expression, Swift on Windows gives up type-checking it.
+            let compactStart: String = #"{"type":"user","uuid":"u0","message":{"content":"hello"}}"# + "\n"
+            let compactBoundary: String = #"{"type":"system","subtype":"compact_boundary","uuid":"cb","content":"Conversation compacted"}"# + "\n"
+            let compactSummary: String = #"{"type":"user","uuid":"cs","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"message":{"role":"user","content":"This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n<system-reminder>\nnotes\n</system-reminder>\nSummary:\n1. Primary Request: fix the chat.\n\nIf you need specific details from before compaction, read the transcript."}}"# + "\n"
+            compactLog.feed(Data((compactStart + compactBoundary + compactSummary).utf8))
+            let compactKinds: [ChatItem.Kind] = [.user("hello"), .notice("Conversation compacted")]
+            let compactKept = compactLog.summaries["cb"] == "1. Primary Request: fix the chat."
+            check("chat: a compaction's summary opens from its notice, not a message of yours", compactLog.items.map(\.kind) == compactKinds && compactKept,
                   "\(compactLog.items.map(\.kind)) \(compactLog.summaries)")
             // Reports picked up by project_status: on their own, as ones pasted in are.
             let statusLog = ChatLog()
