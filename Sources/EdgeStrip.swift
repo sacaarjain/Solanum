@@ -196,8 +196,8 @@ final class EdgeStripView: PageCanvas {
 
     /// The projects opening out or folding, all together: their workers' dots slide down from their Leads' (or back up).
     private static var folding: (opening: Bool, start: Date)?
-    /// Every project opened out (the handle under the dots), for as long as Solanum runs.
-    private static var allOpen = false
+    /// Every project opened out (the handle under the dots, or the pill's arrow), for as long as Solanum runs.
+    static var allOpen = false
     private static let foldTime: TimeInterval = 0.24
     private var foldTimer: Timer?
 
@@ -210,7 +210,7 @@ final class EdgeStripView: PageCanvas {
     }
 
     /// Opens every project out or folds them all, the dots sliding (at once with Reduce Motion), on every window's strip.
-    private func toggleFold() {
+    func toggleFold() {
         let opening = !Self.allOpen
         Self.allOpen = opening
         let strips = ((NSApp.delegate as? AppDelegate)?.windows ?? []).map(\.rootView.edgeStrip)

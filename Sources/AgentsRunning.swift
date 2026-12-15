@@ -81,6 +81,12 @@ final class AgentsRunning {
     /// Every agent as `all` has them, each project's (or group's) together, but in tab order across the windows rather
     /// than the window's own first: the edge strip's, which stay put as you go from tab to tab.
     private(set) var inTabOrder: [Entry] = []
+
+    /// The pills laid out again at the next refresh (one folded or opened its projects, so its width changes).
+    func relayoutPills() {
+        signature = []
+        setNeedsRefresh()
+    }
     /// The note the pills are announcing now, and whose (for a few seconds after it comes).
     private(set) var announcing: (pane: TerminalView, note: Note)?
     private var announceEnd: DispatchWorkItem?
@@ -270,9 +276,13 @@ final class AgentsRunning {
         // Each window's pill, over its focused terminal (hidden while its tab shows only a file).
         for wc in windows {
             wc.rootView.edgeStrip.refresh()
-            let host = !list.isEmpty && Config.shared.showAgentsPill && wc.activeTab?.showsTerminal == true ? wc.activeTab?.focusedPane : nil
+            // A tab showing only a page or a file (an extension's, say) has it over that page instead, as the edge strip
+            // shows on every tab.
+            let tab = wc.activeTab
+            let host = !list.isEmpty && Config.shared.showAgentsPill ? tab?.focusedPane : nil
+            let page = host != nil && tab?.showsTerminal == false ? tab?.editor : nil
             if host == nil, wc.agentsPillIfMade == nil { continue }
-            wc.agentsPill.set(host: host, changed: changed)
+            wc.agentsPill.set(host: host, page: page, changed: changed)
         }
     }
 
@@ -445,9 +455,27 @@ final class AgentsPillController {
         panel.removeFromSuperview()
     }
 
-    /// Over `host` (the window's focused terminal), or hidden (nil). `changed`: what it says has changed.
-    func set(host: TerminalView?, changed: Bool) {
-        let moved = host !== pane
+    /// The page it's over instead of the terminal, in a tab that shows only a page or a file: it places itself there
+    /// (under the page's header), and again as the page is resized.
+    private weak var page: NSView?
+    private var pageObserver: NSObjectProtocol?
+
+    /// Over `host` (the window's focused terminal; or, with `page`, that tab's page), or hidden (nil). `changed`: what
+    /// it says has changed.
+    func set(host: TerminalView?, page: NSView? = nil, changed: Bool) {
+        let pageMoved = page !== self.page
+        if pageMoved {
+            if let o = pageObserver { NotificationCenter.default.removeObserver(o) }
+            pageObserver = nil
+            self.page = page
+            if let page {
+                page.postsFrameChangedNotifications = true
+                pageObserver = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: page, queue: .main) { [weak self] _ in
+                    self?.layoutOverPage()
+                }
+            }
+        }
+        let moved = host !== pane || pageMoved
         if moved, expanded { collapse(animated: false) }
         let old = pane
         pane = host
@@ -462,10 +490,21 @@ final class AgentsPillController {
             if expanded { refitPanel() }
         }
         self.shown = shown
+        // Over another tab: its line goes to that tab's agent.
+        if moved { pill.needsDisplay = true }
         card.isHidden = !shown || expanded || Config.shared.pillsOnEdge
         // The terminal it's over places it (and moves its files-changed pill under it); the one it left moves its own back up.
         if moved { old?.needsLayout = true }
-        if relayout { host?.needsLayout = true }
+        if relayout { if page != nil { layoutOverPage() } else { host?.needsLayout = true } }
+    }
+
+    /// Laid out again where it is: over its page, or by its terminal.
+    private func relayoutHost() { if page != nil { layoutOverPage() } else { pane?.needsLayout = true } }
+
+    /// Placed over the page it's on (see `page`): its top right, under the page's header.
+    private func layoutOverPage() {
+        guard let page, let pane, page.window != nil else { return }
+        layout(in: page.bounds, top: EditorHeaderView.height, of: pane, over: page)
     }
 
     /// Where the pill ends in `pane`'s terms, while it's over it (its files-changed pill goes under it).
@@ -476,11 +515,13 @@ final class AgentsPillController {
 
     /// Placed by the terminal it's over: top right of `bounds` (the terminal's), under `top` (its find bar, when open);
     /// the panel opens from there, as tall as its rows (up to the terminal's height).
-    func layout(in bounds: NSRect, top: CGFloat, of pane: TerminalView) {
-        guard pane === self.pane, let root else { return }
-        let inset: CGFloat = 10, right = TerminalView.scrollbarStrip
+    func layout(in bounds: NSRect, top: CGFloat, of pane: TerminalView, over view: NSView? = nil) {
+        // Over a page, only as the page places it (the tab's terminal, hidden, doesn't).
+        guard pane === self.pane, (view == nil) == (page == nil), let root else { return }
+        let space: NSView = view ?? pane
+        let inset: CGFloat = 10, right = view == nil ? TerminalView.scrollbarStrip : 6
         let w = min(pill.preferredWidth, 420, bounds.width - inset - right)
-        var frame = pane.convert(NSRect(x: bounds.width - w - right, y: top + inset, width: w, height: AgentsPill.height), to: root)
+        var frame = space.convert(NSRect(x: bounds.width - w - right, y: top + inset, width: w, height: AgentsPill.height), to: root)
         // On the edge strip instead: hidden, but where its list grows from and shrinks back into (the strip's top).
         if Config.shared.pillsOnEdge, let strip = (root as? WindowRootView)?.edgeStrip, strip.superview != nil, !strip.isHidden {
             frame = NSRect(x: strip.frame.minX, y: strip.frame.minY + 6, width: strip.frame.width, height: AgentsPill.height)
@@ -502,7 +543,7 @@ final class AgentsPillController {
         list.frame.size.width = pw
         let listH = list.measure() + 12
         let h = max(80, min(listH, bounds.height - top - inset * 2))
-        targetFrame = pane.convert(NSRect(x: bounds.width - pw - right, y: top + inset, width: pw, height: h), to: root)
+        targetFrame = space.convert(NSRect(x: bounds.width - pw - right, y: top + inset, width: pw, height: h), to: root)
         // From the edge strip: just left of it, over whatever pane is there (an editor's, too).
         if Config.shared.pillsOnEdge, let strip = (root as? WindowRootView)?.edgeStrip, strip.superview != nil, !strip.isHidden {
             let eh = max(80, min(listH, strip.frame.height - 12))
@@ -512,8 +553,10 @@ final class AgentsPillController {
     }
 
     private func refitPanel() {
-        pane?.needsLayout = true
-        pane?.layoutSubtreeIfNeeded()
+        if page != nil { layoutOverPage() } else {
+            pane?.needsLayout = true
+            pane?.layoutSubtreeIfNeeded()
+        }
         scroll.frame = panel.body.bounds.insetBy(dx: 0, dy: 6)
         scroll.refit()
         panel.refreshCard()
@@ -585,7 +628,7 @@ final class AgentsPillController {
                 if self.ghost === g { self.ghost = nil }
                 self.card.isHidden = true
                 self.card.alphaValue = 1
-                self.pane?.needsLayout = true
+                self.relayoutHost()
                 self.list.display()
                 self.root?.window?.invalidateCursorRects(for: self.list)
                 self.list.refreshPointer()
@@ -617,7 +660,7 @@ final class AgentsPillController {
             self.card.alphaValue = 1
             self.card.isHidden = !self.shown || Config.shared.pillsOnEdge
             if self.shown { self.pill.refreshPointer() }
-            self.pane?.needsLayout = true
+            self.relayoutHost()
         }
         guard animated, !panel.isHidden, shown else { return showPill() }
         morphing = true
@@ -682,14 +725,15 @@ final class AgentsPill: PageCanvas {
     private static let badgeFont = NSFont.systemFont(ofSize: 10, weight: .bold)
 
     override func tip(for id: String) -> String? {
-        AgentsRunning.shared.announcing != nil ? "Go to this agent's tab" : "Tabs running agents, in every window: click to see them and go to one"
+        if id == "fold" { return EdgeStripView.allOpen ? "Fold each project into one" : "Show each project's Lead and workers" }
+        return AgentsRunning.shared.announcing != nil ? "Go to this agent's tab" : "Tabs running agents, in every window: click to see them and go to one"
     }
 
-    /// Every agent, each worker on its own: "1 ready · 2 working ●●●".
-    private var entries: [AgentsRunning.Entry] { AgentsRunning.shared.all }
+    /// Every agent, in tab order (each project's together, where its first tab is), as the edge strip has them.
+    private var entries: [AgentsRunning.Entry] { AgentsRunning.shared.inTabOrder }
     private var label: String {
         if let a = AgentsRunning.shared.announcing { return Self.announcement(a.note, a.pane) }
-        return AgentsRunning.label(entries)
+        return AgentsRunning.label(AgentsRunning.shared.all)
     }
     private var badge: String? {
         let n = AgentsRunning.shared.unseen
@@ -718,18 +762,94 @@ final class AgentsPill: PageCanvas {
     /// The room between two runs of dots.
     private static let runGap: CGFloat = 5
 
-    /// Past the dots shown, how many more agents there are ("+2").
-    private var more: String? { entries.count > Self.maxDots ? "+\(entries.count - Self.maxDots)" : nil }
+    /// One dot: an agent's, or a folded project's (its Lead's, in the project's state), with the panes it stands for.
+    private struct Spot {
+        let entry: AgentsRunning.Entry
+        let panes: Set<ObjectIdentifier>
+    }
+
+    /// The runs of dots, a project with workers folded into its Lead's dot unless opened out (the arrow at the end,
+    /// shared with the edge strip's handle); and whether there's a project to fold.
+    private var spots: (runs: [(group: TabGroup?, spots: [Spot])], canFold: Bool, total: Int) {
+        var canFold = false
+        var out: [(group: TabGroup?, spots: [Spot])] = []
+        for run in Self.runs(entries) {
+            let one = { (e: AgentsRunning.Entry) in Spot(entry: e, panes: Set(e.pane.map { [ObjectIdentifier($0)] } ?? [])) }
+            let folded = AgentsRunning.foldProjects(run.entries)
+            guard let p = run.group?.project, folded.count < run.entries.count else {
+                out.append((run.group, run.entries.map(one)))
+                continue
+            }
+            canFold = true
+            if EdgeStripView.allOpen {
+                out.append((run.group, run.entries.map(one)))
+                continue
+            }
+            let kept = Set(folded.compactMap { $0.pane.map(ObjectIdentifier.init) })
+            let under = Set(run.entries.compactMap { $0.pane.map(ObjectIdentifier.init) }.filter { !kept.contains($0) })
+            out.append((run.group, folded.map { e in
+                guard e.pane?.paneID == p.leadPane, let lead = e.pane else { return one(e) }
+                return Spot(entry: e, panes: under.union([ObjectIdentifier(lead)]))
+            }))
+        }
+        // At most maxDots, the rest counted ("+3").
+        var left = Self.maxDots, total = 0
+        var cut: [(group: TabGroup?, spots: [Spot])] = []
+        for run in out {
+            total += run.spots.count
+            guard left > 0 else { continue }
+            cut.append((run.group, Array(run.spots.prefix(left))))
+            left -= min(left, run.spots.count)
+        }
+        return (cut, canFold, total)
+    }
     private static let moreFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    private static let arrowW: CGFloat = 16
 
     var preferredWidth: CGFloat {
         if AgentsRunning.shared.announcing != nil { return 34 + PageCanvas.textWidth(label, Self.font) + 14 }
-        let shown = Array(entries.prefix(Self.maxDots))
-        let dots = shown.reduce(CGFloat(0)) { $0 + Self.slot($1) } + CGFloat(max(0, Self.runs(shown).count - 1)) * Self.runGap
+        let s = spots
+        let shown = s.runs.flatMap(\.spots)
+        let dots = shown.reduce(CGFloat(0)) { $0 + Self.slot($1.entry) } + CGFloat(max(0, s.runs.count - 1)) * Self.runGap
         var w = 32 + PageCanvas.textWidth(label, Self.font) + (dots > 0 ? 8 + dots : 0) + 12
-        if let m = more { w += 2 + PageCanvas.textWidth(m, Self.moreFont) + 2 }
+        if s.total > shown.count { w += 2 + PageCanvas.textWidth("+\(s.total - shown.count)", Self.moreFont) + 2 }
+        if s.canFold { w += Self.arrowW }
         if let b = badge { w += 6 + PageCanvas.textWidth(b, Self.badgeFont) + 12 }
         return w
+    }
+
+    // The line under the dot of the agent in the window's own tab, gliding to another's as you go from tab to tab.
+    private var lineAt: CGFloat?
+    private var lineMove: (from: CGFloat, start: Date)?
+    private var lineTimer: Timer?
+    private static let lineTime: TimeInterval = 0.2
+
+    private var lineNow: CGFloat? {
+        guard let to = lineAt else { return nil }
+        guard let m = lineMove else { return to }
+        let t = min(1, Date().timeIntervalSince(m.start) / Self.lineTime)
+        return t >= 1 ? to : m.from + (to - m.from) * CGFloat(1 - pow(1 - t, 3))
+    }
+
+    private func moveLine(to x: CGFloat?) {
+        guard x != lineAt else { return }
+        let from = lineNow
+        lineAt = x
+        guard let from, x != nil, window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            lineMove = nil
+            return
+        }
+        lineMove = (from, Date())
+        guard lineTimer == nil else { return }
+        lineTimer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] timer in
+            guard let self, let m = self.lineMove else { return timer.invalidate() }
+            self.needsDisplay = true
+            if Date().timeIntervalSince(m.start) >= Self.lineTime {
+                self.lineMove = nil
+                self.lineTimer = nil
+                timer.invalidate()
+            }
+        }
     }
 
     override func render() -> CGFloat {
@@ -749,20 +869,25 @@ final class AgentsPill: PageCanvas {
             return r.height
         }
         if hover == "agents" { fill(r, th.foreground.withAlphaComponent(0.08), radius: PageCanvas.radius) }
-        // Claude's ✳, as on the tabs, and a frame tinted its orange.
-        stroke(r, NSColor(srgbRed: 232 / 255, green: 135 / 255, blue: 90 / 255, alpha: 0.35), radius: PageCanvas.radius)
-        if !measuring { AgentKind.claude.drawMark(in: NSRect(x: 11, y: (r.midY - 6.5).rounded(), width: 13, height: 13)) }
+        // The agents' mark (whichever agents they are), the sparkles, as on the edge strip, and a frame in the accent.
+        stroke(r, th.accent.withAlphaComponent(0.35), radius: PageCanvas.radius)
+        if !measuring { symbol("sparkles", NSRect(x: 10, y: (r.midY - 7).rounded(), width: 15, height: 14), th.accent, size: 11, weight: .semibold) }
         text(label, Self.font, th.foreground, x: 32, y: ty, width: r.width - 32)
         var x = 32 + PageCanvas.textWidth(label, Self.font) + 8
-        // Each agent's dot, a project's (or group's) together over a short line in its chip's color, so other
-        // projects' agents read as theirs.
-        for (k, run) in Self.runs(Array(entries.prefix(Self.maxDots))).enumerated() {
+        let s = spots
+        let mine = (window?.windowController as? TerminalWindowController)?.activeTab?.panes.map(ObjectIdentifier.init) ?? []
+        var mineAt: CGFloat?
+        // Each agent's dot (or a folded project's), a project's (or group's) together under a short line in its chip's
+        // color, so other projects' agents read as theirs.
+        for (k, run) in s.runs.enumerated() {
             if k > 0 { x += Self.runGap }
             let start = x
-            for e in run.entries {
+            for spot in run.spots {
+                let e = spot.entry
                 // Centered in its slot: a ringed one's wider, so its ring keeps clear of the dots beside it.
                 let slot = Self.slot(e)
                 let dot = NSRect(x: (x + (slot - 10) / 2).rounded(), y: (r.midY - 3).rounded(), width: 6, height: 6)
+                if mineAt == nil, mine.contains(where: spot.panes.contains) { mineAt = dot.midX }
                 if !measuring {
                     e.drawDot(in: dot)
                     // Unseen news: a ring around its dot.
@@ -775,18 +900,50 @@ final class AgentsPill: PageCanvas {
                 }
                 x += slot
             }
-            if let g = run.group { fill(NSRect(x: start, y: (r.midY + 6).rounded(), width: x - start - 4, height: 2), g.color.color.withAlphaComponent(0.9), radius: 1) }
+            if let g = run.group { fill(NSRect(x: start, y: (r.midY - 9).rounded(), width: x - start - 4, height: 2), g.color.color.withAlphaComponent(0.9), radius: 1) }
         }
-        if let m = more {
+        if !measuring {
+            moveLine(to: mineAt)
+            if let lx = lineNow { fill(NSRect(x: (lx - 4).rounded(), y: (r.midY + 6).rounded(), width: 8, height: 2), th.accent, radius: 1) }
+        }
+        let shownCount = s.runs.reduce(0) { $0 + $1.spots.count }
+        if s.total > shownCount {
+            let m = "+\(s.total - shownCount)"
             x += 2
             text(m, Self.moreFont, th.dimText, x: x, y: AtlassianHeader.textY(Self.moreFont, in: r), width: 40)
             x += PageCanvas.textWidth(m, Self.moreFont) + 2
+        }
+        hit(r, "agents") { [weak self] in self?.onClick?() }
+        if s.canFold {
+            // The arrow that opens every project out into its Lead and workers (or folds them back), as the edge
+            // strip's handle does: pointing right while folded, left while open.
+            let a = NSRect(x: x + 4, y: r.midY - 4, width: 4, height: 8)
+            if !measuring {
+                let open = EdgeStripView.allOpen
+                let path = NSBezierPath()
+                path.move(to: NSPoint(x: open ? a.maxX : a.minX, y: a.minY))
+                path.line(to: NSPoint(x: open ? a.minX : a.maxX, y: a.midY))
+                path.line(to: NSPoint(x: open ? a.maxX : a.minX, y: a.maxY))
+                path.lineWidth = 1.5
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                th.accent.withAlphaComponent(hover == "fold" ? 1 : 0.85).setStroke()
+                path.stroke()
+            }
+            hit(NSRect(x: x - 2, y: 0, width: Self.arrowW + 2, height: r.height), "fold") {
+                if let strip = ((NSApp.delegate as? AppDelegate)?.windows ?? []).first?.rootView.edgeStrip {
+                    strip.toggleFold()
+                } else {
+                    EdgeStripView.allOpen.toggle()
+                }
+                AgentsRunning.shared.relayoutPills()
+            }
+            x += Self.arrowW
         }
         if let b = badge {
             x += 4
             pill(b, x: x, y: (r.midY - 9).rounded(), height: 18, color: th.accent, font: Self.badgeFont)
         }
-        hit(r, "agents") { [weak self] in self?.onClick?() }
         return r.height
     }
 }
