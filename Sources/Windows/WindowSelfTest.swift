@@ -2243,6 +2243,9 @@ enum WindowSelfTest {
         steps.append(Step(name: "themes: back to the default", action: { pane.pressEnter() },
                           done: { TerminalPalette.background == 0x111312 && !window.isPaletteOpen }))
 
+        // Web Pages, the first extension (WebPagesWindowTest.swift).
+        for web in webPagesWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: web.name, action: web.action, done: web.done)) }
+
         // Command blocks, as on the Mac: Ctrl+Up and Down step through them, and they copy with their output.
         steps.append(Step(name: "blocks: a command to step back to", action: {
             pane.type("Write-Output 'block-out'")
