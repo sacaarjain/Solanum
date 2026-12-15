@@ -4503,13 +4503,14 @@ final class TabBarView: NSView, NSTextFieldDelegate {
             let x = next.map { ((t.r.maxX + $0.r.minX) / 2).rounded() } ?? t.r.maxX + 2
             NSRect(x: x - 0.5, y: t.r.midY - 8, width: 1, height: 16).fill()
         }
-        // One before each group's chip, unless it starts the strip or a tab beside it (the one before it, or the
-        // group's first) is set apart already: that tab's own edge is the divide.
+        // One before each group's chip, unless it starts the strip or the tab just before it is set apart already:
+        // that tab's own edge is the divide. (The group's own first tab, past the chip, doesn't touch this gap: an
+        // active one there left the line out between the group before and this chip.)
         for chip in chips where chip.group !== lifted {
             guard let i = c.tabs.firstIndex(where: { $0.group === chip.group }), i > 0 else { continue }
-            // The tabs showing either side of it (a collapsed group's hidden tabs don't count).
-            let before = (0..<i).last { !tabRects[$0].isNull }, after = (i..<c.tabs.count).first { !tabRects[$0].isNull && c.tabs[$0].group === chip.group }
-            if before.map(quiet) == true || after.map(quiet) == true { continue }
+            // The tab showing before it (a collapsed group's hidden tabs don't count).
+            let before = (0..<i).last { !tabRects[$0].isNull }
+            if before.map(quiet) == true { continue }
             let r = shownRect(ObjectIdentifier(chip.group)) ?? chip.rect
             NSRect(x: (r.minX - 3).rounded() - 0.5, y: r.midY - 8, width: 1, height: 16).fill()
         }
