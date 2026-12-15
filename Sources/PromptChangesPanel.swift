@@ -1330,8 +1330,8 @@ final class PromptChangesCanvas: PageCanvas {
                     n += 1
                     // Its lines take a selection (and in a review, a click for a comment) once it's all the way open.
                     if l.kind != .hunk, shown >= 1, !self.measuring {
-                        self.rows.append(Row(key: "\(key)#\(row)", rect: NSRect(x: pad, y: bottom - PageCanvas.diffLineH, width: w, height: PageCanvas.diffLineH),
-                                             textX: textX, column: textX + dx, text: l.text.replacingOccurrences(of: "\t", with: "    ")))
+                        self.rows.append(Row(file: key, n: row, rect: NSRect(x: pad, y: bottom - PageCanvas.diffLineH, width: w, height: PageCanvas.diffLineH),
+                                             textX: textX, column: textX + dx, line: l.text))
                     }
                     guard let worker else { return bottom }
                     var y = bottom
@@ -1747,13 +1747,18 @@ final class PromptChangesCanvas: PageCanvas {
 
     /// A diff line as drawn: where it is, where its text starts, and its text (tabs as four spaces, as drawn).
     private struct Row {
-        let key: String
+        /// Its file's key and its place in the diff: its own key (made when asked for, as its text is: every line of an
+        /// open diff has a row on every frame, and making them was half of drawing a long one).
+        let file: String
+        let n: Int
+        var key: String { "\(file)#\(n)" }
         let rect: NSRect
         /// Where its text starts, scrolled sideways (maybe left of `column`, under the line numbers).
         let textX: CGFloat
         /// Where the text's column starts: what's left of it isn't shown.
         let column: CGFloat
-        let text: String
+        let line: String
+        var text: String { line.replacingOccurrences(of: "\t", with: "    ") }
     }
     private var rows: [Row] = []
     /// Where a drag began and where it's got to: a row (by its key) and a column.

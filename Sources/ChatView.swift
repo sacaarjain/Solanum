@@ -50,6 +50,8 @@ final class ChatController {
         pane.addSubview(toggle)
     }
 
+    deinit { timer?.invalidate() }
+
     /// When Claude Code was last seen in front here.
     private var claudeSeen: Date?
 
@@ -3006,9 +3008,9 @@ final class ChatCanvas: PageCanvas {
                 if draw, let c = chat?.controller {
                     var bx = x + 20
                     let n = plan.workers.count
-                    bx += button("Start \(n) worker\(n == 1 ? "" : "s")", id: "plan.start." + plan.id, x: bx, y: y, height: 30, style: .primary) { c.startPlan(plan) } + 8
-                    bx += button("Keep it all here", id: "plan.keep." + plan.id, x: bx, y: y, height: 30, style: .secondary) { c.keepPlan(plan) } + 8
-                    _ = button("Edit plan", id: "plan.edit." + plan.id, x: bx, y: y, height: 30, style: .secondary) { c.editPlan() }
+                    bx += button("Start \(n) worker\(n == 1 ? "" : "s")", id: "plan.start." + plan.id, x: bx, y: y, height: 30, style: .primary) { [weak c] in c?.startPlan(plan) } + 8
+                    bx += button("Keep it all here", id: "plan.keep." + plan.id, x: bx, y: y, height: 30, style: .secondary) { [weak c] in c?.keepPlan(plan) } + 8
+                    _ = button("Edit plan", id: "plan.edit." + plan.id, x: bx, y: y, height: 30, style: .secondary) { [weak c] in c?.editPlan() }
                 }
                 y += 30
             }
@@ -3029,7 +3031,7 @@ final class ChatCanvas: PageCanvas {
                 tx += text(title, Self.boldFont, th.foreground, x: tx, y: y + 1, width: w - (tx - x) - 80) + 8
                 text("in tabs beside this one", Self.smallFont, th.dimText, x: tx, y: y + 2.5, width: max(0, w - (tx - x) - 90))
                 if !live.isEmpty, let c {
-                    button("Undo", id: "undo." + id, x: x + w - 16, y: y - 4, height: 28, style: .secondary, rightAligned: true) { c.undoStart(live) }
+                    button("Undo", id: "undo." + id, x: x + w - 16, y: y - 4, height: 28, style: .secondary, rightAligned: true) { [weak c] in c?.undoStart(live) }
                 }
             }
             y += 34
@@ -3047,7 +3049,7 @@ final class ChatCanvas: PageCanvas {
                     stroke(r, th.foreground.withAlphaComponent(0.12), radius: 13)
                     dot(c?.workerColor(name) ?? th.dimText, x: r.minX + 11, midY: r.midY)
                     text(name, Self.smallFont, th.foreground, x: r.minX + 24, y: r.minY + 4.5, width: cw - 26)
-                    if live.contains(name), let c { hit(r, cid) { c.openThread(name) } }
+                    if live.contains(name), let c { hit(r, cid) { [weak c] in c?.openThread(name) } }
                 }
                 cx += cw + 8
             }
@@ -3153,13 +3155,13 @@ final class ChatCanvas: PageCanvas {
                             var bx = x + 34
                             let name = wk.name
                             if wk.branch != nil, wk.commits > 0, wk.mergeable {
-                                bx += button("Merge into " + (wk.into ?? "your branch"), id: "merge." + name, x: bx, y: y, height: 28, style: .primary) { c.act(.merge, on: name) } + 8
+                                bx += button("Merge into " + (wk.into ?? "your branch"), id: "merge." + name, x: bx, y: y, height: 28, style: .primary) { [weak c] in c?.act(.merge, on: name) } + 8
                             }
-                            bx += button("Diff", id: "diff." + name, x: bx, y: y, height: 28, style: .secondary) { c.act(.diff, on: name) } + 8
-                            bx += button("Open thread", id: "thread." + name, x: bx, y: y, height: 28, style: .secondary) { c.openThread(name) } + 8
+                            bx += button("Diff", id: "diff." + name, x: bx, y: y, height: 28, style: .secondary) { [weak c] in c?.act(.diff, on: name) } + 8
+                            bx += button("Open thread", id: "thread." + name, x: bx, y: y, height: 28, style: .secondary) { [weak c] in c?.openThread(name) } + 8
                             if wk.branch != nil {
                                 let armed = c.arming == name
-                                button(armed ? "Discard its work?" : "Discard", id: "discard." + name, x: bx, y: y, height: 28, style: armed ? .danger : .plain) { c.act(.discard, on: name) }
+                                button(armed ? "Discard its work?" : "Discard", id: "discard." + name, x: bx, y: y, height: 28, style: armed ? .danger : .plain) { [weak c] in c?.act(.discard, on: name) }
                             }
                         }
                         y += 36
@@ -3241,7 +3243,7 @@ final class ChatCanvas: PageCanvas {
             if q.options.isEmpty {
                 // Nothing to press here: the way to answer, as a button.
                 if draw {
-                    button("Answer in the Terminal", id: "terminal", x: x + 20, y: y, height: 30, symbol: "terminal", style: .primary) { c?.showTerminal() }
+                    button("Answer in the Terminal", id: "terminal", x: x + 20, y: y, height: 30, symbol: "terminal", style: .primary) { [weak c] in c?.showTerminal() }
                 }
                 return y + 30 + 16 - top
             }
@@ -3256,7 +3258,7 @@ final class ChatCanvas: PageCanvas {
                         bx = x + 20
                         y += 36
                     }
-                    if draw { button(short, id: "answer." + o.key, x: bx, y: y, height: 30, style: i == 0 ? .primary : .secondary) { c?.answer(o.key) } }
+                    if draw { button(short, id: "answer." + o.key, x: bx, y: y, height: 30, style: i == 0 ? .primary : .secondary) { [weak c] in c?.answer(o.key) } }
                     bx += bw + 8
                 }
                 y += 42
@@ -3279,7 +3281,7 @@ final class ChatCanvas: PageCanvas {
                         }
                         text(o.label, q.kind == .choice ? Self.boldFont.withSize(13.5) : Self.bodyFont, th.foreground, x: br.minX + lx, y: br.minY + 7, width: br.width - lx - 12)
                         if let detail { drawAttributed(detail, x: br.minX + lx, y: br.minY + 27, width: inner - lx - 12) }
-                        hit(br, id) { c?.answer(o.key) }
+                        hit(br, id) { [weak c] in c?.answer(o.key) }
                     }
                     y += br.height + 6
                 }
@@ -3296,7 +3298,7 @@ final class ChatCanvas: PageCanvas {
                 text(lead, Self.smallFont, th.dimText, x: x + 20, y: y - 4, width: lw + 2)
                 let lr = NSRect(x: x + 20 + lw, y: y - 4, width: PageCanvas.textWidth(link, Self.smallFont) + 2, height: 18)
                 text(link, Self.smallFont, hover == "terminal" ? th.foreground : th.dimText, x: lr.minX, y: lr.minY, width: lr.width)
-                hit(lr, "terminal") { c?.showTerminal() }
+                hit(lr, "terminal") { [weak c] in c?.showTerminal() }
             }
             return y + 14 + 12 - top
         }, card: { [weak self] r in self?.tintedCard(r, AgentStatus.waiting.color) }, x: x, width: w)
@@ -4164,7 +4166,8 @@ final class ChatInputBar: PageCanvas {
         let ink = th.accent.luminance > 0.55 ? NSColor.black.withAlphaComponent(0.85) : NSColor.white
         symbol(stop ? "stop.fill" : "arrow.up", send, on ? ink : ink.withAlphaComponent(0.6), size: stop ? 10 : 12, weight: .bold)
         hit(send, id) { [weak self] in
-            if stop { c.interrupt() } else { self?.chat?.submit() }
+            // Through the view: holding the controller here kept a closed tab's whole chat in memory.
+            if stop { self?.chat?.controller?.interrupt() } else { self?.chat?.submit() }
         }
         let hint = "@ files · / commands"
         let mono = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
