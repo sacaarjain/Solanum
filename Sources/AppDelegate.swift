@@ -67,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         StartupTrace.mark("QuantumMoon")
         // Saved periodically too, so a crash or force-quit loses at most a few seconds of layout.
         autosaveTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            SessionStore.save(self?.windows ?? [])
+            SessionStore.autosave { self?.windows ?? [] }
         }
         autosaveTimer?.tolerance = 5
         // A snapshot run (DevTools) stays behind, so it doesn't take the keyboard from whoever's typing.
