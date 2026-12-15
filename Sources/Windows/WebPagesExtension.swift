@@ -39,12 +39,14 @@ enum WindowsExtensions {
     private static var file: URL { configFolder.appendingPathComponent("extensions.json") }
     private static var loaded = false
     private static var _installed: [String] = []
+    private static var _pinned: [String] = []
 
     static var installed: [String] {
         if !loaded {
             loaded = true
             if let data = try? Data(contentsOf: file), let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 _installed = (j["installed"] as? [String] ?? []).filter { find($0) != nil }
+                _pinned = ExtensionPins.pinned(installed: _installed, stored: j["pinned"] as? [String])
             }
         }
         return _installed
@@ -52,25 +54,46 @@ enum WindowsExtensions {
 
     static func isInstalled(_ id: String) -> Bool { installed.contains(id) }
 
+    /// The installed extensions whose icons the edge strip (or the status bar) shows, in the order they were installed,
+    /// as on the Mac (Core's ExtensionPins).
+    static var pinned: [String] {
+        _ = installed
+        return _pinned
+    }
+
+    static func isPinned(_ id: String) -> Bool { pinned.contains(id) }
+
+    /// Pins `id` to the edge strip, or takes it off (it stays installed, and still listed by the Extensions button).
+    static func setPinned(_ id: String, _ on: Bool) {
+        guard isInstalled(id), on != isPinned(id) else { return }
+        _pinned = ExtensionPins.setting(id, on, pinned: _pinned, installed: installed)
+        save()
+    }
+
+    /// Newly installed, it's pinned to the edge strip too, as on the Mac.
     static func install(_ id: String) {
         guard find(id) != nil, !installed.contains(id) else { return }
         _installed.append(id)
+        _pinned.append(id)
         save()
     }
 
     static func uninstall(_ id: String) {
         guard installed.contains(id) else { return }
         _installed.removeAll { $0 == id }
+        _pinned.removeAll { $0 == id }
         save()
     }
 
     private static func save() {
         // Kept as the Mac keeps it, so a file synced between them reads the same.
-        let j: [String: Any] = ["installed": _installed]
+        let j: [String: Any] = ["installed": _installed, "pinned": _pinned]
         if let data = try? JSONSerialization.data(withJSONObject: j, options: [.prettyPrinted, .sortedKeys]) {
             try? FileManager.default.createDirectory(at: configFolder, withIntermediateDirectories: true)
             try? data.write(to: file, options: .atomic)
         }
+        // Every window's edge strip and status bar follow (installed, pinned).
+        TerminalWindow.allWindows.forEach { $0.agentsChanged() }
     }
 }
 
@@ -102,6 +125,8 @@ enum WebPagesStore {
         var problem: String?
         do { try WebSites.save(all, to: file) } catch { problem = "Couldn't save your sites (\(error.localizedDescription))." }
         WebPagesPanel.sitesChanged()
+        // A site pinned or unpinned, renamed or removed: the edge strip's and the status bar's icons follow.
+        TerminalWindow.allWindows.forEach { $0.agentsChanged() }
         return problem
     }
 
@@ -151,15 +176,48 @@ extension TerminalWindow {
         return items
     }
 
-    /// The status bar's Extensions menu: each installed extension, opening its page.
+    /// The status bar's Extensions menu, as the Mac's: each installed extension with its icon, opening its page in a tab
+    /// of its own.
     func installedExtensionItems() -> [MenuItem] {
         WindowsExtensions.installed.compactMap(WindowsExtensions.find).map { ext in
-            MenuItem(title: ext.name, icon: ext.glyph) { [weak self] in self?.showExtension(ext.id) }
+            var item = MenuItem(title: ext.name) { [weak self] in self?.showExtension(ext.id) }
+            item.picture = { canvas, r in ExtensionIconWindows.draw(ext.id, on: canvas, in: r) }
+            return item
         }
     }
 
+    /// The edge strip's Extensions popover's rows (TerminalWindow.openExtensionsPopover), as the Mac's: the installed
+    /// extensions, then under "Site shortcuts" the pinned sites listed when it opened (`sites`), each with its icon and
+    /// "pinned" while it is. With site shortcuts the extensions have a heading of their own too.
+    func extensionsPopoverRows(sites: [String]) -> [MenuItem] {
+        let exts = WindowsExtensions.catalog.filter { WindowsExtensions.isInstalled($0.id) }
+        let shown = WebPagesStore.sites.filter { sites.contains($0.id) }
+        guard !exts.isEmpty || !shown.isEmpty else { return [.header("No extensions installed")] }
+        var out: [MenuItem] = shown.isEmpty ? [] : [.header("Extensions")]
+        for ext in exts {
+            let id = "ext.\(ext.id)", pinned = WindowsExtensions.isPinned(ext.id)
+            var row = MenuItem(title: ext.name, detail: pinned ? "pinned" : nil) { [weak self] in self?.openTile(id, here: false) }
+            row.ctrlRun = { [weak self] in self?.openTile(id, here: true) }
+            row.secondaryRun = { WindowsExtensions.setPinned(ext.id, !pinned) }
+            row.picture = { canvas, r in ExtensionIconWindows.draw(ext.id, on: canvas, in: r) }
+            out.append(row)
+        }
+        if !shown.isEmpty { out.append(.header("Site shortcuts")) }
+        for site in shown {
+            let id = "site.\(site.id)"
+            var row = MenuItem(title: site.name, detail: site.pinned ? "pinned" : nil) { [weak self] in self?.openTile(id, here: false) }
+            row.ctrlRun = { [weak self] in self?.openTile(id, here: true) }
+            row.secondaryRun = { WebShortcuts.setPinned(site.id, !site.pinned) }
+            row.picture = { canvas, r in WebShortcuts.draw(site, on: canvas, in: r) }
+            out.append(row)
+        }
+        return out
+    }
+
+    /// An extension's page, in a tab of its own beside the active one (its terminal tucked away, the left sidebar
+    /// stepping aside), as its icon on the edge strip opens it: from the Extensions menu and the marketplace's Open.
     func showExtension(_ id: String) {
-        if id == WindowsExtensions.webPages.id { showWebPages() }
+        if id == WindowsExtensions.webPages.id { openWebPagesInOwnTab() }
     }
 
     /// Closes an extension's pages in every tab, as uninstalling it does.

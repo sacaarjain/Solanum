@@ -337,11 +337,11 @@ final class EdgeStrip {
         guard contains(x: x, y: y) else { return false }
         if message == Win.WM_LBUTTONUP, let h = hits.last(where: { $0.rect.contains(x, y) }), let run = h.run {
             hover = nil
-            // Ctrl-click on a site's icon opens it in the active tab (the Mac's ⌘-click).
-            if h.id.hasPrefix("site."), GetKeyState(Win.VK_CONTROL) < 0 { openSite(h.id, true) } else { run() }
+            // Ctrl-click on an icon at the foot opens it in the active tab (the Mac's ⌘-click).
+            if h.id.hasPrefix("site.") || h.id.hasPrefix("ext."), GetKeyState(Win.VK_CONTROL) < 0 { openSite(h.id, true) } else { run() }
             invalidate()
         }
-        if message == Win.WM_RBUTTONUP, let h = hits.last(where: { $0.rect.contains(x, y) }), h.id.hasPrefix("site.") {
+        if message == Win.WM_RBUTTONUP, let h = hits.last(where: { $0.rect.contains(x, y) }), h.id.hasPrefix("site.") || h.id.hasPrefix("ext.") {
             hover = nil
             showTileMenu(h.id, h.rect)
             invalidate()
@@ -368,52 +368,57 @@ final class EdgeStrip {
     var testBarAt: Float? { barAt }
 }
 
-/// The icons of the sites saved as extension shortcuts (Web Pages' pinned sites, while it's installed), as the Mac's
-/// ExtensionTiles: the edge strip's block at its foot, or the status bar's left of its Extensions button while the pills
-/// are used instead. Each is "site.<id>"; a click opens its page in a new tab beside the active one (Ctrl-click: in the
-/// active tab), a right-click shows its menu. Web Pages is the only extension on Windows, so there are no extensions'
-/// own icons to pin.
+/// The icons at the foot of the edge strip, as the Mac's ExtensionTiles: the installed extensions pinned there (Web
+/// Pages, "ext.web-pages"; the first nearest the Extensions button), then the sites saved as extension shortcuts
+/// ("site.<id>", Web Pages' pinned sites while it's installed) above them, in the sites' order. On the status bar left of
+/// its Extensions button while the pills are used instead. A click opens its page in a new tab beside the active one,
+/// its terminal tucked away (Ctrl-click: in the active tab, the Mac's ⌘-click); a right-click shows its menu.
 enum ExtensionTiles {
     struct Tile: Equatable {
         let id: String
         let name: String
+        /// A site's address ("" for an extension).
         let url: String
     }
 
-    /// In the sites' order: the first nearest the Extensions button.
     static func list() -> [Tile] {
-        guard WindowsExtensions.isInstalled(WindowsExtensions.webPages.id) else { return [] }
-        return WebPagesStore.sites.filter(\.pinned).map { Tile(id: "site.\($0.id)", name: $0.name, url: $0.url) }
+        var out = WindowsExtensions.catalog.filter { WindowsExtensions.isPinned($0.id) }.map { Tile(id: "ext.\($0.id)", name: $0.name, url: "") }
+        if WindowsExtensions.isInstalled(WindowsExtensions.webPages.id) {
+            out += WebShortcuts.pinned.map { Tile(id: "site.\($0.id)", name: $0.name, url: $0.url) }
+        }
+        return out
     }
 
-    /// Its icon in `r`: its first letter on a rounded square in the theme's accent (the Mac's, when it has no favicon).
+    /// Its icon in `r`: the extension's own (Web Pages' globe on its blue tile), or the site's favicon, else its first
+    /// letter on the accent.
     static func draw(_ t: Tile, _ p: PanelPaint, _ r: UIRect) {
-        let accent = TerminalPalette.accent
-        p.fill(r, accent, 1, radius: 3)
-        let letter = t.name.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "?"
-        let lum = (0.2126 * Float((accent >> 16) & 0xFF) + 0.7152 * Float((accent >> 8) & 0xFF) + 0.0722 * Float(accent & 0xFF)) / 255
-        let px: Float = 8.5, w = p.width(letter, pixels: px, semibold: true)
-        p.label(letter, UIRect(x: (r.x + (r.width - w) / 2).rounded(), y: r.y, width: w + 2, height: r.height), pixels: px, semibold: true,
-                color: lum > 0.6 ? 0x1A1A1A : 0xFFFFFF)
+        if t.id.hasPrefix("ext.") { return WebPagesIcon.draw(on: p.canvas, in: r) }
+        if let site = WebPagesStore.site(String(t.id.dropFirst(5))) { WebShortcuts.draw(site, on: p.canvas, in: r) } else { WebShortcuts.letter(t.name, on: p.canvas, in: r) }
     }
 
-    /// A tile's right-click menu: open it in a new tab or here, then Remove Extension Shortcut and Copy Address. Nil when
-    /// `id` isn't a pinned site.
-    static func menu(_ id: String, in window: TerminalWindow) -> [MenuItem]? {
+    /// An icon's right-click menu, as the Mac's: open in a new tab or here, then Remove Extension Shortcut and Copy
+    /// Address for a site, or `unpin` and Show in Extensions for an extension. Nil when `id` isn't an icon shown.
+    static func menu(_ id: String, in window: TerminalWindow, unpin: String) -> [MenuItem]? {
         guard let t = list().first(where: { $0.id == id }) else { return nil }
-        let site = String(id.dropFirst(5))
-        return [
+        var items: [MenuItem] = [
             .header(t.name),
-            MenuItem(title: "Open in New Tab", icon: 0xE8A7) { [weak window] in window?.openSiteShortcut(id, here: false) },
-            MenuItem(title: "Open Here", icon: 0xE8AD, shortcut: "Ctrl+Click") { [weak window] in window?.openSiteShortcut(id, here: true) },
+            MenuItem(title: "Open in New Tab", icon: 0xE8A7) { [weak window] in window?.openTile(id, here: false) },
+            MenuItem(title: "Open Here", icon: 0xE8AD, shortcut: "Ctrl+Click") { [weak window] in window?.openTile(id, here: true) },
             .separator,
-            MenuItem(title: "Remove Extension Shortcut", icon: 0xE77A) {
-                _ = WebPagesStore.update { sites in
-                    if let i = sites.firstIndex(where: { $0.id == site }) { sites[i].pinned = false }
-                }
-                TerminalWindow.allWindows.forEach { $0.agentsChanged() }
-            },
-            MenuItem(title: "Copy Address", icon: 0xE8C8) { [weak window] in window?.activePane.setClipboard(t.url) },
         ]
+        if id.hasPrefix("site.") {
+            let site = String(id.dropFirst(5))
+            items += [
+                MenuItem(title: "Remove Extension Shortcut", icon: 0xE77A) { WebShortcuts.setPinned(site, false) },
+                MenuItem(title: "Copy Address", icon: 0xE8C8) { [weak window] in window?.activePane.setClipboard(t.url) },
+            ]
+        } else {
+            let ext = String(id.dropFirst(4))
+            items += [
+                MenuItem(title: unpin, icon: 0xE77A) { WindowsExtensions.setPinned(ext, false) },
+                MenuItem(title: "Show in Extensions", icon: 0xEA86) { [weak window] in window?.showExtensions() },
+            ]
+        }
+        return items
     }
 }
