@@ -25,15 +25,17 @@ struct MenuItem {
     var fill: String?
     /// The keys that do the same, dim at the right, as the Mac's menus show them.
     var shortcut = ""
-    var run: () -> Void = {}
-    /// What it becomes while Alt is held, as the Mac's menus do with Option: another title and command.
-    var alternate: (title: String, run: () -> Void)?
     /// A picture drawn where the check would go (an extension's icon, a site's favicon), in that square, in pixels.
     var picture: ((Canvas, UIRect) -> Void)?
     /// What a Ctrl-click does instead (the Mac's ⌘-click): open it here rather than in a new tab.
     var ctrlRun: (() -> Void)?
     /// What a right-click does, the menu staying open and its rows made again (MenuModel.source): pin or unpin it.
     var secondaryRun: (() -> Void)?
+    // (Every closure stays before `run`: a trailing closure, `MenuItem(title: …) { … }`, is `run`, which Swift 5 matches to
+    // the last closure-typed property.)
+    var run: () -> Void = {}
+    /// What it becomes while Alt is held, as the Mac's menus do with Option: another title and command.
+    var alternate: (title: String, run: () -> Void)?
 
     static var separator: MenuItem { MenuItem(isEnabled: false, isSeparator: true) }
     static func header(_ title: String) -> MenuItem { MenuItem(title: title, isEnabled: false, isHeader: true) }
