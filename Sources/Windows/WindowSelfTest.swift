@@ -2243,6 +2243,8 @@ enum WindowSelfTest {
         steps.append(Step(name: "themes: back to the default", action: { pane.pressEnter() },
                           done: { TerminalPalette.background == 0x111312 && !window.isPaletteOpen }))
 
+        // The Extensions page, as the Mac's marketplace: install, open and uninstall (ExtensionsWindowTest.swift).
+        for e in extensionsWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: e.name, action: e.action, done: e.done)) }
         // Web Pages, the first extension (WebPagesWindowTest.swift).
         for web in webPagesWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: web.name, action: web.action, done: web.done)) }
         // The sidebar stepping aside for a page, its slide, highlight_tab and open_file (SidebarWindowTest.swift).
