@@ -493,8 +493,8 @@ final class AgentRailView: PageCanvas {
             let said = AgentWords.lead(p.info, pane: lp)
             let branch = lp.currentDirectory.flatMap { AgentWords.branch(of: $0) }
             // Its branch as a chip under its state, as a worker's is: a long branch name beside "Lead" ran over it.
-            y = row(id: id, name: "Lead", right: nil, status: said.text, dot: said.color, mark: .lead, branch: branch,
-                    tasks: tasks(of: lp), y: y, width: w, current: lp.tab === activeTab)
+            y = row(id: id, name: "Lead", right: nil, context: context(of: lp, counter: nil), status: said.text, dot: said.color, mark: .lead,
+                    branch: branch, tasks: tasks(of: lp), y: y, width: w, current: lp.tab === activeTab)
             for pane in lp.tab?.panes ?? [lp] { y = openedRows(pane, y: y, width: w) }
         }
 
@@ -518,7 +518,8 @@ final class AgentRailView: PageCanvas {
                 // made), the branch checked out there when that isn't the Lead's; nil when it works in the Lead's folder.
                 let ownBranch: String? = info.worktree == nil ? pane.currentDirectory.flatMap { AgentWords.branch(of: $0) }
                     .flatMap { b in b == leadBranch ? nil : b } : nil
-                y = row(id: id, name: info.name, right: right, status: said.text, dot: said.color, mark: .agent(AgentWords.running(pane)?.kind ?? .claude),
+                y = row(id: id, name: info.name, right: right, context: context(of: pane, counter: info.usage), status: said.text, dot: said.color,
+                        mark: .agent(AgentWords.running(pane)?.kind ?? .claude),
                         worker: info, branch: ownBranch, tasks: tasks(of: pane), y: y, width: w, current: t === activeTab)
                 for p in t.panes { y = openedRows(p, y: y, width: w) }
             }
@@ -695,7 +696,22 @@ final class AgentRailView: PageCanvas {
 
     /// A row: its mark, dot and name, what's on the right (lines changed, or how long), its state under
     /// the name, a worker's branch or files, then what it left running. The y after it.
-    private func row(id: String, name: String, right: [(String, NSColor)]?, status: String, dot: NSColor,
+    /// How full an agent's context is: the percent its Claude Code status line shows (read off its screen, as the chat
+    /// bar reads it), else the tokens its last turn read, from its transcript (`counter`, a worker's). Yellow from 60%,
+    /// red from 80%: it'll compact soon.
+    private func context(of pane: TerminalView, counter: ProjectUsage.Counter?) -> (String, NSColor)? {
+        let t = pane.terminal
+        if t.rows > 0 {
+            let rows = (max(0, t.cursorY - 3)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
+            if let pct = ChatLog.usage(rows)?.context {
+                return ("\(pct)% ctx", pct >= 80 ? th.ansi[1] : pct >= 60 ? th.yellow : th.dimText)
+            }
+        }
+        if let n = counter?.context, n > 0 { return (ProjectReports.tokens(n) + " ctx", th.dimText) }
+        return nil
+    }
+
+    private func row(id: String, name: String, right: [(String, NSColor)]?, context: (String, NSColor)? = nil, status: String, dot: NSColor,
                      mark: Mark?, worker: WorkerInfo? = nil, branch: String? = nil, tasks: [AgentTask],
                      y y0: CGFloat, width w: CGFloat, current: Bool = false) -> CGFloat {
         // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
@@ -719,7 +735,11 @@ final class AgentRailView: PageCanvas {
         var rightW: CGFloat = 0
         // The right column is for short things (+42 −7, 38s): one that would take more than ~40% of the row is left out
         // rather than run over the name.
-        if let right, right.reduce(0, { $0 + PageCanvas.textWidth($1.0, Self.monoFont) }) <= (w - Self.innerX - Self.nameX) * 0.4 {
+        // Its context after the rest ("48m · 34% ctx"), left out first when there isn't room.
+        let fits: ([(String, NSColor)]) -> Bool = { $0.reduce(0) { $0 + PageCanvas.textWidth($1.0, Self.monoFont) } <= (w - Self.innerX - Self.nameX) * 0.4 }
+        let withContext = context.map { (right.map { $0 + [(" · ", th.dimText.withAlphaComponent(0.6))] } ?? []) + [$0] }
+        let right = withContext.flatMap { fits($0) ? $0 : nil } ?? right
+        if let right, fits(right) {
             rightW = right.reduce(0) { $0 + PageCanvas.textWidth($1.0, Self.monoFont) }
             var x = w - Self.innerX - rightW
             for (s, c) in right {
