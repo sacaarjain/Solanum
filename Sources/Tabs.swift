@@ -896,7 +896,9 @@ final class BackgroundView: NSView {
 final class StatusBarView: NSView {
     static let height: CGFloat = 20
     /// How tall its buttons' hover boxes are, centered on its line (a little above its middle: see `centerY`).
-    private static let boxH: CGFloat = height - 3
+    private static let boxH: CGFloat = height - 5
+    /// Its icons' sizes, which the edge strip's are too: a symbol's, and a pinned extension's or site's.
+    static let symbolSize: CGFloat = 11, tileSide: CGFloat = 14
 
     var path: String? { didSet { if path != oldValue { toolTip = path; needsDisplay = true } } }
     /// "user@host" while the pane is in an ssh session.
@@ -949,7 +951,7 @@ final class StatusBarView: NSView {
     private var transfers: [ObjectIdentifier: String] = [:]
     private var transferRect: CGRect = .null
     /// A planet theme's planet, left of the theme name.
-    private static let planetSide: CGFloat = 16
+    private static let planetSide: CGFloat = 15
     /// A theme's own picture as its icon (see `ThemeIcon`), where the planet would be: a view, so a GIF plays.
     private lazy var themeIconView: ThemeIconImageView = {
         let v = ThemeIconImageView(frame: .zero)
@@ -1006,7 +1008,7 @@ final class StatusBarView: NSView {
     }
 
     /// Solanum Default's mark beside its name: the flower in outline, purple while the theme button is hovered.
-    private static let flowerSide: CGFloat = 16
+    private static let flowerSide: CGFloat = 15
 
     private func drawFlowerOutline(x: CGFloat) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
@@ -1104,7 +1106,7 @@ final class StatusBarView: NSView {
     /// color read far fainter than letters do, and nearly vanish on some themes.
     private var dimIcon: NSColor { Config.shared.theme.foreground.withAlphaComponent(0.75) }
 
-    private func symbol(_ name: String, _ color: NSColor, size: CGFloat = 11) -> NSImage? {
+    private func symbol(_ name: String, _ color: NSColor, size: CGFloat = symbolSize) -> NSImage? {
         let config = NSImage.SymbolConfiguration(pointSize: size, weight: .medium).applying(.init(paletteColors: [color]))
         return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
     }
@@ -1112,7 +1114,7 @@ final class StatusBarView: NSView {
     // Everything in the bar is centered on one line the way symbols and text share a line of text: a symbol by its
     // alignment rect (the cap-height box SF Symbols are drawn around, so a pencil poking out of a square or an
     // arrow hanging under a cloud doesn't shift the shape), a label by its capitals. No per-item nudging.
-    private var centerY: CGFloat { bounds.height / 2 - 1.5 }
+    private var centerY: CGFloat { bounds.height / 2 - 2.5 }
 
     /// Where to draw `img` at `x` so its alignment rect is centered on the bar's line.
     private func iconFrame(_ img: NSImage, x: CGFloat) -> NSRect {
@@ -1218,7 +1220,7 @@ final class StatusBarView: NSView {
                 var tx = ext - 2
                 for t in tiles {
                     tx -= 22
-                    let s: CGFloat = 14
+                    let s = Self.tileSide
                     _ = drawButton(.tile(t.id), at: tx, icon: "", color: dimIcon, iconSpace: 0)
                     if !measuring {
                         NSGraphicsContext.saveGraphicsState()
@@ -1332,7 +1334,7 @@ final class StatusBarView: NSView {
         func divider() {
             if !measuring {
                 th.border.setFill()
-                NSRect(x: x + 3, y: 6, width: 1, height: bounds.height - 11).fill()
+                NSRect(x: x + 3, y: centerY - 5.5, width: 1, height: 11).fill()
             }
             x += 9
         }
@@ -1398,7 +1400,7 @@ final class StatusBarView: NSView {
         /// One breadcrumb button: hover highlight, then the icon (if it's still to draw) and `label`.
         func button(_ label: String, path crumbPath: String, x: CGFloat, width w: CGFloat, bright: Bool) {
             let iconW = icon.map { $0.size.width + 4 } ?? 0
-            let r = NSRect(x: x - iconW, y: 2, width: w + iconW, height: bounds.height - 6)
+            let r = NSRect(x: x - iconW, y: 0, width: w + iconW, height: Self.boxH)
             let idx = crumbs.count
             crumbs.append((r, crumbPath, label))
             if hover == idx {

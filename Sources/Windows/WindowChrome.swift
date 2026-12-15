@@ -89,6 +89,8 @@ enum GitPart: Equatable { case branch, sync, changes, repos }
 
 /// The tab bar and status bar. One function for the window and for snapshots.
 struct WindowChrome {
+    /// The status bar's icons' sizes, which the edge strip's are too: a symbol's, and a pinned extension's or site's.
+    static let symbolSize: Float = 12, tileSide: Float = 14
     /// The active tab's shell, for the status bar's shell button (see Shells).
     var shell: ShellOption?
     let canvas: Canvas
@@ -603,7 +605,7 @@ struct WindowChrome {
         let themeWidth = width(of: themeName, pixels: 10.5 * scale, semibold: true)
         let right = layout.showsRightToggle ? layout.toggleRight.x - 8 * scale : layout.statusBar.maxX - 10 * scale
         let left = right - themeWidth - (showsThemeIcon ? 24 * scale : 4 * scale)
-        return UIRect(x: left, y: layout.statusBar.y, width: right - left + 4 * scale, height: layout.statusBar.height)
+        return UIRect(x: left, y: layout.statusLine.y, width: right - left + 4 * scale, height: layout.statusLine.height)
     }
 
     /// The Extensions button, just left of the theme's name, as on the Mac. Not while split, as the theme isn't, nor
@@ -668,7 +670,7 @@ struct WindowChrome {
     }
 
     private func half(_ column: Int) -> Half {
-        let bar = layout.statusBar, pixels = 12 * scale
+        let bar = layout.statusLine, pixels = 12 * scale
         let host = column == 0 ? sshHost : rightSSHHost, g = column == 0 ? git : rightGit
         let hostW: Float = host.map { (14 * scale).rounded() + 5 * scale + min(width(of: $0, pixels: pixels), 200 * scale) + 10 * scale } ?? 0
         let parts = gitWidths(g)
@@ -732,7 +734,7 @@ struct WindowChrome {
             }
         }
         if let d = h.dividerX, (column == 0 ? folder : rightFolder) != nil || !h.mirrored {
-            sol_canvas_fill_rect(canvas.raw, d.rounded(), layout.statusBar.y + 4 * scale, 1, layout.statusBar.height - 8 * scale, fg, 0.14)
+            sol_canvas_fill_rect(canvas.raw, d.rounded(), layout.statusLine.y + 4 * scale, 1, layout.statusLine.height - 8 * scale, fg, 0.14)
         }
     }
 
@@ -750,7 +752,7 @@ struct WindowChrome {
     private func crumbSpots(column: Int, themeX: Float) -> [(label: String, path: String, rect: UIRect, hit: UIRect)] {
         let folder = column == 0 ? self.folder : rightFolder, sshHost = column == 0 ? self.sshHost : rightSSHHost
         guard let folder else { return [] }
-        let h = half(column), bar = layout.statusBar, pixels = 12 * scale, limit = h.limit
+        let h = half(column), bar = layout.statusLine, pixels = 12 * scale, limit = h.limit
         // After the folder icon; over ssh there's none, as the host's name says where it is.
         let iconX = h.folderX
         var x = h.folderX + (sshHost == nil ? 23 : 4) * scale
@@ -787,7 +789,7 @@ struct WindowChrome {
     /// The Quantum Moon by the folder path, where it's clicked: in the left half's folder icon's place.
     func moonRect() -> UIRect? {
         guard moonByFolders else { return nil }
-        let bar = layout.statusBar, x = folderIconX(0) ?? half(0).folderX + 2 * scale
+        let bar = layout.statusLine, x = folderIconX(0) ?? half(0).folderX + 2 * scale
         return UIRect(x: x - 3 * scale, y: bar.y + scale, width: 22 * scale, height: bar.height - 2 * scale)
     }
 
@@ -799,8 +801,8 @@ struct WindowChrome {
     }
 
     private func drawStatusBar() {
-        let bar = layout.statusBar
-        sol_canvas_backdrop_rect(canvas.raw, bar.x, bar.y, bar.width, bar.height, TerminalPalette.chrome)
+        let whole = layout.statusBar, bar = layout.statusLine
+        sol_canvas_backdrop_rect(canvas.raw, whole.x, whole.y, whole.width, whole.height, TerminalPalette.chrome)
         let pixels = 12 * scale
 
         // The theme's name on the right, with its flower. While split, the right column's folder has that half.
@@ -817,13 +819,13 @@ struct WindowChrome {
             let ext = extensionsSpot()
             if ext.width > 0 {
                 if extensionsHovered { sol_canvas_fill_rounded(canvas.raw, ext.x, ext.y, ext.width, ext.height, 4 * scale, fg, 0.10) }
-                icon(0xEA86, ext, pixels: 12 * scale, color: extensionsHovered ? TerminalPalette.accent : nil, alpha: extensionsHovered ? 1 : 0.75)
+                icon(0xEA86, ext, pixels: Self.symbolSize * scale, color: extensionsHovered ? TerminalPalette.accent : nil, alpha: extensionsHovered ? 1 : 0.75)
             }
             // The pinned sites' icons left of it, with a line before the leftmost.
             let tiles = tileSpots()
             for (t, r) in tiles.tiles {
                 if tileHovered == t.id { sol_canvas_fill_rounded(canvas.raw, r.x, r.y, r.width, r.height, 4 * scale, fg, 0.10) }
-                let side = (14 * scale).rounded()
+                let side = (Self.tileSide * scale).rounded()
                 ExtensionTiles.draw(t, PanelPaint(canvas: canvas, scale: scale),
                                     UIRect(x: (r.x + (r.width - side) / 2).rounded(), y: (bar.midY - side / 2).rounded(), width: side, height: side))
             }
@@ -878,14 +880,14 @@ struct WindowChrome {
             let spots = crumbSpots(column: column, themeX: themeX)
             for (i, spot) in spots.enumerated() {
                 let last = i == spots.count - 1, hover = hoveredCrumb == offset + i
-                if hover { sol_canvas_fill_rounded(canvas.raw, spot.hit.x, spot.hit.y + 3 * scale, spot.hit.width, spot.hit.height - 6 * scale, 4 * scale, fg, 0.10) }
+                if hover { sol_canvas_fill_rounded(canvas.raw, spot.hit.x, spot.hit.y + scale, spot.hit.width, spot.hit.height - 2 * scale, 4 * scale, fg, 0.10) }
                 label(spot.label, UIRect(x: spot.rect.x, y: bar.y, width: spot.rect.width + 1, height: bar.height), pixels: pixels, alpha: last || hover ? 0.85 : 0.55)
                 if !last { label("›", UIRect(x: spot.rect.maxX + 3 * scale, y: bar.y, width: 8 * scale, height: bar.height), pixels: pixels, alpha: 0.4) }
             }
             if column == 0, let moon = moonRect() {
                 // The moon, in the folder's place.
                 if moonHovered { sol_canvas_fill_rounded(canvas.raw, moon.x, moon.y, moon.width, moon.height, 4 * scale, fg, 0.10) }
-                let side = (18 * scale).rounded()
+                let side = (16 * scale).rounded()
                 canvas.drawPlanet(.quantumMoon, UIRect(x: (moon.x + (moon.width - side) / 2).rounded(), y: (moon.y + (moon.height - side) / 2).rounded(), width: side, height: side))
             } else if let x = folderIconX(column) {
                 icon(Icon.folder, UIRect(x: x, y: bar.y, width: 16 * scale, height: bar.height), pixels: 12 * scale, alpha: 0.75)

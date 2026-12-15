@@ -24,7 +24,7 @@ final class EdgeStrip {
     private static let dot: Float = 8, step: Float = 17
     private static let count: Float = 10.5, countH: Float = 14
     /// The marks over the dots and the files' bar: their size, the square they're in, and the room down to what's under.
-    private static let markSize: Float = 13, markBox: Float = 18, markStep: Float = 25
+    private static let markSize: Float = WindowChrome.symbolSize, markBox: Float = 16, markStep: Float = 22
     private static let lineH: Float = 30
     /// How far a news line slides in from, and how long it takes.
     private static let slide: Float = 48, slideTime = 0.3
@@ -128,7 +128,7 @@ final class EdgeStrip {
     /// The room between two dots, and the extra between runs while the projects are open.
     private static let spotGap: Float = step - dot, runGap: Float = 5
     /// An icon at the foot, the square it's lit in, and the room between two.
-    private static let extIcon: Float = 18, extCell: Float = 22, extGap: Float = 4
+    private static let extIcon: Float = WindowChrome.tileSide, extCell: Float = 22, extGap: Float = 2
     static let extensionsButton = "extensions"
 
     /// The strip in `strip`, and the news over `terminal` (the focused tab's), unless a panel's open. `files`: the focused tab's latest prompt's changes, if they show.
@@ -175,11 +175,11 @@ final class EdgeStrip {
         var y = r.y + 8 * s
         // The agents' mark over the dots, as the pill has it.
         if agents {
-            PromptChangesPanel.sparkles(p, UIRect(x: cx - 8 * s, y: y + s, width: 16 * s, height: 16 * s), color: TerminalPalette.accent)
+            PromptChangesPanel.sparkles(p, UIRect(x: cx - 7 * s, y: y + s, width: 14 * s, height: 14 * s), color: TerminalPalette.accent)
             y += Self.markStep * s
         }
         // Room for the dots above the files' bar (and its mark) and the icons at the foot.
-        let budget = max(0, roomEnd - y - (files == nil ? 28 : 172) * s)
+        let budget = max(0, roomEnd - y - (files == nil ? 28 : 169) * s)
         let runs = agents ? AgentsRunning.runs(open: Self.allOpen || Self.folding.map { !$0.opening } == true) : []
         let open = Self.openness()
         let mine = here.map(ObjectIdentifier.init)

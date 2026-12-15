@@ -20,7 +20,7 @@ final class EdgeStripView: PageCanvas {
     private static let step: CGFloat = 17
     private static let countFont = NSFont.systemFont(ofSize: 10.5, weight: .bold)
     /// The marks over the dots and the files' bar: their size, the square they're in, and the room down to what's under.
-    private static let markSize: CGFloat = 13, markBox: CGFloat = 18, markStep: CGFloat = 25
+    private static let markSize: CGFloat = StatusBarView.symbolSize, markBox: CGFloat = 16, markStep: CGFloat = 22
 
     private let card = FrostedCard()
     private let summary = EdgeSummaryCanvas()
@@ -241,9 +241,9 @@ final class EdgeStripView: PageCanvas {
     // MARK: The extensions and the scrolling
 
     /// An extension's icon, the square it's lit in when pointed at, and the room between two.
-    private static let extIcon: CGFloat = 18
+    private static let extIcon: CGFloat = StatusBarView.tileSide
     private static let extCell: CGFloat = 22
-    private static let extGap: CGFloat = 4
+    private static let extGap: CGFloat = 2
     /// How far the scrolling part has scrolled down, and how tall it was when last drawn.
     private var scroll: CGFloat = 0
     private var contentH: CGFloat = 0
@@ -398,7 +398,7 @@ final class EdgeStripView: PageCanvas {
             extensionsButtonRect = button
             if !measuring {
                 if hover == id { fill(button, th.foreground.withAlphaComponent(isPressed(id) ? 0.2 : 0.12), radius: 5) }
-                symbol("puzzlepiece.extension", button, hover == id ? th.accent : th.dimText, size: Self.markSize, weight: .semibold)
+                symbol("puzzlepiece.extension", button, hover == id ? th.accent : th.dimText, size: Self.markSize, weight: .medium)
             }
             hit(NSRect(x: 0, y: button.minY - Self.extGap / 2, width: r.width, height: button.height + Self.extGap + 4), id) { [weak self] in self?.showExtensions() }
             y -= Self.extCell + Self.extGap
@@ -482,7 +482,7 @@ final class EdgeStripView: PageCanvas {
         var y: CGFloat = 8
         // The agents' mark over the dots, whichever agents they are: the sparkles, in the theme's accent.
         if !list.isEmpty {
-            if !measuring { symbol("sparkles", NSRect(x: cx - Self.markBox / 2, y: y, width: Self.markBox, height: Self.markBox), th.accent, size: Self.markSize, weight: .semibold) }
+            if !measuring { symbol("sparkles", NSRect(x: cx - Self.markBox / 2, y: y, width: Self.markBox, height: Self.markBox), th.accent, size: Self.markSize, weight: .medium) }
             y += Self.markStep
         }
         // Every dot, however many: past the room, the strip scrolls.
@@ -554,7 +554,7 @@ final class EdgeStripView: PageCanvas {
                 y += 11
             }
             // The files-changed pill's mark over the bar, as the pill had it.
-            if !measuring { symbol("doc.text.magnifyingglass", NSRect(x: cx - Self.markBox / 2, y: y, width: Self.markBox, height: Self.markBox), th.accent, size: Self.markSize, weight: .semibold) }
+            if !measuring { symbol("doc.text.magnifyingglass", NSRect(x: cx - Self.markBox / 2, y: y, width: Self.markBox, height: Self.markBox), th.accent, size: Self.markSize, weight: .medium) }
             y += Self.markStep
             let added = CGFloat(t.added), removed = CGFloat(t.removed)
             let bar = NSRect(x: cx - 2, y: y, width: 4, height: 42)

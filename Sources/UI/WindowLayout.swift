@@ -232,6 +232,8 @@ struct WindowLayout {
     }
 
     var statusBar: UIRect { UIRect(x: 0, y: height - statusBarHeight, width: width, height: statusBarHeight) }
+    /// What's in the status bar is centered on this: the bar, a point higher (the cards' gap over it counts too).
+    var statusLine: UIRect { UIRect(x: 0, y: statusBar.y - scale.rounded(), width: width, height: statusBarHeight) }
     /// The terminal, or the left column's when split.
     var terminal: UIRect {
         let right = isSplit ? divider : width - rightWidth - edgeWidth
@@ -249,7 +251,7 @@ struct WindowLayout {
     /// Inside the edge strip, when there's one.
     var rightSidebar: UIRect { UIRect(x: width - edgeWidth - rightWidth, y: tabBarHeight, width: rightWidth, height: terminal.height) }
     private var toggleSide: Float { (22 * scale).rounded() }
-    var toggleLeft: UIRect { UIRect(x: (8 * scale).rounded(), y: statusBar.y + scale, width: toggleSide, height: statusBarHeight - 2 * scale) }
+    var toggleLeft: UIRect { UIRect(x: (8 * scale).rounded(), y: statusLine.y + scale, width: toggleSide, height: statusBarHeight - 2 * scale) }
     /// The ssh hosts button, beside the left sidebar's switch, as on the Mac.
     var hostsButton: UIRect { UIRect(x: toggleLeft.maxX + (2 * scale).rounded(), y: toggleLeft.y, width: toggleSide, height: toggleLeft.height) }
     /// Windows only: the tab's shell, beside the ssh hosts button (see Shells). Zero wide where there's none.
@@ -262,7 +264,7 @@ struct WindowLayout {
         let b = hasShellButton ? shellButton : hostsButton
         return UIRect(x: b.maxX + (2 * scale).rounded(), y: toggleLeft.y, width: toggleSide, height: toggleLeft.height)
     }
-    var toggleRight: UIRect { UIRect(x: width - toggleSide - (8 * scale).rounded(), y: statusBar.y + scale, width: toggleSide, height: statusBarHeight - 2 * scale) }
+    var toggleRight: UIRect { UIRect(x: width - toggleSide - (8 * scale).rounded(), y: statusLine.y + scale, width: toggleSide, height: statusBarHeight - 2 * scale) }
 
     func part(atX x: Float, y: Float) -> WindowPart {
         if statusBar.contains(x, y) {
