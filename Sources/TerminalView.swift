@@ -1723,6 +1723,14 @@ final class TerminalView: NSView, TerminalDelegate {
     }
     private(set) var devPretendingClaude = false
 
+    /// Development aid (pretend-claude-off): the agent devPretendClaude pretended to run has ended.
+    func devStopPretending() {
+        devPretendingClaude = false
+        agent = nil
+        needsDisplay = true
+        updateChat()
+    }
+
     /// Lines (absolute) whose background of this color (packed) isn't painted: a prompt sent to Claude Code (see
     /// `drawPromptBands`).
     private var promptPlain: [Int: UInt32] = [:]
