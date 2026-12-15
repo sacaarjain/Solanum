@@ -60,7 +60,7 @@ final class AgentPageSession {
     private(set) var console = PageConsole()
     private(set) var network = PageNetwork()
     /// When it began: entries are timed from it.
-    let start = Date()
+    let began = Date()
     /// page_network keeps the bodies of requests made from now on.
     private(set) var bodies = false
     /// Requests in flight (any kind), and when the network last did something: for waiting until it's quiet.
@@ -123,7 +123,7 @@ final class AgentPageSession {
 
     func readConsole(all: Bool, levels: Set<String>?) -> (text: String, count: Int, missed: Int) {
         let r = console.read(all: all, levels: levels)
-        return (PageConsole.format(r.entries, since: start), r.entries.count, r.missed)
+        return (PageConsole.format(r.entries, since: began), r.entries.count, r.missed)
     }
 
     func readNetwork(all: Bool, filter: String?, failedOnly: Bool) -> (entries: [PageNetwork.Entry], missed: Int) {
@@ -340,7 +340,10 @@ final class AgentPageSession {
         }
         if got.entry.size == nil, let n = (p["encodedDataLength"] as? NSNumber)?.intValue, n > 0 { got.entry.size = n }
         // Its body, asked for: not a stream (server-sent events never end) nor a big download read twice.
-        guard got.wantsBody, !got.entry.mime.contains("event-stream"), (got.entry.size ?? 0) <= 5_000_000, let web else { return network.add(got.entry) }
+        guard got.wantsBody, !got.entry.mime.contains("event-stream"), (got.entry.size ?? 0) <= 5_000_000, let web else {
+            network.add(got.entry)
+            return
+        }
         let entry = got.entry
         web.devtools("Network.getResponseBody", ["requestId": id]) { [weak self] r in
             guard let self else { return }
@@ -735,7 +738,7 @@ extension Projects {
             }
             return agentPath(raw, for: caller(req))
         }
-        try? FileManager.default.createDirectory(atPath: AnyPath.parent(path), withIntermediateDirectories: true)
+        if let dir = AnyPath.parent(path) { try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true) }
         // A moment for what a page tool just did to be drawn (a parked page starts drawing now).
         pause(0.15)
 
@@ -1170,7 +1173,7 @@ extension Projects {
                                : "Bodies are no longer kept for this page; those kept so far stay.")
             }
         }
-        let start = onMain { r.session?.start ?? Date() }
+        let start = onMain { r.session?.began ?? Date() }
         if let raw = req.args["id"] {
             let n = (raw as? NSNumber)?.intValue ?? Int(String(describing: raw).trimmingCharacters(in: CharacterSet(charactersIn: "# ")))
             guard let n else { return ProjectTools.reply("id is a request's number from page_network's list (12, or #12).", error: true) }

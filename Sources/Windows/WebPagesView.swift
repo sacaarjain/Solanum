@@ -169,11 +169,16 @@ final class WebPagesView {
     var hostForTest: HWND? { view.flatMap { sol_webview_host($0) }.map { $0.assumingMemoryBound(to: HWND__.self) } }
 
     /// Holes in the page where the window draws a card over it (x, y, width, height, corner radius, in its pixels).
+    /// Called after every frame: nothing reaches WebView2 or Windows unless the holes changed since the last, and a page
+    /// nothing has been drawn over never gets a region at all.
     func cut(_ holes: [(rect: UIRect, radius: Float)]) {
         guard let view else { return }
         let flat = holes.flatMap { [$0.rect.x, $0.rect.y, $0.rect.width, $0.rect.height, $0.radius] }
+        guard flat != lastCut else { return }
+        lastCut = flat
         flat.withUnsafeBufferPointer { sol_webview_cut(view, $0.baseAddress, Int32(holes.count)) }
     }
+    private var lastCut: [Float] = []
     func place(_ r: UIRect) {
         if let view { sol_webview_resize(view, Int32(r.x.rounded()), Int32(r.y.rounded()), Int32(r.width.rounded()), Int32(r.height.rounded())) }
     }

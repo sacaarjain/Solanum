@@ -110,7 +110,7 @@ func agentPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots:
     step("(its handler saw it)", { call("page_eval", ["script": "window.keys.join(',')"]) }, done: { answered("a!") })
     step("the page never took the keyboard", done: { keyboardKept() })
     step("page_act fills, then waits", {
-        call("page_act", ["steps": [["action": "fill", "selector": "#field", "value": "typed"], ["action": "wait", "text": "Agent page test"]]])
+        call("page_act", ["steps": [["action": "fill", "selector": "#field", "value": "typed"], ["action": "wait", "text": "Agent page test"]] as [[String: Any]]])
     }, done: { answered("Filled input", "showed after") })
     step("page_screenshot pictures it", { call("page_screenshot") }, done: {
         guard answered("Pictured what shows of the page"), let r = reply, let m = r.text.range(of: #"in (.+\.png):"#, options: .regularExpression) else { return false }
@@ -120,7 +120,7 @@ func agentPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots:
     })
     step("and one element of it", { call("page_screenshot", ["selector": "#hov"]) }, done: { answered("Pictured #hov") })
     step("and all of it", { call("page_screenshot", ["full_page": true]) }, done: { answered("Pictured the whole page") })
-    step("page_perf watches it", { call("page_perf", ["seconds": 1, "actions": [["action": "click", "selector": "#count", "real": true]]]) },
+    step("page_perf watches it", { call("page_perf", ["seconds": 1, "actions": [["action": "click", "selector": "#count", "real": true] as [String: Any]]]) },
          done: { answered("Watched it for", "Frames:", "Main thread") })
     step("still without the keyboard", done: { keyboardKept() })
 
