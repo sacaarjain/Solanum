@@ -2344,7 +2344,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
 
     init(cwd: String?, restoring saved: WindowState? = nil) {
         let cfg = Config.shared
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.contentSize(columns: cfg.windowColumns, rows: cfg.windowRows)),
+        let window = TerminalNSWindow(contentRect: NSRect(origin: .zero, size: Self.contentSize(columns: cfg.windowColumns, rows: cfg.windowRows)),
                               styleMask: Self.styleMask, backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -5373,5 +5373,18 @@ final class PassThroughView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
         return hit === self ? nil : hit
+    }
+}
+
+/// Solanum's terminal windows. A Web Pages web view gets the keyboard here only when it may (PageWebView.mayTakeKeyboard):
+/// WebKit asks for it with makeFirstResponder, which would have the terminal resign before asking the web view, so a
+/// refusal anywhere later would still leave the window itself with the keyboard; refused here, nothing resigns.
+final class TerminalNSWindow: NSWindow {
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        if let w = responder as? PageWebView, w !== firstResponder {
+            w.logAsk()
+            if !w.mayTakeKeyboard { return false }
+        }
+        return super.makeFirstResponder(responder)
     }
 }

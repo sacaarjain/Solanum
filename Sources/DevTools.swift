@@ -1880,6 +1880,26 @@ enum SnapshotHelper {
                                 FileHandle.standardError.write("click on \(type(of: v))\n".data(using: .utf8)!)
                                 // A button's own press waits for a real release (its tracking loop): clicked as a click is.
                                 if let button = v as? NSButton { button.performClick(nil); return }
+                                // A web page's click is the application's current event, as a real one is (PageWebView takes
+                                // the keyboard only from the user's click), and is handled as a key window handles one: the
+                                // view takes the keyboard if it will, then gets the press. (A headless window is never key,
+                                // and AppKit's own handling would take the press as the one that only brings it forward.)
+                                var inWeb: NSView? = v
+                                while let x = inWeb, !(x is WKWebView) { inWeb = x.superview }
+                                if inWeb != nil {
+                                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                                        guard let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                         windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
+                                        NSApp.postEvent(e, atStart: true)
+                                        guard let got = NSApp.nextEvent(matching: type == .leftMouseDown ? .leftMouseDown : .leftMouseUp, until: .distantPast,
+                                                                        inMode: .default, dequeue: true) else { continue }
+                                        if type == .leftMouseDown {
+                                            if w.firstResponder !== v, v.acceptsFirstResponder { w.makeFirstResponder(v) }
+                                            v.mouseDown(with: got)
+                                        } else { v.mouseUp(with: got) }
+                                    }
+                                    return
+                                }
                                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                                     if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
                                                                   context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
