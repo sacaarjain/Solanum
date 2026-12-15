@@ -98,17 +98,42 @@ extension CoreSelfTest {
                 got = dump(fast)
                 want = dump(plain)
                 if wrapping.isEmpty, got != want { wrapping = "round \(round) to \(width)x\(height), \(firstDifference(got, want))" }
-                for q in ["session", "S", "Q", "k", "o-o", "t t", "日", "e"] {
-                    // The bar with toggles always makes a string of each line.
-                    let options = EditorFindOptions(matchCase: q.contains { $0.isUppercase })
-                    let want = try? TerminalSearch.matches(q, in: fast, scope: .all, options: options)
-                    if finding.isEmpty, TerminalSearch.matches(q, in: fast, scope: .all) != want { finding = "round \(round), \(q)" }
+                for q in ["session", "S", "Q", "k", "o-o", "t t", "x ", "  ", "日", "e"] {
+                    // As a regular expression, every line is made a string of.
+                    let matchCase = random(2) == 0, pattern = NSRegularExpression.escapedPattern(for: q)
+                    let want = try? TerminalSearch.matches(pattern, in: fast, scope: .all, options: EditorFindOptions(matchCase: matchCase, regex: true))
+                    let got = try? TerminalSearch.matches(q, in: fast, scope: .all, options: EditorFindOptions(matchCase: matchCase))
+                    if finding.isEmpty, got == nil || got != want { finding = "round \(round), \"\(q)\": \(got?.count ?? -1), not \(want?.count ?? -1)" }
                 }
             }
         }
         check("text printed in runs: anything, in any order", printing.isEmpty, printing)
         check("a resize that keeps lines: the same as wrapping each again", wrapping.isEmpty, wrapping)
         check("finding in plain lines: the same as in their strings", finding.isEmpty, finding)
+
+        // Lines at the edge of coming out as they went in, in the scrollback, to a width each way and to another height.
+        let kept: [(String, String)] = [
+            ("rows that fill the width", "0123456789\r\n01234567890123456789abc\r\n"),
+            ("a row running on into one since erased", "0123456789a\(e)1K\r\n0123456789ab\(e)1K\r\nx\r\n"),
+            ("wide characters at the edge", "abcdefgh日本\r\nabcdefghi日本\r\n日本語日本語\r\n"),
+            ("blanks with a color, a strike or a line under them", "ab\(e)44m   \(e)0m\r\nab\(e)9m   \(e)0m\r\nab\(e)4m   \(e)0m\r\nab   \r\n"),
+            ("marks and links", "e\u{301}abcdefghijk\r\n\u{1b}]8;;https://e.com\u{7}a link that wraps\u{1b}]8;;\u{7}\r\n"),
+            ("empty lines", "\r\n\r\na\r\n\r\n"),
+        ]
+        for (name, text) in kept {
+            var wrong = ""
+            for (cols, rows) in [(10, 6), (10, 2), (9, 3), (11, 3), (5, 3), (20, 3), (10, 12)] where wrong.isEmpty {
+                let fast = make(10, 3), plain = make(10, 3)
+                plain.wrapsEveryLine = true
+                for t in [fast, plain] {
+                    feedPlainly(t, Array((text + "1\r\n2\r\n3\r\n4").utf8))
+                    t.resize(cols: cols, rows: rows)
+                }
+                let got = dump(fast), want = dump(plain)
+                if got != want { wrong = "to \(cols)x\(rows), \(firstDifference(got, want))" }
+            }
+            check("a resize that keeps lines: \(name)", wrong.isEmpty, wrong)
+        }
 
         // A line pulled back onto the screen is written to there, while a scan may be reading it on another thread.
         let t = make(10, 3)
