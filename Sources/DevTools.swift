@@ -2478,6 +2478,8 @@ enum SnapshotHelper {
                     if action == "refresh-sidebar" { c.rootView.sidebar.refresh(nil) }
                     if action == "refresh-tab" { c.refreshTab(nil) }
                     if action == "glide-bottom" { pane.smoothScroll(to: 0) }
+                    // term-bench:<scroll|width|height|redraw|find>:<steps>: that, once per frame, then what each cost the app.
+                    if action.hasPrefix("term-bench:") { pane.devBench(action.split(separator: ":").dropFirst().map(String.init)) }
                     if action == "print-scroll" { FileHandle.standardError.write("scroll offset=\(pane.scrollOffset) shift=\(String(format: "%.1f", pane.scrollPixelShift))\n".data(using: .utf8)!) }
                     if action == "reopen-tab" { c.reopenClosedTab(nil) }
                     if action == "split-columns" { c.splitIntoColumns(nil) }
@@ -2989,5 +2991,43 @@ final class DevSampleSidebarView: NSView, ExtensionSidebarView {
             }
             (name as NSString).draw(at: NSPoint(x: r.minX + 8, y: r.minY + 3), withAttributes: [.font: font, .foregroundColor: th.foreground])
         }
+    }
+}
+
+extension TerminalView {
+    /// Scrolls, resizes, repaints or searches this pane step by step and prints the app's CPU time and instructions
+    /// for each (instructions barely move when the Mac is busy with something else).
+    func devBench(_ args: [String]) {
+        guard let what = args.first, let w = window, let steps = args.dropFirst().first.flatMap({ Int($0) }) else { return }
+        func used() -> (ms: Double, instructions: Double) {
+            var i = rusage_info_v4(), tb = mach_timebase_info_data_t()
+            mach_timebase_info(&tb)
+            withUnsafeMutablePointer(to: &i) { p in p.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { _ = proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) } }
+            return (Double(i.ri_user_time + i.ri_system_time) * Double(tb.numer) / Double(tb.denom) / 1e6, Double(i.ri_instructions) / 1e6)
+        }
+        let start = used(), size = w.frame.size
+        var slowest = 0.0
+        func step(_ n: Int) {
+            guard n < steps else {
+                w.setFrame(NSRect(origin: w.frame.origin, size: size), display: true)
+                let end = used()
+                FileHandle.standardError.write(String(format: "bench %@: %.2f ms, %.1f Minstr a step (slowest %.1f ms), %d lines\n", what, (end.ms - start.ms) / Double(steps),
+                                                      (end.instructions - start.instructions) / Double(steps), slowest, terminal.scrollback.count).data(using: .utf8)!)
+                return
+            }
+            let t = CACurrentMediaTime(), d = CGFloat(n % 40 < 20 ? n % 40 : 40 - n % 40) * 8
+            switch what {
+            case "scroll": scrollOffset = min(3 * n, maxScrollOffset); needsDisplay = true
+            case "width": w.setFrame(NSRect(x: 0, y: 0, width: size.width - d, height: size.height), display: true)
+            case "height": w.setFrame(NSRect(x: 0, y: 0, width: size.width, height: size.height - d), display: true)
+            case "find": performSearch(["s", "se", "ses", "sess"][n % 4])
+            default: needsDisplay = true
+            }
+            w.displayIfNeeded()
+            CATransaction.flush()
+            slowest = max(slowest, (CACurrentMediaTime() - t) * 1000)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { step(n + 1) }
+        }
+        step(0)
     }
 }
