@@ -38,9 +38,10 @@ func webPagesWindowTest(window: TerminalWindow, pane: TerminalPane, snapshots: S
     var captured: Int32?
 
     step("a server to load from", done: { server != nil })
-    step("Install from Extensions opens its page", {
+    step("Install from Extensions, then Open", {
         window.showExtensions()
         (pane.panel as? ExtensionsPanel)?.press("install:" + WindowsExtensions.webPages.id)
+        (pane.panel as? ExtensionsPanel)?.press("open:" + WindowsExtensions.webPages.id)
     }, done: { web != nil && WindowsExtensions.isInstalled("web-pages") && web?.state == .empty })
     step("with no sites, it says how to add one", done: { snapshot("web-empty.png") })
     step("Extensions lists it as installed", done: { window.installedExtensionItems().map(\.title) == ["Web Pages"] })
