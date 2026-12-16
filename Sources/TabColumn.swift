@@ -414,6 +414,7 @@ final class TabColumn: NSObject, TabOwner {
             p.letGo = ps.letGo ?? [:]
             p.setup = ps.setup ?? ""
             p.env = ps.env ?? [:]
+            p.restoreColors(ps.colors, workers: tabs.filter { $0.group === g }.compactMap { $0.worker?.name })
             g.project = p
             anyProject = true
         }

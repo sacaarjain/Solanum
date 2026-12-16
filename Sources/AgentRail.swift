@@ -528,7 +528,8 @@ final class AgentRailView: PageCanvas {
                     .flatMap { b in b == leadBranch ? nil : b } : nil
                 y = row(id: id, name: info.name, right: right, context: context(of: pane, counter: info.usage), status: said.text, dot: said.color,
                         mark: .agent(AgentWords.running(pane)?.kind ?? .claude),
-                        worker: info, branch: ownBranch, tasks: tasks(of: pane), y: y, width: w, current: t === activeTab, lit: t.attention)
+                        worker: info, color: p.info.colors[info.name].map(WorkerTint.color), branch: ownBranch, tasks: tasks(of: pane), y: y, width: w,
+                        current: t === activeTab, lit: t.attention)
                 for p in t.panes { y = openedRows(p, y: y, width: w) }
             }
         } else {
@@ -742,7 +743,7 @@ final class AgentRailView: PageCanvas {
     }
 
     private func row(id: String, name: String, right: [(String, NSColor)]?, context: (String, NSColor)? = nil, status: String, dot: NSColor,
-                     mark: Mark?, worker: WorkerInfo? = nil, branch: String? = nil, tasks: [AgentTask],
+                     mark: Mark?, worker: WorkerInfo? = nil, color: NSColor? = nil, branch: String? = nil, tasks: [AgentTask],
                      y y0: CGFloat, width w: CGFloat, current: Bool = false, lit: TabAttention? = nil) -> CGFloat {
         // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
         let lines = TaskLines.group(tasks.map { ($0.shown, $0.started) }).map { $0.shown() }
@@ -754,6 +755,8 @@ final class AgentRailView: PageCanvas {
         markCurrent(r, current: current, hovered: hover == id)
         if lit != nil, !measuring { markLit(r) }
         let nameY = y0 + 8, mid = y0 + 16
+        // A worker's own color: a line at the row's left, and its name (the dot stays its state's).
+        if let color { fill(NSRect(x: r.minX + 3, y: r.minY + 8, width: WorkerTint.lineWidth, height: h - 16), color, radius: WorkerTint.lineWidth / 2) }
         // The mark, then the state's dot (a ring while it waits on something, as on its tab).
         if !measuring {
             switch mark {
@@ -791,7 +794,7 @@ final class AgentRailView: PageCanvas {
             }
             rightW += 8
         }
-        text(name, Self.nameFont, th.foreground, x: Self.nameX, y: nameY, width: w - Self.innerX - Self.nameX - rightW)
+        text(name, Self.nameFont, color.map { WorkerTint.text($0, th) } ?? th.foreground, x: Self.nameX, y: nameY, width: w - Self.innerX - Self.nameX - rightW)
         if let lit { litNote(lit, x: Self.nameX, y: nameY + 19, width: w - Self.innerX - Self.nameX) }
         text(status, Self.lineFont, statusColor, x: Self.nameX, y: nameY + 19 + noteH, width: w - Self.innerX - Self.nameX)
         var ty = nameY + 38 + noteH
