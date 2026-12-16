@@ -23,7 +23,7 @@ func partPaintWindowTest(window: TerminalWindow) -> [(name: String, action: () -
         change()
         UpdateWindow(window.hwnd)
         guard window.terminalPaints > parts, window.paints - all == window.terminalPaints - parts else {
-            return "drew \(window.paints - all) frames, \(window.terminalPaints - parts) of them a terminal alone"
+            return "drew \(window.paints - all) frames, \(window.terminalPaints - parts) of them a terminal alone (\(window.wholeFrameReasonForTest))"
         }
         guard let part = window.pixelsForTest() else { return "the part can't be read" }
         window.redrawNowForTest()
@@ -104,6 +104,8 @@ func partPaintWindowTest(window: TerminalWindow) -> [(name: String, action: () -
     }, done: { home?.editors.isEmpty == true })
 
     step("split in two", {
+        // (Two columns beside a sidebar are narrow here; too narrow a terminal is never drawn alone.)
+        window.showLeftSidebarForTest(false)
         window.splitRight()
         other = window.activePane
     }, done: { window.isSplit && other?.atPrompt == true && other !== home && !ScrollBars.isAnimating })

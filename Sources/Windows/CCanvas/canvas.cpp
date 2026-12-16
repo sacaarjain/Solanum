@@ -2034,6 +2034,25 @@ int64_t sol_canvas_image_bytes(SolCanvas *canvas) {
     return bytes;
 }
 
+double sol_thread_ms(void) {
+    // A thread's times come in steps of 16 ms, its cycles don't: how many make a millisecond is found once, by spinning.
+    static double perMs = 0;
+    ULONG64 cycles = 0;
+    if (perMs == 0) {
+        LARGE_INTEGER frequency, start, now;
+        ULONG64 before = 0;
+        QueryPerformanceFrequency(&frequency);
+        QueryThreadCycleTime(GetCurrentThread(), &before);
+        QueryPerformanceCounter(&start);
+        do QueryPerformanceCounter(&now);
+        while ((now.QuadPart - start.QuadPart) * 20 < frequency.QuadPart);
+        QueryThreadCycleTime(GetCurrentThread(), &cycles);
+        perMs = static_cast<double>(cycles - before) / (static_cast<double>(now.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
+    }
+    QueryThreadCycleTime(GetCurrentThread(), &cycles);
+    return static_cast<double>(cycles) / perMs;
+}
+
 SolUsage sol_usage(void) {
     SolUsage out = {};
     const HANDLE process = GetCurrentProcess();
@@ -2050,22 +2069,7 @@ SolUsage sol_usage(void) {
         auto ms = [](const FILETIME &t) { return (static_cast<double>(t.dwHighDateTime) * 4294967296.0 + t.dwLowDateTime) / 10000.0; };
         out.processMs = ms(kernel) + ms(user);
     }
-    // A thread's times come in steps of 16 ms, its cycles don't: how many make a millisecond is found once, by spinning.
-    static double perMs = 0;
-    ULONG64 cycles = 0;
-    if (perMs == 0) {
-        LARGE_INTEGER frequency, start, now;
-        ULONG64 before = 0;
-        QueryPerformanceFrequency(&frequency);
-        QueryThreadCycleTime(GetCurrentThread(), &before);
-        QueryPerformanceCounter(&start);
-        do QueryPerformanceCounter(&now);
-        while ((now.QuadPart - start.QuadPart) * 20 < frequency.QuadPart);
-        QueryThreadCycleTime(GetCurrentThread(), &cycles);
-        perMs = static_cast<double>(cycles - before) / (static_cast<double>(now.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
-    }
-    QueryThreadCycleTime(GetCurrentThread(), &cycles);
-    out.threadMs = static_cast<double>(cycles) / perMs;
+    out.threadMs = sol_thread_ms();
     return out;
 }
 

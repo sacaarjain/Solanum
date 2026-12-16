@@ -1349,13 +1349,13 @@ final class TerminalWindow {
         guard split.showsTerminal || pane.editors.isEmpty else { return nil }
         let (x0, x1) = cardSpan(for: pane), top = split.editor.map { $0.maxY + split.bandHeight } ?? l.tabBarHeight
         let bottom = l.statusBar.y - (3 * scale).rounded()
-        guard x1 - x0 >= 280 * scale, bottom - top >= 80 * scale else { return nil }
+        guard x1 - x0 >= (pane.pickedCount > 1 ? 480 : 240) * scale, bottom - top >= 80 * scale else { return nil }
         return UIRect(x: x0, y: top, width: x1 - x0, height: bottom - top)
     }
 
     /// Something's over a terminal, or on its way there, that may go past its card: frames are whole meanwhile.
     private var terminalsCovered: Bool {
-        if !notices.isEmpty || reading != nil || edgeStrip.showsNews { return true }
+        if !notices.isEmpty || reading != nil || (showsEdgeStrip && edgeStrip.showsNews) { return true }
         if agentsPill.expanded || agentsPill.isAnimating || promptPanel.expanded || promptPanel.isAnimating { return true }
         if holdsSize || stripSlide != nil || groupMotion != nil || !tabMotions.isEmpty { return true }
         if tabSplitTarget != nil || editorDropColumn != nil || fileDragPoint != nil || stripPress?.dragging == true { return true }
@@ -1737,6 +1737,12 @@ final class TerminalWindow {
         return sol_canvas_read_window(canvas.raw, 0, 0, Int32(clientWidth), Int32(clientHeight), &pixels) >= 0 ? pixels : nil
     }
     var widthForTest: Int { clientWidth }
+    /// For tests: what keeps a terminal from being drawn alone, as the last whole frame has it.
+    var wholeFrameReasonForTest: String {
+        guard let last = lastWhole else { return "no whole frame yet" }
+        return "covered \(last.covered) then, \(terminalsCovered) now; the same outside \(last.outside == outside); "
+            + "cards \(last.cards.count); all due \(wholeDue); over it \(menu != nil || dialog != nil || palette != nil || sheet != nil); hovered \(hovered.map { "\($0)" } ?? "nothing")"
+    }
 
     /// Where the sidebars, a tab's files and each terminal are drawn as cards, as on the Mac: rounded, outlined, on the
     /// tab bar's color, with gaps between (the bands between columns and between files and terminal are those gaps).

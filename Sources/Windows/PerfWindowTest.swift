@@ -18,13 +18,13 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
         let wall = (now() - t) / Double(n), cpu = (sol_usage().threadMs - u) / Double(n)
         return "\(f(wall, 3)) ms each, \(f(cpu, 3)) of its thread's"
     }
-    /// A whole frame's pieces, over `n` of them: each piece's milliseconds on the clock, what it asked Direct2D for drawn
-    /// before the next began.
+    /// A whole frame's pieces, over `n` of them: each piece's milliseconds on the clock and of this thread's own work, what
+    /// it asked Direct2D for drawn before the next began. (Far more on the clock is waiting for the last frame.)
     func pieces(_ name: String, _ n: Int) {
         FrameTimes.start()
         for _ in 0..<n { window.redrawNowForTest() }
         FrameTimes.on = false
-        say("pieces of \(name)", FrameTimes.pieces.map { "\($0.name) \(f($0.ms / Double(n), 3))" }.joined(separator: "; "))
+        say("pieces of \(name)", FrameTimes.pieces.map { "\($0.name) \(f($0.ms / Double(n), 3)) (\(f($0.cpu / Double(n), 3)))" }.joined(separator: "; "))
     }
     func feed(_ p: TerminalPane?, _ text: String) { if let p { Array(text.utf8).withUnsafeBufferPointer { p.terminal.feed($0) } } }
     func select(_ p: TerminalPane?) { if let p, let i = window.panes.firstIndex(where: { $0 === p }) { window.selectTab(i) } }
@@ -116,6 +116,21 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
         }
         alone("a line of output") { home?.feedForTest("\u{1b}[12;3H\u{1b}[1;32moutput\u{1b}[0m \(window.paints)") }
         alone("the cursor's blink") { window.blinkForTest() }
+        // The space around the cards: its shape kept from frame to frame, or put together again each time (as a card that
+        // moves has it).
+        if let canvas = Canvas(width: 1200, height: 900, fontPixels: 15), sol_canvas_begin(canvas.raw, 0) >= 0 {
+            func frame(_ x: Float) {
+                let cards: [Float] = [x, 38, 220, 800, 232, 38, 600, 300, 232, 344, 600, 494]
+                sol_canvas_backdrop_frame(canvas.raw, 0, 38, 1200, 806, cards, 3, 8, 0x202020)
+            }
+            say("around the cards, its shape kept", time(300) { frame(6) })
+            var x: Float = 6
+            say("around the cards, put together again", time(300) {
+                x += 0.01
+                frame(x)
+            })
+            _ = sol_canvas_end(canvas.raw)
+        }
         let units = Array("Message 12: a tab's title".utf16), raw = window.canvas.raw
         say("a label measured", time(2000) { _ = sol_canvas_measure_label(raw, units, Int32(units.count), 12.5, 0) })
         say("the layout worked out", time(500) { _ = window.currentLayout })
@@ -131,6 +146,44 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
                 ended += now() - t
             }
             say("terminal alone, \(t.cols)x\(t.rows), on a bitmap", all + "; \(f(ended / 60, 3)) of it Direct2D's end")
+        }
+    }, done: { true })
+    step("the emulator alone", {
+        // 4 MB fed to a terminal of its own, with no window or shell, in pieces as the reading thread hands them over: as
+        // it is, and a character at a time, as before runs of plain text went in in one go (Terminal.printASCII). The
+        // line-drawing character set turns those off and changes nothing below "_", so the text is in capitals. The two
+        // take turns, so how fast this machine is doesn't matter.
+        func bytes(_ block: String) -> [UInt8] {
+            let b = Array((block + "\r\n").utf8)
+            return Array(repeating: b, count: 4 * 1_048_576 / b.count).flatMap { $0 }
+        }
+        func feeding(_ all: [UInt8], runs: Bool) -> Double {
+            let t = Terminal(cols: 120, rows: 30, scrollbackLimit: 10_000)
+            Array((runs ? "\u{1b}(B" : "\u{1b}(0").utf8).withUnsafeBufferPointer { t.feed($0) }
+            let start = now()
+            all.withUnsafeBufferPointer { b in
+                var i = 0
+                while i < b.count {
+                    let end = min(i + 16_384, b.count)
+                    t.feed(UnsafeBufferPointer(rebasing: b[i..<end]))
+                    i = end
+                }
+            }
+            return now() - start
+        }
+        let plain = (0..<120).map { i in (0..<12).map { "WORD\(i * $0 % 97) SOME" }.joined(separator: " ") }.joined(separator: "\r\n")
+        let inColor = (0..<120).map { i in
+            (0..<12).map { k in "\u{1b}[\(k % 3 == 0 ? "1;" : "")\(31 + (i + k) % 7)mWORD\(i * k % 97)\u{1b}[0m SOME" }.joined(separator: " ")
+        }.joined(separator: "\r\n")
+        for (name, text) in [("in colors", bytes(inColor)), ("plain", bytes(plain))] {
+            var with: [Double] = [], without: [Double] = []
+            for round in 0..<6 {
+                let a = feeding(text, runs: round % 2 == 0), b = feeding(text, runs: round % 2 != 0)
+                with.append(round % 2 == 0 ? a : b)
+                without.append(round % 2 == 0 ? b : a)
+            }
+            func list(_ v: [Double]) -> String { "\(f(v.sorted()[v.count / 2], 0)) ms (\(f(v.min() ?? 0, 0)) to \(f(v.max() ?? 0, 0)))" }
+            say("emulator alone, 4 MB \(name)", "\(list(with)) with runs of plain text in one go; \(list(without)) a character at a time")
         }
     }, done: { true })
     let big = folder + "\\big.txt"

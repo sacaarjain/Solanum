@@ -5,8 +5,8 @@ import Foundation
 /// drawn. On, what it asked Direct2D for is drawn before the next begins, so its time is its own.
 enum FrameTimes {
     static var on = false
-    /// Milliseconds on the clock in all, by piece, in the order they first came.
-    private(set) static var pieces: [(name: String, ms: Double)] = []
+    /// Milliseconds in all, on the clock and of this thread's own work, by piece, in the order they first came.
+    private(set) static var pieces: [(name: String, ms: Double, cpu: Double)] = []
 
     static func start() {
         pieces = []
@@ -16,11 +16,16 @@ enum FrameTimes {
     @discardableResult
     static func piece<T>(_ name: String, on canvas: Canvas? = nil, _ draw: () -> T) -> T {
         guard on else { return draw() }
-        let start = DispatchTime.now().uptimeNanoseconds
+        let start = DispatchTime.now().uptimeNanoseconds, work = sol_thread_ms()
         let out = draw()
         if let canvas { sol_canvas_flush(canvas.raw) }
-        let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
-        if let i = pieces.firstIndex(where: { $0.name == name }) { pieces[i].ms += ms } else { pieces.append((name, ms)) }
+        let cpu = sol_thread_ms() - work, ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        if let i = pieces.firstIndex(where: { $0.name == name }) {
+            pieces[i].ms += ms
+            pieces[i].cpu += cpu
+        } else {
+            pieces.append((name, ms, cpu))
+        }
         return out
     }
 }

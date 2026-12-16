@@ -215,6 +215,8 @@ typedef struct {
     double processMs, threadMs;
 } SolUsage;
 SolUsage sol_usage(void);
+/// Its `threadMs` alone: this thread's own work so far.
+double sol_thread_ms(void);
 
 /// Bitmap canvases only. `path` is NUL-terminated UTF-16.
 int32_t sol_canvas_save_png(SolCanvas *canvas, const uint16_t *path);
