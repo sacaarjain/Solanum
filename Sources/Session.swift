@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 // Session restore: windows, tabs, split layouts, working directories, tab names, groups and (optionally)
 // recent scrollback are saved to ~/.config/solanum/session.json on quit and periodically, and rebuilt on
@@ -121,6 +122,8 @@ struct WorkerState: Codable {
     var joined: Bool?
     /// Its reports and questions don't go to the Lead (the user's own worker).
     var quiet: Bool?
+    /// It works in a folder that was there before it: neither that nor its branch is the project's to remove.
+    var keepsFolder: Bool?
 }
 
 /// The right-hand column of a split window.
@@ -167,7 +170,9 @@ enum SessionStore {
         env["SOLANUM_SNAPSHOT"] == nil || env["SOLANUM_SESSION_FILE"] != nil
     }
 
-    private static var lastWritten: Data?
+    /// What's on file, as its hash (it can be several MB). Encoding, comparing and writing happen on `file`, in order.
+    private static var lastWritten: SHA256.Digest?
+    private static let file = DispatchQueue(label: "solanum.session", qos: .userInitiated)
 
     /// Set while quitting, after the last save: what closes on the way out doesn't change what's on file.
     private static var stopped = false
@@ -177,8 +182,74 @@ enum SessionStore {
     /// Nothing comes back: the tabs were closed one by one, or Restart Fresh was asked for.
     static func forget() {
         guard enabled, !stopped else { return }
-        lastWritten = nil
-        try? FileManager.default.removeItem(at: url)
+        finalSaves += 1
+        file.sync {
+            lastWritten = nil
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    // MARK: Panes' text
+
+    /// A pane's text as last read, and what the terminal was like then: reading it goes through every cell.
+    private final class SavedText {
+        var key = ""
+        var text = ""
+    }
+    private static let texts = NSMapTable<TerminalView, SavedText>.weakToStrongObjects()
+    /// Set while the autosave gathers what it has just read, a pane at a time.
+    private static var gathering = false
+    private static var readingAhead = false
+    /// Goes up when a closing window or quitting saves (or forgets) the session: an autosave under way then gives up,
+    /// rather than put what's been stopped since over it.
+    private static var finalSaves = 0
+
+    /// Everything that changes a terminal's text: output, a resize, clearing it, and while a command runs, the time (how
+    /// long it has run is kept with it).
+    private static func key(_ p: TerminalView) -> String {
+        let t = p.terminal
+        return "\(p.lastOutputAt.timeIntervalSinceReferenceDate) \(t.cols)x\(t.rows) \(t.scrollback.count) \(t.dropped) \(t.usingAlt) \(t.blocks.count) \(t.cursorX),\(t.cursorY)"
+            + (t.currentBlock?.state == .running ? " \(Date().timeIntervalSinceReferenceDate)" : "")
+    }
+
+    static func text(of p: TerminalView) -> String {
+        let saved = texts.object(forKey: p) ?? SavedText()
+        let now = key(p)
+        if saved.key == now || gathering && !saved.key.isEmpty { return saved.text }
+        saved.text = p.terminal.restorableText(maxLines: maxLines)
+        saved.key = now
+        texts.setObject(saved, forKey: p)
+        return saved.text
+    }
+
+    /// Dev aid (DevTools check-session-text): panes whose kept text isn't what reading them now gives.
+    static func devStale(_ windows: [TerminalWindowController]) -> (panes: Int, stale: Int) {
+        let panes = windows.flatMap(\.allTabs).flatMap(\.panes)
+        // (How long a command has run, read a moment apart, differs.)
+        func timeless(_ t: String) -> String { t.replacingOccurrences(of: "took=[0-9.]+", with: "", options: .regularExpression) }
+        return (panes.count, panes.filter { timeless(text(of: $0)) != timeless($0.terminal.restorableText(maxLines: maxLines)) }.count)
+    }
+
+    /// The autosave: reads the panes that changed one at a time, letting the app go on between them (all at once froze
+    /// it for a quarter of a second with 20 full tabs), then saves.
+    static func autosave(_ windows: @escaping () -> [TerminalWindowController]) {
+        guard enabled, !stopped, !readingAhead else { return }
+        readingAhead = true
+        let before = finalSaves
+        var left = !Config.shared.restoreScrollback ? [] : windows().flatMap(\.allTabs).flatMap(\.panes)
+            .filter { ($0.hasStarted || $0.restoredFrom == nil) && texts.object(forKey: $0)?.key != key($0) }
+        func next() {
+            guard finalSaves == before else { return readingAhead = false }
+            if let p = left.popLast() {
+                _ = text(of: p)
+                return DispatchQueue.main.async(execute: next)
+            }
+            readingAhead = false
+            gathering = true
+            save(windows())
+            gathering = false
+        }
+        next()
     }
 
     static func load() -> SessionState? {
@@ -191,18 +262,21 @@ enum SessionStore {
     /// With no windows open there's nothing to save: the last ones closed stay on file, to come back.
     static func save(_ windows: [TerminalWindowController], sync: Bool = false) {
         guard enabled, !stopped, !windows.isEmpty else { return }
+        if sync { finalSaves += 1 }
         let state = SessionState(windows: windows.map(\.sessionState))
-        guard let data = try? JSONEncoder().encode(state), data != lastWritten else { return }
-        lastWritten = data
         let target = url
         let write = {
+            guard let data = try? JSONEncoder().encode(state) else { return }
+            let hash = SHA256.hash(data: data)
+            guard hash != lastWritten else { return }
+            lastWritten = hash
             try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             // Scrollback can contain anything that was printed, so keep the file private to the user.
             if FileManager.default.createFile(atPath: target.path, contents: data, attributes: [.posixPermissions: 0o600]) == false {
                 try? data.write(to: target, options: .atomic)
             }
         }
-        if sync { write() } else { DispatchQueue.global(qos: .utility).async(execute: write) }
+        if sync { file.sync(execute: write) } else { file.async(execute: write) }
     }
 }
 
@@ -271,7 +345,7 @@ extension TabSession {
         if let w = worker {
             state.worker = WorkerState(name: w.name, task: w.task, branch: w.worktree?.branch, folder: w.worktree?.folder, base: w.worktree?.base,
                                        claims: w.claims.isEmpty ? nil : w.claims, session: w.session, index: w.index, joined: w.joined ? true : nil,
-                                       quiet: w.reports ? nil : true)
+                                       quiet: w.reports ? nil : true, keepsFolder: w.keepsFolder ? true : nil)
         }
         if let o = opener {
             // What it was running (or was about to, not shown since it came back), not an ssh login or an agent.
@@ -297,7 +371,7 @@ extension TabSession {
                 if !Config.shared.restoreScrollback { saved.text = nil }
                 return .pane(saved)
             }
-            let text = Config.shared.restoreScrollback ? t.terminal.restorableText(maxLines: SessionStore.maxLines) : nil
+            let text = Config.shared.restoreScrollback ? SessionStore.text(of: t) : nil
             let ssh = t.remote != nil ? t.terminal.sshArgs.flatMap { $0.isEmpty ? nil : $0 } : nil
             // Also while the agent's continue command is still waiting for the new shell's first prompt.
             let waiting = t.pendingCommand != nil ? t.restoredFrom.flatMap { $0.agent ?? ($0.claude == true ? "claude" : nil) } : nil

@@ -234,6 +234,10 @@ final class GitCommitBox: NSView, NSTextViewDelegate {
 
 /// The commit message: a placeholder while empty, ⌘↩ commits.
 final class CommitMessageView: NSTextView {
+    /// Focused, it hears every move of the mouse in the window, and would set its I-beam over whatever's there.
+    override func mouseMoved(with e: NSEvent) { if isUnderPointer(e) { super.mouseMoved(with: e) } }
+    override func cursorUpdate(with e: NSEvent) { if isUnderPointer(e) { super.cursorUpdate(with: e) } }
+
     var placeholder: NSAttributedString?
     var onCommitKey: (() -> Void)?
     /// It took the focus (true) or let it go.

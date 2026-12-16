@@ -1,7 +1,7 @@
 import Foundation
 
-/// Which tab close_tab closes, the same on the Mac and Windows: one the caller opened or, for a project's Lead, any in
-/// its project: those its workers opened, those the user put in its group, and a worker it let go and what that opened.
+/// Which tab close_tab closes or read_tab reads, the same on the Mac and Windows: one the caller opened or, for a
+/// project's Lead, any in its project: those its workers opened, those the user put in its group, and a worker it let go and what that opened.
 enum ProjectTabs {
     struct Tab {
         /// Its id from open_tab (tab-3), if an agent opened it.
@@ -21,8 +21,10 @@ enum ProjectTabs {
         func matches(_ key: String) -> Bool { id == key || worker == key || title.caseInsensitiveCompare(key) == .orderedSame }
     }
 
-    /// The tab `key` names, by its place in `tabs` (every tab open), or why it can't be closed.
-    static func toClose(_ key: String?, in tabs: [Tab], leads: Bool) -> Result<Int, ProjectTools.ProjectError> {
+    enum Use: String { case close, read }
+
+    /// The tab `key` names, by its place in `tabs` (every tab open), or why the caller can't `use` it.
+    static func find(_ key: String?, in tabs: [Tab], leads: Bool, to use: Use) -> Result<Int, ProjectTools.ProjectError> {
         let k = (key ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !k.isEmpty else { return .failure(.init("Say which tab: its id from open_tab, or its name.")) }
         let mine = tabs.indices.filter { tabs[$0].mine }
@@ -33,19 +35,19 @@ enum ProjectTabs {
         let found = named.isEmpty ? project.filter { tabs[$0].matches(k) } : named
         if found.count > 1 {
             let ids = found.compactMap { tabs[$0].id }
-            return .failure(.init("\(found.count) tabs in your project are called \(k)." + (ids.isEmpty ? " Ask the user which to close." : " Say which by its id: \(ids.joined(separator: ", ")).")))
+            return .failure(.init("\(found.count) tabs in your project are called \(k)." + (ids.isEmpty ? " Ask the user which to \(use.rawValue)." : " Say which by its id: \(ids.joined(separator: ", ")).")))
         }
         if let i = found.first {
-            guard tabs[i].needsDiscard else { return .success(i) }
+            guard use == .close, tabs[i].needsDiscard else { return .success(i) }
             let w = tabs[i].worker ?? k
             return .failure(.init("\(k) is your worker \"\(w)\"'s own tab: discard_worker \(w) closes it, with its worktree and branch (merge_worker first, to keep its work)."))
         }
         if tabs.contains(where: { $0.matches(k) }) {
-            return .failure(.init(leads ? "\(k) isn't in your project: you can close the tabs you opened and any in your project."
-                                        : "\(k) isn't a tab you opened: you can only close the tabs you opened (open_tab)."))
+            return .failure(.init(leads ? "\(k) isn't in your project: you can \(use.rawValue) the tabs you opened and any in your project."
+                                        : "\(k) isn't a tab you opened: you can only \(use.rawValue) the tabs you opened (open_tab)."))
         }
-        let list = (mine + project.filter { !tabs[$0].needsDiscard }).map { tabs[$0].name }
-        return .failure(.init("There's no tab \(k) open." + (list.isEmpty ? " You have none to close." : " You can close: " + list.joined(separator: ", ") + ".")))
+        let list = (mine + project.filter { use == .read || !tabs[$0].needsDiscard }).map { tabs[$0].name }
+        return .failure(.init("There's no tab \(k) open." + (list.isEmpty ? " You have none to \(use.rawValue)." : " You can \(use.rawValue): " + list.joined(separator: ", ") + ".")))
     }
 
     /// For a Lead whose worker has gone: the tabs that worker opened, still open. Empty: none.

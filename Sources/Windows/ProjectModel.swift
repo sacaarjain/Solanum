@@ -160,7 +160,7 @@ enum ProjectBook {
 }
 
 /// Who opened a tab (open_tab): the agent's pane (by its id), the id the tools know the tab by, and when. Only that
-/// agent can type into or read it, and it or its project's Lead close it; the Agents side lists it under that agent.
+/// agent can type into it, and it or its project's Lead read or close it; the Agents side lists it under that agent.
 final class TabOpener {
     let pane: String
     let id: String

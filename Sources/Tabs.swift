@@ -1475,14 +1475,44 @@ final class StatusBarView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        trackPointer([.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways])
+    }
+
+    /// AppKit picks the pointer again by itself (whenever any view's cursor rects change, such as the edge strip's as
+    /// agents work). With only mouse moves to say so, the bar lost its hand until the next one: it flickered.
+    override func cursorUpdate(with e: NSEvent) { setPointer(e) }
+
+    /// How far from a button, left or right, still counts as on it: enough to meet its neighbor halfway, across the "›"
+    /// between two folders.
+    private static let reach: CGFloat = 8
+
+    /// Which of `rects` the pointer at `x` is on: the one it's in, else the nearest within reach.
+    static func nearest(_ x: CGFloat, in rects: [NSRect]) -> Int? {
+        let away = rects.map { $0.isEmpty ? .infinity : max($0.minX - x, x - $0.maxX, 0) }
+        guard let i = away.indices.min(by: { away[$0] < away[$1] }), away[i] <= reach else { return nil }
+        return i
+    }
+
+    /// The folder or button at `p`, over the bar's whole height and with no gaps between neighbors: the pointer blinked to
+    /// an arrow, and the highlight went off, in the couple of points between two icons.
+    private func spot(at p: NSPoint) -> (crumb: Int?, button: Int?) {
+        guard bounds.contains(p), let i = Self.nearest(p.x, in: crumbs.map(\.rect) + buttons.map(\.rect)) else { return (nil, nil) }
+        return i < crumbs.count ? (i, nil) : (nil, i - crumbs.count)
+    }
+
+    /// A hand over what takes a click, an arrow over the rest; nothing off the bar, or under something over it.
+    /// (No cursor rects here: AppKit sets an arrow each time the pointer leaves one, before the next one's shape.)
+    private func setPointer(_ e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        guard bounds.contains(p), isUnderPointer(e) else { return }
+        let at = spot(at: p)
+        (at.crumb != nil || at.button != nil ? NSCursor.pointingHand : NSCursor.arrow).set()
     }
 
     override func mouseMoved(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
-        let h = crumbs.firstIndex { $0.rect.contains(p) }
-        let hb = buttons.first { $0.rect.contains(p) }?.kind
+        let at = spot(at: p), h = at.crumb
+        let hb = at.button.map { buttons[$0].kind }
         if h != hover || hb != hoverButton {
             hover = h
             hoverButton = hb
@@ -1500,9 +1530,7 @@ final class StatusBarView: NSView {
             }
             needsDisplay = true
         }
-        // Only over the bar: its tracking area follows its visible rect, which runs on over the whole window where
-        // nothing clips it, and an arrow set there fought the pointer of whatever was under it (a web page's hand).
-        if bounds.contains(p) { (h != nil || hb != nil ? NSCursor.pointingHand : NSCursor.arrow).set() }
+        setPointer(e)
     }
 
     override func mouseExited(with e: NSEvent) {
@@ -1511,7 +1539,8 @@ final class StatusBarView: NSView {
         reposHoverTimer = nil
         hover = nil
         hoverButton = nil
-        NSCursor.arrow.set()
+        // Not when it's still on the bar (its tracking area replaced under it).
+        if !bounds.contains(convert(e.locationInWindow, from: nil)) { NSCursor.arrow.set() }
         needsDisplay = true
     }
 
@@ -1525,7 +1554,7 @@ final class StatusBarView: NSView {
 
     override func mouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
-        if let b = buttons.first(where: { $0.rect.contains(p) }) {
+        if let b = spot(at: p).button.map({ buttons[$0] }) {
             let at = NSPoint(x: b.rect.minX, y: b.rect.minY - 2)
             switch b.kind {
             case .sidebar: onToggleFileSidebar?()
@@ -1547,7 +1576,7 @@ final class StatusBarView: NSView {
             }
             return
         }
-        guard let i = crumbs.firstIndex(where: { $0.rect.contains(p) }) else { return }
+        guard let i = spot(at: p).crumb else { return }
         let crumb = crumbs[i]
         // ⌃-click: the context menu (Copy Path), as a right-click shows it.
         if e.modifierFlags.contains(.control) { return super.mouseDown(with: e) }
@@ -1631,12 +1660,12 @@ final class StatusBarView: NSView {
     /// extension's or site's icon: its menu (open here or in a new tab, unpin).
     override func menu(for event: NSEvent) -> NSMenu? {
         let p = convert(event.locationInWindow, from: nil)
-        if let b = buttons.first(where: { $0.rect.contains(p) }), case .tile(let id) = b.kind,
+        if let b = spot(at: p).button.map({ buttons[$0] }), case .tile(let id) = b.kind,
            let items = ExtensionTiles.menu(id, in: window?.windowController as? TerminalWindowController, unpin: "Unpin") {
             ThemedDropdown.show(items, under: self, rect: b.rect, minWidth: 220, searchable: false)
             return nil
         }
-        guard let crumb = crumbs.first(where: { $0.rect.contains(p) }) else { return nil }
+        guard let crumb = spot(at: p).crumb.map({ crumbs[$0] }) else { return nil }
         ThemedDropdown.show(contextMenu(crumb.path), at: p, in: self)
         return nil
     }
@@ -2060,6 +2089,15 @@ final class WindowRootView: NSView {
         }
     }
     private var splitObserver: NSObjectProtocol?
+
+    /// Held strongly, the last squared card kept a closed window's terminal (and its scrollback) for good.
+    deinit {
+        for o in backdropObservers {
+            NotificationCenter.default.removeObserver(o)
+            NSWorkspace.shared.notificationCenter.removeObserver(o)
+        }
+        for o in [splitObserver, squared?.observer] { if let o { NotificationCenter.default.removeObserver(o) } }
+    }
     /// The pointer is where two dividers meet, showing the move cursor (see `SashJunction`).
     var overJunction = false
 
@@ -2263,8 +2301,8 @@ final class WindowRootView: NSView {
             }
             squared = square.map { v in
                 v.postsFrameChangedNotifications = true
-                return (v, NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: v, queue: nil) { _ in
-                    Cards.refreshMask(v)
+                return (v, NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: v, queue: nil) { [weak v] _ in
+                    if let v { Cards.refreshMask(v) }
                 })
             }
         }
@@ -2396,6 +2434,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
 
     deinit {
         if let o = configObserver { NotificationCenter.default.removeObserver(o) }
+        if let o = themeFadeObserver { NotificationCenter.default.removeObserver(o) }
         if let o = extensionSidebarObserver { NotificationCenter.default.removeObserver(o) }
     }
 
@@ -5127,15 +5166,13 @@ final class TabBarView: NSView, NSTextFieldDelegate {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect, .cursorUpdate],
-                                       owner: self))
+        trackPointer([.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways])
     }
 
     /// A pointing hand over the flower (it opens Settings), the arrow elsewhere: without this the strip keeps
     /// whatever cursor the view below set, such as the terminal's I-beam.
     private func updateCursor(at p: NSPoint) {
-        // Only over the bar (see StatusBarView.mouseMoved): below it, the terminals and pages pick their own pointer.
+        // Only over the bar: below it, the terminals and pages pick their own pointer.
         guard bounds.contains(p) else { return }
         if let ed = editor, ed.frame.contains(p) { return }  // renaming a tab: the field's I-beam
         (flowerRect.contains(p) ? NSCursor.pointingHand : NSCursor.arrow).set()

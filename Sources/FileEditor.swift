@@ -325,7 +325,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
             for name in [NSApplication.didBecomeActiveNotification, .solanumFileSaved, .solanumGitStatusChanged, .solanumFilesChanged] {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                     guard let self, note.name == NSApplication.didBecomeActiveNotification || note.object as AnyObject? === self.fs else { return }
-                    if note.name != .solanumFilesChanged { self.refreshGitChanges() }
+                    if note.name != .solanumFilesChanged { self.refreshWhenShown() }
                     self.checkExists()
                     // In case an event was missed.
                     if note.name == NSApplication.didBecomeActiveNotification { self.syncWithDisk() }
@@ -339,7 +339,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
             for name in [NSApplication.didBecomeActiveNotification, .solanumFileSaved] + (mode == .status ? [.solanumGitStatusChanged] : []) {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                     guard let self, self.mode == .status || note.name != .solanumFileSaved || note.userInfo?["path"] as? String == self.path else { return }
-                    self.load()
+                    self.refreshWhenShown()
                 })
             }
         }
@@ -379,6 +379,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         }
         // Coming back to the file: catch up straight away (over ssh, the watch's first report does).
         if window != nil { syncWithDisk() }
+        if window != nil, staleInBackground { refreshWhenShown() }
     }
 
     deinit {
@@ -386,6 +387,15 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         existsTimer?.invalidate()
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         if let dir = mediaCopy?.deletingLastPathComponent() { try? FileManager.default.removeItem(at: dir) }
+    }
+
+    private var staleInBackground = false
+    /// Asks git again (a file's mark, a diff, a graph) now, or once it's shown when it's in a tab nobody's looking at:
+    /// coming back to Solanum started a process or more for every one open.
+    private func refreshWhenShown() {
+        staleInBackground = window == nil
+        guard !staleInBackground else { return }
+        if mode == .file { refreshGitChanges() } else { load() }
     }
 
     /// Whether git has changes for this file on disk, for the header's Working Tree button. Off outside a repository.
@@ -2496,12 +2506,12 @@ final class EditorTextView: NSTextView, NSLayoutManagerDelegate {
 
     override func mouseMoved(with e: NSEvent) {
         if coveredBy?(e.locationInWindow) == true { return NSCursor.pointingHand.set() }
-        super.mouseMoved(with: e)
+        if isUnderPointer(e) { super.mouseMoved(with: e) }
     }
 
     override func cursorUpdate(with e: NSEvent) {
         if coveredBy?(e.locationInWindow) == true { return NSCursor.pointingHand.set() }
-        super.cursorUpdate(with: e)
+        if isUnderPointer(e) { super.cursorUpdate(with: e) }
     }
 
     /// What Tab inserts and how wide a level is (see `FileEditorView.updateIndentation`).

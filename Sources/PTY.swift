@@ -14,6 +14,12 @@ final class PTYProcess {
     private var readSource: DispatchSourceRead?
     private var procSource: DispatchSourceProcess?
     private var buffer = [UInt8](repeating: 0, count: 256 * 1024)
+    /// Read but not yet taken by the main thread, under `pendingLock`.
+    private var pending = Data()
+    private var handingOver = false, readingPaused = false
+    private let pendingLock = NSLock()
+    /// The emulator gets through this much in a few milliseconds, well within a frame.
+    private static let maxPending = 256 * 1024
     private var finished = false
     private var closed = false
 
@@ -37,9 +43,15 @@ final class PTYProcess {
         let cDir = strdup(cwd ?? NSHomeDirectory())
         let cHome = strdup(NSHomeDirectory())
 
+        // Everything Solanum has open is closed in the child, or the shell would hold on to it: a git command running
+        // just then has its pipes in there, and whoever reads them would wait for the shell to exit, not just for git.
+        let descriptors = min(getdtablesize(), 4096)
+
         var master: Int32 = -1
         let child = forkpty(&master, nil, &t, &ws)
         if child == 0 {
+            var d: Int32 = 3
+            while d < descriptors { close(d); d += 1 }
             if chdir(cDir) != 0 { _ = chdir(cHome) }
             execve(cExe, argv, envp)
             _exit(127)
@@ -95,13 +107,16 @@ final class PTYProcess {
             guard let self else { return }
             let n = self.buffer.withUnsafeMutableBytes { read(self.fd, $0.baseAddress, $0.count) }
             if n > 0 {
-                let data = Data(self.buffer[0..<n])
-                // Pause reading until the main thread has consumed this chunk (back-pressure keeps the UI responsive).
-                src.suspend()
-                DispatchQueue.main.async {
-                    self.onData?(data)
-                    src.resume()
-                }
+                // A read brings about 1 KB at most, so while the main thread is busy what's read next joins what it
+                // hasn't taken yet: one trip to it for each read made a long cat spend most of its time waiting.
+                self.pendingLock.lock()
+                self.buffer.withUnsafeBytes { self.pending.append($0.baseAddress!.assumingMemoryBound(to: UInt8.self), count: n) }
+                let handOver = !self.handingOver
+                self.handingOver = true
+                // Reading pauses at this much until the main thread catches up (back-pressure keeps the UI responsive).
+                if self.pending.count >= PTYProcess.maxPending { self.readingPaused = true; src.suspend() }
+                self.pendingLock.unlock()
+                if handOver { DispatchQueue.main.async { self.takePending(src) } }
             } else if n == 0 || (errno != EAGAIN && errno != EINTR) {
                 src.cancel()
                 DispatchQueue.main.async { self.handleExit() }
@@ -122,6 +137,19 @@ final class PTYProcess {
         }
         ps.resume()
         procSource = ps
+    }
+
+    /// Main thread: everything read since the last time, in one piece.
+    private func takePending(_ src: DispatchSourceRead) {
+        pendingLock.lock()
+        let data = pending
+        pending = Data()
+        handingOver = false
+        let paused = readingPaused
+        readingPaused = false
+        pendingLock.unlock()
+        onData?(data)
+        if paused { src.resume() }
     }
 
     private func handleExit() {

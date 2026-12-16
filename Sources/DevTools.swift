@@ -135,6 +135,13 @@ enum SelfTest {
                 }
                 check("reports: a merge that stops is undone", !failed.ok && Projects.sh("git status --porcelain", in: repo).out.isEmpty
                       && !fm.fileExists(atPath: repo + "/.git/MERGE_HEAD"), failed.err)
+                // A worktree that Solanum didn't make, and its branch, stay whatever asks.
+                let theirs = repo + "-theirs"
+                _ = Projects.sh("git worktree add -q -b theirs '\(theirs)'", in: repo)
+                let refused = Projects.sh(ProjectReports.discardScript(branch: "theirs"), in: repo)
+                check("reports: a checkout of the user's is never removed", !refused.ok && fm.fileExists(atPath: theirs + "/app")
+                      && Projects.sh("git branch", in: repo).out.contains("theirs"), refused.err)
+                _ = Projects.sh("git worktree remove --force '\(theirs)'", in: repo)
                 let gone = Projects.sh(ProjectReports.discardScript(branch: second?.branch ?? ""), in: repo)
                 check("reports: discarded, its commit said", gone.ok && gone.out.count >= 7 && !fm.fileExists(atPath: second?.folder ?? "/")
                       && !Projects.sh("git branch", in: repo).out.contains("docs-2"), gone.err)
@@ -389,6 +396,22 @@ enum SelfTest {
             do {
                 // Cursor rects that never overlap (where they did, the pointer flickered between a hand and an arrow).
                 let r = NSRect(x: 0, y: 0, width: 100, height: 30)
+                // A view's tracking stays on it, though nothing clips it (its visible rect is then its whole superview).
+                let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300)), bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 400, height: 20))
+                root.addSubview(bar)
+                bar.updateTrackingAreas()
+                bar.updateTrackingAreas()
+                let areas = bar.trackingAreas.filter { $0.owner === bar }
+                check("cursor: the bottom bar is asked for the pointer, over itself only",
+                      areas.count == 1 && areas[0].rect == bar.bounds && areas[0].options.contains(.cursorUpdate) && !areas[0].options.contains(.inVisibleRect), "\(areas)")
+                let icons = [NSRect(x: 10, y: 0, width: 22, height: 15), NSRect(x: 34, y: 0, width: 22, height: 15), .zero]
+                check("bottom bar: no gap between two icons, none far from them",
+                      StatusBarView.nearest(33, in: icons) != nil && StatusBarView.nearest(32.5, in: icons) == 0 && StatusBarView.nearest(33.5, in: icons) == 1
+                          && StatusBarView.nearest(3, in: icons) == 0 && StatusBarView.nearest(70, in: icons) == nil && StatusBarView.nearest(5, in: []) == nil)
+                var spots = CursorSpots()
+                let first = spots.changed([r], in: bar), again = spots.changed([r], in: bar), other = spots.changed([], in: bar)
+                bar.setFrameOrigin(NSPoint(x: 0, y: 40))
+                check("cursor rects: worked out again only when they change or move", first && !again && other && spots.changed([], in: bar) && !spots.changed([], in: bar))
                 check("cursor rects: a spot over all of it leaves nothing", PageCanvas.subtract([r], from: r).isEmpty)
                 let cut = NSRect(x: 20, y: 5, width: 30, height: 10)
                 let pieces = PageCanvas.subtract([cut], from: r)
@@ -608,6 +631,19 @@ enum SelfTest {
                 check("agent status: question at the top of a tall screen", t.agentScreenStatus() == .waiting)
                 feed(t, String(repeating: "line\r\n", count: 30))
                 check("agent status: an old question far above isn't live", t.agentScreenStatus() == .done)
+            }
+            do {
+                // Claude Code's busy line, however long its turn has run: hours in, its timer has a third part.
+                let rule = String(repeating: "─", count: 30)
+                func status(_ line: String) -> AgentStatus {
+                    let (t, _) = make(80, 12)
+                    feed(t, "\(line)\r\n\r\n\(rule)\r\n❯\r\n\(rule)\r\n  auto mode on · 1 shell · esc to interrupt")
+                    return t.agentScreenStatus()
+                }
+                let timers = ["43s", "59m 12s", "1h 0m 5s", "2h 24m 53s", "1d 2h 3m 4s"]
+                let said = timers.map { status("· Hashing… (\($0) · ↓ 84.6k tokens)") }
+                check("agent status: Claude Code working, for seconds or hours", said.allSatisfy { $0 == .working }, "\(said)")
+                check("agent status: Claude Code's finished line isn't work", status("✻ Cooked for 2h 24m 53s") == .done)
             }
             do {
                 // Antigravity's screens: working (a braille spinner, "esc to cancel" at its foot), idle, and a menu.
@@ -989,9 +1025,9 @@ extension NSCursor {
 }
 
 /// Development aid: SOLANUM_SNAPSHOT=/path.png renders the first window to a PNG after a delay.
-/// SOLANUM_SNAPSHOT_INPUT types text first; SOLANUM_SNAPSHOT_ACTIONS=split,palette,select-block,collapse,jump-prompt,find,term-find:<q>,term-toggle:<case|word|regex>,print-term-find,find-commands,find-output,click:<col>:<row>,keys:<text>,theme:<name>,
+/// SOLANUM_SNAPSHOT_INPUT types text first; SOLANUM_SNAPSHOT_ACTIONS=split,close-pane,check-session-text,clear-buffer,palette,select-block,collapse,jump-prompt,find,term-find:<q>,term-toggle:<case|word|regex>,print-term-find,find-commands,find-output,click:<col>:<row>,keys:<text>,theme:<name>,
 /// newtab,rename-tab,new-group,edit:<text>,select-tab:<i>,collapse-group:<i>,split-down,save-session,
-/// tabbar-drag:<x1>:<x2>,chip-menu-rename,open-config,git-branches,later-keys:<text>,newtab-run:<command>,pin-sidebar,collapse-sidebar,print-claude-fg,undo,redo,print-input,right-click:<fx>:<fy>,left-click:<fx>:<fy>,preview-find:<q>,preview-find-toggle:<case|word|regex>,preview-find-next,switch-theme:<name>,pretend-claude,pretend-claude-off,pane-up,sleep:<seconds>,screen-boxes,hover-box:<i>,code-box:<code>,move-to:<x>:<y>,print-boxes,print-return-keys,hover-last-block,scrollbar:<y0>:<y1>,print-tabs,cmd-click-tab:<i>,group-picked,name-tabs,chip-drag[-hold]:<x>,print-anim,close-tab:<i>,newtab-group,click-input:<col>,split-columns,print-bars,close-split,move-tab-other,right-sidebar,focus-other,close-right-tabs,print-columns,tab-drop[-hold]:<i>:<fx>:<fy>,open-file-tab:<path>,open-file:<path>,editor-key:<tab|backtab|backspace|start|all>,sleeper:<view>[:<player id>],atlassian:<board|mine|prs>,atlassian-open:<key>,atlassian-drag[-hold]:<key>:<column>:<index>,atlassian-pr:<id>,atlassian-sheet:<start|create|comment|desc|newpr|merge|tokens>,atlassian-set:<field>:<value>,atlassian-submit,atlassian-press:<hit id>,atlassian-print,status-hover:<x>,hover-at:<x>:<y>,pointer-audit:<x>:<y>,junction-drag:<x>:<y>:<dx>:<dy>,click-at:<x>:<y>,open-diff:<path>,open-graph:<path>,open-preview:<path>,format-file,hover-graph:<row>,toggle-terminal,editor-drag-hold:<x>,sidebar-width:<points>,strip-scroll:<points>,strip-activate:<i>,strip-arrow:<-1|1>,print-strip-scroll,restore-prompt,editor-drag-out,select-input:<r0>:<c0>:<r1>:<c1>,drag-input:<r0>:<c0>:<r1>:<c1>:<seconds>,delete-selection,cmd-delete,select-cmd:<from>:<to>,print-selection,print-ssh,close-file,hover-title,print-sidebar,print-pins,sidebar-expand:<name>,sidebar-rename:<name>,sidebar-rename-to:<name>,sidebar-import:<path>,print-rows,status-transfer:<text>,pane-send:<text>,lost-bar:<Reconnect|Close>,print-lost-bar,refresh-sidebar,refresh-tab,glide-bottom,print-scroll,reopen-tab,quantum:<home|flower|folders>,nomai-read,palette-query:<text>,palette-run,print-cwds,sidebar-click:<name>,press-return,print-focus,print-editors,print-editor-text,open-slow-file-tab:<path>,open-devssh-file-tab:<path>,print-sidebar-rows,lost-notice:<command>,notice-reconnect,notice-close,print-lost,toggle-group:<i>,notice-secret:<text>,print-notice,editor-insert:<text>,editor-save,editor-conflict:<Compare|Overwrite|Revert|Cancel>,watch-tag:<live|off>,editor-race,freeze:<seconds>,crash-trap,editor-tail,live-scroll,print-window,print-view,wheel-up:<points>,window-jump:<fraction>,editor-scroll-steps:<n>:<dy>,editor-live-steps:<n>:<dy>,print-editor-end,crumb-menu[:<item>],crumb-context[:<label>[:<item>]],drop-files:<index>:<path>|<path>,drop-hover:<x>,press-beautify,print-header,header-press:<tooltip start>,editor-scroll-x:<points>,file-icons:<id>,print-icons,minimum-contrast:<true|false>,icon-popup[:<label>],settings-size:<w>:<h>,settings-bottom,settings-scroll-to:<label>,folder-icon:<path>,open-status:<repo>,status-click:<path>,status-open:<path>,status-all,worktree-<new|show|remove|tab>:<branch or name>,print-worktrees,sidebar-repo:<name>,print-repos,repos-show:<name>,repos-back,git-action:<name>[:<path>],git-message:<text>,git-press:<button>,print-git-box,graph-changes:<row>,find-in-folder:<query>,print-editor-place,arrow-key:<shift+opt+cmd>:<left|right|up|down>,select-all,hover-theme,sidebar-search,find-bar:<q>,find-case,find-word,find-regex,find-step,find-replace:<text>,find-replace-one,find-replace-all,print-find,find-close,find-speed:<q>,find-latency:<q>,find-type:<text>,editor-wrap,tab-arrow:<-1|1>,tabbar-scroll:<points>,print-tab-scroll,press-key:<text>,hover-link:<col>:<row>,cmd-hover-link:<col>:<row>,cmd-click:<col>:<row>,set-pin:<path>,print-tab-files,print-blocks,block-copy,print-clipboard,send-menu,send-menu-run:<title start>,send-menu-mark:<title end>,send-dropdown-mark:<title end>,app-reopen,app-quit,app-new-window,restart-fresh,window-red-button,sheet-press:<title>,send-menu-real[:<path>],settings-page:<title>,settings-press:<title>,settings-page-png:<path>,send-menu-png:<path>,bar-press:<title>,press-send-pill,press-copy-pill,print-agent-tail,print-context-menu:<col>:<row>,log-menu[:<menu>>…>item],graph-type:<text>,graph-press:<Branch|User|Date|Paths>,graph-click:<Branch|User|Date|Paths>,dropdown-type:<text>,hosts-dropdown,keep-awake-start:<seconds>,keep-awake-menu,keep-awake-stop,print-keep-awake,extensions,extensions-menu,prompt-changes:<transcript>,prompt-changes-press:<id>,prompt-changes-print,dropdown-option,chip-dropdown,print-watch-script:<path>|<path>,dropdown-run:<title>,dropdown-png:<path>,graph-menu-run:<title>,graph-branch:<title>,graph-branch-filter:<text>,graph-path:<path>,print-graph,log-marker-text:<text>,log-select:<text>,editor-end,editor-edge-drag:<fraction>:<seconds>,print-deleted,editor-lost-bar:<host>,print-time,hang-watch,display-time,log-import:<path>,print-log-format,theme-edit:<name>,theme-icon:<setting|/path>,theme-background:<hex>,theme-ansi:<i>:<hex>,theme-bar:<Save Changes|Reset>,theme-leave:<page>,print-theme,print-samehost,release-history,print-releases,settings-window-png:<path>,settings-sheet-press:<title>,themed-alert[:problem],themed-alert-ok,window-png:<path>,settings-sidebar-png:<path>,project-report:<worker>,print-reports,sidebar-mode:<files|agents>,chat-transcript:<path>,chat-working,pane-paste:<text>,chat-do:<prev|next|jump|fold|copy-prompt|copy-response|find:<q>|find-next|hover:<fx>:<fy>|click:<fx>:<fy>>,chat-type:<text>,chat-send,chat-open-tools,chat-question,chat-press:<hit id>,theme-share,theme-sheet-press:<id>,theme-signin-demo,theme-open:<path or link>,theme-paste-link,theme-report:<id>,theme-like:<id>,print-theme-sheet,print-themes-market,print-chat,chat-read-mode,make-project,stop-project,new-project-sheet,add-worker-sheet,sheet-type:<field>:<text>,sheet-submit,chat-attach:<path>,worker-pretend:<name>:<working|waiting|done>[:<added>:<removed>:<commits>:<activity>],print-rail,clean-up-worktrees,project-sheet-press:<hit id>,review-open,review-rail,review-diff:<worker>,review-line:<row>[:shift],review-type:<text>,review-comment,review-press:<hit id>,review-esc,print-review,tool:<name>[:<json arguments>],ctrl-backtick,ctrl-shift-backtick,web-add:<name>|<url>,web-open:<name>,print-web,web-sheet,web-sheet-set:<name|address>=<text>,web-sheet-submit,web-menu:<name>,web-trust,web-retry,web-back,web-reload,web-pick:<path>|<path>,web-click:<css>,web-eval:<js>,web-shot,sheet-choose:<value>,edge-scroll:<points|top|bottom>,edge-press-cmd:<id>,edge-menu:<id>,dropdown-right-click:<title>,window-size:<w>:<h>,editor-zoom:<in|out|fit>,agent-news:<tab index>,chat-strip:<start|end>,ext-page:<id>,print-attention,pill-fold,print-term-frame,print-field-editor,print-holds,chat-usage:<context>|<5h>|<week>[|<reset>],
+/// tabbar-drag:<x1>:<x2>,chip-menu-rename,open-config,git-branches,later-keys:<text>,newtab-run:<command>,pin-sidebar,collapse-sidebar,print-claude-fg,undo,redo,print-input,right-click:<fx>:<fy>,left-click:<fx>:<fy>,preview-find:<q>,preview-find-toggle:<case|word|regex>,preview-find-next,switch-theme:<name>,pretend-claude,pretend-claude-off,pane-up,sleep:<seconds>,screen-boxes,hover-box:<i>,code-box:<code>,move-to:<x>:<y>,print-boxes,print-return-keys,hover-last-block,scrollbar:<y0>:<y1>,print-tabs,cmd-click-tab:<i>,group-picked,name-tabs,chip-drag[-hold]:<x>,print-anim,close-tab:<i>,newtab-group,click-input:<col>,split-columns,print-bars,close-split,move-tab-other,right-sidebar,focus-other,close-right-tabs,print-columns,tab-drop[-hold]:<i>:<fx>:<fy>,open-file-tab:<path>,open-file:<path>,editor-key:<tab|backtab|backspace|start|all>,sleeper:<view>[:<player id>],atlassian:<board|mine|prs>,atlassian-open:<key>,atlassian-drag[-hold]:<key>:<column>:<index>,atlassian-pr:<id>,atlassian-sheet:<start|create|comment|desc|newpr|merge|tokens>,atlassian-set:<field>:<value>,atlassian-submit,atlassian-press:<hit id>,atlassian-print,status-hover:<x>,hover-at:<x>:<y>,pointer-audit:<x>:<y>,pointer-slide:<x1>:<x2>:<y>,junction-drag:<x>:<y>:<dx>:<dy>,click-at:<x>:<y>,open-diff:<path>,open-graph:<path>,open-preview:<path>,format-file,hover-graph:<row>,toggle-terminal,editor-drag-hold:<x>,sidebar-width:<points>,strip-scroll:<points>,strip-activate:<i>,strip-arrow:<-1|1>,print-strip-scroll,restore-prompt,editor-drag-out,select-input:<r0>:<c0>:<r1>:<c1>,drag-input:<r0>:<c0>:<r1>:<c1>:<seconds>,delete-selection,cmd-delete,select-cmd:<from>:<to>,print-selection,print-ssh,close-file,hover-title,print-sidebar,print-pins,sidebar-expand:<name>,sidebar-rename:<name>,sidebar-rename-to:<name>,sidebar-import:<path>,print-rows,status-transfer:<text>,pane-send:<text>,lost-bar:<Reconnect|Close>,print-lost-bar,refresh-sidebar,refresh-tab,glide-bottom,print-scroll,reopen-tab,quantum:<home|flower|folders>,nomai-read,palette-query:<text>,palette-run,print-cwds,sidebar-click:<name>,press-return,print-focus,print-editors,print-editor-text,open-slow-file-tab:<path>,open-devssh-file-tab:<path>,print-sidebar-rows,lost-notice:<command>,notice-reconnect,notice-close,print-lost,toggle-group:<i>,notice-secret:<text>,print-notice,editor-insert:<text>,editor-save,editor-conflict:<Compare|Overwrite|Revert|Cancel>,watch-tag:<live|off>,editor-race,freeze:<seconds>,crash-trap,editor-tail,live-scroll,print-window,print-view,wheel-up:<points>,window-jump:<fraction>,editor-scroll-steps:<n>:<dy>,editor-live-steps:<n>:<dy>,print-editor-end,crumb-menu[:<item>],crumb-context[:<label>[:<item>]],drop-files:<index>:<path>|<path>,drop-hover:<x>,press-beautify,print-header,header-press:<tooltip start>,editor-scroll-x:<points>,file-icons:<id>,print-icons,minimum-contrast:<true|false>,icon-popup[:<label>],settings-size:<w>:<h>,settings-bottom,settings-scroll-to:<label>,folder-icon:<path>,open-status:<repo>,status-click:<path>,status-open:<path>,status-all,worktree-<new|show|remove|tab>:<branch or name>,print-worktrees,sidebar-repo:<name>,print-repos,repos-show:<name>,repos-back,git-action:<name>[:<path>],git-message:<text>,git-press:<button>,print-git-box,graph-changes:<row>,find-in-folder:<query>,print-editor-place,arrow-key:<shift+opt+cmd>:<left|right|up|down>,select-all,hover-theme,sidebar-search,find-bar:<q>,find-case,find-word,find-regex,find-step,find-replace:<text>,find-replace-one,find-replace-all,print-find,find-close,find-speed:<q>,find-latency:<q>,find-type:<text>,editor-wrap,tab-arrow:<-1|1>,tabbar-scroll:<points>,print-tab-scroll,press-key:<text>,hover-link:<col>:<row>,cmd-hover-link:<col>:<row>,cmd-click:<col>:<row>,set-pin:<path>,print-tab-files,print-blocks,block-copy,print-clipboard,send-menu,send-menu-run:<title start>,send-menu-mark:<title end>,send-dropdown-mark:<title end>,app-reopen,app-quit,app-new-window,restart-fresh,window-red-button,sheet-press:<title>,send-menu-real[:<path>],settings-page:<title>,settings-press:<title>,settings-page-png:<path>,send-menu-png:<path>,bar-press:<title>,press-send-pill,press-copy-pill,print-agent-tail,print-context-menu:<col>:<row>,log-menu[:<menu>>…>item],graph-type:<text>,graph-press:<Branch|User|Date|Paths>,graph-click:<Branch|User|Date|Paths>,dropdown-type:<text>,hosts-dropdown,keep-awake-start:<seconds>,keep-awake-menu,keep-awake-stop,print-keep-awake,extensions,extensions-menu,prompt-changes:<transcript>,prompt-changes-press:<id>,prompt-changes-print,dropdown-option,chip-dropdown,print-watch-script:<path>|<path>,dropdown-run:<title>,dropdown-png:<path>,graph-menu-run:<title>,graph-branch:<title>,graph-branch-filter:<text>,graph-path:<path>,print-graph,log-marker-text:<text>,log-select:<text>,editor-end,editor-edge-drag:<fraction>:<seconds>,print-deleted,editor-lost-bar:<host>,print-time,hang-watch,display-time,log-import:<path>,print-log-format,theme-edit:<name>,theme-icon:<setting|/path>,theme-background:<hex>,theme-ansi:<i>:<hex>,theme-bar:<Save Changes|Reset>,theme-leave:<page>,print-theme,print-samehost,release-history,print-releases,settings-window-png:<path>,settings-sheet-press:<title>,themed-alert[:problem],themed-alert-ok,window-png:<path>,settings-sidebar-png:<path>,project-report:<worker>,print-reports,sidebar-mode:<files|agents>,chat-transcript:<path>,chat-working,pane-paste:<text>,chat-do:<prev|next|jump|fold|copy-prompt|copy-response|find:<q>|find-next|hover:<fx>:<fy>|click:<fx>:<fy>>,chat-type:<text>,chat-send,chat-open-tools,chat-question,chat-press:<hit id>,theme-share,theme-sheet-press:<id>,theme-signin-demo,theme-open:<path or link>,theme-paste-link,theme-report:<id>,theme-like:<id>,print-theme-sheet,print-themes-market,print-chat,chat-read-mode,make-project,stop-project,new-project-sheet,add-worker-sheet,sheet-type:<field>:<text>,sheet-submit,chat-attach:<path>,worker-pretend:<name>:<working|waiting|done>[:<added>:<removed>:<commits>:<activity>],print-rail,clean-up-worktrees,project-sheet-press:<hit id>,review-open,review-rail,review-diff:<worker>,review-line:<row>[:shift],review-type:<text>,review-comment,review-press:<hit id>,review-esc,print-review,tool:<name>[:<json arguments>],ctrl-backtick,ctrl-shift-backtick,web-add:<name>|<url>,web-open:<name>,print-web,web-sheet,web-sheet-set:<name|address>=<text>,web-sheet-submit,web-menu:<name>,web-trust,web-retry,web-back,web-reload,web-pick:<path>|<path>,web-click:<css>,web-eval:<js>,web-shot,sheet-choose:<value>,edge-scroll:<points|top|bottom>,edge-press-cmd:<id>,edge-menu:<id>,dropdown-right-click:<title>,window-size:<w>:<h>,editor-zoom:<in|out|fit>,agent-news:<tab index>,chat-strip:<start|end>,ext-page:<id>,print-attention,pill-fold,print-term-frame,print-field-editor,print-holds,chat-usage:<context>|<5h>|<week>[|<reset>],
 /// ext-sidebar:<standard|hidden|custom|off>,sidebar-pick:<0|1|2>,print-ext-sidebar
 /// (with SOLANUM_SESSION_FILE set, which also makes the run restore from that file).
 /// The Git views: worktree-press:<name>:<Graph|Open|Compare|Merge|Remove|Prune>,
@@ -1074,6 +1110,11 @@ enum SnapshotHelper {
                 guard let c = wc(), let pane = c.activeTab?.focusedPane else { return }
                 switch action {
                 case "split": pane.splitRight(nil)
+                case "close-pane": pane.closePane(nil)
+                case "check-session-text":
+                    let r = SessionStore.devStale((NSApp.delegate as? AppDelegate)?.windows ?? [])
+                    FileHandle.standardError.write("session text: \(r.panes) panes, \(r.stale) stale\n".data(using: .utf8)!)
+                case "clear-buffer": pane.clearBuffer(nil)
                 case "palette": c.showCommandPalette(nil)
                 case "select-block": pane.selectPreviousBlock(nil)
                 case "collapse": pane.toggleBlockCollapse(nil)
@@ -1873,6 +1914,24 @@ enum SnapshotHelper {
                             }
                         }
                     }
+                    if action.hasPrefix("pointer-slide:"), let w = c.window, let content = w.contentView {
+                        // pointer-slide:<x1>:<x2>:<y> — a pointer moving slowly from x1 to x2, a point at a time, as events through
+                        // the application's own queue (so AppKit's tracking areas and monitors see them too). Prints each
+                        // place; with SOLANUM_DEBUG_CURSOR=1 every pointer set on the way is logged after it.
+                        let f = action.dropFirst(14).split(separator: ":").compactMap { Double($0) }
+                        if f.count == 3 {
+                            for (i, x) in stride(from: f[0], through: f[1], by: 1).enumerated() {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.04) {
+                                    let wp = content.convert(NSPoint(x: x, y: content.isFlipped ? f[2] : content.bounds.height - f[2]), to: nil)
+                                    FileHandle.standardError.write("slide \(Int(x)) key=\(w.isKeyWindow)\n".data(using: .utf8)!)
+                                    if let e = NSEvent.mouseEvent(with: .mouseMoved, location: wp, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) {
+                                        NSApp.postEvent(e, atStart: false)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if action.hasPrefix("junction-drag:") {
                         // junction-drag:<x>:<y>:<dx>:<dy> — the meeting point of dividers nearest that point of the window (points
                         // from its top left) dragged that far.
@@ -2478,6 +2537,8 @@ enum SnapshotHelper {
                     if action == "refresh-sidebar" { c.rootView.sidebar.refresh(nil) }
                     if action == "refresh-tab" { c.refreshTab(nil) }
                     if action == "glide-bottom" { pane.smoothScroll(to: 0) }
+                    // term-bench:<scroll|width|height|redraw|find>:<steps>: that, once per frame, then what each cost the app.
+                    if action.hasPrefix("term-bench:") { pane.devBench(action.split(separator: ":").dropFirst().map(String.init)) }
                     if action == "print-scroll" { FileHandle.standardError.write("scroll offset=\(pane.scrollOffset) shift=\(String(format: "%.1f", pane.scrollPixelShift))\n".data(using: .utf8)!) }
                     if action == "reopen-tab" { c.reopenClosedTab(nil) }
                     if action == "split-columns" { c.splitIntoColumns(nil) }
@@ -2644,6 +2705,23 @@ enum SnapshotHelper {
                     if action.hasPrefix("chat-type:"), let v = c.activeTab?.focusedPane.chat?.view {
                         v.input.string = String(action.dropFirst(10)).replacingOccurrences(of: "\\n", with: "\n")
                         v.textDidChange(Notification(name: NSText.didChangeNotification))
+                    }
+                    // chat-bench:<scroll|type|redraw|panel>:<n>: that many frames of it, drawn one after another, and the CPU each took.
+                    if action.hasPrefix("chat-bench:"), let v = c.activeTab?.focusedPane.chat?.view, let w = v.window, let sv = v.canvas.enclosingScrollView {
+                        let what = String(action.split(separator: ":")[1]), n = Int(action.split(separator: ":")[2]) ?? 1
+                        let wall = Date(), cpu = clock()
+                        for _ in 0..<n {
+                            switch what {
+                            case "scroll": sv.contentView.scroll(to: NSPoint(x: 0, y: max(0, sv.contentView.bounds.minY - 60))); sv.reflectScrolledClipView(sv.contentView)
+                            case "type": v.input.insertText("a ", replacementRange: v.input.selectedRange())
+                            case "panel": c.activeTab?.focusedPane.promptChanges?.devCanvas.needsDisplay = true
+                            default: v.canvas.needsDisplay = true
+                            }
+                            w.displayIfNeeded()
+                            CATransaction.flush()
+                        }
+                        FileHandle.standardError.write(String(format: "chat-bench %@: cpu=%.2fms wall=%.2fms a frame, items=%d shown=%d height=%d\n", what, Double(clock() - cpu) / 1000 / Double(n),
+                                                              Date().timeIntervalSince(wall) * 1000 / Double(n), v.canvas.items.count, v.canvas.shownCount, Int(v.canvas.frame.height)).data(using: .utf8)!)
                     }
                     if action == "chat-question", let pane = c.activeTab?.focusedPane, let v = pane.chat?.view {
                         // As if Claude Code were asking what's on the screen now.
@@ -2989,5 +3067,43 @@ final class DevSampleSidebarView: NSView, ExtensionSidebarView {
             }
             (name as NSString).draw(at: NSPoint(x: r.minX + 8, y: r.minY + 3), withAttributes: [.font: font, .foregroundColor: th.foreground])
         }
+    }
+}
+
+extension TerminalView {
+    /// Scrolls, resizes, repaints or searches this pane step by step and prints the app's CPU time and instructions
+    /// for each (instructions barely move when the Mac is busy with something else).
+    func devBench(_ args: [String]) {
+        guard let what = args.first, let w = window, let steps = args.dropFirst().first.flatMap({ Int($0) }) else { return }
+        func used() -> (ms: Double, instructions: Double) {
+            var i = rusage_info_v4(), tb = mach_timebase_info_data_t()
+            mach_timebase_info(&tb)
+            withUnsafeMutablePointer(to: &i) { p in p.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { _ = proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) } }
+            return (Double(i.ri_user_time + i.ri_system_time) * Double(tb.numer) / Double(tb.denom) / 1e6, Double(i.ri_instructions) / 1e6)
+        }
+        let start = used(), size = w.frame.size
+        var slowest = 0.0
+        func step(_ n: Int) {
+            guard n < steps else {
+                w.setFrame(NSRect(origin: w.frame.origin, size: size), display: true)
+                let end = used()
+                FileHandle.standardError.write(String(format: "bench %@: %.2f ms, %.1f Minstr a step (slowest %.1f ms), %d lines\n", what, (end.ms - start.ms) / Double(steps),
+                                                      (end.instructions - start.instructions) / Double(steps), slowest, terminal.scrollback.count).data(using: .utf8)!)
+                return
+            }
+            let t = CACurrentMediaTime(), d = CGFloat(n % 40 < 20 ? n % 40 : 40 - n % 40) * 8
+            switch what {
+            case "scroll": scrollOffset = min(3 * n, maxScrollOffset); needsDisplay = true
+            case "width": w.setFrame(NSRect(x: 0, y: 0, width: size.width - d, height: size.height), display: true)
+            case "height": w.setFrame(NSRect(x: 0, y: 0, width: size.width, height: size.height - d), display: true)
+            case "find": performSearch(["s", "se", "ses", "sess"][n % 4])
+            default: needsDisplay = true
+            }
+            w.displayIfNeeded()
+            CATransaction.flush()
+            slowest = max(slowest, (CACurrentMediaTime() - t) * 1000)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { step(n + 1) }
+        }
+        step(0)
     }
 }

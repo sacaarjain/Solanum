@@ -137,6 +137,8 @@ final class Terminal {
     private(set) var win32InputMode = false
     /// Set on Windows: see `resizeForConsole`.
     var repaintedByConsole = false
+    /// For the self-tests: a resize wraps every line again, also those that come out as they went in.
+    var wrapsEveryLine = false
     private(set) var mouseMode: MouseMode = .none
     private(set) var mouseSGR = false
     private(set) var altScroll = true
@@ -246,7 +248,10 @@ final class Terminal {
                     printScalar(0xFFFD)
                 }
                 if b >= 0x20 && b < 0x7F {
-                    printScalar(UInt32(b))
+                    var end = i
+                    while end < n && buf[end] >= 0x20 && buf[end] < 0x7F { end += 1 }
+                    printASCII(UnsafeBufferPointer(rebasing: buf[(i - 1)..<end]))
+                    i = end
                 } else if b < 0x20 {
                     if b == 0x1B { pstate = .escape; inter = 0 } else { execute(b) }
                 } else if b == 0x7F {
@@ -431,6 +436,52 @@ final class Terminal {
         } else {
             cursorX += w
         }
+    }
+
+    /// Prints a run of plain ASCII, as `printScalar` would one by one: most output is this, and writing each row's
+    /// cells in one go takes a fraction of the time.
+    private func printASCII(_ run: UnsafeBufferPointer<UInt8>) {
+        guard run.count > 1, !insertMode, hyperlink == nil, (gl == 0 ? g0 : g1) == .ascii else {
+            for b in run { printScalar(UInt32(b)) }
+            return
+        }
+        var cell = attr
+        cell.width = 1
+        var i = 0
+        while i < run.count {
+            if pendingWrap {
+                if autowrap {
+                    screen[cursorY].wrapped = true
+                    cursorX = 0
+                    index()
+                }
+                pendingWrap = false
+            }
+            let line = screen[cursorY], x = cursorX
+            let count = min(run.count - i, cols - x)
+            let written = line.extras == nil && line.links == nil && line.cells.withUnsafeMutableBufferPointer { cells in
+                // Over wide characters, marks or links, `printScalar` sorts out what's left of them.
+                for c in x..<(x + count) where cells[c].width != 1 { return false }
+                for k in 0..<count {
+                    cell.ch = UInt32(run[i + k])
+                    cells[x + k] = cell
+                }
+                return true
+            }
+            guard written else {
+                for k in i..<(i + count) { printScalar(UInt32(run[k])) }
+                i += count
+                continue
+            }
+            i += count
+            if x + count >= cols {
+                cursorX = cols - 1
+                pendingWrap = true
+            } else {
+                cursorX = x + count
+            }
+        }
+        lastPrinted = UInt32(run[run.count - 1])
     }
 
     private func clearWide(_ line: Line, _ x: Int, _ w: Int) {
@@ -1529,6 +1580,18 @@ final class Terminal {
         while i < all.count {
             var j = i
             while j < all.count - 1 && all[j].wrapped { j += 1 }
+            let asOne = !wrapsEveryLine && !(i <= cursorIdx && cursorIdx <= j)
+
+            // Most lines come out as they went in (they fit, or only the height changed), so they're kept as they are:
+            // wrapping a whole scrollback again took longer than a frame for every step of a resize.
+            if asOne, i == j || !all[j].cells.isEmpty, all[j].staysAsIs(last: true, cols: newCols), (i..<j).allSatisfy({ all[$0].staysAsIs(last: false, cols: newCols) }) {
+                for k in i...j {
+                    oldToNew[k] = newLines.count
+                    newLines.append(all[k])
+                }
+                i = j + 1
+                continue
+            }
 
             var cells: [Cell] = []
             var extras: [Int: String] = [:]
@@ -1544,6 +1607,23 @@ final class Terminal {
                 if let e = l.extras { for (col, s) in e where col < take { extras[cells.count + col] = s } }
                 if let k = l.links { for (col, s) in k where col < take { links[cells.count + col] = s } }
                 cells.append(contentsOf: l.cells[0..<take])
+            }
+
+            // Text without wide characters, links or combining marks is cut every `newCols` cells.
+            if asOne, extras.isEmpty, links.isEmpty, cells.allSatisfy({ $0.width == 1 }) {
+                let first = newLines.count
+                var p = 0
+                repeat {
+                    let end = min(p + newCols, cells.count)
+                    // The last row is short here, and filled out below if it's on the screen.
+                    let row = Line(cells: Array(cells[p..<end]))
+                    row.wrapped = end < cells.count
+                    newLines.append(row)
+                    p = end
+                } while p < cells.count
+                for k in i...j { oldToNew[k] = min(first + starts[k - i] / newCols, newLines.count - 1) }
+                i = j + 1
+                continue
             }
 
             var offLine = [Int](repeating: 0, count: cells.count + 1)
@@ -1613,7 +1693,13 @@ final class Terminal {
         let total = newLines.count
         var screenStart = max(0, total - newRows)
         if newCursorIdx < screenStart { screenStart = newCursorIdx }
-        var scr = Array(newLines[screenStart..<min(total, screenStart + newRows)])
+        // Copies: a kept line may be shared with a scan of the scrollback on another thread (`snapshot`), and the
+        // screen's are written to.
+        var scr = newLines[screenStart..<min(total, screenStart + newRows)].map { l -> Line in
+            let own = l.copy()
+            if own.cells.count < newCols { own.resize(cols: newCols) }
+            return own
+        }
         while scr.count < newRows { scr.append(Line(cols: newCols)) }
         for l in newLines[0..<screenStart] { l.trimForScrollback() }
         let excess = scrollback.reset(with: Array(newLines[0..<screenStart]))

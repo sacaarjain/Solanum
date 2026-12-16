@@ -808,7 +808,7 @@ final class RemoteSession: FileSystem {
                     DispatchQueue.main.async { report(255, Data(), error.localizedDescription) }
                     return
                 }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if p.isRunning { p.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak p] in if let p, p.isRunning { p.terminate() } }
                 let group = DispatchGroup()
                 var out = Data(), err = Data()
                 group.enter()
