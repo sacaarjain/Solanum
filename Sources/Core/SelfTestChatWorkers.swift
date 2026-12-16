@@ -86,6 +86,22 @@ extension ChatWorkers {
         check("workers: a chat followed as it grows", first.asks.map(\.text) == ["Good. Want me to merge it?"] && then.asks.map(\.text) == asks.map(\.text)
               && then.turns == turns && then.colors == ["docs": 3, "fix-login": 0, "csv-export": 1] && then.showsBar && !first.showsBar,
               "\(first) \(then)")
+        func call(_ id: String, _ tool: String, _ who: [String], _ result: String?) -> ChatItem {
+            var c = ChatTool(id: id, name: "mcp__solanum__" + tool, summary: "", workers: who)
+            c.result = result
+            return item(id, .tools([c]))
+        }
+        let start = call("c1", "start_workers", ["fix-login", "csv-export", "docs"], "Started 3 workers")
+        let mergedOne = call("c2", "merge_worker", ["fix-login"], "Merged solanum/fix-login (2 commits)"), refused = call("c3", "merge_worker", ["docs"], "It's still working.")
+        func gone(_ items: [ChatItem], _ live: Set<String>?) -> [String: WorkerGone] { ChatWorkerReader().read(items, given: ["fix-login": 0], live: live, busy: false).gone }
+        check("workers: those that have gone", gone([start, mergedOne, refused], ["docs"]) == ["fix-login": .merged, "csv-export": .removed]
+              && gone([start, mergedOne], nil) == ["fix-login": .merged] && gone([start], ["fix-login", "csv-export", "docs"]).isEmpty, "\(gone([start, mergedOne, refused], ["docs"]))")
+        let byHand = item("s", .solanum("[Solanum] The user pressed Merge on csv-export's report. Merged solanum/csv-export (1 commit)"))
+        check("workers: merged by hand, and one started again", gone([start, byHand], ["docs", "fix-login"]) == ["csv-export": .merged]
+              && gone([start, mergedOne, call("c4", "start_workers", ["fix-login"], "Started")], ["docs", "fix-login", "csv-export"]).isEmpty
+              && gone([start, mergedOne, call("c4", "start_workers", ["fix-login"], "Started")], ["docs", "csv-export"]) == ["fix-login": .removed])
+        let planned = item("p", .plan(ChatPlan(id: "p", input: ["workers": [["name": "new-one", "task": "x"]]])))
+        check("workers: one only planned hasn't gone", gone([start, planned], ["fix-login", "csv-export", "docs"]).isEmpty)
         check("workers: a chat without any", reader.read([item("a", .assistant("Shall I?"))], given: [:], busy: false) == ChatWorkerReader.Result())
 
         // Quoting.

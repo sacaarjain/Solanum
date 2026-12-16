@@ -30,6 +30,7 @@ final class ChatController {
     private struct WorkersRead: Equatable {
         var version: Int
         var given: [String: Int]
+        var live: Set<String>?
         var busy: Bool
         var dismissed: Set<String>
     }
@@ -164,7 +165,8 @@ final class ChatController {
         // A worker's own chat is all its own: nothing in it to tell apart.
         let isWorker = pane.tab?.worker != nil, status = pane.agent?.status
         let project = pane.tab?.group?.project.flatMap { $0.leadPane == pane.paneID ? $0 : nil }
-        var want = WorkersRead(version: 0, given: project?.colors ?? [:], busy: status == .working || status == .waiting, dismissed: dismissed)
+        var want = WorkersRead(version: 0, given: project?.colors ?? [:], live: devPath == nil || project != nil ? liveWorkers : nil,
+                               busy: status == .working || status == .waiting, dismissed: dismissed)
         let last = workersRead, reader = workersReader
         queue.async { [weak self] in
             let p = known ?? ClaudeSessions.transcript(id)
@@ -187,7 +189,7 @@ final class ChatController {
             }
             let items = log.items, version = log.version, queued = log.queued, sent = log.images, withdrawn = log.withdrawn, summaries = log.summaries
             want.version = version
-            let threads = isWorker || want == last ? nil : reader.read(items, given: want.given, busy: want.busy, dismissed: want.dismissed)
+            let threads = isWorker || want == last ? nil : reader.read(items, given: want.given, live: want.live, busy: want.busy, dismissed: want.dismissed)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.reading = false
@@ -1388,7 +1390,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         }
         guard v != version else {
             // The same messages, with other names, colors or turns.
-            if let threads, threads.colors != was.colors || threads.turns != was.turns { canvas.resize(stickToBottom: canvas.isNearBottom) }
+            if let threads, threads.colors != was.colors || threads.gone != was.gone || threads.turns != was.turns { canvas.resize(stickToBottom: canvas.isNearBottom) }
             return
         }
         version = v
@@ -2051,9 +2053,9 @@ final class ChatCanvas: PageCanvas {
     /// Whose each item is, every worker's color, and what waits for the user.
     var threads = ChatWorkerReader.Result() {
         didSet {
-            guard threads.colors != oldValue.colors || threads.names != oldValue.names else { return }
-            let now = threads.colors, was = oldValue.colors
-            forgetThreads(naming: Set(now.keys).union(was.keys).filter { now[$0] != was[$0] })
+            guard threads.colors != oldValue.colors || threads.names != oldValue.names || threads.gone != oldValue.gone else { return }
+            let now = threads, was = oldValue
+            forgetThreads(naming: Set(now.colors.keys).union(was.colors.keys).filter { now.colors[$0] != was.colors[$0] || now.gone[$0] != was.gone[$0] })
         }
     }
     private(set) var look = ChatThreadLook()
@@ -3439,13 +3441,15 @@ final class ChatCanvas: PageCanvas {
     /// A worker's row in its report: its chip, "Finished", its branch and lines (its name by its state's dot in a chat that
     /// hasn't read whose it is yet); the branch on a line of its own when there's no room for it. The y under it.
     private func reportHead(_ wk: ChatCards.Report.Worker, state: String?, draw: Bool, x: CGFloat, y: CGFloat, width w: CGFloat) -> CGFloat {
-        let color: NSColor = state == "Merged" ? th.accent : state == "Discarded" ? th.dimText : AgentStatus.done.color
+        // Once it's left the project, that rather than that it finished.
+        let gone = look.gone[wk.name], word = gone?.word ?? "Finished"
+        let color: NSColor = gone != nil || state == "Discarded" ? th.dimText : state == "Merged" ? th.accent : AgentStatus.done.color
         let stat = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
         let added = "+\(wk.added)", removed = " −\(wk.removed)"
         let statW = wk.added + wk.removed > 0 ? PageCanvas.textWidth(added, stat) + PageCanvas.textWidth(removed, stat) + 12 : 0
         let place = wk.branch ?? (wk.shared ? "Lead's folder" : nil)
         let placeW = place.map { PageCanvas.textWidth($0, Self.badgeFont) + 18 } ?? 0
-        let nameW = PageCanvas.textWidth(wk.name, Self.boldFont) + 34, doneW = PageCanvas.textWidth("Finished", Self.smallFont)
+        let nameW = PageCanvas.textWidth(wk.name, Self.boldFont) + 34, doneW = PageCanvas.textWidth(word, Self.smallFont)
         // A second line for what the first has no room for: the branch, then its lines too; "Finished" goes last, to its dot.
         let headW = nameW + 10 + 13 + doneW + 12
         let statBelow = statW > 0 && headW + statW > w, below = place != nil && headW + placeW + statW > w || statBelow
@@ -3455,7 +3459,7 @@ final class ChatCanvas: PageCanvas {
         if look.colors[wk.name] != nil {
             tx += workerChip(wk.name, x: tx, y: y, maxWidth: w - 17) + 10
             dot(color, x: tx, midY: y + 11.5)
-            tx += 13 + (says ? 12 : 0) + (!says ? 0 : text("Finished", Self.smallFont, th.foreground.withAlphaComponent(0.85), x: tx + 13, y: y + 3.5, width: doneW + 1))
+            tx += 13 + (says ? 12 : 0) + (!says ? 0 : text(word, Self.smallFont, th.foreground.withAlphaComponent(gone == nil ? 0.85 : 0.6), x: tx + 13, y: y + 3.5, width: doneW + 1))
         } else {
             dot(color, x: tx, midY: y + 12)
             tx += 14 + text(wk.name, Self.boldFont, th.foreground, x: tx + 14, y: y + 3, width: w - statW - 14) + 12

@@ -463,6 +463,45 @@ enum ChatWorkers {
     }
 }
 
+/// A worker that's no longer in the project: its chip fades, and its cards say so.
+enum WorkerGone: Equatable {
+    case merged, removed
+
+    var word: String { self == .merged ? "Merged" : "Removed" }
+}
+
+extension ChatWorkers {
+    /// What a chat says of its workers' comings and goings: those that have been in the project (a plan's own haven't yet),
+    /// and those whose work went in since they were last started.
+    static func comings(_ items: [ChatItem], about: (String, String) -> [String]) -> (been: Set<String>, merged: Set<String>) {
+        var been = Set<String>(), merged = Set<String>()
+        func started(_ names: [String]) {
+            been.formUnion(names)
+            merged.subtract(names)
+        }
+        for item in items {
+            switch item.kind {
+            case .started(let names): started(names)
+            case .tools(let calls):
+                for c in calls where !c.workers.isEmpty && !c.failed && c.result != nil {
+                    switch ClaudeTranscript.solanumTool(c.name) {
+                    case "start_workers"?: started(c.workers)
+                    case "merge_worker"?: if c.result?.hasPrefix("Merged ") == true { merged.formUnion(c.workers) }
+                    default: been.formUnion(c.workers)
+                    }
+                }
+            case .solanum(let t) where t.hasPrefix("[Solanum]"):
+                let who = about(item.id, t)
+                been.formUnion(who)
+                // What you merged yourself, from its card or in Git Changes.
+                if t.contains("Merged solanum/") || t.contains("The user merged ") { merged.formUnion(who.filter { t.contains("Merged solanum/\($0) ") || t.contains("The user merged \($0)") }) }
+            default: continue
+            }
+        }
+        return (been.union(merged), merged)
+    }
+}
+
 /// One chat's workers, followed as it grows: what each item came to is kept, so a message more costs that message and not
 /// the conversation. Used from one thread (the chat's reading queue).
 final class ChatWorkerReader {
@@ -473,6 +512,8 @@ final class ChatWorkerReader {
         var asks: [ChatWorkers.Ask] = []
         /// Every worker's color (WorkerColors.rgb), gone ones too.
         var colors: [String: Int] = [:]
+        /// Those that have left the project since.
+        var gone: [String: WorkerGone] = [:]
         var showsBar = false
     }
 
@@ -481,8 +522,9 @@ final class ChatWorkerReader {
     private var about: [String: [String]] = [:]
     private var questions: [String: [(text: String, worker: String?)]] = [:]
 
-    /// `given`: the project's colors, and so its workers' names; `busy`: the Lead's working.
-    func read(_ items: [ChatItem], given: [String: Int], busy: Bool, dismissed: Set<String> = []) -> Result {
+    /// `given`: the project's colors, and so its workers' names; `live`: those in it now (nil: not known, so only those the
+    /// chat says were merged count as gone); `busy`: the Lead's working.
+    func read(_ items: [ChatItem], given: [String: Int], live: Set<String>? = nil, busy: Bool, dismissed: Set<String> = []) -> Result {
         let inChat = ChatWorkers.names(in: items) { id, find in
             if let n = said[id] { return n }
             let n = find()
@@ -510,7 +552,10 @@ final class ChatWorkerReader {
             questions[id] = q
             return q
         }
-        return Result(names: names, turns: turns, asks: asks, colors: colors, showsBar: ChatWorkers.showsBar(asks, items: items))
+        let (been, merged) = ChatWorkers.comings(items) { id, _ in about[id] ?? [] }
+        var gone: [String: WorkerGone] = [:]
+        for n in live.map({ been.union(given.keys).subtracting($0) }) ?? merged { gone[n] = merged.contains(n) ? .merged : .removed }
+        return Result(names: names, turns: turns, asks: asks, colors: colors, gone: gone, showsBar: ChatWorkers.showsBar(asks, items: items))
     }
 }
 

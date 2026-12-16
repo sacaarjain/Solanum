@@ -98,8 +98,8 @@ final class ChatNeedsYou: PageCanvas {
                 hit(NSRect(x: right - w - 6, y: r.minY, width: w + 10, height: r.height).intersection(part), "need.reply.\(i)") { [weak self] in self?.chat?.reply(a.text, worker: a.worker) }
                 right -= w + 12
             }
-            if let w = a.worker, let c = chat?.canvas.look.colors[w] {
-                x += nameChip(w, c, small: true, x: x, y: r.minY + 7, maxWidth: r.width * 0.45) + 9
+            if let w = a.worker, let look = chat?.canvas.look, let c = look.colors[w] {
+                x += nameChip(w, c, gone: look.gone[w] != nil, small: true, x: x, y: r.minY + 7, maxWidth: r.width * 0.45) + 9
             } else {
                 x += text(a.worker ?? "Lead", Self.font, th.foreground.withAlphaComponent(0.85), x: x, y: r.minY + 9, width: r.width * 0.4) + 9
             }
