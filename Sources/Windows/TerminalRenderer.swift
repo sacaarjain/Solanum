@@ -9,6 +9,7 @@ enum TerminalPalette {
     /// A theme change easing in, from the colors showing when it began.
     private static var fading: (from: ThemeColors, to: ThemeColors, start: Date)?
     static let fadeDuration = 0.3
+    static var isFading: Bool { fading != nil }
 
     /// Starts easing to `colors` over `fadeDuration`. False when they're showing already (nothing to do); asking again
     /// for the same ones while they're on their way changes nothing (each window asks).

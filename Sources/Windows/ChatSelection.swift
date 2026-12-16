@@ -17,6 +17,8 @@ struct ChatPlaced {
     let h: Float
     /// One of your messages (a click on its bubble picks its turn).
     var user = false
+    /// Whose each stretch of it is, from its top (the line at the chat's left edge).
+    var threads: [ChatThread] = []
     /// Coming in: how much lower than its place it's drawn, and how faded.
     var shift: Float = 0
     var opacity: Float = 1
@@ -44,6 +46,8 @@ extension ChatController {
         let pixels: Float
         let flags: Int32
         let mono: Bool
+        /// Copied after it: a name's chip leaves out the colon it was written with.
+        var after = ""
     }
 
     private func runs(_ p: ChatPlaced, _ paint: ChatPaint) -> [Run] {
@@ -51,6 +55,9 @@ extension ChatController {
             switch op {
             case let .text(t, r, px, f, _, _): return Run(op: i, text: t, x: r.x, y: p.y + r.y, h: r.height, pixels: px, flags: f, mono: false)
             case let .mono(t, x, y, _, _, _): return Run(op: i, text: t, x: x, y: p.y + y, h: paint.cellHeight, pixels: 0, flags: 0, mono: true)
+            case let .chip(name, _, r, tag):
+                let t = paint.chipText(r, tag: tag)
+                return Run(op: i, text: name, x: t.rect.x, y: p.y + r.y, h: r.height, pixels: t.pixels, flags: 1, mono: false, after: tag ? ": " : "")
             default: return nil
             }
         }
@@ -132,15 +139,19 @@ extension ChatController {
     /// What's selected in the conversation, as text: its lines as drawn, a blank line between messages.
     var selectedConversationText: String? {
         guard let sel = selectionRange, let paint = paintForInput else { return nil }
-        var out = "", lastPiece: String?, lastY: Float?
+        var out = "", lastPiece: String?, lastY: Float?, lastEnd: Float?
         for p in placedPieces {
             for r in runs(p, paint) {
                 guard let c = covered(r, in: p.id, sel) else { continue }
                 if let lp = lastPiece, lp != p.id { out = out.trimmingTrailingSpaces + "\n\n" }
-                else if let ly = lastY, r.y > ly + 1 || r.mono { out = out.trimmingTrailingSpaces + "\n" }
-                out += String(Array(r.text)[c])
+                else if let ly = lastY, r.y > ly + r.h / 2 { out = out.trimmingTrailingSpaces + "\n" }
+                // Apart on one line (a list's number and its text, a table's cells), so apart in words.
+                else if let end = lastEnd, r.x > end + 2 * paint.s, out.last != " " { out += " " }
+                let whole = c.upperBound == r.text.count
+                out += String(Array(r.text)[c]) + (whole ? r.after : "")
                 lastPiece = p.id
                 lastY = r.y
+                lastEnd = r.x + width(r, c.upperBound, paint)
             }
         }
         let t = out.trimmingCharacters(in: .whitespacesAndNewlines)

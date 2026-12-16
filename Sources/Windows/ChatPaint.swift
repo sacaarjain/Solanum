@@ -27,6 +27,8 @@ enum ChatOp {
     case link(String, id: String, UIRect, pixels: Float)
     /// Somewhere a click does something, by its id.
     case hit(String, UIRect)
+    /// A worker's name on a pill in its color, with a square of it: `tag` opens a block of the Lead's, else it heads a card.
+    case chip(String, UInt32, UIRect, tag: Bool)
     /// "Image #N" on a picture's foot (`UIRect` is the picture's tile), to match it with the "[Image #N]" in the text.
     case imageTag(Int, UIRect)
     /// What follows drawn only within `UIRect` (a row of pictures scrolled sideways), until a `clip(nil)`.
@@ -134,6 +136,28 @@ struct ChatPaint {
         label(words, UIRect(x: pill.x + 6 * s, y: pill.y, width: tw + 2, height: pill.height), pixels: px, flags: 1, color: 0xFFFFFF, alpha: 0.92)
     }
 
+    /// A name chip's sizes: one that opens a block fits in its line of text; a card's is a little larger.
+    static func chipHeight(tag: Bool) -> Float { tag ? 20 : 23 }
+    private static func chipPixels(tag: Bool) -> Float { tag ? 12.5 : 13 }
+    private static func chipPad(tag: Bool) -> Float { tag ? 7 : 8 }
+
+    func chipWidth(_ name: String, tag: Bool) -> Float {
+        width(name, pixels: Self.chipPixels(tag: tag) * s, flags: 1).rounded(.up) + (Self.chipPad(tag: tag) * 2 + 16) * s
+    }
+
+    /// Where a chip's name is in it, and its size.
+    func chipText(_ r: UIRect, tag: Bool) -> (rect: UIRect, pixels: Float) {
+        let pad = Self.chipPad(tag: tag) * s
+        return (UIRect(x: r.x + pad + 14 * s, y: r.y, width: r.width - pad * 2 - 15 * s, height: r.height), Self.chipPixels(tag: tag) * s)
+    }
+
+    func chip(_ name: String, _ rgb: UInt32, _ r: UIRect, tag: Bool) {
+        fill(r, rgb, 0.26, radius: r.height / 2)
+        fill(UIRect(x: r.x + Self.chipPad(tag: tag) * s, y: r.y + (r.height - 8 * s) / 2, width: 8 * s, height: 8 * s), rgb, 1, radius: 2.5 * s)
+        let t = chipText(r, tag: tag)
+        label(name, t.rect, pixels: t.pixels, flags: 1, color: WorkerTint.text(rgb))
+    }
+
     /// Ops moved by (dx, dy) and drawn; `hover` is the id under the pointer.
     func draw(_ ops: [ChatOp], dx: Float, dy: Float, hover: String?, clip: UIRect) {
         for op in ops {
@@ -172,6 +196,9 @@ struct ChatPaint {
                 label(t, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), pixels: pixels,
                       // The question card's "answer in the terminal" is dim, as the Mac's; the others in the accent.
                       color: hover == id ? ChatLook.fg : id == "terminal" ? ChatLook.dim : TerminalPalette.accent)
+            case let .chip(name, rgb, r, tag):
+                guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
+                chip(name, rgb, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), tag: tag)
             case let .imageTag(n, r):
                 guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
                 imageTag(n, in: UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height))

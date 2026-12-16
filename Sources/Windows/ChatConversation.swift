@@ -33,15 +33,68 @@ extension ChatController {
         }
     }
 
-    /// The item laid out at `width`, from the kept copy when nothing it shows has changed.
-    private func laidOut(_ item: ChatItem, previous: ChatItem.Kind?, width: Float, paint: ChatPaint) -> (ops: [ChatOp], height: Float) {
+    /// Whether an item as it's drawn says any of these workers' names (or may: a card about workers).
+    private func says(_ item: ChatItem, _ names: [String]) -> Bool {
+        switch item.kind {
+        case .user(let t), .assistant(let t), .brief(let t), .solanum(let t): return names.contains { t.contains($0) }
+        case .tools(let calls): return calls.contains { $0.workers.contains(where: names.contains) }
+        case .plan, .started: return true
+        case .notice, .output: return false
+        }
+    }
+
+    /// The item laid out at `width`, from the kept copy when nothing it shows has changed. `turn`: the worker it's about
+    /// while it names nobody.
+    private func laidOut(_ item: ChatItem, turn: String?, previous: ChatItem.Kind?, width: Float, paint: ChatPaint) -> ChatLaidOut {
         let prevAssistant: Bool = { if case .assistant? = previous { return true } else { return false } }()
         let key = "\(width)|\(paint.s)|\(paint.cellWidth)|\(prevAssistant)|" + stateKey(item)
-        if let c = layouts[item.id], c.key == key, c.kind == item.kind { return (c.ops, c.height) }
-        let b = ChatBuilder(paint)
-        let h = layout(item, previousAssistant: prevAssistant, b: b, width: width)
-        layouts[item.id] = (item.kind, key, b.ops, h)
-        return (b.ops, h)
+        if let c = layouts[item.id], c.key == key, c.turn == turn, c.kind == item.kind {
+            if c.look == workersLook { return c }
+            // A worker came or went: only what says its name is laid out again.
+            if c.look == workersLook - 1, !says(item, workersChanged) {
+                layouts[item.id]?.look = workersLook
+                return c
+            }
+        }
+        let b = ChatBuilder(paint), look = ChatWorkerLook(names: workers.names, colors: workers.colors, turn: turn)
+        let h = layout(item, previousAssistant: prevAssistant, look: look, b: b, width: width)
+        // A card or a pill about one worker has its line all down it.
+        if let turn, b.threads.isEmpty {
+            switch item.kind {
+            case .tools(let calls):
+                // Calls about other workers alone aren't this one's.
+                let others = !calls.isEmpty && calls.allSatisfy { !$0.workers.isEmpty && !$0.workers.contains(turn) }
+                if !others { b.thread(turn, from: 0, to: h - 4 * paint.s) }
+            case .solanum: b.thread(turn, from: 0, to: h)
+            default: break
+            }
+        }
+        let laid = ChatLaidOut(kind: item.kind, key: key, look: workersLook, turn: turn, ops: b.ops, height: h,
+                               threads: b.threads.contains { $0.worker != nil } ? b.threads : [])
+        layouts[item.id] = laid
+        return laid
+    }
+
+    /// The lines down the chat's left edge beside what's about a worker, each unbroken through neighboring blocks and items
+    /// of the same one.
+    private func drawThreads(_ placed: [ChatPlaced], _ paint: ChatPaint, x0: Float, top: Float, view: UIRect) {
+        var lines: [(worker: String, y: Float, maxY: Float)] = [], going = false
+        for p in placed {
+            guard !p.threads.isEmpty else { going = false; continue }
+            for t in p.threads {
+                guard let w = t.worker else { going = false; continue }
+                if going, let last = lines.last, last.worker == w { lines[lines.count - 1].maxY = p.y + t.maxY } else { lines.append((w, p.y + t.y, p.y + t.maxY)) }
+                going = true
+            }
+        }
+        let s = paint.s
+        threadLines = []
+        for l in lines {
+            let r = UIRect(x: (x0 - 6 * s).rounded(), y: top + l.y, width: 3 * s, height: l.maxY - l.y)
+            guard r.y < view.maxY, r.maxY > view.y, let c = workers.colors[l.worker] else { continue }
+            paint.fill(r, WorkerColors.rgb(c), 1, radius: 1.5 * s)
+            threadLines.append((l.worker, r))
+        }
     }
 
     // MARK: Drawing
@@ -51,6 +104,11 @@ extension ChatController {
         let s = paint.s
         let w = layoutWidth(view.width) - 32 * s, x0 = view.x + 16 * s
         strips = []
+        // Laid out in the theme's colors: again once a new theme has eased in.
+        if !TerminalPalette.isFading, laidColors != TerminalPalette.current {
+            laidColors = TerminalPalette.current
+            layouts = [:]
+        }
         // Kept layouts for items that have gone (a /clear) go too.
         if layouts.count > items.count + 50 {
             let ids = Set(items.map(\.id))
@@ -85,7 +143,8 @@ extension ChatController {
             if let t = turn { frames.append((t.id, t.top, max(0, bottom - t.top))) }
             turn = nil
         }
-        for item in items[from...] where !isReplaced(item.id) {
+        let turns = workers.turns.count == items.count ? workers.turns : []
+        for (n, item) in zip(from..., items[from...]) where !isReplaced(item.id) {
             let isUser: Bool = { if case .user = item.kind { return true } else { return false } }()
             if isUser {
                 endTurn()
@@ -93,8 +152,8 @@ extension ChatController {
             } else if let t = turn, collapsedTurns.contains(t.id) {
                 continue
             }
-            let l = laidOut(item, previous: previous, width: w, paint: paint)
-            placed.append(ChatPlaced(id: item.id, ops: l.ops, y: y, h: l.height, user: isUser))
+            let l = laidOut(item, turn: turns.isEmpty ? nil : turns[n], previous: previous, width: w, paint: paint)
+            placed.append(ChatPlaced(id: item.id, ops: l.ops, y: y, h: l.height, user: isUser, threads: l.threads))
             y += l.height
             if isUser, collapsedTurns.contains(item.id) {
                 // What it hides, in a chip under it; a click shows it again.
@@ -142,7 +201,7 @@ extension ChatController {
             tail.text(b, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s, pixels: ChatLook.body * s, color: ChatLook.claude)
             ty += 26 * s
         }
-        placed.append(ChatPlaced(id: "tail", ops: tail.ops, y: y, h: ty))
+        placed.append(ChatPlaced(id: "tail", ops: tail.ops, y: y, h: ty, threads: tail.threads))
         y += ty
         // What's queued behind Claude's work, under its busy line.
         place(way.waiting, "waiting", label: "Queued · sends when Claude finishes")
@@ -173,6 +232,7 @@ extension ChatController {
         sol_canvas_push_clip(paint.canvas.raw, view.x, view.y, view.width, view.height)
         defer { sol_canvas_pop_clip(paint.canvas.raw) }
         drawTurnSelection(paint, x0: x0, top: top, width: w)
+        if !workers.names.isEmpty { drawThreads(placed, paint, x0: x0, top: top, view: view) } else if !threadLines.isEmpty { threadLines = [] }
         for piece in placed {
             let py = top + piece.y + piece.shift
             guard py < view.maxY, py + piece.h > view.y else { continue }
@@ -231,7 +291,7 @@ extension ChatController {
 
     // MARK: Items
 
-    private func layout(_ item: ChatItem, previousAssistant: Bool, b: ChatBuilder, width w: Float) -> Float {
+    private func layout(_ item: ChatItem, previousAssistant: Bool, look: ChatWorkerLook, b: ChatBuilder, width w: Float) -> Float {
         let s = b.s, indent = ChatLook.indent * s
         switch item.kind {
         case .user(let t) where item.id == editingID:
@@ -241,9 +301,9 @@ extension ChatController {
         case .user(let t):
             return userBubble(t, pictures: sentPictures[item.id] ?? [], id: item.id, b: b, y: 0, width: w, solid: solidness(item.id))
         case .assistant(let t):
-            return assistant(t, b: b, y: 0, width: w)
+            return assistant(t, look: look, b: b, y: 0, width: w)
         case .tools(let calls):
-            return tools(item.id, calls, b: b, x: indent, y: 0, width: w - indent)
+            return tools(item.id, calls, look: look, b: b, x: indent, y: 0, width: w - indent)
         case .brief(let t):
             return note(title: "Brief from the Lead", subtitle: "sent when it started", star: true, body: t, b: b, x: 0, width: w)
         case .solanum(let t):
@@ -254,15 +314,21 @@ extension ChatController {
             let notices = ChatCards.tabNotices(body)
             if !notices.isEmpty { return tabNotices(notices, id: item.id, b: b, x: indent, width: w - indent) }
             let report = ChatCards.report(body)
-            if report.workers.isEmpty { return note(title: nil, subtitle: nil, star: false, body: body, b: b, x: indent, width: w - indent) }
-            return self.report(report, id: item.id, b: b, x: indent, width: w - indent)
+            if report.workers.isEmpty {
+                if let n = ChatWorkers.note(body), let rgb = look.rgb(n.name) { return workerNote(n, rgb: rgb, look: look, b: b, x: indent, width: w - indent) }
+                return note(title: nil, subtitle: nil, star: false, body: body, look: look, b: b, x: indent, width: w - indent)
+            }
+            return self.report(report, id: item.id, look: look, b: b, x: indent, width: w - indent)
         case .plan(let plan):
             var y: Float = 0
             // What it's for, as Claude's message when it didn't say it first.
-            if !plan.summary.isEmpty, !previousAssistant { y = assistant(plan.summary, b: b, y: 0, width: w) + 12 * s }
-            return self.plan(plan, b: b, x: indent, y: y, width: w - indent)
+            if !plan.summary.isEmpty, !previousAssistant {
+                y = assistant(plan.summary, look: look, b: b, y: 0, width: w) + 12 * s
+                if !b.threads.isEmpty { b.thread(nil, from: y, to: y) }
+            }
+            return self.plan(plan, look: look, b: b, x: indent, y: y, width: w - indent)
         case .started(let names):
-            return started(names, id: item.id, b: b, x: indent, width: w - indent)
+            return started(names, id: item.id, look: look, b: b, x: indent, width: w - indent)
         case .notice(let t):
             if let summary = summaries[item.id] { return compacted(summary, id: item.id, b: b, width: w) }
             let tw = b.p.width(t, pixels: ChatLook.small * s)
@@ -293,10 +359,10 @@ extension ChatController {
         b.text("✻", x: 2 * b.s, y: y, width: 18 * b.s, pixels: 14 * b.s, flags: 1, color: ChatLook.claude)
     }
 
-    private func assistant(_ t: String, b: ChatBuilder, y: Float, width w: Float) -> Float {
+    private func assistant(_ t: String, look: ChatWorkerLook, b: ChatBuilder, y: Float, width w: Float) -> Float {
         mark(b, y: y)
         let indent = ChatLook.indent * b.s
-        return y + b.markdown(t, x: indent, y: y, width: w - indent)
+        return y + b.markdown(t, x: indent, y: y, width: w - indent, workers: look, leads: true)
     }
 
     /// A message of yours, as the Mac's: its text in a bubble at the right, its pictures in a row under it (a click on a
@@ -445,7 +511,7 @@ extension ChatController {
     }
 
     /// A message from Solanum or the Lead that isn't a report: its badge or title, and the text, in a card.
-    private func note(title: String?, subtitle: String?, star: Bool, body: String, b: ChatBuilder, x: Float, width w: Float) -> Float {
+    private func note(title: String?, subtitle: String?, star: Bool, body: String, look: ChatWorkerLook? = nil, b: ChatBuilder, x: Float, width w: Float) -> Float {
         let s = b.s, inner = w - 36 * s, mark = b.mark
         if let title {
             var tx = x + 18 * s
@@ -458,15 +524,36 @@ extension ChatController {
         } else {
             b.solanumBadge(x: x + 18 * s, y: 13 * s)
         }
-        let h = b.markdown(body, x: x + 18 * s, y: 44 * s, width: inner)
+        let h = b.markdown(body, x: x + 18 * s, y: 44 * s, width: inner, workers: look)
         let r = UIRect(x: x, y: 0, width: w, height: 44 * s + h + 14 * s)
         b.insert(b.plainCard(r), at: mark)
         return r.maxY
     }
 
+    /// What a worker tells the Lead, or asks: a card in its color, headed by its chip.
+    private func workerNote(_ n: ChatWorkers.Note, rgb: UInt32, look: ChatWorkerLook, b: ChatBuilder, x: Float, width w: Float) -> Float {
+        let s = b.s, inner = w - 40 * s, mark = b.mark
+        var y = 14 * s
+        let chip = b.chip(n.name, look, x: x + 20 * s, y: y, maxWidth: inner * 0.6)
+        stateWord(n.kind == .asks ? "Asks" : "Says", dot: n.kind == .asks ? AgentStatus.waiting.rgb : nil, b: b, x: x + 30 * s + chip, y: y)
+        y += 31 * s
+        y += b.markdown(n.text, x: x + 20 * s, y: y, width: inner, workers: look)
+        let r = UIRect(x: x, y: 0, width: w, height: y + 14 * s)
+        b.insert(b.workerCard(r, rgb), at: mark)
+        return r.maxY
+    }
+
+    /// A state in a card's header, beside the worker's chip: its round dot, and the word. Returns its width.
+    @discardableResult
+    private func stateWord(_ word: String, dot: UInt32?, b: ChatBuilder, x: Float, y: Float) -> Float {
+        let s = b.s, px = ChatLook.small * s, high = ChatPaint.chipHeight(tag: false) * s, from: Float = dot == nil ? 0 : 14 * s
+        if let dot { b.dot(dot, x: x, midY: y + high / 2) }
+        return from + b.text(word, x: x + from, y: y + (high - b.lineHeight(px)) / 2, width: 200 * s, pixels: px, color: ChatLook.fg, alpha: 0.88)
+    }
+
     // MARK: Tool calls
 
-    private func tools(_ itemID: String, _ calls: [ChatTool], b: ChatBuilder, x: Float, y y0: Float, width w: Float) -> Float {
+    private func tools(_ itemID: String, _ calls: [ChatTool], look: ChatWorkerLook, b: ChatBuilder, x: Float, y y0: Float, width w: Float) -> Float {
         let s = b.s, cw = b.p.cellWidth, ch = b.p.cellHeight
         let single = calls.count == 1 ? calls[0] : nil
         let id = single.map { "call." + $0.id } ?? "group." + itemID
@@ -484,7 +571,7 @@ extension ChatController {
         b.stroke(r, ChatLook.fg, 0.08, radius: 7 * s)
         b.dot(failed > 0 ? ChatLook.red : pendingCall ? ChatLook.dim : ChatLook.green, x: r.x + 11 * s, midY: r.midY)
         let ty = r.y + (r.height - ch) / 2
-        b.add(.mono(shown, x: r.x + 26 * s, y: ty, color: ChatLook.fg, alpha: 0.8, bold: false))
+        b.mono(shown, naming: look.names.isEmpty ? [] : calls.flatMap(\.workers), look, x: r.x + 26 * s, y: ty, alpha: 0.8)
         if let (a, d) = stats {
             let sx = r.x + 26 * s + Float(shown.count) * cw
             b.add(.mono(a, x: sx, y: ty, color: ChatLook.green, alpha: 1, bold: false))
@@ -512,7 +599,8 @@ extension ChatController {
                 b.add(.mono(d, x: cr.maxX - right + Float(a.count) * cw, y: cy, color: ChatLook.red, alpha: 1, bold: false))
             }
             let fit = max(Int((cr.width - 26 * s - right) / max(cw, 1)), 4)
-            b.add(.mono(c.summary.count > fit ? String(c.summary.prefix(fit - 1)) + "…" : c.summary, x: cr.x + 20 * s, y: cy, color: ChatLook.fg, alpha: 0.85, bold: false))
+            b.mono(c.summary.count > fit ? String(c.summary.prefix(fit - 1)) + "…" : c.summary, naming: look.names.isEmpty ? [] : c.workers, look,
+                   x: cr.x + 20 * s, y: cy, alpha: 0.85)
             b.hit(cid, cr)
             y = cr.maxY + 1 * s
             if openCalls.contains(c.id) { y = result(c, b: b, x: x + 34 * s, y: y, width: w - 34 * s) }
@@ -579,15 +667,15 @@ extension ChatController {
 
     /// A Lead's proposed split: a row for each worker (its name, where it works, why it's a worker), one for what the
     /// Lead keeps, and Start, Keep it all here, Edit plan.
-    private func plan(_ plan: ChatPlan, b: ChatBuilder, x: Float, y y0: Float, width w: Float) -> Float {
+    private func plan(_ plan: ChatPlan, look: ChatWorkerLook, b: ChatBuilder, x: Float, y y0: Float, width w: Float) -> Float {
         let s = b.s, inner = w - 40 * s, mark = b.mark, state = planState[plan.id]
         let nameW = max(92 * s, (plan.workers.map { Float($0.name.count) * b.p.cellWidth }.max() ?? 0) + 18 * s)
         var y = y0 + 16 * s
         let tw = b.text("Plan", x: x + 20 * s, y: y, width: inner, pixels: ChatLook.body * s, flags: 1)
         b.text(ChatText.planSubtitle(plan), x: x + 28 * s + tw, y: y + 1.5 * s, width: inner - tw, pixels: ChatLook.small * s, color: ChatLook.dim)
         y += 32 * s
-        func row(_ name: String, badge: () -> Float, reason: String) {
-            b.add(.mono(name, x: x + 20 * s, y: y + (20 * s - b.p.cellHeight) / 2, color: ChatLook.fg, alpha: 1, bold: true))
+        func row(_ name: String, ink: UInt32 = ChatLook.fg, badge: () -> Float, reason: String) {
+            b.add(.mono(name, x: x + 20 * s, y: y + (20 * s - b.p.cellHeight) / 2, color: ink, alpha: 1, bold: true))
             let bw = badge()
             b.text(reason, x: x + 20 * s + nameW + bw + 12 * s, y: y, width: max(0, inner - nameW - bw - 12 * s), pixels: ChatLook.small * s, color: ChatLook.dim)
         }
@@ -595,7 +683,7 @@ extension ChatController {
         // files, Core's words) and why it's a worker of its own.
         for wk in plan.workers {
             let chip = ChatText.planChip(wk, in: plan)
-            row(wk.name, badge: {
+            row(wk.name, ink: look.ink(wk.name), badge: {
                 b.badge(chip.text, glyph: chip.own ? 0xE8CB : 0xF57C, color: chip.own ? 0xE8B93C : 0x78AAFF, x: x + 20 * s + nameW, y: y,
                         maxWidth: max(120 * s, (inner - nameW) * 0.55))
             }, reason: ChatText.why(wk))
@@ -626,7 +714,7 @@ extension ChatController {
     }
 
     /// The user started a plan from its card: its workers, each with its state's dot (a click goes to its tab).
-    private func started(_ names: [String], id: String, b: ChatBuilder, x: Float, width w: Float) -> Float {
+    private func started(_ names: [String], id: String, look: ChatWorkerLook, b: ChatBuilder, x: Float, width w: Float) -> Float {
         let s = b.s, mark = b.mark, live = liveWorkers
         var y = 16 * s, tx = x + 18 * s
         tx += b.solanumBadge(x: tx, y: y) + 10 * s
@@ -646,13 +734,14 @@ extension ChatController {
         y += 34 * s
         var cx = x + 18 * s
         for name in names {
-            let cw = b.p.width(name, pixels: ChatLook.small * s) + 34 * s
+            let cw = b.p.width(name, pixels: ChatLook.small * s, flags: look.rgb(name) == nil ? 0 : 1) + 34 * s
             if cx + cw > x + w - 16 * s, cx > x + 18 * s { cx = x + 18 * s; y += 34 * s }
             let r = UIRect(x: cx, y: y, width: cw, height: 26 * s), id = "thread." + name
             b.fill(r, ChatLook.fg, 0.05, radius: 13 * s, hover: live.contains(name) ? id : nil, hoverAlpha: 0.1)
             b.stroke(r, ChatLook.fg, 0.12, radius: 13 * s)
             b.dot(workerPane(name)?.agent?.status.rgb ?? ChatLook.dim, x: r.x + 11 * s, midY: r.midY)
-            b.text(name, x: r.x + 24 * s, y: r.y + (r.height - b.lineHeight(ChatLook.small * s)) / 2, width: cw - 26 * s, pixels: ChatLook.small * s)
+            b.text(name, x: r.x + 24 * s, y: r.y + (r.height - b.lineHeight(ChatLook.small * s)) / 2, width: cw - 26 * s, pixels: ChatLook.small * s,
+                   flags: look.rgb(name) == nil ? 0 : 1, color: look.ink(name))
             if live.contains(name) { b.hit(id, r) }
             cx += cw + 8 * s
         }
@@ -661,75 +750,130 @@ extension ChatController {
         return r.maxY
     }
 
-    /// Workers' reports: for each, its branch and lines, the facts, its last message, and Merge, Diff, Open thread and
-    /// Discard (or what became of it).
-    private func report(_ report: ChatCards.Report, id: String, b: ChatBuilder, x: Float, width w: Float) -> Float {
-        let s = b.s, inner = w - 40 * s, mark = b.mark, live = liveWorkers
+    /// Workers' reports. One worker's is a card in its color, headed by its chip; several share a plain one, each with its
+    /// chip over its part and its line beside it. For each, its branch and lines, the facts, its last message, and Merge,
+    /// Diff, Open thread and Discard (or what became of it).
+    private func report(_ report: ChatCards.Report, id: String, look: ChatWorkerLook, b: ChatBuilder, x: Float, width w: Float) -> Float {
+        let s = b.s, inner = w - 40 * s, mark = b.mark, left = x + 20 * s
         let names = report.workers.map(\.name)
-        var y = 16 * s, tx = x + 20 * s
+        let running = ChatCards.stillRunning(liveWorkers.filter { !names.contains($0) && workerPane($0)?.agent?.status == .working }.sorted())
+        func notes(_ y: Float) -> Float {
+            report.notes.isEmpty ? 0 : b.markdown(report.notes, x: left, y: y, width: inner, color: ChatLook.dim, pixels: ChatLook.small * s, workers: look) + 8 * s
+        }
+        if names.count == 1, let rgb = look.rgb(names[0]) {
+            var y = 14 * s
+            y += reportHeader(report.workers[0], note: running, look: look, b: b, x: left, y: y, width: inner) + 7 * s
+            y += notes(y)
+            y = reportBody(report.workers[0], id: id, look: look, b: b, x: left, y: y, width: inner)
+            let r = UIRect(x: x, y: 0, width: w, height: y + 10 * s)
+            b.insert(b.workerCard(r, rgb), at: mark)
+            return r.maxY
+        }
+        var y = 16 * s, tx = left
         tx += b.solanumBadge(x: tx, y: y) + 10 * s
-        let n = report.workers.count
+        let n = names.count
         tx += b.text(n == 1 ? "\(names[0]) finished" : "\(n) workers finished", x: tx, y: y, width: inner - (tx - x), pixels: ChatLook.body * s, flags: 1) + 10 * s
-        let running = live.filter { !names.contains($0) && workerPane($0)?.agent?.status == .working }.sorted()
-        if !running.isEmpty {
-            b.text(running.count == 1 ? "\(running[0]) still running" : "\(running.count) others still running", x: tx, y: y + 1.5 * s,
-                   width: max(0, x + w - 20 * s - tx), pixels: ChatLook.small * s, color: ChatLook.dim)
+        if let running {
+            b.text(running, x: tx, y: y + 1.5 * s, width: max(0, x + w - 20 * s - tx), pixels: ChatLook.small * s, color: ChatLook.dim)
         }
         y += 30 * s
-        if !report.notes.isEmpty { y += b.markdown(report.notes, x: x + 20 * s, y: y, width: inner, color: ChatLook.dim, pixels: ChatLook.small * s) + 8 * s }
+        y += notes(y)
         for wk in report.workers {
-            b.fill(UIRect(x: x + 20 * s, y: y, width: w - 40 * s, height: max(1, s.rounded())), ChatLook.fg, 0.1)
+            b.fill(UIRect(x: left, y: y, width: inner, height: max(1, s.rounded())), ChatLook.fg, 0.1)
             y += 14 * s
-            let state = workerState[wk.name]
-            b.dot(state == "Merged" ? TerminalPalette.accent : state == "Discarded" ? ChatLook.dim : AgentStatus.done.rgb, x: x + 20 * s, midY: y + 10 * s)
-            var nx = x + 34 * s
-            nx += b.text(wk.name, x: nx, y: y, width: inner * 0.4, pixels: ChatLook.body * s, flags: 1) + 10 * s
-            if let br = wk.branch {
-                nx += b.badge(br, glyph: 0xE8CB, color: 0xE8B93C, x: nx, y: y, maxWidth: inner * 0.45) + 10 * s
-            } else if wk.shared {
-                nx += b.badge("Lead's folder", glyph: 0xF57C, color: 0x78AAFF, x: nx, y: y) + 10 * s
-            }
-            if wk.added + wk.removed > 0 {
-                let a = "+\(wk.added)", d = " −\(wk.removed)"
-                let aw = b.text(a, x: nx, y: y, width: 80 * s, pixels: 13 * s, flags: 1, color: ChatLook.green)
-                b.text(d, x: nx + aw, y: y, width: 80 * s, pixels: 13 * s, flags: 1, color: ChatLook.red)
-            }
-            y += 28 * s
-            let facts = ChatCards.factsLine(wk)
-            if !facts.isEmpty { y += b.wrapped(facts, x: x + 34 * s, y: y, width: inner - 14 * s, pixels: ChatLook.small * s, color: ChatLook.dim) + 8 * s }
-            if !wk.summary.isEmpty {
-                // Its first paragraph; the rest on asking.
-                let key = id + "." + wk.name
-                let paras = wk.summary.components(separatedBy: "\n\n")
-                let whole = fullSummaries.contains(key) || paras.count == 1
-                y += b.markdown(whole ? wk.summary : paras[0], x: x + 34 * s, y: y, width: inner - 14 * s) + 6 * s
-                if !whole {
-                    b.link("Show the rest", id: "more." + key, x: x + 34 * s, y: y, pixels: ChatLook.small * s)
-                    y += 24 * s
-                }
-            }
-            if let state {
-                b.text(state, x: x + 34 * s, y: y + 4 * s, width: inner - 14 * s, pixels: ChatLook.small * s)
-                y += 28 * s
-            } else if live.contains(wk.name) {
-                var bx = x + 34 * s
-                let name = wk.name
-                if wk.branch != nil, wk.commits > 0, wk.mergeable {
-                    bx += b.button("Merge into " + (wk.into ?? "your branch"), id: "merge." + name, x: bx, y: y, height: 28 * s, style: .primary) + 8 * s
-                }
-                bx += b.button("Diff", id: "diff." + name, x: bx, y: y, height: 28 * s, style: .secondary) + 8 * s
-                bx += b.button("Open thread", id: "thread." + name, x: bx, y: y, height: 28 * s, style: .secondary) + 8 * s
-                if wk.branch != nil {
-                    let armed = arming == name
-                    b.button(armed ? "Discard its work?" : "Discard", id: "discard." + name, x: bx, y: y, height: 28 * s, style: armed ? .danger : .plain)
-                }
-                y += 36 * s
+            let top = y
+            y += reportHeader(wk, note: nil, look: look, b: b, x: left, y: y, width: inner) + 7 * s
+            y = reportBody(wk, id: id, look: look, b: b, x: left, y: y, width: inner)
+            if n > 1, look.rgb(wk.name) != nil {
+                // (The card's own heading is nobody's.)
+                if b.threads.isEmpty { b.thread(nil, from: 0, to: top) }
+                b.thread(wk.name, from: top, to: y - 6 * s)
             }
             y += 4 * s
         }
+        if !b.threads.isEmpty { b.thread(nil, from: y, to: y) }
         let r = UIRect(x: x, y: 0, width: w, height: y + 10 * s)
-        b.insert(b.tintedCard(r, AgentStatus.done.rgb), at: mark)
+        b.insert(n == 1 ? b.tintedCard(r, AgentStatus.done.rgb) : b.plainCard(r), at: mark)
         return r.maxY
+    }
+
+    /// A report's first row: the worker's chip, its state's dot, its branch and the lines it changed (the branch on a line
+    /// of its own when there's no room for it), and `note` at the right where it fits. Returns its height.
+    private func reportHeader(_ wk: ChatCards.Report.Worker, note: String?, look: ChatWorkerLook, b: ChatBuilder, x: Float, y: Float, width w: Float) -> Float {
+        let s = b.s, high = ChatPaint.chipHeight(tag: false) * s, state = workerState[wk.name]
+        var nx = x + b.chip(wk.name, look, x: x, y: y, maxWidth: w * 0.6) + 10 * s
+        let dot = state == "Merged" ? TerminalPalette.accent : state == "Discarded" ? ChatLook.dim : AgentStatus.done.rgb
+        nx += stateWord("Finished", dot: dot, b: b, x: nx, y: y) + 10 * s
+        // Its branch, dim, after its symbol; or that it works in the Lead's folder.
+        let place = wk.branch ?? (wk.shared ? "Lead's folder" : nil), px = 11.5 * s
+        let added = "+\(wk.added)", removed = "\u{2212}\(wk.removed)", changed = wk.added + wk.removed > 0
+        let addedW = b.p.width(added, pixels: 13 * s, flags: 1), removedW = b.p.width(removed, pixels: 13 * s, flags: 1)
+        let statsW = changed ? addedW + 5 * s + removedW : 0
+        var height = high
+        func branch(_ t: String, x bx: Float, y by: Float, width bw: Float) {
+            b.icon(wk.branch != nil ? 0xE8CB : 0xF57C, UIRect(x: bx, y: by, width: 12 * s, height: high), pixels: 10 * s, color: ChatLook.dim)
+            let lh = b.lineHeight(px)
+            b.text(t, x: bx + 17 * s, y: by + (high - lh) / 2, width: bw - 17 * s, pixels: px, flags: 4, color: ChatLook.dim)
+        }
+        if let place {
+            let bw = 17 * s + b.p.width(place, pixels: px, flags: 4) + 2
+            if nx + bw + (changed ? 10 * s + statsW : 0) <= x + w {
+                branch(place, x: nx, y: y, width: bw)
+                nx += bw + 10 * s
+            } else {
+                branch(place, x: x, y: y + high + 2 * s, width: w)
+                height += high + 2 * s
+            }
+        }
+        if changed {
+            let ty = y + (high - b.lineHeight(13 * s)) / 2
+            b.text(added, x: nx, y: ty, width: addedW + 2, pixels: 13 * s, flags: 1, color: ChatLook.green)
+            b.text(removed, x: nx + addedW + 5 * s, y: ty, width: removedW + 2, pixels: 13 * s, flags: 1, color: ChatLook.red)
+            nx += statsW + 10 * s
+        }
+        if let note {
+            let nw = b.p.width(note, pixels: ChatLook.small * s)
+            if nx + nw <= x + w {
+                b.text(note, x: x + w - nw, y: y + (high - b.lineHeight(ChatLook.small * s)) / 2, width: nw + 2, pixels: ChatLook.small * s, color: ChatLook.dim)
+            }
+        }
+        return height
+    }
+
+    /// A report's facts, its last message, and what to do about it. Returns where it ends.
+    private func reportBody(_ wk: ChatCards.Report.Worker, id: String, look: ChatWorkerLook, b: ChatBuilder, x: Float, y y0: Float, width w: Float) -> Float {
+        let s = b.s, name = wk.name
+        var y = y0
+        let facts = ChatCards.factsLine(wk)
+        if !facts.isEmpty { y += b.wrapped(facts, x: x, y: y, width: w, pixels: ChatLook.small * s, color: ChatLook.dim) + 6 * s }
+        if !wk.summary.isEmpty {
+            // Its first paragraph; the rest on asking.
+            let key = id + "." + name
+            let paras = wk.summary.components(separatedBy: "\n\n")
+            let whole = fullSummaries.contains(key) || paras.count == 1
+            y += b.markdown(whole ? wk.summary : paras[0], x: x, y: y, width: w, workers: look) + 10 * s
+            if !whole {
+                b.link("Show the rest", id: "more." + key, x: x, y: y, pixels: ChatLook.small * s)
+                y += 24 * s
+            }
+        }
+        if let state = workerState[name] {
+            b.text(state, x: x, y: y + 4 * s, width: w, pixels: ChatLook.small * s)
+            y += 28 * s
+        } else if liveWorkers.contains(name) {
+            var bx = x
+            if wk.branch != nil, wk.commits > 0, wk.mergeable {
+                bx += b.button("Merge into " + (wk.into ?? "your branch"), id: "merge." + name, x: bx, y: y, height: 28 * s, style: .primary) + 8 * s
+            }
+            bx += b.button("Diff", id: "diff." + name, x: bx, y: y, height: 28 * s, style: .secondary) + 8 * s
+            bx += b.button("Open thread", id: "thread." + name, x: bx, y: y, height: 28 * s, style: .secondary) + 8 * s
+            if wk.branch != nil {
+                let armed = arming == name
+                b.button(armed ? "Discard its work?" : "Discard", id: "discard." + name, x: bx, y: y, height: 28 * s, style: armed ? .danger : .plain)
+            }
+            y += 34 * s
+        }
+        return y
     }
 
     /// A question Claude Code is asking on its screen, as the Mac's card (Core's ChatAsk reads it). A permission is what
@@ -741,12 +885,23 @@ extension ChatController {
         let s = b.s, inner = w - 40 * s, mark = b.mark
         let who = workerName ?? "Claude"
         let answer = answering.flatMap { $0.question == q ? $0.answer : nil }
+        // About one worker, going by its text: its chip over the rest, and its line beside the card.
+        let about = questionWorker(q)
         func card(_ bottom: Float) -> Float {
             let r = UIRect(x: x, y: y0, width: w, height: bottom - y0)
+            if let about {
+                if y0 > 0 { b.thread(nil, from: 0, to: y0) }
+                b.thread(about, from: y0, to: bottom)
+                b.thread(nil, from: bottom, to: bottom)
+            }
             b.insert(b.tintedCard(r, AgentStatus.waiting.rgb), at: mark)
             return r.maxY
         }
         var y = y0 + 16 * s
+        if let about {
+            b.chip(about, ChatWorkerLook(names: workers.names, colors: workers.colors), x: x + 20 * s, y: y - 2 * s, maxWidth: inner)
+            y += 30 * s
+        }
         // What it's about: a permission's sentence, the question's own words, or "Claude is asking".
         let title: String
         if q.kind == .permission, let action = q.action { title = "\(who) wants to \(action)" }
@@ -839,6 +994,17 @@ extension ChatController {
         return card(y + 26 * s)
     }
 
+    /// The one worker a question's own text names, kept while it's the same question.
+    private func questionWorker(_ q: ChatAsk.Question) -> String? {
+        guard !workers.names.isEmpty else { return nil }
+        if let a = askedAbout, a.look == workersLook, a.question == q { return a.worker }
+        let said = [q.title, q.header, q.context, q.code.joined(separator: "\n")]
+        let named = Set(said.flatMap { workers.names.named(in: $0) })
+        let one = named.count == 1 ? named.first : nil
+        askedAbout = (q, workersLook, one)
+        return one
+    }
+
     /// A question answered from the chat, settled into a line where it was asked: what was picked, and what about.
     private func settledLine(_ st: ChatSettled, b: ChatBuilder, x: Float, y: Float, width w: Float) -> Float {
         let s = b.s
@@ -869,4 +1035,18 @@ struct ChatSettled {
     let answer: String
     let about: String
     let after: String?
+}
+
+/// An item of the conversation as laid out: kept until what it shows, its worker, the width or the theme changes.
+struct ChatLaidOut {
+    let kind: ChatItem.Kind
+    let key: String
+    /// The workers' names and colors it was drawn with (ChatController.workersLook), and the worker it's about while it
+    /// names nobody.
+    var look: Int
+    let turn: String?
+    let ops: [ChatOp]
+    let height: Float
+    /// Whose each stretch of it is; empty when it's nobody's.
+    let threads: [ChatThread]
 }

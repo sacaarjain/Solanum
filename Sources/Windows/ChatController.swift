@@ -37,6 +37,8 @@ final class ChatController {
     private var offset: UInt64 = 0
     private(set) var log = ChatLog()
     private var reading = false
+    /// Where the transcript is read, and what it says of the workers worked out (ChatWorkerReader's one thread).
+    private let readingQueue = DispatchQueue(label: "solanum.chat", qos: .userInitiated)
     private var checkedSessionAt = Date.distantPast
     private var followedAt = Date.distantPast
     /// For tests: a transcript to show, as if Claude Code ran here; and its state.
@@ -49,6 +51,22 @@ final class ChatController {
 
     var items: [ChatItem] = []
     var itemsVersion = -1
+    /// Whose each part of a Lead's chat is, the workers' colors, and what waits for you (Core's ChatWorkers): worked out
+    /// with the transcript, off the window's thread, when what it's from changes (`WorkersFrom`).
+    private(set) var workers = ChatWorkerReader.Result()
+    private var workerReader = ChatWorkerReader()
+    private var workersFrom: WorkersFrom?
+    private var workersWanted: WorkersFrom?
+    /// Goes up when the names or colors change, and the names that did: items laid out before that don't say any of
+    /// them stay as they are.
+    private(set) var workersLook = 0
+    private(set) var workersChanged: [String] = []
+    /// The worker the question on screen is about, as last looked for (questionWorker).
+    var askedAbout: (question: ChatAsk.Question, look: Int, worker: String?)?
+    /// The lines beside what's about each worker, as last drawn in view.
+    var threadLines: [(worker: String, rect: UIRect)] = []
+    /// Questions closed by hand in the "Needs you" bar.
+    var dismissed = Set<String>()
     var openGroups = Set<String>()
     var openCalls = Set<String>()
     var fullResults = Set<String>()
@@ -151,7 +169,9 @@ final class ChatController {
     var hover: String?
     var hits: [(id: String, rect: UIRect)] = []
     /// Items as laid out, by id: kept until what they show or the width changes.
-    var layouts: [String: (kind: ChatItem.Kind, key: String, ops: [ChatOp], height: Float)] = [:]
+    var layouts: [String: ChatLaidOut] = [:]
+    /// The theme's colors they were laid out in.
+    var laidColors: ThemeColors?
     /// Where things were drawn last, for the mouse.
     var area = UIRect(x: 0, y: 0, width: 0, height: 0)
     var boxRect = UIRect(x: 0, y: 0, width: 0, height: 0)
@@ -255,6 +275,7 @@ final class ChatController {
         if shown {
             if Date().timeIntervalSince(followedAt) >= 0.5 { follow() }
             refreshScreen()
+            readWorkers()
             if status != .waiting { readMode() }
         }
     }
@@ -347,6 +368,7 @@ final class ChatController {
             path = dev
             offset = 0
             log = ChatLog(isWorker: worker)
+            forgetWorkers()
         }
         if devPath == nil, Date().timeIntervalSince(checkedSessionAt) > 2 || session == nil {
             checkedSessionAt = Date()
@@ -366,13 +388,17 @@ final class ChatController {
                 settled = []
                 answering = nil
                 stripOffsets = [:]
+                dismissed = []
+                forgetWorkers()
                 setItems([], version: -1)
             }
         }
         guard let id = session else { return }
         reading = true
-        let start = offset, known = path, log = self.log, saved = sentPictures
-        DispatchQueue.global().async { [weak self] in
+        let start = offset, known = path, log = self.log, saved = sentPictures, reader = workerReader
+        var from = workersNow(version: 0)
+        let had = workersFrom
+        readingQueue.async { [weak self] in
             let p = known ?? Self.transcript(id)
             var next = start
             if let p, let h = FileHandle(forReadingAtPath: p) {
@@ -388,6 +414,8 @@ final class ChatController {
             }
             let items = log.items, version = log.version, m = log.model, queued = log.queued, withdrawn = log.withdrawn, summaries = log.summaries
             let sent = ChatSentPictures.save(log.images, known: saved)
+            from?.version = version
+            let found = from.flatMap { $0 == had ? nil : reader.read(items, given: $0.given, busy: $0.busy, dismissed: $0.dismissed) }
             guard let host = self?.pane?.host else { self?.reading = false; return }
             host.runOnWindowThreadPublic {
                 guard let self else { return }
@@ -404,9 +432,67 @@ final class ChatController {
                 self.withdrawn = withdrawn
                 self.summaries = summaries
                 self.queued = queued
+                if let found, let from { self.setWorkers(found, from: from) }
                 self.setItems(items, version: version)
             }
         }
+    }
+
+    // MARK: Whose each part is
+
+    /// What the workers' part is worked out from: again only when one of these changed.
+    private struct WorkersFrom: Equatable {
+        var version: Int
+        var given: [String: Int]
+        var busy: Bool
+        var dismissed: Set<String>
+    }
+
+    /// That, as it is now; nil in a worker's own chat, which has none.
+    private func workersNow(version: Int) -> WorkersFrom? {
+        guard let pane, ProjectBook.worker(pane) == nil else { return nil }
+        // A Lead stopped on a question of its own isn't done either.
+        return WorkersFrom(version: version, given: ProjectBook.led(by: pane)?.colors ?? [:], busy: status == .working || status == .waiting, dismissed: dismissed)
+    }
+
+    /// Looked at with each tick: worked out again when the project's workers, the Lead's state or what's closed by hand
+    /// changed since (new messages bring theirs with them, see `follow`).
+    func readWorkers() {
+        guard !reading, itemsVersion > 0, let from = workersNow(version: itemsVersion), from != workersFrom, from != workersWanted else { return }
+        workersWanted = from
+        let items = self.items, reader = workerReader
+        readingQueue.async { [weak self] in
+            let found = reader.read(items, given: from.given, busy: from.busy, dismissed: from.dismissed)
+            guard let host = self?.pane?.host else { return }
+            host.runOnWindowThreadPublic {
+                guard let self, reader === self.workerReader, self.workersWanted == from else { return }
+                // Another message came meanwhile: it brought its own.
+                guard from.version == self.itemsVersion else { self.workersWanted = nil; return }
+                self.setWorkers(found, from: from)
+                self.invalidate()
+            }
+        }
+    }
+
+    private func setWorkers(_ found: ChatWorkerReader.Result, from: WorkersFrom) {
+        workersFrom = from
+        workersWanted = nil
+        if found.names != workers.names || found.colors != workers.colors {
+            let all = Set(found.colors.keys).union(workers.colors.keys)
+            workersChanged = all.filter { found.colors[$0] != workers.colors[$0] }
+            workersLook += 1
+        }
+        workers = found
+    }
+
+    private func forgetWorkers() {
+        workerReader = ChatWorkerReader()
+        workersFrom = nil
+        workersWanted = nil
+        if !workers.names.isEmpty { workersLook += 1 }
+        workersChanged = []
+        workers = ChatWorkerReader.Result()
+        layouts = [:]
     }
 
     /// For tests: the transcript read at once, on this thread.
@@ -424,7 +510,12 @@ final class ChatController {
         queued = log.queued
         withdrawn = log.withdrawn
         summaries = log.summaries
-        setItems(log.items, version: log.version)
+        forgetWorkers()
+        let list = log.items, reader = workerReader
+        if let from = workersNow(version: log.version) {
+            setWorkers(readingQueue.sync { reader.read(list, given: from.given, busy: from.busy, dismissed: from.dismissed) }, from: from)
+        }
+        setItems(list, version: log.version)
     }
 
     func setItems(_ list: [ChatItem], version: Int) {

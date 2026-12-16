@@ -6,3 +6,35 @@ enum WorkerTint {
     /// The color as text: lighter on a dark theme, darker on a light one, so it reads.
     static func text(_ rgb: UInt32) -> UInt32 { TerminalPalette.mix(TerminalPalette.isDark ? 0xFFFFFF : 0x000000, rgb, 0.45) }
 }
+
+/// What a piece of the chat needs to know of the workers to be drawn: the names to color, and whose it is while it names
+/// nobody (ChatWorkerReader's `turns`).
+struct ChatWorkerLook {
+    var names = WorkerNames([])
+    var colors: [String: Int] = [:]
+    var turn: String?
+
+    func rgb(_ name: String) -> UInt32? { colors[name].map(WorkerColors.rgb) }
+    /// The name's color as text; the chat's own for a name without one.
+    func ink(_ name: String) -> UInt32 { rgb(name).map { WorkerTint.text($0) } ?? ChatLook.fg }
+}
+
+/// A stretch of a piece of the chat, from its top, and whose it is (nil: nobody's, or several workers'): the line at the
+/// chat's left edge goes beside it.
+struct ChatThread: Equatable {
+    var worker: String?
+    var y: Float
+    var maxY: Float
+}
+
+/// A run of text as the chat draws it: a Markdown span, or part of one when it names a worker.
+struct ChatSpan {
+    var text: String
+    var style: MarkdownDoc.Span.Style
+    /// A worker's name, in its color (and semibold).
+    var ink: UInt32?
+    /// Cut from the same span as the run before it: what isn't a space apart stays on its line ("fix-login,").
+    var joins = false
+    /// The names in inline code, by character: its box stays one.
+    var inks: [(range: Range<Int>, ink: UInt32)] = []
+}

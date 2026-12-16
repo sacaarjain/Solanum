@@ -3491,6 +3491,9 @@ enum WindowSelfTest {
             if let r = chat.hits.last(where: { $0.id == "undo.s-u3" })?.rect { window.click(r) }
         }, done: { chat.arming == nil && chat.startedState["s-u3"] != nil }))
         steps.append(Step(name: "chat view: (the stand-in project gone)", action: { if let p = standIn { ProjectBook.remove(p) } }, done: { true }))
+        // A Lead's chat with its workers in their colors, replying to a part of it, and what needs an answer
+        // (ChatWorkersWindowTest.swift).
+        for s in chatWorkersWindowTest(window: window, pane: { pane }, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
         // A message with a picture, queued while Claude works: Claude Code's copy of it (numbered its own way) isn't a
         // second one; then in the transcript, its picture comes from there.
         steps.append(Step(name: "chat view: a queued message shows once, with its picture", action: {

@@ -5,6 +5,8 @@ import Foundation
 final class ChatBuilder {
     let p: ChatPaint
     private(set) var ops: [ChatOp] = []
+    /// Whose each stretch of it is, from its top (none: nobody's).
+    private(set) var threads: [ChatThread] = []
     var s: Float { p.s }
     var fg: UInt32 { ChatLook.fg }
 
@@ -18,6 +20,11 @@ final class ChatBuilder {
     func replace(from mark: Int, with list: [ChatOp]) {
         ops.removeSubrange(min(mark, ops.count)...)
         ops.append(contentsOf: list)
+    }
+
+    /// `worker`'s from `y` to `maxY`, going on from the stretch before when that's its too.
+    func thread(_ worker: String?, from y: Float, to maxY: Float) {
+        if let last = threads.last, last.worker == worker { threads[threads.count - 1].maxY = maxY } else { threads.append(ChatThread(worker: worker, y: y, maxY: maxY)) }
     }
 
     func lineHeight(_ pixels: Float) -> Float { (pixels * ChatLook.lineHeight).rounded() }
@@ -125,6 +132,39 @@ final class ChatBuilder {
         return w
     }
 
+    /// A worker's name as a chip in its color: on a card's header, or (`tag`, a little smaller) opening a block of the
+    /// Lead's. From (x, y); returns its width.
+    @discardableResult
+    func chip(_ name: String, _ look: ChatWorkerLook, x: Float, y: Float, tag: Bool = false, maxWidth: Float = .greatestFiniteMagnitude) -> Float {
+        let rgb = look.rgb(name) ?? ChatLook.dim, w = min(p.chipWidth(name, tag: tag), maxWidth)
+        ops.append(.chip(name, rgb, UIRect(x: x, y: y, width: w, height: ChatPaint.chipHeight(tag: tag) * s), tag: tag))
+        return w
+    }
+
+    /// Terminal-font text on one line from (x, y), the names of `workers` in it in their colors.
+    func mono(_ t: String, naming workers: [String], _ look: ChatWorkerLook, x: Float, y: Float, alpha: Float) {
+        guard !workers.isEmpty else { return add(.mono(t, x: x, y: y, color: fg, alpha: alpha, bold: false)) }
+        let found = WorkerNames(workers).mentions(in: [.init(text: t, strong: true)])
+        var cx = x, at = t.startIndex
+        func put(_ part: Substring, _ name: String?) {
+            guard !part.isEmpty else { return }
+            add(.mono(String(part), x: cx, y: y, color: name.map(look.ink) ?? fg, alpha: name == nil ? alpha : 1, bold: name != nil))
+            cx += Float(part.count) * p.cellWidth
+        }
+        for m in found {
+            put(t[at..<m.range.lowerBound], nil)
+            put(t[m.range], m.name)
+            at = m.range.upperBound
+        }
+        put(t[at...], nil)
+    }
+
+    /// A worker's card: tinted with its color.
+    func workerCard(_ r: UIRect, _ rgb: UInt32) -> [ChatOp] {
+        [.fill(r, color: rgb, alpha: TerminalPalette.isDark ? 0.11 : 0.08, radius: 12 * s, hover: nil, hoverAlpha: 0),
+         .stroke(r, color: rgb, alpha: 0.5, radius: 12 * s)]
+    }
+
     /// A card that isn't tinted: a dark well (a light one on a light theme), with a faint edge.
     func plainCard(_ r: UIRect) -> [ChatOp] {
         [.fill(r, color: TerminalPalette.isDark ? 0x000000 : fg, alpha: TerminalPalette.isDark ? 0.24 : 0.035, radius: 12 * s, hover: nil, hoverAlpha: 0),
@@ -138,20 +178,51 @@ final class ChatBuilder {
 
     // MARK: Markdown
 
-    /// Markdown in `width` from (x, y), as GitHub shows it: returns its height.
-    func markdown(_ source: String, x: Float, y: Float, width: Float, color: UInt32? = nil, alpha: Float = 1, pixels: Float? = nil) -> Float {
+    /// Markdown in `width` from (x, y), as GitHub shows it: returns its height. With `workers`, their names in it are in
+    /// their colors; `leads`, the Lead's own words: a block that opens by naming its worker has the name as a chip, and
+    /// whose each block is goes in `threads`.
+    func markdown(_ source: String, x: Float, y: Float, width: Float, color: UInt32? = nil, alpha: Float = 1, pixels: Float? = nil,
+                  workers: ChatWorkerLook? = nil, leads: Bool = false) -> Float {
         let px = pixels ?? ChatLook.body * s, ink = color ?? fg
-        var at = y, first = true
+        let look = workers.flatMap { $0.names.isEmpty ? nil : $0 }
+        var whose = look.map { WorkerBlocks(names: $0.names, turn: $0.turn) }
+        var at = y, first = true, past: Float = 0
         for block in MarkdownDoc.parse(source) {
             if !first { at += 8 * s }
             first = false
+            let own = whose?.next(block)
+            // A point of a list that opens with its worker's chip has room around it, and its line goes a little past it.
+            let around = past
+            past = 0
+            if leads, own?.tag != nil, case .listItem = block {
+                at += 6 * s
+                past = 3 * s
+            } else if around > 0 {
+                at += 6 * s
+            }
+            let top = at
+            // Its spans as they're drawn, after the name that opens it (drawn as a chip at `from`, which they go on from).
+            func words(_ spans: [MarkdownDoc.Span], from: Float, size: Float? = nil) -> (spans: [ChatSpan], after: Float) {
+                guard let own, let look else { return (spans.map { ChatSpan(text: $0.text, style: $0.style) }, 0) }
+                let tag = leads ? own.tag : nil, runs = Self.named(spans, own.mentions, tag: tag, look)
+                guard let tag else { return (runs, 0) }
+                let line = lineHeight(size ?? px), high = ChatPaint.chipHeight(tag: true) * s
+                return (runs, chip(tag.name, look, x: from, y: at + (line - high) / 2, tag: true) + 7 * s)
+            }
+            var close: Float = 0
+            defer {
+                if leads, own != nil { thread(own?.worker, from: top - past, to: max(at, top) + past) }
+                at -= close
+            }
             switch block {
             case .heading(let level, let spans):
                 let sizes: [Float] = [20, 17, 15.5, 14.5, 14, 14]
                 at += (level <= 2 ? 4 : 2) * s
-                at = flow(spans, x0: x, width: width, y: at, pixels: sizes[min(max(level, 1), 6) - 1] * s, bold: true, color: ink, alpha: alpha)
+                let size = sizes[min(max(level, 1), 6) - 1] * s, w = words(spans, from: x, size: size)
+                at = flow(w.spans, x0: x, width: width, y: at, pixels: size, bold: true, color: ink, alpha: alpha, after: w.after)
             case .paragraph(let spans):
-                at = flow(spans, x0: x, width: width, y: at, pixels: px, color: ink, alpha: alpha)
+                let w = words(spans, from: x)
+                at = flow(w.spans, x0: x, width: width, y: at, pixels: px, color: ink, alpha: alpha, after: w.after)
             case .listItem(let depth, let marker, let checked, let spans):
                 let indent = x + Float(depth) * 20 * s, textX = indent + 20 * s, lh = lineHeight(px)
                 if let checked {
@@ -162,11 +233,13 @@ final class ChatBuilder {
                     let w = p.width(marker, pixels: px)
                     text(marker, x: textX - 6 * s - w, y: at, width: w + 2, pixels: px, color: ink, alpha: alpha * 0.75)
                 }
-                at = flow(spans, x0: textX, width: width - (textX - x), y: at, pixels: px, color: ink, alpha: alpha * (checked == true ? 0.6 : 1))
-                at -= 4 * s  // a list's items sit closer than paragraphs
+                let w = words(spans, from: textX)
+                at = flow(w.spans, x0: textX, width: width - (textX - x), y: at, pixels: px, color: ink, alpha: alpha * (checked == true ? 0.6 : 1), after: w.after)
+                close = 4 * s  // a list's items sit closer than paragraphs
             case .quote(let spans):
                 let top = at
-                at = flow(spans, x0: x + 14 * s, width: width - 14 * s, y: at, pixels: px, color: ink, alpha: alpha * 0.7)
+                let w = words(spans, from: x + 14 * s)
+                at = flow(w.spans, x0: x + 14 * s, width: width - 14 * s, y: at, pixels: px, color: ink, alpha: alpha * 0.7, after: w.after)
                 fill(UIRect(x: x, y: top, width: 3 * s, height: at - top), ink, 0.25, radius: 1.5 * s)
             case .code(_, let lines):
                 let inner = 12 * s
@@ -176,7 +249,15 @@ final class ChatBuilder {
                 insert([.fill(box, color: TerminalPalette.isDark ? 0x000000 : fg, alpha: TerminalPalette.isDark ? 0.25 : 0.05, radius: 8 * s, hover: nil, hoverAlpha: 0)], at: mark)
                 at = box.maxY
             case .table(let header, let rows):
-                at = table(header: header, rows: rows, x: x, y: at, width: width, pixels: px, color: ink, alpha: alpha)
+                // Its names are found in all its cells in a row, each ended by a space of its own (WorkerBlocks.next).
+                var piece = 0
+                func cell(_ spans: [MarkdownDoc.Span]) -> [ChatSpan] {
+                    defer { piece += spans.count + 1 }
+                    guard let own, let look, !own.mentions.isEmpty else { return spans.map { ChatSpan(text: $0.text, style: $0.style) } }
+                    return Self.named(spans, own.mentions, from: piece, look)
+                }
+                let head = header.map(cell), body = rows.map { $0.map(cell) }
+                at = table(header: head, rows: body, x: x, y: at, width: width, pixels: px, color: ink, alpha: alpha)
             case .rule:
                 fill(UIRect(x: x, y: at + 6 * s, width: width, height: max(1, s.rounded())), ink, 0.14)
                 at += 14 * s
@@ -196,25 +277,79 @@ final class ChatBuilder {
         return f
     }
 
-    /// Styled text from `x0` in `width`, wrapping at spaces, from `y`. Returns where it ends.
+    /// Spans with the workers' names in them as runs of their own, in their colors; `from`: the first one's place among
+    /// the block's pieces (a table's cell). What's before `tag`'s rest is left out: it's drawn as a chip.
+    private static func named(_ spans: [MarkdownDoc.Span], _ mentions: [WorkerNames.Mention], from first: Int = 0, tag: WorkerNames.Tag? = nil,
+                              _ look: ChatWorkerLook) -> [ChatSpan] {
+        var out: [ChatSpan] = []
+        for (i, span) in spans.enumerated() {
+            let piece = first + i, t = span.text
+            if let tag, piece < tag.piece { continue }
+            let start = tag.map { $0.piece == piece ? $0.rest : t.startIndex } ?? t.startIndex
+            guard start < t.endIndex else { continue }
+            let own = mentions.filter { $0.piece == piece && $0.range.lowerBound >= start }
+            if own.isEmpty {
+                out.append(ChatSpan(text: String(t[start...]), style: span.style))
+                continue
+            }
+            if span.style == .code {
+                var code = ChatSpan(text: String(t[start...]), style: .code)
+                code.inks = own.map { m in
+                    let from = t.distance(from: start, to: m.range.lowerBound)
+                    return (from..<(from + m.name.count), look.ink(m.name))
+                }
+                out.append(code)
+                continue
+            }
+            var at = start
+            for m in own {
+                if at < m.range.lowerBound { out.append(ChatSpan(text: String(t[at..<m.range.lowerBound]), style: span.style, joins: at > start)) }
+                out.append(ChatSpan(text: m.name, style: span.style, ink: look.ink(m.name), joins: m.range.lowerBound > start))
+                at = m.range.upperBound
+            }
+            if at < t.endIndex { out.append(ChatSpan(text: String(t[at...]), style: span.style, joins: true)) }
+        }
+        return out
+    }
+
     func flow(_ spans: [MarkdownDoc.Span], x0: Float, width: Float, y: Float, pixels: Float, bold: Bool = false, color: UInt32, alpha: Float = 1) -> Float {
+        flow(spans.map { ChatSpan(text: $0.text, style: $0.style) }, x0: x0, width: width, y: y, pixels: pixels, bold: bold, color: color, alpha: alpha)
+    }
+
+    /// Styled text from `x0` in `width`, wrapping at spaces, from `y`; its first line from `after` further in (past a chip).
+    /// Returns where it ends.
+    func flow(_ spans: [ChatSpan], x0: Float, width: Float, y: Float, pixels: Float, bold: Bool = false, color: UInt32, alpha: Float = 1, after: Float = 0) -> Float {
         let lh = lineHeight(pixels), cw = p.cellWidth
-        var x = x0, line = y
-        for span in spans {
-            let f = Self.flags(span.style, bold: bold)
+        var x = x0 + after, line = y
+        /// How wide what's stuck to the end of span `i` is, with no space between (the comma after a name).
+        func stuck(to i: Int) -> Float {
+            var w: Float = 0, k = i + 1
+            while k < spans.count, spans[k].joins, spans[k - 1].text.last != " " {
+                let t = spans[k].text, word = t.prefix { $0 != " " && $0 != "\n" }
+                w += p.width(String(word), pixels: pixels, flags: Self.flags(spans[k].style, bold: bold || spans[k].ink != nil))
+                if word.count < t.count { break }
+                k += 1
+            }
+            return w
+        }
+        for (i, span) in spans.enumerated() {
+            let f = Self.flags(span.style, bold: bold || span.ink != nil)
             var ink = color
             if case .link = span.style { ink = TerminalPalette.accent }
+            if let own = span.ink { ink = own }
+            let holds = i + 1 < spans.count && spans[i + 1].joins ? stuck(to: i) : 0
             let isCode = span.style == .code
             // Code breaks where it must, never at its spaces; text at its words, newlines kept.
             let pieces: [String] = isCode ? [span.text] : span.text.split(separator: "\n", omittingEmptySubsequences: false).enumerated().flatMap { i, l in
                 (i > 0 ? ["\n"] : []) + ChatText.words(String(l))
             }
-            for piece in pieces {
+            for (n, piece) in pieces.enumerated() {
                 if piece == "\n" { x = x0; line += lh; continue }
                 let trimmed = isCode ? piece : String(piece.reversed().drop { $0 == " " }.reversed())
                 let w = isCode ? Float(piece.count) * cw + 8 * s : p.width(piece, pixels: pixels, flags: f)
                 let tw = isCode ? w : p.width(trimmed, pixels: pixels, flags: f)
-                if x > x0, x + tw > x0 + width {
+                let need = n == pieces.count - 1 && tw + holds <= width ? tw + holds : tw
+                if x > x0, x + need > x0 + width {
                     x = x0
                     line += lh
                 }
@@ -222,7 +357,18 @@ final class ChatBuilder {
                     let ch = p.cellHeight
                     fill(UIRect(x: x, y: line + (lh - ch) / 2 - 1 * s, width: min(w, x0 + width - x), height: ch + 2 * s), fg, 0.10, radius: 4 * s)
                     let fit = max(Int((x0 + width - x - 8 * s) / max(cw, 1)), 1)
-                    ops.append(.mono(String(piece.prefix(fit)), x: x + 4 * s, y: line + (lh - ch) / 2, color: color, alpha: alpha, bold: false))
+                    let shown = Array(piece.prefix(fit)), ty = line + (lh - ch) / 2
+                    var at = 0
+                    func put(_ to: Int, _ own: UInt32?) {
+                        guard to > at else { return }
+                        ops.append(.mono(String(shown[at..<to]), x: x + 4 * s + Float(at) * cw, y: ty, color: own ?? color, alpha: own == nil ? alpha : 1, bold: own != nil))
+                        at = to
+                    }
+                    for m in span.inks {
+                        put(min(m.range.lowerBound, shown.count), nil)
+                        put(min(m.range.upperBound, shown.count), m.ink)
+                    }
+                    put(shown.count, nil)
                 } else {
                     ops.append(.text(piece, UIRect(x: x, y: line, width: min(w + 2, x0 + width - x + 2), height: lh), pixels: pixels, flags: f, color: ink, alpha: alpha))
                     if span.style == .strike { fill(UIRect(x: x, y: line + lh / 2, width: tw, height: max(1, s.rounded())), ink, alpha) }
@@ -236,11 +382,11 @@ final class ChatBuilder {
 
     /// A table as GitHub shows it: each column as wide as its cells, sharing the room when they don't fit, their text
     /// wrapping (ChatText.columnWidths); the header row bold and shaded.
-    private func table(header: [[MarkdownDoc.Span]], rows: [[[MarkdownDoc.Span]]], x: Float, y: Float, width: Float, pixels: Float, color: UInt32, alpha: Float) -> Float {
+    private func table(header: [[ChatSpan]], rows: [[[ChatSpan]]], x: Float, y: Float, width: Float, pixels: Float, color: UInt32, alpha: Float) -> Float {
         let count = max(header.count, rows.map(\.count).max() ?? 0)
         guard count > 0 else { return y }
         let pad = 10 * s, padY = 5 * s, cw = p.cellWidth
-        func extent(_ spans: [MarkdownDoc.Span], bold: Bool) -> (whole: Float, piece: Float) {
+        func extent(_ spans: [ChatSpan], bold: Bool) -> (whole: Float, piece: Float) {
             var whole: Float = 0, piece: Float = 0
             for span in spans {
                 if span.style == .code {
@@ -249,7 +395,7 @@ final class ChatBuilder {
                     piece = max(piece, w)
                     continue
                 }
-                let f = Self.flags(span.style, bold: bold)
+                let f = Self.flags(span.style, bold: bold || span.ink != nil)
                 whole += p.width(span.text, pixels: pixels, flags: f)
                 for word in span.text.split(separator: " ") { piece = max(piece, p.width(String(word), pixels: pixels, flags: f)) }
             }
