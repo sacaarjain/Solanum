@@ -232,3 +232,9 @@ final class AppSettings {
         ("Lines the terminal and open files scroll per mouse-wheel notch (touchpads in proportion). Lower is slower; 0.25 to 20.", ["scroll-speed"]),
     ]
 }
+
+extension ProcessInfo {
+    /// The user's folder (USERPROFILE). Kept: reading one variable makes a dictionary of them all, and every tab's title
+    /// asks for this at every frame.
+    static let userFolder = processInfo.environment["USERPROFILE"]
+}

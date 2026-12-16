@@ -137,7 +137,7 @@ final class AgentRail {
         let tail = branch.flatMap { $0.isEmpty ? nil : " \u{00B7} " + $0 } ?? ""
         let room = max(40 * s, area.width - 24 * s - d.p.width(tail, pixels: px, mono: true))
         let unix = AnyPath.isUnix(folder), sep = unix ? "/" : "\\"
-        var parts = WindowText.crumbs(folder, home: unix ? nil : ProcessInfo.processInfo.environment["USERPROFILE"])
+        var parts = WindowText.crumbs(folder, home: unix ? nil : ProcessInfo.userFolder)
         var path = parts.joined(separator: sep)
         if parts.first == "~" { path = "~" + sep + parts.dropFirst().joined(separator: sep) }
         while d.p.width(path, pixels: px, mono: true) > room, parts.count > 1 {

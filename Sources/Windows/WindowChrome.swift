@@ -194,12 +194,17 @@ struct WindowChrome {
     }
 
     func draw() {
-        sol_canvas_fill_gradient(canvas.raw, 0, 0, layout.width, layout.height, TerminalPalette.background, TerminalPalette.backgroundBottom)
+        drawGround()
         drawTabBar()
         drawStatusBar()
     }
 
-    private func drawTabBar() {
+    /// The theme's gradient down the whole window, under everything.
+    func drawGround() {
+        sol_canvas_fill_gradient(canvas.raw, 0, 0, layout.width, layout.height, TerminalPalette.background, TerminalPalette.backgroundBottom)
+    }
+
+    func drawTabBar() {
         let bar = UIRect(x: 0, y: 0, width: layout.width, height: layout.tabBarHeight)
         sol_canvas_backdrop_rect(canvas.raw, bar.x, bar.y, bar.width, bar.height, TerminalPalette.chrome)
         for column in layout.isSplit ? [0, 1] : [0] {
@@ -800,7 +805,7 @@ struct WindowChrome {
         return spots.first.map { $0.rect.x - 21 * scale } ?? half(column).folderX + 2 * scale
     }
 
-    private func drawStatusBar() {
+    func drawStatusBar() {
         let whole = layout.statusBar, bar = layout.statusLine
         sol_canvas_backdrop_rect(canvas.raw, whole.x, whole.y, whole.width, whole.height, TerminalPalette.chrome)
         let pixels = 12 * scale

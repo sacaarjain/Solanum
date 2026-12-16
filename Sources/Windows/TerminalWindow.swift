@@ -146,8 +146,9 @@ final class TerminalWindow {
     private var paletteRecents: [String] = TerminalWindow.loadPaletteRecents()
     private var lastDrawn = Date.distantPast
     private(set) var paints = 0
-    /// Of those, the frames that drew only the status bar.
+    /// Of those, the frames that drew only the status bar, and those that drew only terminals (and perhaps the bar).
     private(set) var statusBarPaints = 0
+    private(set) var terminalPaints = 0
 
     var activePane: TerminalPane { panes[activeIndex] }
 
@@ -1285,14 +1286,143 @@ final class TerminalWindow {
     /// What a pane shows has changed. Only the one on screen needs drawing.
     func paneChanged(_ pane: TerminalPane) {
         guard panes.indices.contains(activeIndex), visiblePanes.contains(where: { $0 === pane }) else { return }
-        invalidate()
+        terminalChanged(pane)
         // Posted messages outrank painting, so a program printing nonstop would otherwise never be seen.
         if Date().timeIntervalSince(lastDrawn) > 1.0 / 30 { UpdateWindow(hwnd) }
     }
 
     private func invalidate() {
         followExtensionPage()
+        wholeDue = true
         InvalidateRect(hwnd, nil, false)
+    }
+
+    // MARK: - Frames of only what changed
+
+    /// Whether the next frame draws the whole window (`invalidate`), or only terminals that changed (by their tabs' ids,
+    /// see `terminalChanged`) or the status bar.
+    private var wholeDue = true
+    private var terminalsDue: Set<UInt> = []
+
+    /// What tabs show outside their terminals, some of which output can change without the window being told (a command
+    /// starting puts a dot on its tab): when it isn't what the last whole frame showed, the next is a whole one.
+    private struct Outside: Equatable {
+        struct Tab: Equatable {
+            let id: UInt, title: String, running: Bool?, agent: AgentInfo?, status: AgentStatus?, folder: String?, host: String?
+        }
+        let tabs: [Tab], colors: ThemeColors
+    }
+
+    /// The last whole frame, which those of only part of the window are drawn over.
+    private struct WholeFrame {
+        let at: Date, outside: Outside
+        /// Something was over the terminals (see `terminalsCovered`).
+        let covered: Bool
+        /// Each terminal's card, by its tab's id.
+        let cards: [UInt: UIRect]
+        /// What each frosted card took its blur from.
+        let frosted: [UIRect]
+    }
+    private var lastWhole: WholeFrame?
+    /// Frames of only part go over the last whole one for this long at most: anything that counted on being drawn along
+    /// with the rest still is, soon enough.
+    private static let wholeEvery: TimeInterval = 2
+
+    private var outside: Outside {
+        Outside(tabs: panes.map { p in
+            Outside.Tab(id: p.id, title: p.tabTitle, running: tabDot(p), agent: p.agentShown, status: p.shownStatus,
+                        folder: p.sshArguments != nil ? p.remoteTerminalFolder : p.terminal.cwd, host: p.sshHost)
+        }, colors: TerminalPalette.current)
+    }
+
+    /// A terminal's dot on its tab: a command running (true), the last one failed (false), or none.
+    private func tabDot(_ pane: TerminalPane) -> Bool? {
+        let t = pane.terminal
+        if let b = t.currentBlock, b.state == .running, !b.command.isEmpty { return true }
+        return t.blocks.last(where: { $0.state == .finished })?.failed == true ? false : nil
+    }
+
+    /// What a terminal (or the chat in its place) showing draws is all inside its card: the card, or nil when it isn't
+    /// showing, or is so narrow that what's over it may not fit.
+    private func terminalCard(_ pane: TerminalPane) -> UIRect? {
+        let split = editorSplit(for: pane), l = layout
+        guard split.showsTerminal || pane.editors.isEmpty else { return nil }
+        let (x0, x1) = cardSpan(for: pane), top = split.editor.map { $0.maxY + split.bandHeight } ?? l.tabBarHeight
+        let bottom = l.statusBar.y - (3 * scale).rounded()
+        guard x1 - x0 >= 280 * scale, bottom - top >= 80 * scale else { return nil }
+        return UIRect(x: x0, y: top, width: x1 - x0, height: bottom - top)
+    }
+
+    /// Something's over a terminal, or on its way there, that may go past its card: frames are whole meanwhile.
+    private var terminalsCovered: Bool {
+        if !notices.isEmpty || reading != nil || edgeStrip.showsNews { return true }
+        if agentsPill.expanded || agentsPill.isAnimating || promptPanel.expanded || promptPanel.isAnimating { return true }
+        if holdsSize || stripSlide != nil || groupMotion != nil || !tabMotions.isEmpty { return true }
+        if tabSplitTarget != nil || editorDropColumn != nil || fileDragPoint != nil || stripPress?.dragging == true { return true }
+        if draggingEdge != nil || draggingEditorLine != nil { return true }
+        return visiblePanes.contains { $0.showsLargePicture || ($0.chat.shown && ($0.chat.listRect != nil || $0.chat.preview != nil)) }
+    }
+
+    /// Something inside a terminal showing has changed (what it printed, its cursor, what's selected): only its card is
+    /// drawn again, if nothing else has changed.
+    private func terminalChanged(_ pane: TerminalPane) {
+        followExtensionPage()
+        guard !wholeDue, let card = lastWhole?.cards[pane.id] else { return invalidate() }
+        terminalsDue.insert(pane.id)
+        var rect = RECT(left: LONG(card.x), top: LONG(card.y), right: LONG(card.maxX), bottom: LONG(card.maxY))
+        InvalidateRect(hwnd, &rect, false)
+    }
+
+    /// The visible terminal whose card has all of `r` in it.
+    private func terminal(holding r: UIRect) -> TerminalPane? {
+        visiblePanes.first { p in
+            lastWhole?.cards[p.id].map { r.x >= $0.x && r.maxX <= $0.maxX && r.y >= $0.y && r.maxY <= $0.maxY } ?? false
+        }
+    }
+
+    /// The parts of the window the frame due has to draw, when the rest is as the last frame left it; nil for a whole one.
+    private func partsDue(_ dirty: RECT) -> [UIRect]? {
+        guard !wholeDue, menu == nil, dialog == nil, palette == nil, sheet == nil, dragGhost == nil, tabPress?.dragging != true,
+              !themeHovered, hovered != .keepAwake else { return nil }
+        let bar = layout.statusBar
+        // Only the status bar changed (a GIF's frame, the steam): only it is drawn again, over the last frame, rather
+        // than every terminal and sidebar 20 times a second.
+        let foot = UIRect(x: 0, y: bar.y, width: Float(clientWidth), height: Float(clientHeight) - bar.y)
+        guard !terminalsDue.isEmpty else { return Float(dirty.top) >= bar.y ? [foot] : nil }
+        guard let last = lastWhole, Date().timeIntervalSince(last.at) < Self.wholeEvery, !last.covered, !terminalsCovered else { return nil }
+        var parts = terminalsDue.compactMap { last.cards[$0] }
+        guard parts.count == terminalsDue.count, outside == last.outside else { return nil }
+        if Float(dirty.bottom) > bar.y { parts.append(foot) }
+        parts = Self.grown(parts, over: last.frosted)
+        // Asked for by something else (the system, another part of Solanum): whole, unless it's in those anyway.
+        guard let all = parts.dropFirst().reduce(parts.first, { $0?.union($1) }), Float(dirty.left) >= all.x, Float(dirty.top) >= all.y,
+              Float(dirty.right) <= all.maxX, Float(dirty.bottom) <= all.maxY else { return nil }
+        // On whole pixels, or their edges would be drawn over what's already there.
+        return parts.allSatisfy { [$0.x, $0.y, $0.width, $0.height].allSatisfy { $0 == $0.rounded() } } ? parts : nil
+    }
+
+    /// `parts`, each grown to take in all that a frosted card in it blurs (so that's drawn before the card, as in a whole
+    /// frame), and those that overlap made one.
+    private static func grown(_ parts: [UIRect], over frosted: [UIRect]) -> [UIRect] {
+        var out = parts, again = true
+        while again {
+            again = false
+            for i in out.indices {
+                for f in frosted where out[i].meets(f) && out[i].union(f) != out[i] {
+                    out[i] = out[i].union(f)
+                    again = true
+                }
+            }
+            merging: for i in out.indices {
+                for j in out.indices where j > i && out[i].meets(out[j]) {
+                    let other = out.remove(at: j)
+                    out[i] = out[i].union(other)
+                    again = true
+                    break merging
+                }
+            }
+        }
+        return out
     }
 
     /// Keeps the tabs' scroll in range and, unless the person's own scrolling is what moved them, the active tab in view.
@@ -1331,10 +1461,7 @@ final class TerminalWindow {
             if !p.showsTerminal, p.editors.indices.contains(p.activeEditor) {
                 return .file(p.editors[p.activeEditor].glyph, name: p.editors[p.activeEditor].fileName)
             }
-            let t = p.terminal
-            if let b = t.currentBlock, b.state == .running, !b.command.isEmpty { return .dot(running: true) }
-            if t.blocks.last(where: { $0.state == .finished })?.failed == true { return .dot(running: false) }
-            return .prompt
+            return tabDot(p).map { .dot(running: $0) } ?? .prompt
         }
         // Each agent's dot in the state it shows everywhere (a stopped one still waiting on something: working).
         chrome.tabStatuses = panes.map(\.shownStatus)
@@ -1350,7 +1477,7 @@ final class TerminalWindow {
         chrome.focused = isFocused
         // Over ssh, the host's folder, when it's known. While split, each column's half has its own.
         func folder(_ p: TerminalPane) -> String? { p.sshArguments != nil ? p.remoteTerminalFolder : p.terminal.cwd }
-        func home(_ p: TerminalPane) -> String? { p.sshArguments != nil ? p.remote?.home : ProcessInfo.processInfo.environment["USERPROFILE"] }
+        func home(_ p: TerminalPane) -> String? { p.sshArguments != nil ? p.remote?.home : ProcessInfo.userFolder }
         if !panes.isEmpty {
             let l = leftActivePane
             chrome.folder = folder(l)
@@ -1440,7 +1567,8 @@ final class TerminalWindow {
 
     func restartBlink() {
         blinkStart = Date()
-        if !cursorShown || !CaretBlink.shown { cursorShown = true; CaretBlink.shown = true; invalidate() }
+        if !cursorShown { cursorShown = true; cursorBlinked() }
+        if !CaretBlink.shown { CaretBlink.shown = true; caretBlinked() }
     }
 
     private func updateBlink() {
@@ -1449,14 +1577,39 @@ final class TerminalWindow {
         let shown = !blinking || phase
         if shown != cursorShown {
             cursorShown = shown
-            invalidate()
+            cursorBlinked()
         }
         // A field's caret (the palette's, a find bar's, a name being typed) blinks whenever the window has the keyboard.
         let fieldShown = !(AppSettings.shared.cursorBlink && isFocused) || phase
         if fieldShown != CaretBlink.shown {
             CaretBlink.shown = fieldShown
-            invalidate()
+            caretBlinked()
         }
+    }
+
+    /// The focused terminal's cursor came or went (or the caret of the file open over it).
+    private func cursorBlinked() {
+        guard !panes.isEmpty, !activePane.editorFocused else { return invalidate() }
+        terminalChanged(activePane)
+    }
+
+    /// The caret of whichever field has the keyboard came or went: one in a terminal (its find bar, the chat's box), one
+    /// anywhere else, or none.
+    private func caretBlinked() {
+        guard !panes.isEmpty, palette == nil, sheet == nil, menu == nil, dialog == nil else { return invalidate() }
+        if activePane.chat.shown { terminalChanged(activePane) }
+        for r in CaretBlink.fields(on: canvas) {
+            guard let pane = terminal(holding: r) else { return invalidate() }
+            terminalChanged(pane)
+        }
+    }
+
+    /// For tests: the cursor (and the caret) the other way, as its blink would have it.
+    func blinkForTest() {
+        cursorShown.toggle()
+        cursorBlinked()
+        CaretBlink.shown.toggle()
+        caretBlinked()
     }
 
     private var cursorStyleCode: Int {
@@ -1472,57 +1625,118 @@ final class TerminalWindow {
         _ = BeginPaint(hwnd, &ps)
         defer { EndPaint(hwnd, &ps) }
         guard !panes.isEmpty else { return }
-        // Only the status bar changed (a GIF's frame, the steam): only it is drawn again, over the last frame, rather than
-        // every terminal and sidebar 20 times a second.
-        let dirty = ps.rcPaint, bar = layout.statusBar
-        let barOnly = Float(dirty.top) >= bar.y && menu == nil && dialog == nil && palette == nil && sheet == nil && dragGhost == nil
-            && tabPress?.dragging != true && !themeHovered && hovered != .keepAwake
-        let begun = barOnly
-            ? sol_canvas_begin_part(canvas.raw, TerminalPalette.background, 0, bar.y, Float(clientWidth), Float(clientHeight) - bar.y)
-            : sol_canvas_begin(canvas.raw, TerminalPalette.background)
-        guard begun >= 0 else { return }
-        let part = barOnly && begun == 0
+        let parts = partsDue(ps.rcPaint), terminals = !terminalsDue.isEmpty
+        wholeDue = false
+        terminalsDue = []
+        let begun = parts?.first.map { sol_canvas_begin_part(canvas.raw, TerminalPalette.background, $0.x, $0.y, $0.width, $0.height) }
+            ?? sol_canvas_begin(canvas.raw, TerminalPalette.background)
+        guard begun >= 0 else { wholeDue = true; return }
         WebPagesPanel.paintBegins()
-        if part { statusBarPaints += 1 }
-        // Fields and scrollbars drawn in the part not drawn keep where they were.
-        if !part {
-            canvas.frameBegins()
-            DrawnFields.clear(canvas)
-            ScrollBars.clear(canvas)
-        }
+        PromptChangesPanel.frosted = []
         defer {
             updateScrollBarTimer()
             if visiblePanes.contains(where: { $0.picturesGrowing }) { _ = SetTimer(hwnd, Self.picturesTimer, 16, nil) }
             if !spinningChats.isEmpty { _ = SetTimer(hwnd, Self.spinnerTimer, 33, nil) }
         }
-        chrome(on: canvas, layout: tabBarLayout).draw()
-        if !part { for pane in visiblePanes { drawColumn(pane, on: canvas, snapshot: false) } }
-        drawPromptPanel(on: canvas)
-        if !part { drawSidebars(on: canvas, layout: layout) }
-        drawCards(on: canvas)
-        drawEdgeStrip(on: canvas)
-        drawSplitDrop(on: canvas)
-        notices.draw(on: canvas, windowWidth: Float(clientWidth), top: layout.tabBarHeight, scale: scale)
-        drawPalette(on: canvas)
-        drawReading(on: canvas)
-        drawDragGhost(on: canvas)
-        if menu == nil, sheet == nil {
-            let bar = chrome(on: canvas, layout: layout)
-            bar.drawKeepAwakeTip()
-            bar.drawThemeHoverCard()
+        // (A new target has no last frame to draw over: then the whole window, whatever was asked for.)
+        let part = begun == 0 ? parts : nil
+        if let part {
+            for (i, r) in part.enumerated() {
+                if i > 0 { sol_canvas_next_part(canvas.raw, TerminalPalette.background, r.x, r.y, r.width, r.height) }
+                drawPart(r)
+            }
+            if terminals { terminalPaints += 1 } else { statusBarPaints += 1 }
+        } else {
+            drawWhole()
         }
-        if let sheet, !part {
-            sheet.draw(on: canvas, width: Float(clientWidth), height: Float(clientHeight), scale: scale)
-            placeSystemCaret()
-        }
-        if let menu { MenuView(canvas: canvas, menu: menu).draw() }
-        if let dialog { DialogView(canvas: canvas, dialog: dialog, width: Float(clientWidth), height: Float(clientHeight), scale: scale).draw() }
-        // Web pages are windows of their own over the window: each goes where its page was drawn, or hides.
-        if !part { placeWebPages(visible: visiblePanes, overlaid: menu != nil || palette != nil || dialog != nil || sheet != nil) }
-        _ = sol_canvas_end(canvas.raw)
+        let ended = FrameTimes.piece("Direct2D's end") { sol_canvas_end(canvas.raw) }
         paints += 1
         lastDrawn = Date()
+        // A frame of part that didn't take, or whose frosted cards aren't where they were: the whole window.
+        if let part, ended < 0 || (part.contains { r in lastWhole?.frosted.contains { r.meets($0) } == true } && PromptChangesPanel.frosted != lastWhole?.frosted) {
+            invalidate()
+        } else if ended < 0 {
+            wholeDue = true
+        }
     }
+
+    /// The whole window, within a frame.
+    private func drawWhole() {
+        canvas.frameBegins()
+        DrawnFields.clear(canvas)
+        ScrollBars.clear(canvas)
+        func piece(_ name: String, _ draw: () -> Void) { FrameTimes.piece(name, on: canvas, draw) }
+        var bars: WindowChrome!
+        piece("the bars worked out") { bars = chrome(on: canvas, layout: tabBarLayout) }
+        piece("the background") { bars.drawGround() }
+        piece("the tab bar") { bars.drawTabBar() }
+        piece("the status bar") { bars.drawStatusBar() }
+        for pane in visiblePanes { piece("the column") { drawColumn(pane, on: canvas, snapshot: false) } }
+        piece("the pills") { drawPromptPanel(on: canvas) }
+        piece("the sidebars") { drawSidebars(on: canvas, layout: layout) }
+        piece("the cards") { drawCards(on: canvas) }
+        piece("the edge strip") { drawEdgeStrip(on: canvas) }
+        piece("what's over it all") {
+            drawSplitDrop(on: canvas)
+            notices.draw(on: canvas, windowWidth: Float(clientWidth), top: layout.tabBarHeight, scale: scale)
+            drawPalette(on: canvas)
+            drawReading(on: canvas)
+            drawDragGhost(on: canvas)
+            if menu == nil, sheet == nil, hovered == .keepAwake || themeHovered {
+                let bar = chrome(on: canvas, layout: layout)
+                bar.drawKeepAwakeTip()
+                bar.drawThemeHoverCard()
+            }
+            if let sheet {
+                sheet.draw(on: canvas, width: Float(clientWidth), height: Float(clientHeight), scale: scale)
+                placeSystemCaret()
+            }
+            if let menu { MenuView(canvas: canvas, menu: menu).draw() }
+            if let dialog { DialogView(canvas: canvas, dialog: dialog, width: Float(clientWidth), height: Float(clientHeight), scale: scale).draw() }
+            // Web pages are windows of their own over the window: each goes where its page was drawn, or hides.
+            placeWebPages(visible: visiblePanes, overlaid: menu != nil || palette != nil || dialog != nil || sheet != nil)
+        }
+        piece("what it showed noted") {
+            var cards: [UInt: UIRect] = [:]
+            for pane in visiblePanes { cards[pane.id] = terminalCard(pane) }
+            lastWhole = WholeFrame(at: Date(), outside: outside, covered: terminalsCovered, cards: cards, frosted: PromptChangesPanel.frosted)
+        }
+    }
+
+    /// One part of the window (see `partsDue`), clipped to it: all that's in it, in the order a whole frame draws it.
+    /// Fields and scrollbars in the parts not drawn keep where they were.
+    private func drawPart(_ r: UIRect) {
+        let l = layout
+        let tabs = r.meets(UIRect(x: 0, y: 0, width: l.width, height: l.tabBarHeight))
+        // (What's in the status bar starts a point above it.)
+        let foot = r.meets(UIRect(x: 0, y: l.statusLine.y, width: l.width, height: l.height - l.statusLine.y))
+        if tabs || foot {
+            let bars = chrome(on: canvas, layout: tabBarLayout)
+            bars.drawGround()
+            if tabs { bars.drawTabBar() }
+            if foot { bars.drawStatusBar() }
+        } else {
+            sol_canvas_fill_gradient(canvas.raw, 0, 0, l.width, l.height, TerminalPalette.background, TerminalPalette.backgroundBottom)
+        }
+        for pane in visiblePanes {
+            let (x0, x1) = cardSpan(for: pane), column = columnArea(for: pane)
+            if r.meets(UIRect(x: x0, y: column.y, width: x1 - x0, height: column.height)) { drawColumn(pane, on: canvas, snapshot: false, part: r) }
+        }
+        // The pills are frosted cards: none in this part, nothing of them to draw.
+        if lastWhole?.frosted.contains(where: { r.meets($0) }) == true { drawPromptPanel(on: canvas) }
+        if r.meets(l.leftSidebar) || r.meets(l.rightSidebar) { drawSidebars(on: canvas, layout: l) }
+        drawCards(on: canvas)
+        if r.meets(l.edgeStrip) { drawEdgeStrip(on: canvas) }
+        notices.draw(on: canvas, windowWidth: Float(clientWidth), top: l.tabBarHeight, scale: scale)
+        drawReading(on: canvas)
+    }
+
+    /// For tests: the window's target as the last frame left it, 0xAARRGGBB, top row first.
+    func pixelsForTest() -> [UInt32]? {
+        var pixels = [UInt32](repeating: 0, count: clientWidth * clientHeight)
+        return sol_canvas_read_window(canvas.raw, 0, 0, Int32(clientWidth), Int32(clientHeight), &pixels) >= 0 ? pixels : nil
+    }
+    var widthForTest: Int { clientWidth }
 
     /// Where the sidebars, a tab's files and each terminal are drawn as cards, as on the Mac: rounded, outlined, on the
     /// tab bar's color, with gaps between (the bands between columns and between files and terminal are those gaps).
@@ -1815,7 +2029,10 @@ final class TerminalWindow {
                 redrawing = nil
                 invalidate()
             } else if wParam == WPARAM(Self.scrollBarTimer) {
-                invalidate()
+                for track in ScrollBars.moving(on: canvas) {
+                    guard let pane = terminal(holding: track) else { invalidate(); break }
+                    terminalChanged(pane)
+                }
                 updateScrollBarTimer()
             } else {
                 // An agent starting, stopping or changing what it's doing shows on its tab.
@@ -2734,7 +2951,7 @@ final class TerminalWindow {
     }
 
     private func drawSidebars(on target: Canvas, layout l: WindowLayout) {
-        let home = ProcessInfo.processInfo.environment["USERPROFILE"]
+        let home = ProcessInfo.userFolder
         for (sidebar, visible, area, edge) in [(left, l.leftSidebar, leftSidebarArea, l.leftWidth - 1), (right, l.rightSidebar, l.rightSidebar, l.rightSidebar.x)] where visible.width > 0 {
             // Each follows its own column's tab.
             let pane = panes.isEmpty ? nil : self.pane(for: sidebar)
@@ -4758,7 +4975,8 @@ final class TerminalWindow {
     }
 
     /// Draws a tab's pages (strip and active page), its terminal, and the line between.
-    private func drawColumn(_ pane: TerminalPane, on target: Canvas, snapshot: Bool) {
+    /// With `part`, only that much of the window is being drawn: pages above the terminal that aren't in it are left.
+    private func drawColumn(_ pane: TerminalPane, on target: Canvas, snapshot: Bool, part: UIRect? = nil) {
         let split = editorSplit(for: pane)
         // While the sidebar slides, the terminal (its size held) is cut off at its card's edge.
         if holdsSize {
@@ -4790,6 +5008,7 @@ final class TerminalWindow {
         }
         if split.showsTerminal || pane.editors.isEmpty { pane.chat.drawHeader(on: target, in: chatHeaderArea(for: pane), scale: scale) }
         guard let editor = split.editor, let strip = editorStrip(for: pane, on: target) else { return }
+        if let part, !part.meets(UIRect(x: editor.x, y: editor.y, width: editor.width, height: editor.height + split.bandHeight)) { return }
         sol_canvas_backdrop_rect(target.raw, editor.x, editor.y, editor.width, editor.height, TerminalPalette.background)
         let held = stripPress.flatMap { $0.dragging && $0.pane === pane ? $0 : nil }
         if let page = split.page, let panel = pane.panel {

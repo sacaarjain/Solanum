@@ -72,6 +72,9 @@ struct SolCanvas {
     bool transparent = false;
     /// Drawing only part of the window this frame (see `sol_canvas_begin_part`): the clip to pop at the end.
     bool clipped = false;
+    D2D1_RECT_F clip = {0, 0, 0, 0};
+    /// Clips and layers pushed over that one and not yet popped.
+    int32_t nested = 0;
     /// The window target was made new since the last frame: nothing of an earlier frame is there to keep.
     bool fresh = true;
 
@@ -443,6 +446,18 @@ int32_t sol_canvas_begin(SolCanvas *canvas, uint32_t background) {
     return sol_canvas_begin_part(canvas, background, 0, 0, -1, -1);
 }
 
+/// The window's background under everything else in a frame, or in the part of one that's clipped to.
+static void drawGround(SolCanvas *canvas, uint32_t background) {
+    // Over the wallpaper, the window is solid; it only looks see-through.
+    canvas->target->Clear(color(background, canvas->wallpaper ? 1 : canvas->opacity));
+    if (auto *wall = canvas->wallpaperPaint()) {
+        auto size = canvas->target->GetSize();
+        canvas->target->FillRectangle(D2D1::RectF(0, 0, size.width, size.height), wall);
+        canvas->brush->SetColor(color(background, canvas->opacity));
+        canvas->target->FillRectangle(D2D1::RectF(0, 0, size.width, size.height), canvas->brush.Get());
+    }
+}
+
 int32_t sol_canvas_begin_part(SolCanvas *canvas, uint32_t background, float x, float y, float width, float height) {
     // A lost graphics device (a driver update, a remote session) drops the target; `end` reports that.
     if (!canvas->target) {
@@ -452,18 +467,27 @@ int32_t sol_canvas_begin_part(SolCanvas *canvas, uint32_t background, float x, f
     canvas->target->BeginDraw();
     // Only part: the rest of the last frame stays as it was. Not on a new target, which has no last frame.
     canvas->clipped = width >= 0 && height >= 0 && canvas->windowTarget && !canvas->fresh;
-    if (canvas->clipped) canvas->target->PushAxisAlignedClip(D2D1::RectF(x, y, x + width, y + height), D2D1_ANTIALIAS_MODE_ALIASED);
-    const bool whole = !canvas->clipped && width >= 0 && height >= 0;
-    // Over the wallpaper, the window is solid; it only looks see-through.
-    canvas->target->Clear(color(background, canvas->wallpaper ? 1 : canvas->opacity));
-    if (auto *wall = canvas->wallpaperPaint()) {
-        auto size = canvas->target->GetSize();
-        canvas->target->FillRectangle(D2D1::RectF(0, 0, size.width, size.height), wall);
-        canvas->brush->SetColor(color(background, canvas->opacity));
-        canvas->target->FillRectangle(D2D1::RectF(0, 0, size.width, size.height), canvas->brush.Get());
+    canvas->nested = 0;
+    if (canvas->clipped) {
+        canvas->clip = D2D1::RectF(x, y, x + width, y + height);
+        canvas->target->PushAxisAlignedClip(canvas->clip, D2D1_ANTIALIAS_MODE_ALIASED);
     }
+    const bool whole = !canvas->clipped && width >= 0 && height >= 0;
+    drawGround(canvas, background);
     // Asked for part and drawing the whole window: S_FALSE says so.
     return whole ? S_FALSE : S_OK;
+}
+
+void sol_canvas_next_part(SolCanvas *canvas, uint32_t background, float x, float y, float width, float height) {
+    if (!canvas->clipped) return;
+    canvas->target->PopAxisAlignedClip();
+    canvas->clip = D2D1::RectF(x, y, x + width, y + height);
+    canvas->target->PushAxisAlignedClip(canvas->clip, D2D1_ANTIALIAS_MODE_ALIASED);
+    drawGround(canvas, background);
+}
+
+void sol_canvas_flush(SolCanvas *canvas) {
+    if (canvas->target) canvas->target->Flush();
 }
 
 int32_t sol_canvas_end(SolCanvas *canvas) {
@@ -663,8 +687,17 @@ int32_t sol_canvas_frost_rounded(SolCanvas *canvas, float x, float y, float widt
         const D2D1_RECT_U source = {l, t, r, b};
         ComPtr<ID2D1Effect> fx;
         ComPtr<ID2D1RoundedRectangleGeometry> shape;
-        if (r > l && b > t && SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(r - l, b - t), nullptr, 0, props, &under)) && (step = -2) &&
-            SUCCEEDED(under->CopyFromRenderTarget(&origin, canvas->target.Get(), &source)) && (step = -3) &&
+        // What's drawn can't be copied with a clip on. In a frame of only part of the window that part is one: it's put
+        // aside for the copy (not under another clip or a layer, where a whole frame can't copy either).
+        const bool aside = canvas->clipped && canvas->nested == 0 && canvas->target.Get() == canvas->windowTarget.Get();
+        if (aside) canvas->target->PopAxisAlignedClip();
+        bool copied = false;
+        if (r > l && b > t && SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(r - l, b - t), nullptr, 0, props, &under))) {
+            step = -2;
+            copied = SUCCEEDED(under->CopyFromRenderTarget(&origin, canvas->target.Get(), &source));
+        }
+        if (aside) canvas->target->PushAxisAlignedClip(canvas->clip, D2D1_ANTIALIAS_MODE_ALIASED);
+        if (copied && (step = -3) &&
             SUCCEEDED(dc->CreateEffect(CLSID_D2D1GaussianBlur, &fx)) && (step = -4) &&
             SUCCEEDED(canvas->d2d->CreateRoundedRectangleGeometry(shapeRect, &shape))) {
             fx->SetInput(0, under.Get());
@@ -1570,18 +1603,26 @@ void sol_canvas_line(SolCanvas *canvas, float x1, float y1, float x2, float y2, 
 }
 
 void sol_canvas_push_clip(SolCanvas *canvas, float x, float y, float width, float height) {
+    canvas->nested++;
     canvas->target->PushAxisAlignedClip(D2D1::RectF(x, y, x + width, y + height), D2D1_ANTIALIAS_MODE_ALIASED);
 }
 
-void sol_canvas_pop_clip(SolCanvas *canvas) { canvas->target->PopAxisAlignedClip(); }
+void sol_canvas_pop_clip(SolCanvas *canvas) {
+    canvas->nested--;
+    canvas->target->PopAxisAlignedClip();
+}
 
 void sol_canvas_push_opacity(SolCanvas *canvas, float opacity) {
+    canvas->nested++;
     // A layer without a size grows to what's drawn into it (Windows 8 and later).
     canvas->target->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                                      D2D1::IdentityMatrix(), opacity), nullptr);
 }
 
-void sol_canvas_pop_opacity(SolCanvas *canvas) { canvas->target->PopLayer(); }
+void sol_canvas_pop_opacity(SolCanvas *canvas) {
+    canvas->nested--;
+    canvas->target->PopLayer();
+}
 
 void sol_canvas_draw_label(SolCanvas *canvas, float x, float y, float width, float height, const uint16_t *text, int32_t length,
                            float pixels, int32_t semibold, uint32_t rgb, float alpha) {

@@ -575,8 +575,15 @@ final class PromptChangesPanel {
     /// raised surface, a hairline edge, and a soft shadow falling below it.
     private func card(_ p: PanelPaint, _ r: UIRect) { Self.card(p, r) }
 
+    /// What each card drawn this frame takes its blur from: what's under it and a margin around (as
+    /// sol_canvas_frost_rounded reads it), past where its shadow reaches. A frame of only part of the window draws all of
+    /// it, or the blur would differ (see TerminalWindow.grown).
+    static var frosted: [UIRect] = []
+
     static func card(_ p: PanelPaint, _ r: UIRect) {
         let c = p.canvas.raw, s = p.scale, radius = Self.radius * s, dark = TerminalPalette.isDark
+        let reach = 20 * s * 2, x0 = (r.x - reach).rounded(.down), y0 = (r.y - reach).rounded(.down)
+        frosted.append(UIRect(x: x0, y: y0, width: (r.maxX + reach).rounded(.up) - x0, height: (r.maxY + reach).rounded(.up) - y0))
         // A web page under it would cover it (a page is a window of its own): it leaves a hole for the card.
         WebPagesPanel.drawnOver(r, radius: radius)
         let shadow: Float = dark ? 0.45 : 0.22

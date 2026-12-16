@@ -38,6 +38,8 @@ final class TerminalPane: TerminalDelegate, Groupable {
     }
     /// For tests: the pictures' places this frame.
     var pictureRectsForTest: [UIRect] { imageChips.chips.map(\.rect) }
+    /// A picture in Claude Code's screen is open larger, over the window (it may go past the terminal).
+    var showsLargePicture: Bool { imageChips.popup != nil }
     /// For tests: text straight into the terminal, as if the program had written it.
     func feedForTest(_ text: String) {
         Array(text.utf8).withUnsafeBufferPointer { terminal.feed($0) }
@@ -264,7 +266,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
         // In an ssh session, the server it's connected to.
         if let sshHost { return sshHost }
         // Without the status glyph an agent puts first (Claude Code's ✳ or spinner): the tab shows its mark and status itself.
-        return WindowText.tabTitle(title: terminal.title.map(AgentKind.withoutStatusGlyph), folder: terminal.cwd, home: ProcessInfo.processInfo.environment["USERPROFILE"])
+        return WindowText.tabTitle(title: terminal.title.map(AgentKind.withoutStatusGlyph), folder: terminal.cwd, home: ProcessInfo.userFolder)
     }
 
     /// Whether the shell is waiting at its prompt, with no program running that might want a key.
@@ -2924,14 +2926,20 @@ final class TerminalPane: TerminalDelegate, Groupable {
     }
 
     /// Drags the mouse from one cell to another, selecting what's between.
-    func drag(fromCol: Int, fromRow: Int, toCol: Int, toRow: Int) {
+    /// `last`: does something around the last move (for tests of what that draws), which it makes itself.
+    func drag(fromCol: Int, fromRow: Int, toCol: Int, toRow: Int, last: ((_ move: () -> Void) -> Void)? = nil) {
         let m = canvas.metrics
         func position(_ col: Int, _ row: Int) -> LPARAM {
             let x = Int(canvas.contentX + (Float(col) + 0.1) * m.cellWidth), y = Int(canvas.contentY + (Float(row) + 0.5) * m.cellHeight)
             return LPARAM(x & 0xFFFF) | (LPARAM(y & 0xFFFF) << 16)
         }
         _ = SendMessageW(hwnd, Win.WM_LBUTTONDOWN, Win.MK_LBUTTON, position(fromCol, fromRow))
-        _ = SendMessageW(hwnd, Win.WM_MOUSEMOVE, Win.MK_LBUTTON, position(toCol, toRow))
+        if let last {
+            _ = SendMessageW(hwnd, Win.WM_MOUSEMOVE, Win.MK_LBUTTON, position(toCol - 3, toRow))
+            last { _ = SendMessageW(hwnd, Win.WM_MOUSEMOVE, Win.MK_LBUTTON, position(toCol, toRow)) }
+        } else {
+            _ = SendMessageW(hwnd, Win.WM_MOUSEMOVE, Win.MK_LBUTTON, position(toCol, toRow))
+        }
         _ = SendMessageW(hwnd, Win.WM_LBUTTONUP, 0, position(toCol, toRow))
     }
 

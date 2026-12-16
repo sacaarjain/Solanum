@@ -8,6 +8,13 @@ struct UIRect: Equatable {
     var midY: Float { y + height / 2 }
 
     func contains(_ px: Float, _ py: Float) -> Bool { px >= x && px < maxX && py >= y && py < maxY }
+    /// Whether the two share any pixels.
+    func meets(_ r: UIRect) -> Bool { x < r.maxX && r.x < maxX && y < r.maxY && r.y < maxY && width > 0 && height > 0 && r.width > 0 && r.height > 0 }
+    /// The smallest rectangle with both in it.
+    func union(_ r: UIRect) -> UIRect {
+        let x0 = min(x, r.x), y0 = min(y, r.y)
+        return UIRect(x: x0, y: y0, width: max(maxX, r.maxX) - x0, height: max(maxY, r.maxY) - y0)
+    }
 }
 
 /// What's at a point of the window.

@@ -90,6 +90,15 @@ enum FieldClipboard {
 /// The caret's blink, shared by every field and the editor: off for the dark half (the window sets it from its clock).
 enum CaretBlink {
     static var shown = true
+
+    /// Where fields with the keyboard were drawn, by canvas, so only what has a blinking caret is drawn again for it.
+    private static var drawn: [ObjectIdentifier: [UIRect]] = [:]
+    static func clear(_ canvas: Canvas) { drawn[ObjectIdentifier(canvas)] = [] }
+    static func note(_ r: UIRect, on canvas: Canvas) {
+        let key = ObjectIdentifier(canvas)
+        if drawn[key]?.contains(r) != true { drawn[key, default: []].append(r) }
+    }
+    static func fields(on canvas: Canvas) -> [UIRect] { drawn[ObjectIdentifier(canvas)] ?? [] }
 }
 
 /// How a one-line field looks, the same everywhere: its text scrolled to keep the caret in view, the selection shaded in
@@ -115,6 +124,7 @@ struct FieldPainter {
     func draw(_ state: TextFieldState, in r: UIRect, focused: Bool, placeholder: String = "", color: UInt32 = TerminalPalette.foreground,
               alpha: Float = 1, placeholderAlpha: Float = 0.45, caretInset: Float = 3, caretColor: UInt32? = nil, id: String? = nil) {
         if let id { DrawnFields.note(id, r, self) }
+        if focused { CaretBlink.note(r, on: canvas) }
         let c = canvas.raw, caretW = max((1.5 * scale).rounded(), 1), accent = caretColor ?? TerminalPalette.accent
         let caretY = r.y + caretInset * scale, caretH = r.height - 2 * caretInset * scale
         guard !state.text.isEmpty else {
@@ -159,9 +169,15 @@ struct FieldPainter {
 enum DrawnFields {
     private static var fields: [ObjectIdentifier: [(id: String, rect: UIRect, painter: FieldPainter)]] = [:]
 
-    static func clear(_ canvas: Canvas) { fields[ObjectIdentifier(canvas)] = [] }
+    static func clear(_ canvas: Canvas) {
+        fields[ObjectIdentifier(canvas)] = []
+        CaretBlink.clear(canvas)
+    }
     static func note(_ id: String, _ rect: UIRect, _ painter: FieldPainter) {
-        fields[ObjectIdentifier(painter.canvas), default: []].append((id, rect, painter))
+        let key = ObjectIdentifier(painter.canvas)
+        // Drawn again in the same place, over the last frame: in place of what it was.
+        fields[key]?.removeAll { $0.id == id && $0.rect == rect }
+        fields[key, default: []].append((id, rect, painter))
     }
     /// The field under a point, if one is.
     static func at(x: Float, y: Float, on canvas: Canvas) -> (id: String, rect: UIRect, painter: FieldPainter)? {

@@ -40,8 +40,10 @@ enum ScrollBars {
     /// scrolls it, for dragging.
     static func draw(id: String, on canvas: Canvas, track: UIRect, axis: Axis, total: Double, visible: Double, offset: Double,
                      scale s: Float, setOffset: @escaping (Double) -> Void) {
+        // Drawn again in the same place, over the last frame (TerminalWindow.drawPart): in place of what it was.
+        bars[ObjectIdentifier(canvas)]?.removeAll { $0.id == id && $0.track == track }
         guard total > visible + 0.5, visible > 0, track.width > 0, track.height > 0 else { return }
-        let now = Date()
+        let now = timeForTest ?? Date()
         if let last = lastOffset[id], abs(last - offset) > 0.01 { activity[id] = now }
         lastOffset[id] = offset
         let vertical = axis == .vertical
@@ -81,6 +83,17 @@ enum ScrollBars {
     static var isAnimating: Bool {
         let now = Date()
         return activity.values.contains { now.timeIntervalSince($0) < stay + fade + 0.05 }
+    }
+
+    /// For tests: the time frames are drawn at, so two show a fading bar the same.
+    static var timeForTest: Date?
+
+    /// The tracks of the bars on `canvas` showing, fading or only just gone: where it has to be drawn again.
+    static func moving(on canvas: Canvas) -> [UIRect] {
+        let now = Date()
+        return (bars[ObjectIdentifier(canvas)] ?? []).filter { b in
+            activity[b.id].map { now.timeIntervalSince($0) < stay + fade + 0.5 } ?? false
+        }.map(\.track)
     }
 
     /// Where the pointer shows a bar, along its edge: a little wider than the thumb at its widest.

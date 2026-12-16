@@ -18,6 +18,14 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
         let wall = (now() - t) / Double(n), cpu = (sol_usage().threadMs - u) / Double(n)
         return "\(f(wall, 3)) ms each, \(f(cpu, 3)) of its thread's"
     }
+    /// A whole frame's pieces, over `n` of them: each piece's milliseconds on the clock, what it asked Direct2D for drawn
+    /// before the next began.
+    func pieces(_ name: String, _ n: Int) {
+        FrameTimes.start()
+        for _ in 0..<n { window.redrawNowForTest() }
+        FrameTimes.on = false
+        say("pieces of \(name)", FrameTimes.pieces.map { "\($0.name) \(f($0.ms / Double(n), 3))" }.joined(separator: "; "))
+    }
     func feed(_ p: TerminalPane?, _ text: String) { if let p { Array(text.utf8).withUnsafeBufferPointer { p.terminal.feed($0) } } }
     func select(_ p: TerminalPane?) { if let p, let i = window.panes.firstIndex(where: { $0 === p }) { window.selectTab(i) } }
 
@@ -27,11 +35,12 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
 
     // MARK: At rest
 
-    var start = now(), usage = sol_usage(), paints = 0, programs = 0
+    var start = now(), usage = sol_usage(), paints = 0, terminalPaints = 0, programs = 0
     func mark() {
         start = now()
         usage = sol_usage()
         paints = window.paints + window.spinnerPaints + window.statusBarPaints
+        terminalPaints = window.terminalPaints
         programs = HiddenProcess.started
     }
     /// `seconds` since `mark` with nothing done to the window, and what it did meanwhile.
@@ -96,6 +105,21 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
         say("frame, a prompt", time(60) { window.redrawNowForTest() })
         feed(home, "\u{1b}[2J\u{1b}[H" + colored)
         say("frame, full of colors", time(60) { window.redrawNowForTest() })
+        pieces("a frame, full of colors", 40)
+        // The same terminal in frames of it alone, as output and the cursor's blink have it.
+        func alone(_ name: String, _ change: () -> Void) {
+            let frames = window.paints, parts = window.terminalPaints
+            say("frame, \(name)", time(60) {
+                change()
+                UpdateWindow(window.hwnd)
+            } + "; \(window.terminalPaints - parts) of \(window.paints - frames) drew the terminal alone")
+        }
+        alone("a line of output") { home?.feedForTest("\u{1b}[12;3H\u{1b}[1;32moutput\u{1b}[0m \(window.paints)") }
+        alone("the cursor's blink") { window.blinkForTest() }
+        let units = Array("Message 12: a tab's title".utf16), raw = window.canvas.raw
+        say("a label measured", time(2000) { _ = sol_canvas_measure_label(raw, units, Int32(units.count), 12.5, 0) })
+        say("the layout worked out", time(500) { _ = window.currentLayout })
+        say("the environment read", time(200) { _ = ProcessInfo.processInfo.environment["USERPROFILE"] })
         if let t = home?.terminal, let canvas = Canvas(width: 1200, height: 900, fontPixels: 15) {
             let renderer = TerminalRenderer(canvas: canvas, terminal: t)
             var ended = 0.0
@@ -124,7 +148,7 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
         guard let home, home.atPrompt, ("\n" + home.logicalText).contains("\nperf-printed") else { return false }
         let t = now() - start, u = sol_usage()
         say("output", "\(f(megabytes, 1)) MB in \(f(t / 1000)) s; window thread \(f(u.threadMs - usage.threadMs, 0)) ms, process \(f(u.processMs - usage.processMs, 0)) ms, "
-            + "\(window.paints - paints + window.spinnerPaints + window.statusBarPaints) frames")
+            + "\(window.paints - paints + window.spinnerPaints + window.statusBarPaints) frames, \(window.terminalPaints - terminalPaints) of them the terminal alone")
         return true
     })
 
@@ -153,6 +177,7 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
         chat.layouts = [:]
         say("chat, its latest \(chat.shownCount) of \(chat.items.count) laid out", time(1) { window.redrawNowForTest() })
         say("chat, a frame", time(40) { window.redrawNowForTest() })
+        pieces("a frame, the chat", 20)
         chat.shownCount = 100_000
         say("chat, all laid out", time(1) { window.redrawNowForTest() })
         say("chat, a frame with all", time(20) { window.redrawNowForTest() })

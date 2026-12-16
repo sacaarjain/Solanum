@@ -3873,6 +3873,9 @@ enum WindowSelfTest {
         // Projects: Claude Code's MCP relay and the tools, with a stand-in for a worker's Claude Code (ProjectsSelfTest).
         steps += ProjectsSelfTest.steps(window: window).map { Step(name: $0.0, action: $0.1, done: $0.2) }
 
+        // A change inside a terminal draws only its card, and leaves what drawing the whole window would (PartPaintWindowTest.swift).
+        for p in partPaintWindowTest(window: window) { steps.append(Step(name: p.name, action: p.action, done: p.done)) }
+
         // What the window costs at rest and under load, printed, and that what's opened and closed is let go (PerfWindowTest.swift).
         for p in perfWindowTest(window: window) { steps.append(Step(name: p.name, action: p.action, done: p.done)) }
 

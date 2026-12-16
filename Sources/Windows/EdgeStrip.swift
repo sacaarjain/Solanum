@@ -46,6 +46,8 @@ final class EdgeStrip {
         let since: Date
     }
     private var notices: [Notice] = []
+    /// News is over the terminal.
+    var showsNews: Bool { !notices.isEmpty }
 
     /// News from `pane` (AgentsRunning.announce): a line of its own, under any already up; a newer one from the same
     /// agent takes its place.

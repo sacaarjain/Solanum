@@ -48,6 +48,10 @@ int32_t sol_canvas_begin(SolCanvas *canvas, uint32_t background);
 /// Begins a frame that redraws only the rectangle (in pixels); the rest of the window keeps the last frame. Returns
 /// S_FALSE (1) when there's no last frame to keep (a new or recreated target): the whole window must be drawn.
 int32_t sol_canvas_begin_part(SolCanvas *canvas, uint32_t background, float x, float y, float width, float height);
+/// Another rectangle of the same frame, after the one `begin_part` began with (when it began a part).
+void sol_canvas_next_part(SolCanvas *canvas, uint32_t background, float x, float y, float width, float height);
+/// Draws what's been asked for so far now, rather than at the frame's end: to time pieces of a frame.
+void sol_canvas_flush(SolCanvas *canvas);
 int32_t sol_canvas_end(SolCanvas *canvas);
 /// For tests: part of what the window's target holds after a frame, as 0xAARRGGBB, top row first. Negative if it can't be read.
 int32_t sol_canvas_read_window(SolCanvas *canvas, int32_t x, int32_t y, int32_t width, int32_t height, uint32_t *pixels);
