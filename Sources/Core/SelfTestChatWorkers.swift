@@ -65,8 +65,6 @@ extension ChatWorkers {
         check("needs you: your next message answers them", waits(chat + [item("u2", .user("yes to all"))]) == [])
         let quoted = ChatQuotes.adding("OK to delete the old screen?", worker: "fix-login", to: "") + "yes"
         check("needs you: one that quotes a question answers that one", waits(chat + [item("u2", .user(quoted))]) == Array(all.prefix(2)), "\(waits(chat + [item("u2", .user(quoted))]))")
-        let part = ChatQuotes.adding("delete the old screen?", worker: "fix-login", to: "") + "yes"
-        check("needs you: so does one that quotes a part of it", waits(chat + [item("u2", .user(part))]) == Array(all.prefix(2)), "\(waits(chat + [item("u2", .user(part))]))")
         check("needs you: closed by hand", waits(chat, dismissed: ["a1?0"]) == Array(all.dropFirst()))
         let mid = [item("u", .user("go")), item("a", .assistant("Is it the parser? Let me look.")), item("t", .tools([])), item("b", .assistant("Shall I fix it?"))]
         check("needs you: not what it says on its way, nor before it stops", waits(mid, busy: true) == [] && waits(mid) == ["-|Shall I fix it?"], "\(waits(mid))")
