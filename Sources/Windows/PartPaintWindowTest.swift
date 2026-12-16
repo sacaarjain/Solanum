@@ -169,6 +169,43 @@ func partPaintWindowTest(window: TerminalWindow) -> [(name: String, action: () -
         _ = SendMessageW(window.hwnd, Win.WM_SETFOCUS, 0, 0)
     }, done: { window.sidebarMode == .files && window.activePane === home })
 
+    // A Lead's chat: what the pointer lights in it (a row of "Needs you", a message's Reply) is drawn with its card alone.
+    let chatSource = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("scripts").appendingPathComponent("parity").appendingPathComponent("chat-workers.jsonl").path
+    step("a Lead's chat with questions waiting", {
+        guard let home else { return }
+        home.chat.devPath = chatSource
+        home.chat.devStatus = .done
+        home.chat.chosen = true
+        home.chat.update()
+        home.chat.readNow()
+        home.chat.needs.open = true
+        window.redrawNowForTest()
+        if let r = home.chat.hits.last(where: { $0.id == "need.0" })?.rect { window.hover(r) }
+    }, done: {
+        window.redrawNowForTest()
+        return home?.chat.thumb == 0 && home?.chat.hover == "need.0" && !window.agentsPill.isAnimating
+    })
+    same("the pointer over its questions and its messages") {
+        guard let chat = home?.chat else { return [("the chat", "isn't there")] }
+        func over(_ r: UIRect?) -> String? { r.map { r in compare { window.hover(r) } } ?? "nowhere to point" }
+        let row = chat.hits.last { $0.id == "need.1" }?.rect
+        let message = chat.placedPieces.last { $0.worker == "bump-deps" && $0.id.hasPrefix("w-a") }.map { p in
+            UIRect(x: chat.contentOrigin.x + 40, y: chat.contentOrigin.y + p.y, width: 60, height: p.h)
+        }
+        return [("a row", over(row)), ("a message", over(message)), ("the first row", over(chat.hits.last { $0.id == "need.0" }?.rect))]
+    }
+    step("the chat put away", {
+        guard let chat = home?.chat else { return }
+        chat.needs.open = false
+        (chat.devPath, chat.devStatus, chat.chosen) = (nil, nil, false)
+        chat.update()
+    }, done: {
+        // (Its header goes once its Claude Code has been gone a moment.)
+        home?.chat.update()
+        return home?.chat.shown == false && home?.chat.running == false
+    })
+
     let notes = folder + "\\notes.txt"
     step("a file above the terminal", {
         try? (0..<40).map { "a line of the file, \($0)" }.joined(separator: "\n").write(toFile: notes, atomically: true, encoding: .utf8)

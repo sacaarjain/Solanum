@@ -22,6 +22,13 @@ struct ChatPlaced {
     /// Coming in: how much lower than its place it's drawn, and how faded.
     var shift: Float = 0
     var opacity: Float = 1
+    /// The one worker all of it is about, if it is.
+    var worker: String? {
+        guard let first = threads.first?.worker, threads.allSatisfy({ $0.worker == first }) else { return nil }
+        return first
+    }
+    /// Whose the block at `y` from its top is.
+    func worker(at y: Float) -> String? { threads.first { y < $0.maxY }?.worker }
     /// Where your message's bubble is, from the piece's top left.
     var bubble: UIRect? {
         for op in ops { if case let .bubble(r, _, _, _, _, _, _, _) = op { return r } }
@@ -156,6 +163,29 @@ extension ChatController {
         }
         let t = out.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
+    }
+
+    /// Whose what's selected is: the one worker all the blocks it's in are about.
+    var selectedConversationWorker: String? {
+        guard let sel = selectionRange, let paint = paintForInput else { return nil }
+        var whose = Set<String?>()
+        for p in placedPieces {
+            for r in runs(p, paint) where covered(r, in: p.id, sel) != nil { whose.insert(p.worker(at: r.y - p.y + r.h / 2)) }
+        }
+        return whose.count == 1 ? whose.first ?? nil : nil
+    }
+
+    /// Where the last of what's selected was drawn, from the conversation's top left.
+    func selectionEnd(_ paint: ChatPaint) -> UIRect? {
+        guard let sel = selectionRange, let last = placedPieces.lastIndex(where: { $0.id == sel.hi.piece }) else { return nil }
+        for p in placedPieces[...last].reversed() {
+            for r in runs(p, paint).reversed() where p.id != sel.hi.piece || r.op <= sel.hi.op {
+                guard let c = covered(r, in: p.id, sel) else { continue }
+                let x0 = width(r, max(c.upperBound - 1, 0), paint), x1 = width(r, c.upperBound, paint)
+                return UIRect(x: r.x + x0, y: r.y, width: x1 - x0, height: r.h)
+            }
+        }
+        return nil
     }
 
     func clearConversationSelection() {

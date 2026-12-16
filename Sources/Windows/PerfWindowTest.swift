@@ -209,6 +209,37 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
         chat.update()
         say("chat, transcript read", time(1) { chat.readNow() })
     }, done: { chat?.shown == true && (chat?.items.count ?? 0) > 1000 })
+    // The same length of a Lead's chat with three workers: each reply about one or two of them, in their colors.
+    step("a Lead's long conversation with its workers", {
+        guard let chat else { return }
+        let names = ["fix-login", "csv-export", "bump-deps"]
+        var lines: [String] = []
+        for i in 0..<600 {
+            let a = names[i % 3], b = names[(i + 1) % 3]
+            lines.append(###"{"type":"user","uuid":"l-u\###(i)","message":{"content":"[Solanum] A worker finished:\n\n\###(a) finished its turn (6 min).\nBranch solanum/\###(a): 2 commits; 3 files changed, 42 insertions(+), 7 deletions(-).\nIts commits merge cleanly into your main.\nIts last message:\n> Part \###(i) is done, as \###(b) needed."}}"###)
+            lines.append(###"{"type":"assistant","uuid":"l-a\###(i)","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"Part \###(i) is in, and two things need your answer:\n\n1. **\###(a):** Should an empty name \###(i) show an error, or just do nothing? It shows an error now.\n2. **\###(b):** Do you want a setting for the user's own format?\n\n\###(a) and \###(b) both changed `Session\###(i).swift`, so I'll merge them one after the other."}]}}"###)
+            lines.append(###"{"type":"assistant","uuid":"l-t\###(i)","message":{"content":[{"type":"tool_use","id":"l-c\###(i)","name":"mcp__solanum__worker_diff","input":{"name":"\###(a)"}}]}}"###)
+            lines.append(###"{"type":"user","uuid":"l-r\###(i)","message":{"content":[{"type":"tool_result","tool_use_id":"l-c\###(i)","content":"\###(i) lines"}]}}"###)
+        }
+        let file = folder + "\\lead.jsonl"
+        try? (lines.joined(separator: "\n") + "\n").write(toFile: file, atomically: true, encoding: .utf8)
+        chat.devPath = file
+        say("workers' chat, transcript read", time(1) { chat.readNow() })
+        chat.layouts = [:]
+        chat.shownCount = 100_000
+        say("workers' chat, all laid out", time(1) { window.redrawNowForTest() })
+        say("workers' chat, a frame with all", time(20) { window.redrawNowForTest() })
+        say("workers' chat, a frame scrolled", time(20) {
+            chat.fromBottom += 400
+            chat.scrollTarget = chat.fromBottom
+            window.redrawNowForTest()
+        })
+        chat.fromBottom = 0
+        chat.scrollTarget = 0
+        chat.shownCount = 150
+        chat.devPath = transcript
+        chat.readNow()
+    }, done: { chat?.workers.colors.isEmpty == true && (chat?.items.count ?? 0) > 1000 })
     step("the chat drawn", {
         guard let chat else { return }
         chat.layouts = [:]

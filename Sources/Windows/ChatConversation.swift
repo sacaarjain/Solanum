@@ -113,6 +113,7 @@ extension ChatController {
         if layouts.count > items.count + 50 {
             let ids = Set(items.map(\.id))
             layouts = layouts.filter { ids.contains($0.key) }
+            readBlocks = readBlocks.filter { ids.contains($0.key) }
         }
         // Each item and where it sits from the top of the conversation.
         var placed: [ChatPlaced] = []
@@ -221,6 +222,10 @@ extension ChatController {
             fromBottom = content - view.height - f.y + 24 * s
             scrollTarget = fromBottom
         }
+        if let up = scrollShowing(placed, content: content, view: view, paint: paint) {
+            fromBottom = up
+            scrollTarget = up
+        }
         fromBottom = min(max(fromBottom, 0), most)
         scrollTarget = min(max(scrollTarget, 0), most)
         let top = view.y + ChatText.top(content: content, view: view.height, fromBottom: fromBottom)
@@ -232,6 +237,7 @@ extension ChatController {
         sol_canvas_push_clip(paint.canvas.raw, view.x, view.y, view.width, view.height)
         defer { sol_canvas_pop_clip(paint.canvas.raw) }
         drawTurnSelection(paint, x0: x0, top: top, width: w)
+        if flashedItem != nil { drawFlash(placed, paint, x0: x0, top: top, width: w) }
         if !workers.names.isEmpty { drawThreads(placed, paint, x0: x0, top: top, view: view) } else if !threadLines.isEmpty { threadLines = [] }
         for piece in placed {
             let py = top + piece.y + piece.shift
@@ -257,6 +263,7 @@ extension ChatController {
                 if r.y >= view.y, r.maxY <= view.maxY { spinnerRect = r }
             }
         }
+        drawReplies(paint, x0: x0, top: top, width: w, in: view)
         // Scrolled up: a hint that there's more below.
         if fromBottom > 1 {
             let r = UIRect(x: view.x + view.width - 46 * s, y: view.maxY - 40 * s, width: 30 * s, height: 30 * s)
@@ -301,7 +308,13 @@ extension ChatController {
         case .user(let t):
             return userBubble(t, pictures: sentPictures[item.id] ?? [], id: item.id, b: b, y: 0, width: w, solid: solidness(item.id))
         case .assistant(let t):
-            return assistant(t, look: look, b: b, y: 0, width: w)
+            // Read once and kept: another width only lays it out again.
+            let read: ChatBlocks
+            if let r = readBlocks[item.id], r.look == workersLook, r.turn == look.turn, r.text == t { read = r.read } else {
+                read = ChatBlocks(t, look)
+                readBlocks[item.id] = (t, workersLook, look.turn, read)
+            }
+            return assistant(read, look: look, b: b, y: 0, width: w)
         case .tools(let calls):
             return tools(item.id, calls, look: look, b: b, x: indent, y: 0, width: w - indent)
         case .brief(let t):
@@ -323,7 +336,7 @@ extension ChatController {
             var y: Float = 0
             // What it's for, as Claude's message when it didn't say it first.
             if !plan.summary.isEmpty, !previousAssistant {
-                y = assistant(plan.summary, look: look, b: b, y: 0, width: w) + 12 * s
+                y = assistant(ChatBlocks(plan.summary, look), look: look, b: b, y: 0, width: w) + 12 * s
                 if !b.threads.isEmpty { b.thread(nil, from: y, to: y) }
             }
             return self.plan(plan, look: look, b: b, x: indent, y: y, width: w - indent)
@@ -359,7 +372,7 @@ extension ChatController {
         b.text("✻", x: 2 * b.s, y: y, width: 18 * b.s, pixels: 14 * b.s, flags: 1, color: ChatLook.claude)
     }
 
-    private func assistant(_ t: String, look: ChatWorkerLook, b: ChatBuilder, y: Float, width w: Float) -> Float {
+    private func assistant(_ t: ChatBlocks, look: ChatWorkerLook, b: ChatBuilder, y: Float, width w: Float) -> Float {
         mark(b, y: y)
         let indent = ChatLook.indent * b.s
         return y + b.markdown(t, x: indent, y: y, width: w - indent, workers: look, leads: true)
@@ -379,8 +392,9 @@ extension ChatController {
         let hasText = !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         var whole = UIRect(x: w, y: y, width: 0, height: 0)
         if hasText {
-            let mark = b.mark
-            let h = b.flow(MarkdownDoc.inline(t), x0: 0, width: tw, y: 0, pixels: px, color: ChatLook.fg, alpha: 0.5 + 0.5 * solid)
+            let mark = b.mark, quoted = quotedText(t, b: b, room: w * 0.72 - 28 * s, shade: 0.5 + 0.5 * solid)
+            let tw = quoted?.width ?? tw
+            let h = quoted?.height ?? b.flow(MarkdownDoc.inline(t), x0: 0, width: tw, y: 0, pixels: px, color: ChatLook.fg, alpha: 0.5 + 0.5 * solid)
             // The text was flowed at 0; moved into the bubble.
             let textOps = Array(b.ops[mark...])
             let r = UIRect(x: w - tw - 28 * s, y: y, width: tw + 28 * s, height: h + 20 * s)

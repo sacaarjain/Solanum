@@ -315,7 +315,52 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         guard let chat else { return false }
         return tell("theme=\(themeShown) question=\(chat.question != nil)") && themeShown && chat.question == nil && snapshot("chat-picture")
     })
+    // A Lead's chat with its workers in their colors: its end, its top, a question picked to reply to, quotes in the box, and
+    // "Needs you" open (scripts/parity/chat-workers.jsonl; no project, so the colors are given in the order it names them).
+    step("chat-workers: one reply about two workers, and the bar folded", {
+        AppSettings.shared.setThemeDraft(nil)
+        guard let chat else { return }
+        chat.devPath = parityFiles.appendingPathComponent("chat-workers.jsonl").path
+        chat.devRows = nil
+        chat.readNow()
+        (chat.usage, chat.footerShells, chat.mode) = (nil, 0, "default")
+        chat.refreshNeeds()
+    }, done: {
+        window.redrawNowForTest()
+        guard let chat else { return false }
+        return tell("workers=\(chat.workers.colors) needs=\(chat.needs.lines)") && chat.needs.asks.count == 3 && chat.needs.rect != nil && snapshot("chat-workers")
+    })
+    step("chat-workers-top: each worker's report, calls and replies on its line", {
+        chat?.fromBottom = .greatestFiniteMagnitude
+        chat?.scrollTarget = .greatestFiniteMagnitude
+    }, done: {
+        window.redrawNowForTest()
+        return chat?.threadLines.first?.worker == "fix-login" && snapshot("chat-workers-top")
+    })
+    step("chat-needs: the bar open, the pointer on a row", {
+        chat?.fromBottom = 0
+        chat?.scrollTarget = 0
+        chat?.needs.open = true
+        window.redrawNowForTest()
+        if let r = chat?.hits.last(where: { $0.id == "need.1" })?.rect { window.hover(r) }
+    }, done: {
+        window.redrawNowForTest()
+        return chat?.hits.contains { $0.id == "need.reply.1" } == true && snapshot("chat-needs")
+    })
+    step("chat-reply: two quotes in the box, words under each", {
+        guard let chat else { return }
+        chat.needs.open = false
+        chat.hover = nil
+        chat.reply("OK to delete it?", worker: "fix-login")
+        lead?.type("yes delete it")
+        chat.reply("Do you want a setting for the user's own format?", worker: "csv-export")
+        lead?.type("no")
+    }, done: {
+        window.redrawNowForTest()
+        return chat?.quotesInBox.bars.count == 2 && chat?.input.text.hasSuffix("no") == true && snapshot("chat-reply")
+    })
     step("(the theme, the chat and the scene's things go)", {
+        chat?.input = ChatInputText()
         AppSettings.shared.setThemeDraft(nil)
         chat?.devRows = nil
         chat?.devStatus = nil

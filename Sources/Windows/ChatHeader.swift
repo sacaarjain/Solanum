@@ -84,8 +84,9 @@ extension ChatController {
         }
         // No background of its own: the window's is there, and drawn again in `a`, a little inside the card, it showed as a
         // square within it where the window is see-through.
-        let box = boxFrame(paint, in: a)
-        drawConversation(paint, in: UIRect(x: a.x, y: a.y, width: a.width, height: max(0, box.y - 8 * s - a.y)))
+        let box = boxFrame(paint, in: a), bar = needsFrame(paint, over: box, in: a)
+        drawConversation(paint, in: UIRect(x: a.x, y: a.y, width: a.width, height: max(0, (bar ?? box).y - 8 * s - a.y)))
+        if let bar { drawNeeds(paint, in: bar) } else { needs.rect = nil }
         drawBox(paint, at: box, focused: focused)
         drawPreview(paint, in: a)
         drawShellsTip(paint, within: a)
@@ -123,7 +124,7 @@ extension ChatController {
         guard shown else { return false }
         switch e {
         case .leave:
-            if hover != nil { hover = nil; invalidate() }
+            if hover != nil || hoveredReply != nil { hover = nil; hoveredReply = nil; invalidate() }
         case .move:
             if selectingConversation {
                 dragConversation(x: x, y: y)
@@ -137,6 +138,7 @@ extension ChatController {
             }
             let id = hits.last { $0.rect.contains(x, y) }?.id
             if id != hover { hover = id; invalidate() }
+            replyHover(x: x, y: y)
         case .down, .doubleDown:
             let pressed = hits.last(where: { $0.rect.contains(x, y) })?.id
             // A press anywhere else puts the larger picture away.
@@ -162,6 +164,11 @@ extension ChatController {
             guard let pane else { return true }
             var menu: [MenuItem] = []
             if let t = selectedConversationText ?? input.selectedText { menu.append(MenuItem(title: "Copy", run: { [weak pane] in pane?.setClipboard(t) })) }
+            if hasConversationSelection {
+                menu.append(MenuItem(title: "Reply", run: { [weak self] in self?.replyToSelection() }))
+            } else if let spot = replySpot(x: x, y: y) {
+                menu.append(MenuItem(title: "Reply", run: { [weak self] in self?.reply(spot.text, worker: spot.worker) }))
+            }
             let all = ChatText.transcript(items)
             menu.append(MenuItem(title: "Copy Conversation", run: { [weak pane] in pane?.setClipboard(all) }))
             menu.append(.separator)
@@ -178,7 +185,7 @@ extension ChatController {
             invalidate()
             return
         }
-        if wheelPictures(notches: notches, x: x, y: y) { return }
+        if wheelPictures(notches: notches, x: x, y: y) || wheelNeeds(notches: notches, x: x, y: y) { return }
         // Shift and the wheel over a message's row of pictures that doesn't all fit: the row moves sideways.
         if GetKeyState(Win.VK_SHIFT) < 0, let st = strips.last(where: { $0.rect.contains(x, y) }) {
             scrollStrip(st.key, by: -notches * 60 * scale)

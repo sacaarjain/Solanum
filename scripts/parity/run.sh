@@ -17,7 +17,7 @@ app="${SOLANUM_APP:-$root/build/Solanum.app/Contents/MacOS/Solanum}"
 work="${PARITY_WORK:-${TMPDIR:-/tmp}/solanum-parity}"
 windows="${1:-}"
 out="${2:-$work/side-by-side}"
-all="agents-empty agents-project agents-rows pill-folded pill-open edge-folded edge-open review chat chat-question chat-picture web web-add new-project new-worker clean-up split webpages-tab webpages-menu webpages-many webpages-empty webpages-popover webpages-tile-menu webpages-strip-150 webpages-statusbar"
+all="agents-empty agents-project agents-rows pill-folded pill-open edge-folded edge-open review chat chat-question chat-picture chat-workers chat-workers-top chat-needs chat-reply web web-add new-project new-worker clean-up split webpages-tab webpages-menu webpages-many webpages-empty webpages-popover webpages-tile-menu webpages-strip-150 webpages-statusbar"
 
 # Puts each scene's Mac snapshot (from this run, or the last one) beside Windows'.
 compose() {
@@ -122,6 +122,12 @@ scene() {
     # (The shell's prompt is in first: drawn after the question, it would be what the screen ends with.)
     chat-question) chat=true delay=10; actions="sleep:2,chat-transcript:$scratch/chat.jsonl,chat-question,sleep:1,pane-feed:$ask_screen,chat-question" ;;
     chat-picture) chat=true theme="Parity Picture"; actions="chat-transcript:$scratch/chat.jsonl,pane-feed:$status_screen,chat-read-mode" ;;
+    # A Lead's chat with its workers in their colors (chat-workers.jsonl): its end, its top, "Needs you" open with the pointer
+    # on a row, and two quotes in the box.
+    chat-workers) chat=true delay=9; actions="chat-transcript:$here/chat-workers.jsonl" ;;
+    chat-workers-top) chat=true delay=9; actions="chat-transcript:$here/chat-workers.jsonl,sleep:1.5,chat-scroll:top" ;;
+    chat-needs) chat=true delay=9; actions="chat-transcript:$here/chat-workers.jsonl,sleep:1.5,chat-press:need.toggle,sleep:0.5,chat-needs-hover:need.1" ;;
+    chat-reply) chat=true delay=9; actions="chat-transcript:$here/chat-workers.jsonl,sleep:1.5,chat-type:> fix-login: OK to delete it?\nyes delete it\n\n> csv-export: Do you want a setting for the user's own format?\nno" ;;
     web) actions="ext-page:web-pages,web-open:Docs" ;;
     web-add) actions="ext-page:web-pages,web-sheet" ;;
     new-project) side=agents; actions="new-project-sheet" ;;

@@ -19,6 +19,23 @@ struct ChatWorkerLook {
     func ink(_ name: String) -> UInt32 { rgb(name).map { WorkerTint.text($0) } ?? ChatLook.fg }
 }
 
+/// A message's text read for drawing: its Markdown blocks, and whose each is and the names in it.
+struct ChatBlocks {
+    let blocks: [MarkdownDoc.Block]
+    /// One for each block; empty when none of the names is anywhere in it (most messages): all of it is its turn's.
+    let whose: [WorkerBlocks.Block]
+
+    init(_ text: String, _ look: ChatWorkerLook?) {
+        blocks = MarkdownDoc.parse(text)
+        if let look, look.names.names.contains(where: { text.contains($0) }) {
+            var w = WorkerBlocks(names: look.names, turn: look.turn)
+            whose = blocks.map { w.next($0) }
+        } else {
+            whose = []
+        }
+    }
+}
+
 /// A stretch of a piece of the chat, from its top, and whose it is (nil: nobody's, or several workers'): the line at the
 /// chat's left edge goes beside it.
 struct ChatThread: Equatable {

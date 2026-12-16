@@ -10,7 +10,9 @@ func chatWorkersWindowTest(window: TerminalWindow, pane chatPane: @escaping () -
         window.redrawNowForTest()
         return snapshots.map { window.saveSnapshot(to: $0 + "\\" + name + ".png") } ?? true
     }
-    var chat: ChatController { chatPane().chat }
+    /// The Lead's tab, the one showing when these start.
+    var home: TerminalPane?
+    var chat: ChatController { (home ?? chatPane()).chat }
     func hit(_ id: String) -> UIRect? { chat.hits.last { $0.id == id }?.rect }
     func placed(_ id: String) -> ChatPlaced? { chat.placedPieces.first { $0.id == id } }
     /// The name chips of an item as laid out.
@@ -26,11 +28,12 @@ func chatWorkersWindowTest(window: TerminalWindow, pane chatPane: @escaping () -
     let checkout = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let source = checkout.appendingPathComponent("scripts").appendingPathComponent("parity").appendingPathComponent("chat-workers.jsonl").path
     let file = NSTemporaryDirectory() + "solanum-chat-workers-\(ProcessInfo.processInfo.processIdentifier).jsonl"
-    var before: String?, project: ProjectInfo?, csv: TerminalPane?
+    var before: String?, project: ProjectInfo?, stopped: TerminalPane?
 
     // MARK: Colored threads
 
     step("a Lead with three workers", {
+        home = chatPane()
         before = chat.devPath
         try? FileManager.default.removeItem(atPath: file)
         try? FileManager.default.copyItem(atPath: source, toPath: file)
@@ -92,16 +95,201 @@ func chatWorkersWindowTest(window: TerminalWindow, pane chatPane: @escaping () -
         window.redrawNowForTest()
         return chat.fromBottom == 0
     })
-    // (reply and needs-you steps)
+
+    // MARK: Needs you
+
+    /// Where a run of words in an item was drawn, first to last.
+    func words(_ text: String, in id: String) -> (from: UIRect, to: UIRect)? {
+        guard let p = placed(id) else { return nil }
+        let runs = p.ops.compactMap { op -> (String, UIRect)? in if case let .text(t, r, _, _, _, _) = op { return (t, r) } else { return nil } }
+        for i in runs.indices {
+            var said = "", k = i
+            while k < runs.count, said.count < text.count { said += runs[k].0; k += 1 }
+            guard said.trimmingCharacters(in: .whitespaces) == text else { continue }
+            func at(_ r: UIRect) -> UIRect { UIRect(x: chat.contentOrigin.x + r.x, y: chat.contentOrigin.y + p.y + r.y, width: r.width, height: r.height) }
+            return (at(runs[i].1), at(runs[k - 1].1))
+        }
+        return nil
+    }
+    step("what still needs an answer, in one line over the box, the conversation ending over it", {
+        chat.refreshNeeds()
+    }, done: {
+        window.redrawNowForTest()
+        guard let bar = chat.needs.rect else { return false }
+        return tell("bar \(Int(bar.height)) high over \(Int(chat.boxRect.y - bar.maxY)), \(chat.needs.lines)")
+            && chat.needs.asks.map(\.worker) == ["fix-login", "csv-export", "fix-login"] && !chat.needs.open
+            && chat.conversationRect.maxY < bar.y && bar.maxY < chat.boxRect.y && hit("need.0") == nil && snapshot("chat-needs-folded")
+    })
+    step("a click opens it, a row each", {
+        if let r = hit("need.toggle") { window.click(r) }
+    }, done: {
+        window.redrawNowForTest()
+        return chat.needs.open && ["need.0", "need.1", "need.2"].allSatisfy { hit($0) != nil } && hit("need.3") == nil
+            && chat.conversationRect.maxY < (chat.needs.rect?.y ?? 0)
+    })
+    step("the pointer on a row shows its Reply and \u{2715}", {
+        if let r = hit("need.1") { window.hover(r) }
+    }, done: {
+        window.redrawNowForTest()
+        return hit("need.reply.1") != nil && hit("need.close.1") != nil && hit("need.close.0") == nil && snapshot("chat-needs-open")
+    })
+    step("(scrolled to the top)", {
+        chat.fromBottom = .greatestFiniteMagnitude
+        chat.scrollTarget = chat.fromBottom
+        chat.invalidate()
+    }, done: {
+        window.redrawNowForTest()
+        return chat.fromBottom > 0
+    })
+    step("a click on a row goes to its message, lit", {
+        if let r = hit("need.0") { window.click(UIRect(x: r.x, y: r.y, width: r.width / 2, height: r.height)) }
+    }, done: {
+        window.redrawNowForTest()
+        guard let p = placed("w-a13.0") else { return false }
+        let top = chat.contentOrigin.y + p.y, v = chat.conversationRect
+        return tell("message at \(Int(top)) to \(Int(top + p.h)), view \(Int(v.y)) to \(Int(v.maxY)), from its end \(Int(chat.fromBottom))")
+            && top >= v.y && top < v.maxY && (chat.flashedItem?.item == "w-a13.0" || chat.needs.open) && snapshot("chat-needs-gone-to")
+    })
+    step("one closed with its \u{2715} doesn't come back", {
+        if let r = hit("need.2") { window.hover(r) }
+        window.redrawNowForTest()
+        if let r = hit("need.close.2") { window.click(r) }
+        chat.readWorkers()
+    }, done: {
+        window.redrawNowForTest()
+        return chat.dismissed == ["w-a13.0?2"] && chat.needs.asks.map(\.worker) == ["fix-login", "csv-export"] && hit("need.2") == nil
+    })
+    step("it gives way to the list over the box", {
+        chat.dismissed = []
+        chat.refreshNeeds()
+        home?.type("/m")
+    }, done: {
+        window.redrawNowForTest()
+        return chat.listRect != nil && chat.needs.rect == nil && hit("need.toggle") == nil && chat.needs.asks.count == 3
+    })
+    step("(and is back)", {
+        _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
+        _ = window.keyDown(0x41, shift: false, ctrl: true, alt: false)
+        _ = window.keyDown(Win.VK_BACK, shift: false, ctrl: false, alt: false)
+    }, done: {
+        window.redrawNowForTest()
+        return chat.input.isEmpty && chat.needs.rect != nil && chat.needs.open
+    })
+    step("a tab for a worker", {
+        stopped = window.openProjectTab(cwd: NSTemporaryDirectory(), at: nil, column: 0, group: nil, select: false)
+    }, done: { stopped?.atPrompt == true })
+    step("a worker stopped on a question on its own screen is in it, once", {
+        let rows = ["\u{25CF} One thing first.", "", " Which registry should the packages come from?", "", " \u{276F} 1. The public one", "   2. Our mirror", "",
+                    " Enter to select \u{00B7} \u{2191}/\u{2193} to navigate \u{00B7} Esc to cancel"]
+        stopped?.feedForTest("\u{1b}[2J\u{1b}[H" + rows.joined(separator: "\r\n"))
+        stopped?.agentForTest = AgentInfo(kind: .claude, status: .waiting)
+        project?.workers.first { $0.name == "bump-deps" }?.pane = stopped
+        chat.refreshNeeds()
+    }, done: {
+        window.redrawNowForTest()
+        let last = chat.needs.asks.last
+        return tell("\(chat.needs.asks.count) waiting, the last \(last.map { "\($0.kind) \($0.worker ?? "-"): \($0.text)" } ?? "-")")
+            && chat.needs.asks.count == 4 && last?.kind == .worker && last?.worker == "bump-deps" && last?.text == "Which registry should the packages come from?"
+    })
+    step("a click on its row goes to its tab", { if let r = hit("need.3") { window.click(UIRect(x: r.x, y: r.y, width: r.width / 2, height: r.height)) } },
+         done: { stopped != nil && window.activePane === stopped })
+    step("(back to the Lead's, the worker's closed)", {
+        project?.workers.first { $0.name == "bump-deps" }?.pane = nil
+        if let i = window.panes.firstIndex(where: { $0 === stopped }) { window.closeTab(i) }
+        stopped = nil
+        if let i = window.panes.firstIndex(where: { $0 === home }) { window.selectTab(i) }
+        chat.refreshNeeds()
+    }, done: {
+        window.redrawNowForTest()
+        return window.activePane === home && chat.needs.asks.count == 3 && chat.needs.rect != nil
+    })
+    step("a click on its first line folds it", { if let r = hit("need.toggle") { window.click(r) } }, done: {
+        window.redrawNowForTest()
+        return !chat.needs.open && hit("need.0") == nil
+    })
+
+    // MARK: Reply
+
+    step("text picked shows Reply over its end", {
+        chat.fromBottom = 0
+        chat.scrollTarget = 0
+        window.redrawNowForTest()
+        if let w = words("OK to delete it?", in: "w-a13.0") { window.drag(fromX: w.from.x + 1, y: w.from.y + w.from.height / 2, toX: w.to.maxX - 1, y: w.to.y + w.to.height / 2) }
+    }, done: {
+        window.redrawNowForTest()
+        guard let r = hit("reply.selection"), let w = words("OK to delete it?", in: "w-a13.0") else { return false }
+        return tell("picked \(chat.selectedConversationText ?? "-") of \(chat.selectedConversationWorker ?? "nobody"), Reply \(Int(w.to.y - r.maxY)) over it")
+            && chat.selectedConversationText == "OK to delete it?" && chat.selectedConversationWorker == "fix-login" && r.maxY <= w.to.y && snapshot("chat-picked")
+    })
+    step("Reply puts it in the box as that worker's quote, the caret under it", {
+        if let r = hit("reply.selection") { window.click(r) }
+        home?.type("yes delete it")
+    }, done: {
+        window.redrawNowForTest()
+        return chat.input.text == "> fix-login: OK to delete it?\nyes delete it" && !chat.hasConversationSelection && hit("reply.selection") == nil
+            && chat.quotesInBox.bars.map(\.rgb) == [0x5B8DEF] && chat.quotesInBox.names.count == 1
+    })
+    step("a second quote goes under it", {
+        chat.needs.open = true
+        chat.invalidate()
+        window.redrawNowForTest()
+        if let r = hit("need.1") { window.hover(r) }
+        window.redrawNowForTest()
+        if let r = hit("need.reply.1") { window.click(r) }
+        home?.type("no, ISO only")
+    }, done: {
+        window.redrawNowForTest()
+        let want = "> fix-login: OK to delete it?\nyes delete it\n\n> csv-export: Do you want a setting for the user's own format?\nno, ISO only"
+        return tell("box \(chat.input.text.debugDescription)") && chat.input.text == want && chat.quotesInBox.bars.map(\.rgb) == [0x5B8DEF, 0xE36FA8] && snapshot("chat-reply")
+    })
+    step("the Lead's message under the pointer has Reply, for all of it", {
+        chat.needs.open = false
+        chat.invalidate()
+        window.redrawNowForTest()
+        if let p = placed("w-a15.0") { window.hover(UIRect(x: chat.contentOrigin.x + 60 * chat.scale, y: chat.contentOrigin.y + p.y, width: 80, height: p.h)) }
+    }, done: {
+        window.redrawNowForTest()
+        guard let p = placed("w-u14") else { return false }
+        // (And a worker's card, with a right-click.)
+        let card = chat.replySpot(x: chat.contentOrigin.x + 80 * chat.scale, y: chat.contentOrigin.y + p.y + p.h / 2)
+        return chat.hoveredReply == "w-a15.0" && hit("reply.message") != nil && card?.worker == "bump-deps" && card?.text == "The lock file is in too." && snapshot("chat-reply-hover")
+    })
+    step("Enter sends it, its quotes drawn as quotes", {
+        // (Claude Code's screen stood in for: what's sent to it is kept, not typed into the shell.)
+        let rule = String(repeating: "\u{2500}", count: 40)
+        (chat.devRows, chat.devCursor, chat.devKeys) = (["\u{25CF} Done.", "", rule, "\u{276F} ", rule], 3, [])
+        _ = window.keyDown(Win.VK_RETURN, shift: false, ctrl: false, alt: false)
+    }, done: {
+        window.redrawNowForTest()
+        guard let p = placed("sending.0") else { return false }
+        let bars = p.ops.compactMap { op -> UInt32? in if case let .fill(r, c, _, _, _, _) = op, r.width <= 3 * chat.scale { return c } else { return nil } }
+        return chat.input.isEmpty && chat.devKeys.first?.hasPrefix("> fix-login: OK to delete it?\nyes delete it\n\n> csv-export:") == true && bars == [0x5B8DEF, 0xE36FA8]
+    })
+    step("the questions it quotes are answered, and the other still waits", {
+        let sent = "> fix-login: OK to delete it?\nyes delete it\n\n> csv-export: Do you want a setting for the user's own format?\nno, ISO only"
+        let line: [String: Any] = ["type": "user", "uuid": "w-u16", "message": ["content": sent]]
+        if let data = try? JSONSerialization.data(withJSONObject: line), let h = FileHandle(forWritingAtPath: file) {
+            h.seekToEndOfFile()
+            h.write(data + Data("\n".utf8))
+            h.closeFile()
+        }
+        chat.readNow()
+        chat.invalidate()
+    }, done: {
+        window.redrawNowForTest()
+        return tell("\(chat.items.suffix(2).map(\.id)), waiting \(chat.needs.lines), solid \(chat.solidness("w-u16"))") && placed("w-u16") != nil && chat.needs.lines == ["Should an empty name show an error, or just do nothing?"] && chat.solidness("w-u16") == 1 && snapshot("chat-reply-sent")
+    })
 
     step("(the project and its chat gone)", {
         if let p = project { ProjectBook.remove(p) }
-        csv = nil
+        stopped = nil
         chat.devPath = before
-        chat.devStatus = nil
+        (chat.devStatus, chat.devRows) = (nil, nil)
+        chat.pending = []
+        chat.dismissed = []
         chat.readNow()
         chat.invalidate()
         try? FileManager.default.removeItem(atPath: file)
-    }, done: { csv == nil && !chat.items.contains { $0.id == "w-a13.0" } })
+    }, done: { stopped == nil && !chat.items.contains { $0.id == "w-a13.0" } })
     return steps
 }

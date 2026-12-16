@@ -14,7 +14,9 @@ extension ChatController {
 
     /// The box's lines as it wraps them, at the width it has.
     func boxLines(_ paint: ChatPaint, width: Float) -> [ChatText.Line] {
-        ChatText.wrap(input.text, width: width, measure: { paint.width($0, pixels: px) })
+        let q = quotesInBox
+        if !q.lines.isEmpty { return quotedBoxLines(paint, width: width, q) }
+        return ChatText.wrap(input.text, width: width, measure: { paint.width($0, pixels: px) })
     }
 
     private var lastBoxWidth: Float { max(boxRect.width - 28 * scale, 20) }
@@ -63,15 +65,24 @@ extension ChatController {
         }
         let chars = Array(input.text)
         let tokens = pictures.map { Array(ChatPictures.token($0.n)) }
-        func x(_ line: ChatText.Line, _ at: Int) -> Float { paint.width(String(chars[line.start..<max(line.start, min(at, line.end))]), pixels: px) }
+        let quotes = quotesInBox
+        func x(_ line: ChatText.Line, _ at: Int) -> Float { boxX(paint, chars, line, at, quotes) }
         sol_canvas_push_clip(paint.canvas.raw, tx - 2 * s, ty, width + 8 * s, Float(shownLines) * lineH)
+        // Each quote's bar, down all its lines.
+        for bar in quotes.bars {
+            guard let first = lines.firstIndex(where: { $0.end >= bar.range.lowerBound }), let last = lines.lastIndex(where: { $0.start <= bar.range.upperBound }) else { continue }
+            let top = ty + Float(first - boxScroll) * lineH + 2 * s
+            paint.fill(UIRect(x: tx, y: top, width: 3 * s, height: Float(last - first + 1) * lineH - 4 * s), bar.rgb, 1, radius: 1.5 * s)
+        }
         for k in boxScroll..<min(lines.count, boxScroll + maxBoxLines) {
             let l = lines[k], ly = ty + Float(k - boxScroll) * lineH
             if let sel = input.selection, sel.lowerBound <= l.end, sel.upperBound >= l.start {
                 let x0 = x(l, max(sel.lowerBound, l.start)), x1 = sel.upperBound > l.end ? x(l, l.end) + 6 * s : x(l, sel.upperBound)
                 paint.fill(UIRect(x: tx + x0, y: ly + 1 * s, width: max(x1 - x0, 2 * s), height: lineH - 2 * s), TerminalPalette.accent, 0.35)
             }
-            if l.end > l.start { drawLine(paint, chars, l, x: tx, y: ly, width: width, tokens: tokens) { x(l, $0) } }
+            if let quoted = quotes.line(at: l.start) {
+                drawQuotedLine(paint, chars, l, quoted, quotes, x: tx, y: ly, height: lineH, width: width)
+            } else if l.end > l.start { drawLine(paint, chars, l, x: tx, y: ly, width: width, tokens: tokens) { x(l, $0) } }
             if focused, CaretBlink.shown, input.selection == nil, ChatText.line(of: input.caret, in: lines) == k {
                 // In the text's color, as the Mac's caret.
                 paint.fill(UIRect(x: (tx + x(l, input.caret)).rounded(), y: ly + 2 * s, width: max((1.5 * s).rounded(), 1), height: lineH - 4 * s), ChatLook.fg, 1)
@@ -584,10 +595,10 @@ extension ChatController {
         let s = scale, lines = boxLines(paint, width: lastBoxWidth)
         let tx = boxRect.x + 14 * s, ty = boxRect.y + 10 * s + pictureStripHeight(s)
         let k = min(max(boxScroll + Int(floor((py - ty) / lineH)), 0), lines.count - 1)
-        let l = lines[k], chars = Array(input.text)
+        let l = lines[k], chars = Array(input.text), quotes = quotesInBox
         var best = l.start, bestD = Float.greatestFiniteMagnitude
         for i in l.start...l.end {
-            let d = abs(tx + paint.width(String(chars[l.start..<i]), pixels: px) - px0)
+            let d = abs(tx + boxX(paint, chars, l, i, quotes) - px0)
             if d < bestD { best = i; bestD = d } else if d > bestD { break }
         }
         return best

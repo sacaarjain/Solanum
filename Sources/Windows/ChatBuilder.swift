@@ -183,14 +183,18 @@ final class ChatBuilder {
     /// whose each block is goes in `threads`.
     func markdown(_ source: String, x: Float, y: Float, width: Float, color: UInt32? = nil, alpha: Float = 1, pixels: Float? = nil,
                   workers: ChatWorkerLook? = nil, leads: Bool = false) -> Float {
-        let px = pixels ?? ChatLook.body * s, ink = color ?? fg
-        let look = workers.flatMap { $0.names.isEmpty ? nil : $0 }
-        var whose = look.map { WorkerBlocks(names: $0.names, turn: $0.turn) }
+        markdown(ChatBlocks(source, workers), x: x, y: y, width: width, color: color, alpha: alpha, pixels: pixels, workers: workers, leads: leads)
+    }
+
+    /// The same, from text already read.
+    func markdown(_ read: ChatBlocks, x: Float, y: Float, width: Float, color: UInt32? = nil, alpha: Float = 1, pixels: Float? = nil,
+                  workers: ChatWorkerLook? = nil, leads: Bool = false) -> Float {
+        let px = pixels ?? ChatLook.body * s, ink = color ?? fg, turn = workers?.turn, look = read.whose.isEmpty ? nil : workers
         var at = y, first = true, past: Float = 0
-        for block in MarkdownDoc.parse(source) {
+        for (n, block) in read.blocks.enumerated() {
             if !first { at += 8 * s }
             first = false
-            let own = whose?.next(block)
+            let own = look == nil ? nil : read.whose[n]
             // A point of a list that opens with its worker's chip has room around it, and its line goes a little past it.
             let around = past
             past = 0
@@ -211,7 +215,10 @@ final class ChatBuilder {
             }
             var close: Float = 0
             defer {
-                if leads, own != nil { thread(own?.worker, from: top - past, to: max(at, top) + past) }
+                if leads {
+                    if own != nil { thread(own?.worker, from: top - past, to: max(at, top) + past) }
+                    else if turn != nil { thread(block == .rule ? nil : turn, from: top, to: max(at, top)) }
+                }
                 at -= close
             }
             switch block {
@@ -310,6 +317,31 @@ final class ChatBuilder {
             if at < t.endIndex { out.append(ChatSpan(text: String(t[at...]), style: span.style, joins: true)) }
         }
         return out
+    }
+
+    /// Text with the workers' names in it in their colors; `colons`, each with the colon after it ("fix-login:" heads a quote).
+    func named(_ spans: [MarkdownDoc.Span], _ look: ChatWorkerLook, colons: Bool) -> [ChatSpan] {
+        var out = Self.named(spans, look.names.mentions(in: WorkerBlocks.pieces(spans)), look)
+        for i in out.indices.dropLast() where colons && out[i].ink != nil && out[i + 1].text.hasPrefix(":") {
+            out[i].text += ":"
+            out[i + 1].text.removeFirst()
+        }
+        return out
+    }
+
+    /// How wide spans are with nothing wrapped: the widest of their lines.
+    func width(_ spans: [ChatSpan], pixels: Float) -> Float {
+        var widest: Float = 0, line: Float = 0
+        for span in spans {
+            if span.style == .code { line += Float(span.text.count) * p.cellWidth + 8 * s; continue }
+            let f = Self.flags(span.style, bold: span.ink != nil)
+            for (i, l) in span.text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                if i > 0 { widest = max(widest, line); line = 0 }
+                // (As its words are placed: a word at a time.)
+                for word in ChatText.words(String(l)) { line += p.width(word, pixels: pixels, flags: f) }
+            }
+        }
+        return max(widest, line).rounded(.up)
     }
 
     func flow(_ spans: [MarkdownDoc.Span], x0: Float, width: Float, y: Float, pixels: Float, bold: Bool = false, color: UInt32, alpha: Float = 1) -> Float {

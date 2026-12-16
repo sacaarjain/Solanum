@@ -170,6 +170,9 @@ final class ChatController {
     var hits: [(id: String, rect: UIRect)] = []
     /// Items as laid out, by id: kept until what they show or the width changes.
     var layouts: [String: ChatLaidOut] = [:]
+    /// Claude's messages as read (their blocks, and whose each is), by item id: kept while their text, worker and names are
+    /// the same.
+    var readBlocks: [String: (text: String, look: Int, turn: String?, read: ChatBlocks)] = [:]
     /// The theme's colors they were laid out in.
     var laidColors: ThemeColors?
     /// Where things were drawn last, for the mouse.
@@ -197,9 +200,23 @@ final class ChatController {
     var headerRect: UIRect?
     var headerHits: [(id: String, rect: UIRect)] = []
 
+    /// The Lead's message under the pointer (its item's id), and the Reply button it shows, as last drawn (ChatReplies.swift).
+    var hoveredReply: String?
+    var replyButtonRect: UIRect?
+
+    /// "Needs you", over the box (ChatNeedsYouBar.swift): what it shows, what that was worked out from, what each stopped
+    /// worker asked when last read, and the message a row went to: to scroll to, and lit a moment.
+    var needs = ChatNeeds()
+    var needsFrom: ChatNeeds.From?
+    var stoppedRead: [String: (text: String, at: Date)] = [:]
+    var pendingShow: (item: String, text: String)?
+    var flashedItem: (item: String, at: Date)?
+
     // MARK: The box (ChatBox.swift)
 
     var input = ChatInputText()
+    /// The quotes in it, as last looked for (see quotesInBox).
+    var boxQuotes = ChatBoxQuotes()
     /// Pictures going with the next message, each with its number ("[Image #N]" in the text; ChatPictureBox.swift).
     var pictures: [(path: String, n: Int)] = []
     var suggestions: [ChatComplete.Suggestion] = []
@@ -276,6 +293,7 @@ final class ChatController {
             if Date().timeIntervalSince(followedAt) >= 0.5 { follow() }
             refreshScreen()
             readWorkers()
+            refreshNeeds()
             if status != .waiting { readMode() }
         }
     }
@@ -469,6 +487,7 @@ final class ChatController {
                 // Another message came meanwhile: it brought its own.
                 guard from.version == self.itemsVersion else { self.workersWanted = nil; return }
                 self.setWorkers(found, from: from)
+                self.refreshNeeds()
                 self.invalidate()
             }
         }
@@ -493,6 +512,7 @@ final class ChatController {
         workersChanged = []
         workers = ChatWorkerReader.Result()
         layouts = [:]
+        readBlocks = [:]
     }
 
     /// For tests: the transcript read at once, on this thread.
@@ -524,6 +544,7 @@ final class ChatController {
         let before = Set(items.map(\.id)), editing = editingID
         items = list
         noteArrivals(list.filter { !before.contains($0.id) }, editing: editing != nil)
+        refreshNeeds()
         invalidate()
     }
 
@@ -1057,6 +1078,7 @@ final class ChatController {
     /// What a click on something with an id does.
     func perform(_ id: String) {
         func after(_ prefix: String) -> String? { id.hasPrefix(prefix) ? String(id.dropFirst(prefix.count)) : nil }
+        if performNeed(id) { return invalidate() }
         if id == "earlier" { shownCount += 150 }
         else if id == "bottom" { scroll(by: -scrollTarget) }
         else if let g = after("group.") { if openGroups.contains(g) { openGroups.remove(g) } else { openGroups.insert(g) } }
@@ -1087,6 +1109,10 @@ final class ChatController {
         else if id == "model" { modelMenu() }
         else if id == "mode" { modeMenu() }
         else if id == "attach" { attachMenu() }
+        else if id == "reply.selection" { replyToSelection() }
+        else if id == "reply.message", let m = hoveredReply, let item = items.first(where: { $0.id == m }), case .assistant(let t) = item.kind {
+            reply(t, worker: placedPieces.first { $0.id == m }?.worker)
+        }
         invalidate()
     }
 
