@@ -1175,6 +1175,7 @@ final class StatusBarView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        defer { if cursorSpots.changed(handRects, in: self) { window?.invalidateCursorRects(for: self) } }
         let th = Config.shared.theme
         // No line along the top: the bar is the window's chrome, which the cards float on (see `Cards`).
         th.tabBarTint.setFill()
@@ -1475,8 +1476,29 @@ final class StatusBarView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        trackPointer([.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways])
+    }
+
+    /// AppKit picks the pointer again by itself (whenever any view's cursor rects change, such as the edge strip's as
+    /// agents work). With only mouse moves to say so, the bar lost its hand until the next one: it flickered.
+    override func cursorUpdate(with e: NSEvent) { setPointer(e) }
+
+    private var cursorSpots = CursorSpots()
+    private var handRects: [NSRect] { (crumbs.map(\.rect) + buttons.map(\.rect)).map { $0.intersection(bounds) }.filter { !$0.isEmpty } }
+
+    override func resetCursorRects() {
+        let hands = handRects
+        for shown in boundsOutsideOverlays {
+            for piece in PageCanvas.subtract(hands, from: shown) { addCursorRect(piece, cursor: .arrow) }
+            for r in hands.map({ $0.intersection(shown) }) where !r.isEmpty { addCursorRect(r, cursor: .pointingHand) }
+        }
+    }
+
+    /// A hand over what takes a click, an arrow over the rest; nothing off the bar, or under something over it.
+    private func setPointer(_ e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        guard bounds.contains(p), isUnderPointer(e) else { return }
+        (handRects.contains { $0.contains(p) } ? NSCursor.pointingHand : NSCursor.arrow).set()
     }
 
     override func mouseMoved(with e: NSEvent) {
@@ -1500,9 +1522,7 @@ final class StatusBarView: NSView {
             }
             needsDisplay = true
         }
-        // Only over the bar: its tracking area follows its visible rect, which runs on over the whole window where
-        // nothing clips it, and an arrow set there fought the pointer of whatever was under it (a web page's hand).
-        if bounds.contains(p) { (h != nil || hb != nil ? NSCursor.pointingHand : NSCursor.arrow).set() }
+        setPointer(e)
     }
 
     override func mouseExited(with e: NSEvent) {
@@ -1511,7 +1531,8 @@ final class StatusBarView: NSView {
         reposHoverTimer = nil
         hover = nil
         hoverButton = nil
-        NSCursor.arrow.set()
+        // Not when it's still on the bar (its tracking area replaced under it).
+        if !bounds.contains(convert(e.locationInWindow, from: nil)) { NSCursor.arrow.set() }
         needsDisplay = true
     }
 
@@ -2284,8 +2305,9 @@ final class WindowRootView: NSView {
         if moved { columns.forEach { $0.tabBar.needsDisplay = true } }
     }
 
-    /// Something floating over the window opened, closed or moved: the resize strips' cursors leave it out.
+    /// Something floating over the window opened, closed or moved: the resize strips' and bars' cursors leave it out.
     func overlaysChanged() {
+        [statusBar, rightStatusBar].forEach { window?.invalidateCursorRects(for: $0) }
         window?.invalidateCursorRects(for: sidebarHandle)
         window?.invalidateCursorRects(for: rightSidebarHandle)
         window?.invalidateCursorRects(for: divider)
@@ -5137,15 +5159,13 @@ final class TabBarView: NSView, NSTextFieldDelegate {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect, .cursorUpdate],
-                                       owner: self))
+        trackPointer([.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways])
     }
 
     /// A pointing hand over the flower (it opens Settings), the arrow elsewhere: without this the strip keeps
     /// whatever cursor the view below set, such as the terminal's I-beam.
     private func updateCursor(at p: NSPoint) {
-        // Only over the bar (see StatusBarView.mouseMoved): below it, the terminals and pages pick their own pointer.
+        // Only over the bar: below it, the terminals and pages pick their own pointer.
         guard bounds.contains(p) else { return }
         if let ed = editor, ed.frame.contains(p) { return }  // renaming a tab: the field's I-beam
         (flowerRect.contains(p) ? NSCursor.pointingHand : NSCursor.arrow).set()

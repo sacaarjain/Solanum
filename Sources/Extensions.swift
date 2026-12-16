@@ -557,6 +557,32 @@ extension NSView {
         guard let root = window?.contentView?.superview ?? window?.contentView, let v = root.hitTest(root.convert(e.locationInWindow, from: nil)) else { return false }
         return v === self || v.isDescendant(of: self)
     }
+
+    /// Follows the pointer over this view, and no further. `.inVisibleRect` alone doesn't stop at the view's edges: where
+    /// nothing above it clips, its visible rect is the whole window, and AppKit asked this view for the pointer's shape
+    /// over all the others. In a scroll view, what shows of it. Call from `updateTrackingAreas`.
+    func trackPointer(_ options: NSTrackingArea.Options) {
+        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
+        let clipped = enclosingScrollView != nil
+        addTrackingArea(NSTrackingArea(rect: clipped ? .zero : bounds, options: clipped ? options.union(.inVisibleRect) : options, owner: self))
+    }
+}
+
+/// What a view's cursor rects came to when it last drew: AppKit works them out again only when they've changed. Each time
+/// it does, it picks the pointer afresh for the whole window, wherever the pointer is.
+struct CursorSpots {
+    private var last: [NSRect]?
+
+    /// Whether `spots` (in `view`) differ from last time's, or the view shows somewhere else in its window.
+    mutating func changed(_ spots: [NSRect], in view: NSView) -> Bool {
+        let now = [view.convert(view.visibleRect.intersection(view.bounds), to: nil)] + spots
+        guard now != last else { return false }
+        last = now
+        if CursorDebug.active { FileHandle.standardError.write("cursor: rects changed in \(type(of: view))\n".data(using: .utf8)!) }
+        return true
+    }
+
+    mutating func forget() { last = nil }
 }
 
 // MARK: A page drawn by hand
@@ -615,7 +641,19 @@ class PageCanvas: NSView {
         dirty = dirtyRect
         _ = render()
         dirty = .infinite
-        if usesCursorRects { window?.invalidateCursorRects(for: self) }
+        if usesCursorRects, cursorSpots.changed(hits.map(\.rect) + extraCursorRects().map(\.0), in: self) { window?.invalidateCursorRects(for: self) }
+    }
+
+    private var cursorSpots = CursorSpots()
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        cursorSpots.forget()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        cursorSpots.forget()
     }
 
     /// The pointer's shape from cursor rects, which AppKit keeps to by itself (a hand on each spot, an arrow elsewhere),
@@ -683,10 +721,8 @@ class PageCanvas: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
         // Cursor updates too: over the terminal (the files-changed panel), it hands the pointer to what's on top of it.
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
-                                       owner: self))
+        trackPointer([.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow])
     }
 
     override func mouseMoved(with e: NSEvent) { pointer(at: e.locationInWindow) }
