@@ -49,12 +49,20 @@ struct ChatThreadLook {
         f.isFixedPitch ? .monospacedSystemFont(ofSize: f.pointSize, weight: .semibold) : .systemFont(ofSize: f.pointSize, weight: .semibold)
     }
 
-    /// `a` with every worker it names colored; itself when it names none.
-    func colored(_ a: NSAttributedString) -> NSAttributedString {
+    /// `a` with every worker it names colored, and the colon after one (a quote's "fix-login:") when `colons`; itself when
+    /// it names none.
+    func colored(_ a: NSAttributedString, colons: Bool = false) -> NSAttributedString {
         let pieces = Self.pieces(a), found = names.mentions(in: pieces.map(\.piece))
         guard !found.isEmpty else { return a }
         let out = NSMutableAttributedString(attributedString: a)
         color(found, in: out, pieces: pieces)
+        if colons {
+            for m in found where m.range.upperBound < pieces[m.piece].piece.text.endIndex && pieces[m.piece].piece.text[m.range.upperBound] == ":" {
+                guard let c = colors[m.name]?.text else { continue }
+                let p = pieces[m.piece]
+                mark(NSRange(location: p.at + NSMaxRange(NSRange(m.range, in: p.piece.text)), length: 1), c, in: out)
+            }
+        }
         return out
     }
 

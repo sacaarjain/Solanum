@@ -1291,6 +1291,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         ts.beginEditing()
         ts.removeAttribute(.backgroundColor, range: all)
         ts.addAttribute(.foregroundColor, value: th.foreground, range: all)
+        styleQuotes(ts)
         let s = ts.string as NSString
         for p in c.images {
             guard let t = c.token(for: p) else { continue }
@@ -1302,7 +1303,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         }
         ts.endEditing()
         // What's typed next is plain, not the chip's.
-        input.typingAttributes = [.font: input.font ?? .systemFont(ofSize: 14), .foregroundColor: th.foreground]
+        input.typingAttributes = [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: th.foreground]
     }
 
     /// The "[Image #N]" ending just before `location`, if one of the pictures' (⌫ there takes it all).
@@ -1362,7 +1363,10 @@ final class ChatView: NSView, NSTextViewDelegate {
     /// The conversation as read, and whose each part of it is when that's been read again.
     func setItems(_ items: [ChatItem], version v: Int, threads: ChatWorkerReader.Result?) {
         let was = canvas.threads
-        if let threads, threads != was { canvas.threads = threads }
+        if let threads, threads != was {
+            canvas.threads = threads
+            if threads.colors != was.colors, !input.quotes.isEmpty { styleImageTokens() }
+        }
         guard v != version else {
             // The same messages, with other names, colors or turns.
             if let threads, threads.colors != was.colors || threads.turns != was.turns { canvas.resize(stickToBottom: canvas.isNearBottom) }
@@ -1579,6 +1583,13 @@ final class ChatView: NSView, NSTextViewDelegate {
 /// The box to type in: Return sends, ⇧Return is a new line, Esc stops Claude.
 final class ChatInputView: NSTextView {
     weak var chat: ChatView?
+    /// The quotes in it, each with its bar's color (ChatReply.swift).
+    var quotes: [(range: NSRange, bar: NSColor)] = []
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawQuotes()
+        super.draw(dirtyRect)
+    }
 
     /// Focused, it hears every move of the mouse in the window, and would set its I-beam over whatever's there (the status
     /// bar's hand flickered with it).
@@ -2027,11 +2038,16 @@ final class ChatCanvas: PageCanvas {
     /// The stretches about a worker drawn this pass, and where the item being drawn began among them.
     var bars: [ThreadBar] = []
     private(set) var barsFrom = 0
+    /// What a reply can be to, as drawn this pass, and the one under the pointer (ChatReply.swift); sent messages' quotes.
+    private(set) var replySpots: [ReplySpot] = []
+    var hoveredReply: ReplySpot?
+    var quotedBubbles: [String: [BubblePart]] = [:]
     /// The one worker Claude Code's question on screen names.
     private var questionWorker: String?
 
     /// Other names, colors or theme: all of it's worked out again as it's drawn.
     func forgetThreads() {
+        quotedBubbles = [:]
         if threads.colors.isEmpty, look.colors.isEmpty { return }
         look = ChatThreadLook(threads, th)
         threadTexts = [:]
@@ -2073,7 +2089,7 @@ final class ChatCanvas: PageCanvas {
     }
     private var anchor: Spot?
     private var head: Spot?
-    private var selecting = false
+    private(set) var selecting = false
     /// Laid out once for a block being selected in (or under the pointer), as NSAttributedString.draw lays it out.
     private var layouts: [Int: (storage: NSTextStorage, lm: NSLayoutManager, tc: NSTextContainer)] = [:]
 
@@ -2120,6 +2136,31 @@ final class ChatCanvas: PageCanvas {
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
+    /// Whose what's picked is: the one worker the blocks it's in are about.
+    var selectedWorker: String? {
+        guard let a = anchor, let h = head, a != h else { return nil }
+        let whose = (min(a, h).run...max(a, h).run).filter { selected(in: $0) != nil }.map { runWorkers.indices.contains($0) ? runWorkers[$0] : nil }
+        return Set(whose).count == 1 ? whose[0] : nil
+    }
+
+    /// Where the last character picked was drawn.
+    var selectionEnd: NSRect? {
+        guard let a = anchor, let h = head, a != h,
+              let i = (min(a, h).run...max(a, h).run).last(where: { selected(in: $0) != nil }), let range = selected(in: i), let l = layout(i) else { return nil }
+        let glyphs = l.lm.glyphRange(forCharacterRange: NSRange(location: NSMaxRange(range) - 1, length: 1), actualCharacterRange: nil)
+        return l.lm.boundingRect(forGlyphRange: glyphs, in: l.tc).offsetBy(dx: runs[i].rect.minX, dy: runs[i].rect.minY)
+    }
+
+    /// Dev aid (DevTools chat-pick): `text` picked, where it was last drawn; whether it's there.
+    func devPick(_ text: String) -> Bool {
+        guard let i = runs.indices.last(where: { runKinds[$0] != .prompt && runs[$0].text.string.contains(text) }) ?? runs.indices.last(where: { runs[$0].text.string.contains(text) }) else { return false }
+        let r = (runs[i].text.string as NSString).range(of: text)
+        anchor = Spot(run: i, char: r.location)
+        head = Spot(run: i, char: NSMaxRange(r))
+        needsDisplay = true
+        return true
+    }
+
     /// Dev aid (DevTools chat-select): a drag from one point to another (fractions of what's in view); what it selected.
     func devSelect(from a: NSPoint, to b: NSPoint) -> String? {
         let v = visibleRect
@@ -2159,8 +2200,8 @@ final class ChatCanvas: PageCanvas {
         // A sent picture's preview closes on a click anywhere else (one on its thumbnail closes it itself).
         if chat?.preview.sent != nil, !(hover?.hasPrefix("pic.") ?? false) { chat?.preview.close() }
         // On a button, a link, a card's control: as before.
-        if hover != nil {
-            clearSelection()
+        if let h = hover {
+            if h != "reply.selection" { clearSelection() }
             return super.mouseDown(with: e)
         }
         // Text: select it (a double-click a word, a triple-click the whole block); anywhere else, back to typing.
@@ -2207,6 +2248,8 @@ final class ChatCanvas: PageCanvas {
     override func mouseUp(with e: NSEvent) {
         guard selecting else { return super.mouseUp(with: e) }
         selecting = false
+        // Reply comes up by what's picked.
+        needsDisplay = true
         // A click that selected nothing: on one of your messages, picks its turn (as a click on a prompt does in the
         // terminal); elsewhere, back to typing.
         if selectedText == nil {
@@ -2258,6 +2301,7 @@ final class ChatCanvas: PageCanvas {
         if id.hasPrefix("notice.") { return "What Solanum told Claude about the tab" }
         if id.hasPrefix("call.") { return "Show what it returned" }
         if id.hasPrefix("answer.") { return question?.options.first { "answer." + $0.key == id }?.label }
+        if id.hasPrefix("reply.") { return "Quote it in your message" }
         if id.hasPrefix("undo.") { return "Stop these workers (you're asked what to do with any work they've done)" }
         if id.hasPrefix("thread.") { return "Go to the worker's tab" }
         return nil
@@ -2287,6 +2331,7 @@ final class ChatCanvas: PageCanvas {
         var turn: String?
         var owners: [String?] = []
         var bars: [ThreadBar] = []
+        var replies: [ReplySpot] = []
         var hits: [Hit] = []
         var copies: [NSRect] = []
         var strips: [(rect: NSRect, key: String, overflow: CGFloat)] = []
@@ -2351,14 +2396,15 @@ final class ChatCanvas: PageCanvas {
         copyRects += d.copies
         strips += d.strips
         bars += d.bars
+        replySpots += d.replies
         return d.end
     }
 
-    private func recording() -> (places: Int, runs: Int, hits: Int, copies: Int, strips: Int, bars: Int) {
-        (messageRects.count, runs.count, hits.count, copyRects.count, strips.count, bars.count)
+    private func recording() -> (places: Int, runs: Int, hits: Int, copies: Int, strips: Int, bars: Int, replies: Int) {
+        (messageRects.count, runs.count, hits.count, copyRects.count, strips.count, bars.count, replySpots.count)
     }
 
-    private func keep(_ item: ChatItem, turn: String?, since n: (places: Int, runs: Int, hits: Int, copies: Int, strips: Int, bars: Int), top: CGFloat, end: CGFloat, width: CGFloat) {
+    private func keep(_ item: ChatItem, turn: String?, since n: (places: Int, runs: Int, hits: Int, copies: Int, strips: Int, bars: Int, replies: Int), top: CGFloat, end: CGFloat, width: CGFloat) {
         guard settledIn(item) else { return drawn[item.id] = nil }
         var d = Drawn(item: item, width: width, top: top, end: end, cell: cellHeight, whole: !measuring, places: Array(messageRects[n.places...]), turn: turn)
         if !measuring {
@@ -2366,6 +2412,7 @@ final class ChatCanvas: PageCanvas {
             d.kinds = Array(runKinds[n.runs...])
             d.owners = Array(runWorkers[n.runs...])
             d.bars = Array(bars[n.bars...])
+            d.replies = Array(replySpots[n.replies...])
             d.hits = Array(hits[n.hits...])
             d.copies = Array(copyRects[n.copies...])
             d.strips = Array(strips[n.strips...])
@@ -2383,7 +2430,7 @@ final class ChatCanvas: PageCanvas {
         var y: CGFloat = contentTop + lift
         messageRects = []
         workersDoing = [:]
-        if !measuring { runs = []; runKinds = []; runWorkers = []; bars = []; barsFrom = 0; layouts = [:]; copyRects = []; drawnFinds = []; strips = [] }
+        if !measuring { runs = []; runKinds = []; runWorkers = []; bars = []; barsFrom = 0; replySpots = []; layouts = [:]; copyRects = []; drawnFinds = []; strips = [] }
         if items.isEmpty && question == nil && busy == nil {
             y += paragraph("Claude Code is running in this pane. Type below to talk to it; Terminal, at the top right, shows its screen.",
                            Self.smallFont, th.dimText, x: x0, y: y, width: w) + 16
@@ -2480,6 +2527,7 @@ final class ChatCanvas: PageCanvas {
         for m in queuedNow {
             y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w, label: "Queued · sends when Claude finishes") } + 14
         }
+        drawReplies()
         let h = y + 8
         if measuring { measured = h } else { foundDrawn() }
         return h
@@ -2502,15 +2550,30 @@ final class ChatCanvas: PageCanvas {
     }
 
     private func messageBubble(_ t: String, pictures pics: [NSImage], data: [Data], id: String?, x: CGFloat, y: CGFloat, width w: CGFloat, solid: CGFloat) -> NSRect {
-        let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground.withAlphaComponent(0.5 + 0.5 * solid))
-        let longest = t.split(separator: "\n").map { PageCanvas.textWidth(String($0), Self.bodyFont) }.max() ?? 0
+        let shade = 0.5 + 0.5 * solid
+        let a = MarkdownLite.inline(t, font: Self.bodyFont, color: th.foreground.withAlphaComponent(shade))
+        // One that quotes something: its quotes, each with its bar, and your words.
+        let parts = bubbleParts(t, font: Self.bodyFont, shade: shade)
+        let longest = parts.map { $0.map { $0.width + $0.inset }.max() ?? 0 } ?? t.split(separator: "\n").map { PageCanvas.textWidth(String($0), Self.bodyFont) }.max() ?? 0
         let tw = min(w * 0.72 - 28, longest + 2)
-        let h = attributedHeight(a, width: tw)
+        let h = parts.map { zip($0, [nil] + $0.map { $0 }).reduce(0) { $0 + $1.0.gap(after: $1.1) + attributedHeight($1.0.text, width: tw - $1.0.inset) } } ?? attributedHeight(a, width: tw)
         var r = NSRect(x: x + w - tw - 28, y: y, width: tw + 28, height: h + 20)
         let hasText = !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if hasText {
             bubble(r, solid: solid)
-            drawAttributed(a, x: r.minX + 14, y: r.minY + 10, width: tw)
+            if let parts {
+                var py = r.minY + 10
+                for (p, before) in zip(parts, [nil] + parts.map { $0 }) {
+                    py += p.gap(after: before)
+                    runWorker = p.worker
+                    let ph = drawAttributed(p.text, x: r.minX + 14 + p.inset, y: py, width: tw - p.inset)
+                    if p.quoted { fill(NSRect(x: r.minX + 14, y: py, width: 3, height: ph), p.bar, radius: 1.5) }
+                    py += ph
+                }
+                runWorker = nil
+            } else {
+                drawAttributed(a, x: r.minX + 14, y: r.minY + 10, width: tw)
+            }
         } else {
             r = NSRect(x: x + w, y: y, width: 0, height: 0)
         }
@@ -2805,8 +2868,10 @@ final class ChatCanvas: PageCanvas {
 
     private func assistant(_ t: String, id: String, turn: String?, x: CGFloat, y: CGFloat, width w: CGFloat) -> CGFloat {
         mark(x: x, y: y + 1)
+        let first = runs.count
         let h = MarkdownLite.draw(t, in: self, x: x + Self.indent, y: y, width: w - Self.indent, measuring: measuring,
                                   thread: threadText(id, t, turn: turn, isMessage: true))
+        if !measuring { replySpots.append(ReplySpot(rect: NSRect(x: x, y: y, width: w, height: h), id: id, text: t, worker: runsWorker(from: first), hovers: true)) }
         messageRects.append((NSRect(x: x, y: y, width: w, height: h), t))
         return y + h
     }
@@ -2881,6 +2946,7 @@ final class ChatCanvas: PageCanvas {
         text(n.kind == .asks ? "Asks" : "Says", Self.smallFont, th.foreground.withAlphaComponent(0.85), x: n.kind == .asks ? tx + 13 : tx, y: y + 17.5, width: 60)
         _ = MarkdownLite.draw(n.text, in: self, x: x + 20, y: y + 46, width: inner, measuring: measuring, thread: threadText(id, n.text, turn: n.name, isMessage: false))
         messageRects.append((r, n.text))
+        if !measuring { replySpots.append(ReplySpot(rect: r, id: id, text: n.text, worker: n.name, hovers: false)) }
         return r.maxY
     }
 
@@ -3046,7 +3112,12 @@ final class ChatCanvas: PageCanvas {
     override func rightMouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         let menu = NSMenu()
-        if let t = selectedText { menu.addItem(ActionMenuItem("Copy") { Self.copy(t) }) }
+        if let t = selectedText {
+            menu.addItem(ActionMenuItem("Reply") { [weak self] in self?.replyToSelection() })
+            menu.addItem(ActionMenuItem("Copy") { Self.copy(t) })
+        } else if let s = replySpots.last(where: { $0.rect.contains(p) }) {
+            menu.addItem(ActionMenuItem("Reply") { [weak self] in self?.chat?.reply(s.text, worker: s.worker) })
+        }
         if let m = messageRects.last(where: { $0.0.contains(p) }) {
             menu.addItem(ActionMenuItem("Copy Message") { Self.copy(m.1) })
         }
@@ -3298,6 +3369,9 @@ final class ChatCanvas: PageCanvas {
                 }
                 y += 4
                 if draw, !alone { threadBar(wk.name, sectionTop + 10, y) }
+                if draw, !wk.summary.isEmpty {
+                    replySpots.append(ReplySpot(rect: NSRect(x: x, y: sectionTop, width: w, height: y - sectionTop), id: id + "." + wk.name, text: wk.summary, worker: wk.name, hovers: false))
+                }
             }
             return y + 10 - top
         }, card: { [weak self] r in
