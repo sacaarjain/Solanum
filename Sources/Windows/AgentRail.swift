@@ -62,6 +62,7 @@ final class AgentRail {
         statuses = [:]
         litNotes = [:]
         showsOpened = false
+        counting = []
         self.area = area
         let paint = Paint(p: PanelPaint(canvas: canvas, scale: scale), measuring: false)
         sol_canvas_push_clip(canvas.raw, area.x, area.y, area.width, area.height)
@@ -70,7 +71,15 @@ final class AgentRail {
         maxScrollY = max(0, full - area.height)
         if scrollY > maxScrollY { scrollY = maxScrollY }
         drawTip(paint.p, within: area)
+        drawnCounts = counts
     }
+
+    /// When each worker whose time running shows started (no lines changed yet to show instead), and those times as drawn.
+    private var counting: [Date] = []
+    private(set) var drawnCounts: [String] = []
+    private var counts: [String] { counting.map { AgentRailStatus.elapsed($0) } }
+    /// A time it shows has moved on since it was drawn (by seconds, for the first minute).
+    var isBehind: Bool { !counting.isEmpty && counts != drawnCounts }
 
     private func hit(_ r: UIRect, _ id: String, _ run: (() -> Void)?) {
         guard let area, let shown = r.intersection(area) else { return }
@@ -253,6 +262,7 @@ final class AgentRail {
                 let right: [(String, UInt32)] = w.live.added + w.live.removed > 0
                     ? [("+\(w.live.added)", TerminalPalette.ansi[2]), (" \u{2212}\(w.live.removed)", TerminalPalette.ansi[1])]
                     : [(AgentRailStatus.elapsed(w.started), Self.dim)]
+                if !d.measuring, w.live.added + w.live.removed == 0 { counting.append(w.started) }
                 // Its branch (yellow): its own worktree's, or the one it's on in a folder of its own when that isn't the
                 // Lead's; else it works in the Lead's folder (blue), on the files it keeps to.
                 let own = w.worktree == nil ? pane?.git.map(\.branch).flatMap { $0.isEmpty || $0 == leadBranch ? nil : $0 } : nil

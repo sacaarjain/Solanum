@@ -1291,13 +1291,36 @@ final class TerminalWindow {
         if Date().timeIntervalSince(lastDrawn) > 1.0 / 30 { UpdateWindow(hwnd) }
     }
 
-    private func invalidate() {
+    /// A program printed in a pane. Once it's printed nonstop for a moment, it's drawn about 60 times a second at most, the
+    /// last of it when that's up: each frame waits for the one before it to be shown, and the program for the window. A
+    /// short burst (a prompt, a redraw), a full-screen program and what answers a key, a click or a paste are drawn at once.
+    func panePrinted(_ pane: TerminalPane) {
+        let now = Date()
+        if now.timeIntervalSince(lastPrinted) > 0.05 { printingSince = now }
+        lastPrinted = now
+        guard now.timeIntervalSince(printingSince) > 0.1, now.timeIntervalSince(lastDrawn) < 1.0 / 60, now.timeIntervalSince(lastInput) > 0.3,
+              !pane.terminal.usingAlt else { return paneChanged(pane) }
+        guard visiblePanes.contains(where: { $0 === pane }) else { return }
+        if printedDue.isEmpty { _ = SetTimer(hwnd, Self.printedTimer, 16, nil) }
+        printedDue.insert(pane.id)
+    }
+    /// Panes whose output waits for the next frame, by their tabs' ids; since when output's come nonstop, and the last of
+    /// it; and when a key or button last went down.
+    private var printedDue: Set<UInt> = []
+    private var printingSince = Date.distantPast, lastPrinted = Date.distantPast, lastInput = Date.distantPast
+    private static let printedTimer: UINT_PTR = 24
+
+    private func invalidate(_ line: Int = #line) {
+        if Self.askedForTest != nil { Self.askedForTest!["line \(line)", default: 0] += 1 }
         followExtensionPage()
         wholeDue = true
         InvalidateRect(hwnd, nil, false)
     }
 
     // MARK: - Frames of only what changed
+
+    /// For tests: what asked for a frame, by its line in this file, while it's kept.
+    static var askedForTest: [String: Int]?
 
     /// Whether the next frame draws the whole window (`invalidate`), or only terminals that changed (by their tabs' ids,
     /// see `terminalChanged`) or the status bar.
@@ -1365,7 +1388,8 @@ final class TerminalWindow {
 
     /// Something inside a terminal showing has changed (what it printed, its cursor, what's selected): only its card is
     /// drawn again, if nothing else has changed.
-    private func terminalChanged(_ pane: TerminalPane) {
+    private func terminalChanged(_ pane: TerminalPane, _ line: Int = #line) {
+        if Self.askedForTest != nil { Self.askedForTest!["a terminal, line \(line)", default: 0] += 1 }
         followExtensionPage()
         guard !wholeDue, let card = lastWhole?.cards[pane.id] else { return invalidate() }
         terminalsDue.insert(pane.id)
@@ -1597,6 +1621,7 @@ final class TerminalWindow {
     /// anywhere else, or none.
     private func caretBlinked() {
         guard !panes.isEmpty, palette == nil, sheet == nil, menu == nil, dialog == nil else { return invalidate() }
+        if Self.askedForTest != nil { Self.askedForTest!["a caret's blink, \(CaretBlink.fields(on: canvas).count) fields", default: 0] += 1 }
         if activePane.chat.shown { terminalChanged(activePane) }
         for r in CaretBlink.fields(on: canvas) {
             guard let pane = terminal(holding: r) else { return invalidate() }
@@ -1625,6 +1650,9 @@ final class TerminalWindow {
         _ = BeginPaint(hwnd, &ps)
         defer { EndPaint(hwnd, &ps) }
         guard !panes.isEmpty else { return }
+        // (What was printed and waits for its frame may as well have this one.)
+        if !wholeDue, !terminalsDue.isEmpty, !printedDue.isEmpty, printedDue.isSubset(of: terminalsDue) { printedDue = [] }
+        if wholeDue { printedDue = [] }
         let parts = partsDue(ps.rcPaint), terminals = !terminalsDue.isEmpty
         wholeDue = false
         terminalsDue = []
@@ -1737,6 +1765,8 @@ final class TerminalWindow {
         return sol_canvas_read_window(canvas.raw, 0, 0, Int32(clientWidth), Int32(clientHeight), &pixels) >= 0 ? pixels : nil
     }
     var widthForTest: Int { clientWidth }
+    /// For tests: the tabs are as the last whole frame drew them.
+    var showsTabsAsTheyAreForTest: Bool { lastWhole?.outside == outside }
     /// For tests: what keeps a terminal from being drawn alone, as the last whole frame has it.
     var wholeFrameReasonForTest: String {
         guard let last = lastWhole else { return "no whole frame yet" }
@@ -2017,6 +2047,11 @@ final class TerminalWindow {
                 invalidate()
             } else if wParam == WPARAM(Self.readingTimer) {
                 readingTick()
+            } else if wParam == WPARAM(Self.printedTimer) {
+                KillTimer(hwnd, Self.printedTimer)
+                let due = printedDue
+                printedDue = []
+                for pane in visiblePanes where due.contains(pane.id) { paneChanged(pane) }
             } else if wParam == WPARAM(Self.spinnerTimer) {
                 drawSpinners()
             } else if wParam == WPARAM(Self.picturesTimer) {
@@ -2051,6 +2086,10 @@ final class TerminalWindow {
                     railRedrawnAt = Date()
                     invalidate()
                 }
+                // How long a worker's been running, in seconds at first.
+                if showsAgentsSide, agentRail.isBehind { invalidate() }
+                // A tab's dot, title or state that no one said had changed (a command started in a tab not showing).
+                if !wholeDue, !IsIconic(hwnd), let last = lastWhole, outside != last.outside { invalidate() }
                 if AgentsRunning.shared.signature != agentsShownSignature {
                     agentsShownSignature = AgentsRunning.shared.signature
                     invalidate()
@@ -2075,6 +2114,7 @@ final class TerminalWindow {
             }
             return 0
         case Win.WM_CHAR:
+            lastInput = Date()
             restartBlink()
             if let menu, menu.search != nil {
                 // Typed into a dropdown's search box.
@@ -2769,6 +2809,7 @@ final class TerminalWindow {
     private func clientMouse(_ message: UINT, _ wParam: WPARAM, _ lParam: LPARAM) {
         guard !panes.isEmpty else { return }
         let (x, y) = clientPoint(lParam)
+        if message != Win.WM_MOUSEMOVE { lastInput = Date() }
         if moonMouse(message, x: x, y: y) { return }
         if dialog != nil {
             dialogMouse(message, x: x, y: y)
@@ -8268,6 +8309,7 @@ final class TerminalWindow {
         }
         guard message.message == Win.WM_KEYDOWN || message.message == Win.WM_SYSKEYDOWN,
               let hwnd = message.hwnd, let window = windows[hwnd], !window.panes.isEmpty else { return false }
+        window.lastInput = Date()
         return window.keyDown(Int32(truncatingIfNeeded: message.wParam))
     }
 

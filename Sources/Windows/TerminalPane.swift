@@ -938,6 +938,8 @@ final class TerminalPane: TerminalDelegate, Groupable {
     }
 
     func draw(cursorShown: Bool = true, style: Int = 6) {
+        drawnForTest = Date()
+        if let a = awaitedForTest, a.drawn == nil, terminal.screen.contains(where: { $0.text().contains(a.text) }) { awaitedForTest!.drawn = drawnForTest }
         if chat.shown, let area = host?.area(for: self) {
             return chat.draw(on: canvas, in: area, scale: dpiScale, focused: focused)
         }
@@ -1185,6 +1187,15 @@ final class TerminalPane: TerminalDelegate, Groupable {
         if post { PostMessageW(HWND(bitPattern: window), Win.WM_OUTPUT, WPARAM(id), 0) }
     }
 
+    /// For tests: text as the reading thread hands it over (called off the window's thread).
+    func receiveForTest(_ text: String) {
+        let window = UInt(bitPattern: hwnd)
+        Array(text.utf8).withUnsafeBufferPointer { receive($0, window: window, id: id) }
+    }
+    /// For tests: when this was last drawn, and a piece of text looked for on its screen: when it was first drawn there.
+    private(set) var drawnForTest = Date.distantPast
+    var awaitedForTest: (text: String, drawn: Date?)?
+
     func drainOutput() {
         inboxLock.lock()
         let bytes = inbox
@@ -1200,7 +1211,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
         updateHidden()
         scrollOffset = min(scrollOffset, maxScroll)
         guard !terminal.syncOutput else { return }
-        host?.paneChanged(self)
+        host?.panePrinted(self)
     }
 
     private func invalidate() { host?.paneChanged(self) }

@@ -35,12 +35,14 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
 
     // MARK: At rest
 
-    var start = now(), usage = sol_usage(), paints = 0, terminalPaints = 0, programs = 0
+    var start = now(), usage = sol_usage(), paints = 0, terminalPaints = 0, spins = 0, programs = 0
     func mark() {
         start = now()
         usage = sol_usage()
         paints = window.paints + window.spinnerPaints + window.statusBarPaints
         terminalPaints = window.terminalPaints
+        spins = window.spinnerPaints
+        TerminalWindow.askedForTest = [:]
         programs = HiddenProcess.started
     }
     /// `seconds` since `mark` with nothing done to the window, and what it did meanwhile.
@@ -51,6 +53,8 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
         say("rest, \(name)", "\(f(Double(window.paints + window.spinnerPaints + window.statusBarPaints - paints) / t)) paints/s; window thread "
             + "\(f((u.threadMs - usage.threadMs) / t)) ms/s; process \(f((u.processMs - usage.processMs) / t)) ms/s; "
             + "\(HiddenProcess.started - programs) programs started in \(f(t, 1)) s")
+        say("asked for, \(name)", (TerminalWindow.askedForTest ?? [:]).sorted { $0.value > $1.value }.map { "\($0.key) x\($0.value)" }.joined(separator: "; "))
+        TerminalWindow.askedForTest = nil
         return true
     }
     /// The window told it has the keyboard, or hasn't, without taking it: its cursor blinks.
@@ -116,6 +120,8 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
         }
         alone("a line of output") { home?.feedForTest("\u{1b}[12;3H\u{1b}[1;32moutput\u{1b}[0m \(window.paints)") }
         alone("the cursor's blink") { window.blinkForTest() }
+        // As the steam and a GIF in it have it, 12 to 20 times a second.
+        say("frame, the status bar alone", time(60) { window.repaintStatusBarForTest() })
         // The space around the cards: its shape kept from frame to frame, or put together again each time (as a card that
         // moves has it).
         if let canvas = Canvas(width: 1200, height: 900, fontPixels: 15), sol_canvas_begin(canvas.raw, 0) >= 0 {
@@ -246,7 +252,13 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
         chat.shownCount = 150
         chat.devStatus = .working
     }, done: { chat?.busy != nil })
-    step("the chat while Claude works", { mark() }, done: { rest("a chat working", seconds: 6) })
+    // Its flower keeps turning all the while (about 20 times a second here; a slower machine's leave is wide).
+    for on in [false, true] {
+        step("the chat while Claude works, \(on ? "with" : "without") the keyboard", {
+            focus(on)
+            mark()
+        }, done: { rest("a chat working\(on ? ", the keyboard" : "")", seconds: 6) && window.spinnerPaints - spins >= 30 })
+    }
 
     // MARK: What's let go
 
