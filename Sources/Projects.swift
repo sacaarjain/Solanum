@@ -47,8 +47,21 @@ final class ProjectInfo {
     /// Files two of its workers (or one and the Lead) have both changed, as last compared, and those the Lead's been told of.
     var collisions: [ProjectCollisions.Collision] = []
     var collisionsTold: Set<String> = []
+    /// Each worker's own color by its name (WorkerColors), gone ones too: a name used again keeps its color.
+    private(set) var colors: [String: Int] = [:]
 
-    init(lead: TabSession, leadPane: String, name: String, folder: String, ownsGroup: Bool) {
+    /// Gives `name` its color, when it starts or joins. `live`: the workers in the project now.
+    func giveColor(_ name: String, live: Set<String>) {
+        colors[name] = WorkerColors.pick(name, given: colors, live: live)
+    }
+
+    /// The colors a saved session had; its workers without one (an older session) get theirs in order.
+    func restoreColors(_ saved: [String: Int]?, workers: [String]) {
+        colors = saved ?? [:]
+        for (i, n) in workers.enumerated() { giveColor(n, live: Set(workers[..<i])) }
+    }
+
+    init(lead: TabSession?, leadPane: String, name: String, folder: String, ownsGroup: Bool) {
         self.lead = lead
         self.leadPane = leadPane
         self.name = name
@@ -539,6 +552,7 @@ enum Projects {
                 let end = (column.tabs.lastIndex { $0.group === g } ?? column.tabs.count - 1) + 1
                 let tab = column.insertTab(cwd: ready?.cwd ?? ask.folder, at: end, group: g, select: false)
                 tab.customTitle = w.name
+                project.giveColor(w.name, live: Set(column.tabs(in: g).compactMap { $0.worker?.name }))
                 tab.worker = WorkerInfo(name: w.name, task: w.task, worktree: ready?.worktree)
                 tab.worker?.claims = claimed[w.name] ?? []
                 tab.worker?.cwd = ready?.cwd ?? ask.folder
@@ -755,6 +769,7 @@ enum Projects {
             let taken = Set(leadColumn.tabs(in: g).compactMap { $0.worker?.index })
             info.index = (1...ProjectTools.maxWorkers + 4).first { !taken.contains($0) } ?? 1
             info.session = session(of: ask.pane)
+            p.giveColor(name, live: Set(leadColumn.tabs(in: g).compactMap { $0.worker?.name }))
             tab.worker = info
             leadColumn.refreshTabBar()
             AgentsRunning.shared.setNeedsRefresh()

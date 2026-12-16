@@ -37,6 +37,62 @@ enum SelfTest {
             check("extensions: an empty pinned list pins nothing", Extensions.pinnedSet(installed: ["sleeper"], stored: []).isEmpty)
         }
         do {
+            // Workers' colors: given in order, kept by name, saved with the session (one from before they were: given again).
+            func project() -> ProjectInfo { ProjectInfo(lead: nil, leadPane: "p", name: "App", folder: "/", ownsGroup: true) }
+            let p = project()
+            p.giveColor("a", live: [])
+            p.giveColor("b", live: ["a"])
+            p.giveColor("a", live: ["b"])
+            check("worker colors: one each, and a name keeps its own", p.colors == ["a": 0, "b": 1])
+            var st = ProjectState(name: "App", folder: "/", ownsGroup: true, leadTab: 0, leadPane: 0)
+            st.colors = p.colors
+            let back = (try? JSONEncoder().encode(st)).flatMap { try? JSONDecoder().decode(ProjectState.self, from: $0) }
+            let q = project()
+            q.restoreColors(back?.colors, workers: ["b"])
+            q.giveColor("c", live: ["b"])
+            check("worker colors: saved and restored, gone workers' too", back?.colors == p.colors && q.colors == ["a": 0, "b": 1, "c": 2], "\(q.colors)")
+            let old = try? JSONDecoder().decode(ProjectState.self, from: Data(#"{"name":"App","folder":"/","ownsGroup":true,"leadTab":0,"leadPane":0}"#.utf8))
+            let r = project()
+            r.restoreColors(old?.colors, workers: ["x", "y"])
+            check("worker colors: an older session's workers get theirs in order", old != nil && r.colors == ["x": 0, "y": 1])
+        }
+        do {
+            // The Lead's chat: names colored in drawn text, the chip a block opens with (and what's copied of it), and whose
+            // a list item's own second line is.
+            var read = ChatWorkerReader.Result()
+            read.colors = ["fix-login": 0, "csv-export": 1]
+            read.names = WorkerNames(["fix-login", "csv-export"])
+            let look = ChatThreadLook(read, Config.shared.theme)
+            let font = NSFont.systemFont(ofSize: 14)
+            func inline(_ s: String) -> NSAttributedString { MarkdownLite.inline(s, font: font, color: .white) }
+            let t = ChatThreadText("", turn: "csv-export", isMessage: true, look: look)
+            let a = t.next(.paragraph, inline("**fix-login**: Should it? `csv-export` too.")), plain = t.next(.paragraph, inline("Nothing named."))
+            let s = a.text?.string ?? ""
+            check("chat threads: a block that opens with a worker's name gets its chip", a.worker == "fix-login" && a.tagged && s == "\u{00A0}fix-login Should it? csv-export too.", s)
+            check("chat threads: other names are colored", a.text.map { $0.attribute(.foregroundColor, at: ($0.string as NSString).range(of: "csv-export").location, effectiveRange: nil) as? NSColor } == look.colors["csv-export"]?.text)
+            check("chat threads: a block that names nobody is its turn's", plain.worker == "csv-export" && !plain.tagged && plain.text?.string == "Nothing named.")
+            t.start()
+            check("chat threads: gone through once, and kept", t.next(.paragraph, nil).text === a.text)
+            if let x = a.text {
+                let all = NSRange(location: 0, length: x.length)
+                check("chat threads: a chip is copied as its name and a colon", ChatThreadText.plain(x, all) == "fix-login: Should it? csv-export too."
+                      && ChatThreadText.plain(x, NSRange(location: 0, length: 5)) == "fix-" && ChatThreadText.plain(x, NSRange(location: 11, length: 10)) == "Should it?",
+                      ChatThreadText.plain(x, all))
+            }
+            let card = ChatThreadText("", turn: "fix-login", isMessage: false, look: look).next(.paragraph, inline("fix-login: done."))
+            check("chat threads: no chip in a card's own words", !card.tagged && card.text?.string == "fix-login: done.")
+
+            // "Needs you": a stopped worker once, not when the Lead's asking it already.
+            func ask(_ item: String, _ text: String) -> ChatWorkers.Ask { .init(id: item + "?0", kind: .question, item: item, worker: "csv-export", text: text) }
+            let told = ChatItem(id: "s", kind: .solanum("[Solanum] \"csv-export\" is asking something and is stopped until it's answered:\n  Which format?\nAnswer it with answer_worker (x)."))
+            let said = ChatItem(id: "a", kind: .assistant("ISO, or the user's own?"))
+            let stopped = [(name: "csv-export", text: "Which format should dates be in?")]
+            check("needs you: a stopped worker is added", ChatNeedsYou.adding(stopped, to: [], items: []).map(\.kind) == [.worker])
+            check("needs you: not when the Lead's asked it since it was told", ChatNeedsYou.adding(stopped, to: [ask("a", "ISO, or the user's own?")], items: [told, said]).count == 1)
+            check("needs you: but with an older question about it", ChatNeedsYou.adding(stopped, to: [ask("a", "ISO, or the user's own?")], items: [said, told]).count == 2)
+            check("needs you: not when it's the same words", ChatNeedsYou.adding(stopped, to: [ask("a", "Which format should dates be in?")], items: [said]).count == 1)
+        }
+        do {
             // The page tools (AgentPages.swift): the scripts put in agents' pages parse, and what an agent may open is what
             // Web Pages' own policy allows.
             let bad = AgentPageScripts.syntaxProblems()
@@ -1027,7 +1083,7 @@ extension NSCursor {
 /// Development aid: SOLANUM_SNAPSHOT=/path.png renders the first window to a PNG after a delay.
 /// SOLANUM_SNAPSHOT_INPUT types text first; SOLANUM_SNAPSHOT_ACTIONS=split,close-pane,check-session-text,clear-buffer,palette,select-block,collapse,jump-prompt,find,term-find:<q>,term-toggle:<case|word|regex>,print-term-find,find-commands,find-output,click:<col>:<row>,keys:<text>,theme:<name>,
 /// newtab,rename-tab,new-group,edit:<text>,select-tab:<i>,collapse-group:<i>,split-down,save-session,
-/// tabbar-drag:<x1>:<x2>,chip-menu-rename,open-config,git-branches,later-keys:<text>,newtab-run:<command>,pin-sidebar,collapse-sidebar,print-claude-fg,undo,redo,print-input,right-click:<fx>:<fy>,left-click:<fx>:<fy>,preview-find:<q>,preview-find-toggle:<case|word|regex>,preview-find-next,switch-theme:<name>,pretend-claude,pretend-claude-off,pane-up,sleep:<seconds>,screen-boxes,hover-box:<i>,code-box:<code>,move-to:<x>:<y>,print-boxes,print-return-keys,hover-last-block,scrollbar:<y0>:<y1>,print-tabs,cmd-click-tab:<i>,group-picked,name-tabs,chip-drag[-hold]:<x>,print-anim,close-tab:<i>,newtab-group,click-input:<col>,split-columns,print-bars,close-split,move-tab-other,right-sidebar,focus-other,close-right-tabs,print-columns,tab-drop[-hold]:<i>:<fx>:<fy>,open-file-tab:<path>,open-file:<path>,editor-key:<tab|backtab|backspace|start|all>,sleeper:<view>[:<player id>],atlassian:<board|mine|prs>,atlassian-open:<key>,atlassian-drag[-hold]:<key>:<column>:<index>,atlassian-pr:<id>,atlassian-sheet:<start|create|comment|desc|newpr|merge|tokens>,atlassian-set:<field>:<value>,atlassian-submit,atlassian-press:<hit id>,atlassian-print,status-hover:<x>,hover-at:<x>:<y>,pointer-audit:<x>:<y>,pointer-slide:<x1>:<x2>:<y>,junction-drag:<x>:<y>:<dx>:<dy>,click-at:<x>:<y>,open-diff:<path>,open-graph:<path>,open-preview:<path>,format-file,hover-graph:<row>,toggle-terminal,editor-drag-hold:<x>,sidebar-width:<points>,strip-scroll:<points>,strip-activate:<i>,strip-arrow:<-1|1>,print-strip-scroll,restore-prompt,editor-drag-out,select-input:<r0>:<c0>:<r1>:<c1>,drag-input:<r0>:<c0>:<r1>:<c1>:<seconds>,delete-selection,cmd-delete,select-cmd:<from>:<to>,print-selection,print-ssh,close-file,hover-title,print-sidebar,print-pins,sidebar-expand:<name>,sidebar-rename:<name>,sidebar-rename-to:<name>,sidebar-import:<path>,print-rows,status-transfer:<text>,pane-send:<text>,lost-bar:<Reconnect|Close>,print-lost-bar,refresh-sidebar,refresh-tab,glide-bottom,print-scroll,reopen-tab,quantum:<home|flower|folders>,nomai-read,palette-query:<text>,palette-run,print-cwds,sidebar-click:<name>,press-return,print-focus,print-editors,print-editor-text,open-slow-file-tab:<path>,open-devssh-file-tab:<path>,print-sidebar-rows,lost-notice:<command>,notice-reconnect,notice-close,print-lost,toggle-group:<i>,notice-secret:<text>,print-notice,editor-insert:<text>,editor-save,editor-conflict:<Compare|Overwrite|Revert|Cancel>,watch-tag:<live|off>,editor-race,freeze:<seconds>,crash-trap,editor-tail,live-scroll,print-window,print-view,wheel-up:<points>,window-jump:<fraction>,editor-scroll-steps:<n>:<dy>,editor-live-steps:<n>:<dy>,print-editor-end,crumb-menu[:<item>],crumb-context[:<label>[:<item>]],drop-files:<index>:<path>|<path>,drop-hover:<x>,press-beautify,print-header,header-press:<tooltip start>,editor-scroll-x:<points>,file-icons:<id>,print-icons,minimum-contrast:<true|false>,icon-popup[:<label>],settings-size:<w>:<h>,settings-bottom,settings-scroll-to:<label>,folder-icon:<path>,open-status:<repo>,status-click:<path>,status-open:<path>,status-all,worktree-<new|show|remove|tab>:<branch or name>,print-worktrees,sidebar-repo:<name>,print-repos,repos-show:<name>,repos-back,git-action:<name>[:<path>],git-message:<text>,git-press:<button>,print-git-box,graph-changes:<row>,find-in-folder:<query>,print-editor-place,arrow-key:<shift+opt+cmd>:<left|right|up|down>,select-all,hover-theme,sidebar-search,find-bar:<q>,find-case,find-word,find-regex,find-step,find-replace:<text>,find-replace-one,find-replace-all,print-find,find-close,find-speed:<q>,find-latency:<q>,find-type:<text>,editor-wrap,tab-arrow:<-1|1>,tabbar-scroll:<points>,print-tab-scroll,press-key:<text>,hover-link:<col>:<row>,cmd-hover-link:<col>:<row>,cmd-click:<col>:<row>,set-pin:<path>,print-tab-files,print-blocks,block-copy,print-clipboard,send-menu,send-menu-run:<title start>,send-menu-mark:<title end>,send-dropdown-mark:<title end>,app-reopen,app-quit,app-new-window,restart-fresh,window-red-button,sheet-press:<title>,send-menu-real[:<path>],settings-page:<title>,settings-press:<title>,settings-page-png:<path>,send-menu-png:<path>,bar-press:<title>,press-send-pill,press-copy-pill,print-agent-tail,print-context-menu:<col>:<row>,log-menu[:<menu>>…>item],graph-type:<text>,graph-press:<Branch|User|Date|Paths>,graph-click:<Branch|User|Date|Paths>,dropdown-type:<text>,hosts-dropdown,keep-awake-start:<seconds>,keep-awake-menu,keep-awake-stop,print-keep-awake,extensions,extensions-menu,prompt-changes:<transcript>,prompt-changes-press:<id>,prompt-changes-print,dropdown-option,chip-dropdown,print-watch-script:<path>|<path>,dropdown-run:<title>,dropdown-png:<path>,graph-menu-run:<title>,graph-branch:<title>,graph-branch-filter:<text>,graph-path:<path>,print-graph,log-marker-text:<text>,log-select:<text>,editor-end,editor-edge-drag:<fraction>:<seconds>,print-deleted,editor-lost-bar:<host>,print-time,hang-watch,display-time,log-import:<path>,print-log-format,theme-edit:<name>,theme-icon:<setting|/path>,theme-background:<hex>,theme-ansi:<i>:<hex>,theme-bar:<Save Changes|Reset>,theme-leave:<page>,print-theme,print-samehost,release-history,print-releases,settings-window-png:<path>,settings-sheet-press:<title>,themed-alert[:problem],themed-alert-ok,window-png:<path>,settings-sidebar-png:<path>,project-report:<worker>,print-reports,sidebar-mode:<files|agents>,chat-transcript:<path>,chat-working,pane-paste:<text>,chat-do:<prev|next|jump|fold|copy-prompt|copy-response|find:<q>|find-next|hover:<fx>:<fy>|click:<fx>:<fy>>,chat-type:<text>,chat-send,chat-open-tools,chat-question,chat-press:<hit id>,theme-share,theme-sheet-press:<id>,theme-signin-demo,theme-open:<path or link>,theme-paste-link,theme-report:<id>,theme-like:<id>,print-theme-sheet,print-themes-market,print-chat,chat-read-mode,make-project,stop-project,new-project-sheet,add-worker-sheet,sheet-type:<field>:<text>,sheet-submit,chat-attach:<path>,worker-pretend:<name>:<working|waiting|done>[:<added>:<removed>:<commits>:<activity>],print-rail,clean-up-worktrees,project-sheet-press:<hit id>,review-open,review-rail,review-diff:<worker>,review-line:<row>[:shift],review-type:<text>,review-comment,review-press:<hit id>,review-esc,print-review,tool:<name>[:<json arguments>],ctrl-backtick,ctrl-shift-backtick,web-add:<name>|<url>,web-open:<name>,print-web,web-sheet,web-sheet-set:<name|address>=<text>,web-sheet-submit,web-menu:<name>,web-trust,web-retry,web-back,web-reload,web-pick:<path>|<path>,web-click:<css>,web-eval:<js>,web-shot,sheet-choose:<value>,edge-scroll:<points|top|bottom>,edge-press-cmd:<id>,edge-menu:<id>,dropdown-right-click:<title>,window-size:<w>:<h>,editor-zoom:<in|out|fit>,agent-news:<tab index>,chat-strip:<start|end>,ext-page:<id>,print-attention,pill-fold,print-term-frame,print-field-editor,print-holds,chat-usage:<context>|<5h>|<week>[|<reset>],
+/// tabbar-drag:<x1>:<x2>,chip-menu-rename,open-config,git-branches,later-keys:<text>,newtab-run:<command>,pin-sidebar,collapse-sidebar,print-claude-fg,undo,redo,print-input,right-click:<fx>:<fy>,left-click:<fx>:<fy>,preview-find:<q>,preview-find-toggle:<case|word|regex>,preview-find-next,switch-theme:<name>,pretend-claude,pretend-claude-off,pane-up,sleep:<seconds>,screen-boxes,hover-box:<i>,code-box:<code>,move-to:<x>:<y>,print-boxes,print-return-keys,hover-last-block,scrollbar:<y0>:<y1>,print-tabs,cmd-click-tab:<i>,group-picked,name-tabs,chip-drag[-hold]:<x>,print-anim,close-tab:<i>,newtab-group,click-input:<col>,split-columns,print-bars,close-split,move-tab-other,right-sidebar,focus-other,close-right-tabs,print-columns,tab-drop[-hold]:<i>:<fx>:<fy>,open-file-tab:<path>,open-file:<path>,editor-key:<tab|backtab|backspace|start|all>,sleeper:<view>[:<player id>],atlassian:<board|mine|prs>,atlassian-open:<key>,atlassian-drag[-hold]:<key>:<column>:<index>,atlassian-pr:<id>,atlassian-sheet:<start|create|comment|desc|newpr|merge|tokens>,atlassian-set:<field>:<value>,atlassian-submit,atlassian-press:<hit id>,atlassian-print,status-hover:<x>,hover-at:<x>:<y>,pointer-audit:<x>:<y>,pointer-slide:<x1>:<x2>:<y>,junction-drag:<x>:<y>:<dx>:<dy>,click-at:<x>:<y>,open-diff:<path>,open-graph:<path>,open-preview:<path>,format-file,hover-graph:<row>,toggle-terminal,editor-drag-hold:<x>,sidebar-width:<points>,strip-scroll:<points>,strip-activate:<i>,strip-arrow:<-1|1>,print-strip-scroll,restore-prompt,editor-drag-out,select-input:<r0>:<c0>:<r1>:<c1>,drag-input:<r0>:<c0>:<r1>:<c1>:<seconds>,delete-selection,cmd-delete,select-cmd:<from>:<to>,print-selection,print-ssh,close-file,hover-title,print-sidebar,print-pins,sidebar-expand:<name>,sidebar-rename:<name>,sidebar-rename-to:<name>,sidebar-import:<path>,print-rows,status-transfer:<text>,pane-send:<text>,lost-bar:<Reconnect|Close>,print-lost-bar,refresh-sidebar,refresh-tab,glide-bottom,print-scroll,reopen-tab,quantum:<home|flower|folders>,nomai-read,palette-query:<text>,palette-run,print-cwds,sidebar-click:<name>,press-return,print-focus,print-editors,print-editor-text,open-slow-file-tab:<path>,open-devssh-file-tab:<path>,print-sidebar-rows,lost-notice:<command>,notice-reconnect,notice-close,print-lost,toggle-group:<i>,notice-secret:<text>,print-notice,editor-insert:<text>,editor-save,editor-conflict:<Compare|Overwrite|Revert|Cancel>,watch-tag:<live|off>,editor-race,freeze:<seconds>,crash-trap,editor-tail,live-scroll,print-window,print-view,wheel-up:<points>,window-jump:<fraction>,editor-scroll-steps:<n>:<dy>,editor-live-steps:<n>:<dy>,print-editor-end,crumb-menu[:<item>],crumb-context[:<label>[:<item>]],drop-files:<index>:<path>|<path>,drop-hover:<x>,press-beautify,print-header,header-press:<tooltip start>,editor-scroll-x:<points>,file-icons:<id>,print-icons,minimum-contrast:<true|false>,icon-popup[:<label>],settings-size:<w>:<h>,settings-bottom,settings-scroll-to:<label>,folder-icon:<path>,open-status:<repo>,status-click:<path>,status-open:<path>,status-all,worktree-<new|show|remove|tab>:<branch or name>,print-worktrees,sidebar-repo:<name>,print-repos,repos-show:<name>,repos-back,git-action:<name>[:<path>],git-message:<text>,git-press:<button>,print-git-box,graph-changes:<row>,find-in-folder:<query>,print-editor-place,arrow-key:<shift+opt+cmd>:<left|right|up|down>,select-all,hover-theme,sidebar-search,find-bar:<q>,find-case,find-word,find-regex,find-step,find-replace:<text>,find-replace-one,find-replace-all,print-find,find-close,find-speed:<q>,find-latency:<q>,find-type:<text>,editor-wrap,tab-arrow:<-1|1>,tabbar-scroll:<points>,print-tab-scroll,press-key:<text>,hover-link:<col>:<row>,cmd-hover-link:<col>:<row>,cmd-click:<col>:<row>,set-pin:<path>,print-tab-files,print-blocks,block-copy,print-clipboard,send-menu,send-menu-run:<title start>,send-menu-mark:<title end>,send-dropdown-mark:<title end>,app-reopen,app-quit,app-new-window,restart-fresh,window-red-button,sheet-press:<title>,send-menu-real[:<path>],settings-page:<title>,settings-press:<title>,settings-page-png:<path>,send-menu-png:<path>,bar-press:<title>,press-send-pill,press-copy-pill,print-agent-tail,print-context-menu:<col>:<row>,log-menu[:<menu>>…>item],graph-type:<text>,graph-press:<Branch|User|Date|Paths>,graph-click:<Branch|User|Date|Paths>,dropdown-type:<text>,hosts-dropdown,keep-awake-start:<seconds>,keep-awake-menu,keep-awake-stop,print-keep-awake,extensions,extensions-menu,prompt-changes:<transcript>,prompt-changes-press:<id>,prompt-changes-print,dropdown-option,chip-dropdown,print-watch-script:<path>|<path>,dropdown-run:<title>,dropdown-png:<path>,graph-menu-run:<title>,graph-branch:<title>,graph-branch-filter:<text>,graph-path:<path>,print-graph,log-marker-text:<text>,log-select:<text>,editor-end,editor-edge-drag:<fraction>:<seconds>,print-deleted,editor-lost-bar:<host>,print-time,hang-watch,display-time,log-import:<path>,print-log-format,theme-edit:<name>,theme-icon:<setting|/path>,theme-background:<hex>,theme-ansi:<i>:<hex>,theme-bar:<Save Changes|Reset>,theme-leave:<page>,print-theme,print-samehost,release-history,print-releases,settings-window-png:<path>,settings-sheet-press:<title>,themed-alert[:problem],themed-alert-ok,window-png:<path>,settings-sidebar-png:<path>,project-report:<worker>,print-reports,sidebar-mode:<files|agents>,chat-transcript:<path>,chat-working,pane-paste:<text>,chat-do:<prev|next|jump|fold|copy-prompt|copy-response|find:<q>|find-next|hover:<fx>:<fy>|click:<fx>:<fy>>,chat-type:<text>,chat-send,chat-open-tools,chat-question,chat-press:<hit id>,chat-pick:<text>,chat-needs-hover:<hit id>,print-needs,theme-share,theme-sheet-press:<id>,theme-signin-demo,theme-open:<path or link>,theme-paste-link,theme-report:<id>,theme-like:<id>,print-theme-sheet,print-themes-market,print-chat,chat-read-mode,make-project,stop-project,new-project-sheet,add-worker-sheet,sheet-type:<field>:<text>,sheet-submit,chat-attach:<path>,worker-pretend:<name>:<working|waiting|done>[:<added>:<removed>:<commits>:<activity>],print-rail,clean-up-worktrees,project-sheet-press:<hit id>,review-open,review-rail,review-diff:<worker>,review-line:<row>[:shift],review-type:<text>,review-comment,review-press:<hit id>,review-esc,print-review,tool:<name>[:<json arguments>],ctrl-backtick,ctrl-shift-backtick,web-add:<name>|<url>,web-open:<name>,print-web,web-sheet,web-sheet-set:<name|address>=<text>,web-sheet-submit,web-menu:<name>,web-trust,web-retry,web-back,web-reload,web-pick:<path>|<path>,web-click:<css>,web-eval:<js>,web-shot,sheet-choose:<value>,edge-scroll:<points|top|bottom>,edge-press-cmd:<id>,edge-menu:<id>,dropdown-right-click:<title>,window-size:<w>:<h>,editor-zoom:<in|out|fit>,agent-news:<tab index>,chat-strip:<start|end>,ext-page:<id>,print-attention,pill-fold,print-term-frame,print-field-editor,print-holds,chat-usage:<context>|<5h>|<week>[|<reset>],
 /// ext-sidebar:<standard|hidden|custom|off>,sidebar-pick:<0|1|2>,print-ext-sidebar
 /// (with SOLANUM_SESSION_FILE set, which also makes the run restore from that file).
 /// The Git views: worktree-press:<name>:<Graph|Open|Compare|Merge|Remove|Prune>,
@@ -2663,6 +2719,7 @@ enum SnapshotHelper {
                         case "history-up": _ = pane.chat?.view.historyKey(up: true)
                         case "history-down": _ = pane.chat?.view.historyKey(up: false)
                         case "find-close": pane.closeFind()
+                        case "undo": pane.chat?.view.input.undoManager?.undo()
                         case let f where f.hasPrefix("find:"):
                             pane.showFind(nil)
                             pane.searchBar?.field.stringValue = String(f.dropFirst(5))
@@ -2706,13 +2763,22 @@ enum SnapshotHelper {
                         v.input.string = String(action.dropFirst(10)).replacingOccurrences(of: "\\n", with: "\n")
                         v.textDidChange(Notification(name: NSText.didChangeNotification))
                     }
-                    // chat-bench:<scroll|type|redraw|panel>:<n>: that many frames of it, drawn one after another, and the CPU each took.
+                    // (cold: with whose each block is worked out again for every message shown, as when the chat opens; worker: as one more
+                    // worker starts.)
+                    // chat-bench:<scroll|type|redraw|cold|worker|panel>:<n>: that many frames of it, drawn one after another, and the CPU each took.
                     if action.hasPrefix("chat-bench:"), let v = c.activeTab?.focusedPane.chat?.view, let w = v.window, let sv = v.canvas.enclosingScrollView {
                         let what = String(action.split(separator: ":")[1]), n = Int(action.split(separator: ":")[2]) ?? 1
                         let wall = Date(), cpu = clock()
-                        for _ in 0..<n {
+                        for i in 0..<n {
                             switch what {
+                            case "worker":
+                                var t = v.canvas.threads
+                                t.colors["bench-worker-\(i)"] = i
+                                t.names = WorkerNames(Array(t.colors.keys))
+                                v.canvas.threads = t
+                                v.canvas.resize(stickToBottom: true)
                             case "scroll": sv.contentView.scroll(to: NSPoint(x: 0, y: max(0, sv.contentView.bounds.minY - 60))); sv.reflectScrolledClipView(sv.contentView)
+                            case "cold": v.canvas.forgetThreads(); v.canvas.resize(stickToBottom: true)
                             case "type": v.input.insertText("a ", replacementRange: v.input.selectedRange())
                             case "panel": c.activeTab?.focusedPane.promptChanges?.devCanvas.needsDisplay = true
                             default: v.canvas.needsDisplay = true
@@ -2731,7 +2797,7 @@ enum SnapshotHelper {
                     if action.hasPrefix("chat-press:"), let v = c.activeTab?.focusedPane.chat?.view {
                         // As if that button (by its hit id) in the chat were clicked.
                         let id = String(action.dropFirst(11))
-                        if let h = (v.canvas.hits + v.bar.hits + v.attachments.hits + v.preview.hits).last(where: { $0.id == id }) { h.action() } else {
+                        if let h = (v.canvas.hits + v.needs.hits + v.bar.hits + v.attachments.hits + v.preview.hits).last(where: { $0.id == id }) { h.action() } else {
                             FileHandle.standardError.write("chat: no button \(id) among \(v.canvas.hits.map(\.id))\n".data(using: .utf8)!)
                         }
                     }
@@ -2844,6 +2910,22 @@ enum SnapshotHelper {
                             let t = v.canvas.devSelect(from: NSPoint(x: f[0], y: f[1]), to: NSPoint(x: f[2], y: f[3]))
                             FileHandle.standardError.write("chat selected: \(t.map { "[" + $0.replacingOccurrences(of: "\n", with: "⏎") + "]" } ?? "nothing")\n".data(using: .utf8)!)
                         }
+                    }
+                    // chat-needs-hover:<hit id>: the pointer over that part of "Needs you" (need.<row>, need.reply.<row>, need.close.<row>;
+                    // chat-press:need.toggle opens it); print-needs: what's in it.
+                    if action.hasPrefix("chat-needs-hover:"), let v = c.activeTab?.focusedPane.chat?.view {
+                        v.needs.hover = String(action.dropFirst(17))
+                        v.needs.display()
+                    }
+                    if action == "print-needs", let v = c.activeTab?.focusedPane.chat?.view {
+                        let rows = v.needs.asks.map { "\($0.kind) \($0.worker ?? "Lead"): \($0.text)" }
+                        FileHandle.standardError.write("needs: \(v.needs.isHidden ? "hidden" : v.needs.open ? "open" : "folded") \(rows) flashed=\(v.canvas.flashedItem?.id ?? "-") y=\(Int(v.canvas.visibleRect.minY))\n".data(using: .utf8)!)
+                    }
+                    // chat-pick:<text>: that text picked in the conversation (then chat-press:reply.selection).
+                    if action.hasPrefix("chat-pick:"), let v = c.activeTab?.focusedPane.chat?.view {
+                        let found = v.canvas.devPick(String(action.dropFirst(10)))
+                        v.canvas.display()
+                        FileHandle.standardError.write("chat-pick: \(found ? "[\(v.canvas.selectedText ?? "-")] of \(v.canvas.selectedWorker ?? "nobody")" : "not there")\n".data(using: .utf8)!)
                     }
                     if action.hasPrefix("chat-cmd:"), let v = c.activeTab?.focusedPane.chat?.view, let w = c.window {
                         // ⌘<key> in the chat's box, as the window and the menu would take it.

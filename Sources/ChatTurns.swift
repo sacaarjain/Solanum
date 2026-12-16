@@ -201,6 +201,7 @@ extension ChatCanvas {
         pointerPoint = p
         let after = p.flatMap { q in copyRects.firstIndex { $0.contains(q) } }
         if before != after { needsDisplay = true }
+        replyHover(p)
     }
 
     // MARK: Finding

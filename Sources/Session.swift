@@ -98,6 +98,8 @@ struct ProjectState: Codable {
     var setup: String?
     var env: [String: String]?
     var letGo: [String: String]?
+    /// Each worker's color (ProjectInfo.colors).
+    var colors: [String: Int]?
 }
 
 /// A tab's TabOpener, kept with the tab, and the command it was running (run again when it comes back).
@@ -305,7 +307,7 @@ extension TerminalWindowController {
                                                   leadPane: lead.panes.firstIndex { $0.paneID == p.leadPane } ?? 0,
                                                   handoff: p.handoff.isEmpty ? nil : p.handoff, leadSession: p.leadSession,
                                                   setup: p.setup.isEmpty ? nil : p.setup, env: p.env.isEmpty ? nil : p.env,
-                                                  letGo: p.letGo.isEmpty ? nil : p.letGo)
+                                                  letGo: p.letGo.isEmpty ? nil : p.letGo, colors: p.colors.isEmpty ? nil : p.colors)
                     }
                     return gs
                 },

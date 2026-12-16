@@ -69,6 +69,12 @@ extension ChatWorkers {
         check("needs you: so does one that quotes part of it", waits([part[0], item("s", .solanum("[Solanum] x")), part[1], item("u", .user(ChatQuotes.adding("OK to delete it?", worker: "fix-login", to: "") + "yes"))])
               == ["csv-export|Shall I go on?"])
         check("needs you: closed by hand", waits(chat, dismissed: ["a1?0"]) == Array(all.dropFirst()))
+        func again(_ a: String, _ b: String) -> Int { waits([item("a", .assistant(a)), item("s", .solanum("[Solanum] x")), item("b", .assistant(b))]).count }
+        check("needs you: asked again in much the same words, once",
+              again("Want me to let chat-win push its own branch, `solanum/chat-win`, to GitHub for those tests when it's ready?",
+                    "Want me to let it push its own branch, `solanum/chat-win`, so they can run?") == 1
+              && again("Shall I go on?", "Shall I go on?") == 1 && again("OK to delete the old screen?", "OK to delete the old branch?") == 2
+              && again("fix-login: Shall I merge its branch into main now?", "csv-export: Shall I merge its branch into main now?") == 2)
         let mid = [item("u", .user("go")), item("a", .assistant("Is it the parser? Let me look.")), item("t", .tools([])), item("b", .assistant("Shall I fix it?"))]
         check("needs you: not what it says on its way, nor before it stops", waits(mid, busy: true) == [] && waits(mid) == ["-|Shall I fix it?"], "\(waits(mid))")
         let asks = waiting(chat, names: names, turns: turns, busy: false)
