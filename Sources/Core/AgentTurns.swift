@@ -42,7 +42,17 @@ extension Terminal {
         // A long rule from column 0; Claude Code may set something at its right end ("[Image #8] HUH", a hint), which
         // doesn't make it anything else.
         let run = l.cells.prefix { $0.ch == 0x2500 }.count
-        return run >= min(20, cols / 2) && (run == l.trimmedLength || run >= cols / 2)
+        if run >= min(20, cols / 2), run == l.trimmedLength || run >= cols / 2 { return true }
+        // A conversation's title set in it can take most of it ("──── Fix the login (Branch) ─"): then what says it's the
+        // box is the plain rule at its foot.
+        guard run >= 2 else { return false }
+        for b in (a + 2)..<(a + 2 + max(rows, 2)) {
+            guard let foot = line(abs: b) else { return false }
+            guard foot.cells.first?.ch == 0x2500 else { continue }
+            let n = foot.cells.prefix { $0.ch == 0x2500 }.count
+            return n >= min(20, cols / 2) && n == foot.trimmedLength
+        }
+        return false
     }
 
     /// Line range a block occupies that is still in the buffer.

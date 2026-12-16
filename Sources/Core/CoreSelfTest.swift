@@ -311,6 +311,16 @@ enum CoreSelfTest {
             feed(t2, "\(shade)❯ hi\(plain)\r\n\r\n⏺ hello\r\n\r\n" + String(repeating: "─", count: 24) + " [Image #8] HUH\r\n❯ typing\r\n\(rule)\r\n  status line")
             let turns2 = t2.blocks.last.map { t2.agentTurns(in: $0) } ?? []
             check("agent turns: a rule with a note at its end", turns2.count == 1 && turns2[0].end == 3, turns2.map { "\($0.promptLine)-\($0.end)" }.joined(separator: " "))
+            // Nor does a conversation's title, however much of it that takes; its foot's plain. Without one it's only text.
+            for (foot, end) in [(rule, 3), ("  text", 8)] {
+                let (t3, _) = make(40, 30)
+                feed(t3, "\u{1b}]133;A\u{07}$ \u{1b}]133;B\u{07}claude\r\n\u{1b}]133;C\u{07}")
+                feed(t3, "\(shade)❯ hi\(plain)\r\n\r\n⏺ hello\r\n\r\n───── Make it so that if a t (Branch) ─\r\n❯ typing\r\n  more\r\n\(foot)")
+                let turns3 = t3.blocks.last.map { t3.agentTurns(in: $0) } ?? []
+                check("agent turns: a title across the box's top" + (end == 3 ? "" : ", with no foot"), turns3.count == 1 && turns3[0].end == end
+                      && (end != 3 || t3.currentBlock.flatMap { t3.agentInputRows($0) }?.count == 2), turns3.map { "\($0.promptLine)-\($0.end)" }.joined(separator: " "))
+            }
+            check("chat: the prompt under a title", ChatLog.hasPrompt(["  hi", "──── A long title that takes the line (Branch) ─", "❯ ", String(repeating: "─", count: 46), "  status"]))
             feed(t, "\u{1b}[2J\u{1b}[H")
             check("ED 2 keeps running block", t.currentBlock?.state == .running && t.currentBlock?.command == "claude")
         }
@@ -1266,6 +1276,7 @@ enum CoreSelfTest {
             worker.feed(Data((#"{"type":"user","uuid":"b","message":{"content":"You're \"docs\"…"}}"# + "\n" + #"{"type":"user","uuid":"c","message":{"content":"More."}}"# + "\n").utf8))
             check("chat: a worker's brief", worker.items.map(\.kind) == [.brief("You're \"docs\"…"), .user("More.")])
             ChatText.selfTest { check($0, $1, $2) }
+            ChatWorkers.selfTest { check($0, $1, $2) }
             ChatPictures.selfTest { check($0, $1, $2) }
             let planLog = ChatLog()
             planLog.feed(Data(([#"{"type":"assistant","uuid":"p","message":{"content":[{"type":"tool_use","id":"tp","name":"mcp__solanum__propose_plan","input":{"summary":"Two independent pieces.","workers":[{"name":"Fix Login","task":"Fix it."},{"name":"docs","task":"Write.","files":["docs/**"]}],"keep":"The changelog.","worktrees":false}}]}}"#,
@@ -1289,7 +1300,7 @@ enum CoreSelfTest {
             check("chat: tool groups in a line", ChatLog.groupSummary([ChatTool(id: "1", name: "Read", summary: ""), ChatTool(id: "2", name: "Read", summary: ""),
                                                                        ChatTool(id: "3", name: "Edit", summary: ""), ChatTool(id: "4", name: "Bash", summary: ""),
                                                                        ChatTool(id: "5", name: "mcp__solanum__start_workers", summary: "")])
-                  == "Read 2 files, edited a file, ran a command, used solanum start_workers")
+                  == "Read 2 files, edited a file, ran a command, used Solanum: start workers")
             let screen = ["", " Bash command", "   npm install --save-exact", "   Install it", "", " Do you want to proceed?", " ❯ 1. Yes",
                           "   2. Yes, and don't ask again for npm install commands in /r", "   3. No, and tell Claude what to do differently (esc)", ""]
             let q = ChatLog.question(screen)

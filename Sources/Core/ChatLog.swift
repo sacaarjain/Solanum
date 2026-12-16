@@ -17,6 +17,15 @@ struct ChatTool: Equatable {
     /// Its result (cut short), once it's back.
     var result: String?
     var failed = false
+    /// The workers it was on, for Solanum's tools about one (tell_worker…), and start_workers.
+    var workers: [String] = []
+
+    static func workers(_ name: String, _ input: [String: Any]) -> [String] {
+        guard let tool = ClaudeTranscript.solanumTool(name), ClaudeTranscript.workerVerbs[tool] != nil else { return [] }
+        if tool == "start_workers" { return (input["workers"] as? [[String: Any]] ?? []).compactMap { ($0["name"] as? String).flatMap(ProjectTools.cleanName) } }
+        guard let n = input["name"] as? String, !n.isEmpty, n.lowercased() != "lead" else { return [] }
+        return [n]
+    }
 }
 
 /// A Lead's proposed split (propose_plan), shown as a card to start with a click.
@@ -243,6 +252,7 @@ final class ChatLog {
                     }
                     var call = ChatTool(id: p["id"] as? String ?? id, name: name, summary: ClaudeTranscript.toolSummary(name, input))
                     (call.added, call.removed) = Self.editLines(name, input)
+                    call.workers = ChatTool.workers(name, input)
                     if case .tools(var calls)? = items.last?.kind {
                         calls.append(call)
                         items[items.count - 1].kind = .tools(calls)
@@ -462,7 +472,7 @@ final class ChatLog {
 
     /// A group of tool calls in one line: "Read 3 files, edited 2, ran a command".
     static func groupSummary(_ calls: [ChatTool]) -> String {
-        var counts: [(String, Int)] = []
+        var counts: [(String, Int)] = [], about: [String: [String]] = [:]
         func add(_ key: String) {
             if let i = counts.firstIndex(where: { $0.0 == key }) { counts[i].1 += 1 } else { counts.append((key, 1)) }
         }
@@ -476,7 +486,12 @@ final class ChatLog {
             case "Task", "Agent": add("agent")
             case "WebFetch", "WebSearch": add("web")
             case "TodoWrite": add("todo")
-            default: add("other:" + c.name)
+            default:
+                // Solanum's tools about workers say which: "told fix-login and docs".
+                let verb = c.workers.isEmpty ? nil : ClaudeTranscript.solanumTool(c.name).flatMap { ClaudeTranscript.workerVerbs[$0] }
+                guard let verb else { add("other:" + c.name); continue }
+                add("worker:" + verb)
+                for w in c.workers where !(about[verb] ?? []).contains(w) { about[verb, default: []].append(w) }
             }
         }
         func n(_ k: Int, _ one: String, _ many: String) -> String { k == 1 ? one : "\(k) \(many)" }
@@ -491,8 +506,11 @@ final class ChatLog {
             case "agent": parts.append("ran " + n(k, "an agent", "agents"))
             case "web": parts.append("looked " + (k == 1 ? "something" : "\(k) things") + " up")
             case "todo": parts.append("updated the to-do list")
+            case _ where key.hasPrefix("worker:"):
+                let verb = String(key.dropFirst(7))
+                parts.append(verb.prefix(1).lowercased() + verb.dropFirst() + " " + ClaudeTranscript.joined(about[verb] ?? []))
             default:
-                let name = String(key.dropFirst(6)).replacingOccurrences(of: "mcp__", with: "").replacingOccurrences(of: "__", with: " ")
+                let name = ClaudeTranscript.toolName(String(key.dropFirst(6)))
                 parts.append("used " + name + (k > 1 ? " ×\(k)" : ""))
             }
         }
@@ -517,10 +535,17 @@ final class ChatLog {
         return version.isEmpty ? name : name + " " + version
     }
 
+    /// A line across Claude Code's screen, with something set in it or not (a conversation's title can take most of it:
+    /// "──── Fix the login (Branch) ─").
+    private static func isRule(_ r: String) -> Bool {
+        if r.filter({ $0 == "─" }).count > 10 { return true }
+        let t = r.trimmingCharacters(in: .whitespaces)
+        return t.hasPrefix("──") && t.hasSuffix("─")
+    }
+
     /// Claude Code's prompt is on its screen: "❯" (or ">", "!" for a shell command) right under a line across, with another
     /// below it, or in an older one's box. A command's pages (/mcp, /config…) take its place.
     static func hasPrompt(_ rows: [String]) -> Bool {
-        func isRule(_ r: String) -> Bool { r.filter { $0 == "─" }.count > 10 }
         let marks: Set<Character> = ["❯", ">", "!"]
         for i in rows.indices.dropFirst().reversed() where isRule(rows[i - 1]) {
             let t = rows[i].drop { $0 == " " || $0 == "│" || $0 == "\u{a0}" }
@@ -533,7 +558,6 @@ final class ChatLog {
     /// what was typed, "❯ /mcp", else the last) to the last with anything on it. nil with the prompt there, or nothing.
     static func pageRows(_ rows: [String]) -> Range<Int>? {
         guard !hasPrompt(rows), let end = rows.lastIndex(where: { r in r.contains { $0 != " " && $0 != "\u{a0}" } }) else { return nil }
-        func isRule(_ r: String) -> Bool { r.filter { $0 == "─" }.count > 10 }
         let typed = rows[...end].lastIndex { r in
             let t = r.replacingOccurrences(of: "\u{a0}", with: " ")
             return t.hasPrefix("❯ /") || t.hasPrefix("> /")

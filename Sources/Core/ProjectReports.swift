@@ -202,6 +202,9 @@ enum ProjectReports {
         return out
     }
 
+    /// So the chat can show whose each part of a reply is (WorkerNames.tag).
+    static let nameEachPoint = "If your reply or your questions cover more than one worker, start each point about one with its name and a colon."
+
     /// What's waiting for the Lead, as the one message pasted into its session: notes of what the user did ("[Solanum]
     /// The user merged …"), then workers' reports.
     static func message(_ pending: [String]) -> String {
@@ -213,7 +216,7 @@ enum ProjectReports {
             let head = reports.count == 1 ? "A worker finished:" : "\(reports.count) worker reports:"
             parts.append(notes.isEmpty ? "[Solanum] " + head : head)
             parts += reports
-            parts.append("(Look with worker_diff; merge_worker or discard_worker when you're sure; tell_worker to answer one or send it more. Tell the user what's done.)")
+            parts.append("(Look with worker_diff; merge_worker or discard_worker when you're sure; tell_worker to answer one or send it more. Tell the user what's done. \(nameEachPoint))")
         }
         return parts.joined(separator: "\n\n")
     }
@@ -444,6 +447,27 @@ extension ClaudeTranscript {
     }
 
     /// A tool call in a few words: its name and what it's on.
+    /// What each of Solanum's tools about a worker did, before its name: "Told fix-login".
+    static let workerVerbs = ["worker_diff": "Looked at the changes of", "tell_worker": "Told", "answer_worker": "Answered", "merge_worker": "Merge",
+                              "discard_worker": "Discard", "read_context": "Read the context of", "start_workers": "Start"]
+
+    /// One of Solanum's own tools: "mcp__solanum__tell_worker" → "tell_worker".
+    static func solanumTool(_ name: String) -> String? { name.hasPrefix("mcp__solanum__") ? String(name.dropFirst(14)) : nil }
+
+    /// A tool's name as people read it: an MCP server's is "mcp__solanum__open_page" → "Solanum: open page".
+    static func toolName(_ name: String) -> String {
+        guard name.hasPrefix("mcp__"), let r = name.range(of: "__", range: name.index(name.startIndex, offsetBy: 5)..<name.endIndex) else { return name }
+        let server = name[name.index(name.startIndex, offsetBy: 5)..<r.lowerBound].replacingOccurrences(of: "_", with: " ")
+        let tool = name[r.upperBound...].replacingOccurrences(of: "_", with: " ")
+        guard !server.isEmpty, !tool.isEmpty else { return name }
+        return server.prefix(1).uppercased() + server.dropFirst() + ": " + tool
+    }
+
+    /// "a", "a and b", "a, b and c".
+    static func joined(_ names: [String]) -> String {
+        names.count < 2 ? names.first ?? "" : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+    }
+
     static func toolSummary(_ name: String, _ input: [String: Any]) -> String {
         func short(_ path: String) -> String {
             let parts = path.split(separator: "/")
@@ -453,6 +477,9 @@ extension ClaudeTranscript {
             let line = s.split(separator: "\n").first.map(String.init) ?? s
             return line.count > n ? String(line.prefix(n)) + "…" : line
         }
+        let who = ChatTool.workers(name, input)
+        if let verb = workerVerbs[solanumTool(name) ?? ""], !who.isEmpty { return verb + " " + joined(who) }
+        let name = toolName(name)
         if let p = input["file_path"] as? String ?? input["notebook_path"] as? String { return "\(name) \(short(p))" }
         if name == "Bash", let c = input["description"] as? String ?? input["command"] as? String { return "Bash: " + cut(c) }
         if let p = input["pattern"] as? String { return "\(name) " + cut(p, 40) }

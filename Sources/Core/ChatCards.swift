@@ -139,7 +139,7 @@ enum ChatCards {
             } else if line.hasPrefix("Catching up: ") {
                 w.catchUp = between(line, "(", "%)").map { $0 + "%" }
             } else if line.hasPrefix("Tokens: ") {
-                w.tokens = between(line, "Tokens: ", " written")
+                w.tokens = between(line, "Tokens: ", " in all") ?? between(line, "Tokens: ", " written")
             } else if line == "Its last message:" {
                 inSummary = true
             }

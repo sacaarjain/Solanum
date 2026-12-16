@@ -1,0 +1,113 @@
+import Foundation
+
+// Core checks for whose each part of a Lead's chat is, quoting replies, and what waits for the user (ChatWorkers.swift).
+
+extension ChatWorkers {
+    static func selfTest(_ report: (String, Bool, String) -> Void) {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { report(name, ok, detail) }
+        let names = WorkerNames(["fix-login", "csv-export", "perf", "perf-windows", "docs"])
+        func named(_ s: String) -> [String] { names.named(in: s) }
+
+        // Names.
+        check("workers: names, whole ones only", named("perf-windows and fix-login are done") == ["perf-windows", "fix-login"]
+              && named("the fix-logins, my-fix-login, fix-login.swift, a/fix-login/b") == [] && named("On solanum/fix-login. Then fix-login.") == ["fix-login"])
+        check("workers: an everyday word only where it's meant", named("I updated the docs and perf is fine") == [] && named("docs is done") == ["docs"]
+              && named("See docs/setup.md") == [] && named("merge \"docs\" now") == ["docs"]
+              && names.mentions(in: [.init(text: "merge "), .init(text: "docs", strong: true)]).map(\.name) == ["docs"])
+        check("workers: none to look for", WorkerNames([]).named(in: "fix-login") == [])
+
+        // One reply's blocks.
+        func whose(_ text: String, turn: String? = nil) -> [String] {
+            var b = WorkerBlocks(names: names, turn: turn)
+            return MarkdownDoc.parse(text).map { b.next($0).worker ?? "-" }
+        }
+        let mixed = "Two finished. Three things need your answer:\n\n1. **fix-login:** Should an empty name show an error?\n2. csv-export: Do you want a setting for dates?\n3. fix-login: OK to delete the old screen?\n\nfix-login and csv-export both changed `Session.swift`."
+        check("workers: three questions from two workers", whose(mixed) == ["-", "fix-login", "csv-export", "fix-login", "-"], "\(whose(mixed))")
+        check("workers: a reply to one worker's report is about it", whose("It's done.\n\nReady to merge.", turn: "fix-login") == ["fix-login", "fix-login"]
+              && whose("It's done.\n\ncsv-export is still going.\n\nBoth fix-login and csv-export are.", turn: "fix-login") == ["fix-login", "csv-export", "-"])
+        check("workers: under a heading", whose("## fix-login\n\nDone.\n\n- a\n- b\n\n## csv-export\n\nGoing.\n\n## Next\n\nWait.") ==
+              ["fix-login", "fix-login", "fix-login", "fix-login", "csv-export", "csv-export", "-", "-"])
+        check("workers: under an item, or a line that leads into a list", whose("- fix-login:\n  - one\n  - two\n- other") == ["fix-login", "fix-login", "fix-login", "-"]
+              && whose("fix-login needs two answers:\n\n1. This?\n2. That?\n\nThanks.") == ["fix-login", "fix-login", "fix-login", "-"],
+              "\(whose("- fix-login:\n  - one\n  - two\n- other")) \(whose("fix-login needs two answers:\n\n1. This?\n2. That?\n\nThanks."))")
+        check("workers: code goes with what's above it, and isn't read for names", whose("fix-login: ran this\n\n```\ncsv-export\n```") == ["fix-login", "fix-login"])
+        func tag(_ text: String) -> String? {
+            var b = WorkerBlocks(names: names, turn: nil)
+            guard let block = MarkdownDoc.parse(text).first, case .paragraph(let spans) = block, let t = b.next(block).tag else { return nil }
+            return t.name + "|" + spans[t.piece...].enumerated().map { $0 == 0 ? String($1.text[t.rest...]) : $1.text }.joined()
+        }
+        check("workers: a point's tag", tag("**fix-login:** Should it?") == "fix-login|Should it?" && tag("**fix-login**: Should it?") == "fix-login|Should it?"
+              && tag("fix-login — should it?") == "fix-login|should it?" && tag("[fix-login] should it?") == "fix-login|should it?"
+              && tag("`docs` - go") == "docs|go" && tag("fix-login is done") == nil && tag("Merge fix-login: now") == nil && tag("**fix-login**") == nil,
+              "\([tag("**fix-login:** Should it?"), tag("**fix-login**: Should it?"), tag("fix-login — should it?"), tag("[fix-login] should it?"), tag("`docs` - go")])")
+
+        // A chat's items.
+        func item(_ id: String, _ k: ChatItem.Kind) -> ChatItem { ChatItem(id: id, kind: k) }
+        let asksText = "[Solanum] \"csv-export\" is asking something and is stopped until it's answered:\nWhich?\n  1. A\nAnswer it with answer_worker (name \"csv-export\")."
+        let chat = [item("u1", .user("go")), item("a0", .assistant("All running.")),
+                    item("s1", .solanum("[Solanum] A worker finished:\n\nfix-login finished its turn (6 min).\nIts last message:\n> Like csv-export.")),
+                    item("t1", .tools([ChatTool(id: "x", name: "mcp__solanum__worker_diff", summary: "", workers: ["fix-login"])])), item("a1", .assistant("Good. Want me to merge it?")),
+                    item("s2", .solanum("[Solanum] From \"csv-export\": Should dates be ISO?")), item("a2", .assistant("I said ISO.")),
+                    item("s3", .solanum(asksText)), item("a3", .assistant("Which of the two?\n\nfix-login: OK to delete the old screen?")),
+                    item("s4", .solanum("[Solanum] 2 worker reports:\n\nfix-login finished its turn (1 min).\n\ncsv-export finished its turn (2 min).")), item("a4", .assistant("Both in."))]
+        let turns = turns(chat, names: names)
+        check("workers: a chat's turns", turns.map { $0 ?? "-" } == ["-", "-", "fix-login", "fix-login", "fix-login", "csv-export", "csv-export", "csv-export", "csv-export", "-", "-"], "\(turns)")
+        check("workers: the chat's names", Self.names(in: chat) == ["fix-login", "csv-export"])
+        check("workers: a worker's note", note("From \"csv-export\": Dates are ISO.") == Note(name: "csv-export", kind: .says, text: "Dates are ISO.")
+              && note(String(asksText.dropFirst(10))) == Note(name: "csv-export", kind: .asks, text: "Which?\n  1. A") && note("A worker finished:") == nil)
+
+        // Waiting for you.
+        func waits(_ items: [ChatItem], busy: Bool = false, dismissed: Set<String> = []) -> [String] {
+            waiting(items, names: names, turns: Self.turns(items, names: names), busy: busy, dismissed: dismissed).map { ($0.worker ?? "-") + "|" + $0.text }
+        }
+        let all = ["fix-login|Good. Want me to merge it?", "csv-export|Which of the two?", "fix-login|OK to delete the old screen?"]
+        check("needs you: what's been asked since your last message", waits(chat) == all, "\(waits(chat))")
+        check("needs you: your next message answers them", waits(chat + [item("u2", .user("yes to all"))]) == [])
+        let quoted = ChatQuotes.adding("OK to delete the old screen?", worker: "fix-login", to: "") + "yes"
+        check("needs you: one that quotes a question answers that one", waits(chat + [item("u2", .user(quoted))]) == Array(all.prefix(2)), "\(waits(chat + [item("u2", .user(quoted))]))")
+        check("needs you: closed by hand", waits(chat, dismissed: ["a1?0"]) == Array(all.dropFirst()))
+        let mid = [item("u", .user("go")), item("a", .assistant("Is it the parser? Let me look.")), item("t", .tools([])), item("b", .assistant("Shall I fix it?"))]
+        check("needs you: not what it says on its way, nor before it stops", waits(mid, busy: true) == [] && waits(mid) == ["-|Shall I fix it?"], "\(waits(mid))")
+        let asks = waiting(chat, names: names, turns: turns, busy: false)
+        check("needs you: shown once something's been said since", showsBar(asks, items: chat) && !showsBar(asks.filter { $0.item == "a4" }, items: chat)
+              && !showsBar(waiting(mid, names: names, turns: Self.turns(mid, names: names), busy: false), items: mid) && !showsBar([], items: chat))
+        check("needs you: a question's sentence", lastQuestion("It's on now. Should an empty name show an error? It does today.") == "It's on now. Should an empty name show an error?"
+              || lastQuestion("It's on now. Should an empty name show an error? It does today.") == "Should an empty name show an error?")
+        check("needs you: an address isn't a question", lastQuestion("See http://x.com/?a=1 for it.") == nil && lastQuestion("Done.") == nil
+              && lastQuestion("Ask it \"what does this do?\" and it answers.") == nil)
+        let reader = ChatWorkerReader()
+        let first = reader.read(Array(chat.prefix(5)), given: ["docs": 3], busy: false), then = reader.read(chat, given: ["docs": 3], busy: false)
+        check("workers: a chat followed as it grows", first.asks.map(\.text) == ["Good. Want me to merge it?"] && then.asks.map(\.text) == asks.map(\.text)
+              && then.turns == turns && then.colors == ["docs": 3, "fix-login": 0, "csv-export": 1] && then.showsBar && !first.showsBar,
+              "\(first) \(then)")
+        check("workers: a chat without any", reader.read([item("a", .assistant("Shall I?"))], given: [:], busy: false) == ChatWorkerReader.Result())
+
+        // Quoting.
+        let box = ChatQuotes.adding("Do you want a setting?\n\nIt's easy.", worker: "csv-export", to: "Hi \n")
+        check("quote: into the box", box == "Hi\n\n> csv-export: Do you want a setting?\n>\n> It's easy.\n", box)
+        let sent = box + "No.\n\n" + ChatQuotes.quote("fix-login: OK?", worker: "fix-login") + "\nYes."
+        let parts = ChatQuotes.parts(sent, names: names)
+        check("quote: a message's quotes and your words", parts.map { ($0.quoted ? "q" : "t") + ":" + ($0.worker ?? "-") } == ["t:-", "q:csv-export", "t:csv-export", "q:fix-login", "t:fix-login"], "\(parts)")
+        check("quote: a message without one", ChatQuotes.parts("a > b", names: names) == [.init(text: "a > b", quoted: false)] && ChatQuotes.quotedLines("x").isEmpty)
+        check("quote: its lines in the box", ChatQuotes.quotedLines(box).map { String(box[$0]) } == ["> csv-export: Do you want a setting?", ">", "> It's easy."])
+        check("quote: a long one's cut", ChatQuotes.quote(String(repeating: "a", count: 2000), worker: nil).count == ChatQuotes.maxLength + 3)
+
+        // Colors.
+        var given: [String: Int] = [:]
+        for n in ["a", "b", "c"] { given[n] = WorkerColors.pick(n, given: given, live: Set(given.keys)) }
+        check("colors: each worker its own", given == ["a": 0, "b": 1, "c": 2] && WorkerColors.pick("b", given: given, live: []) == 1)
+        check("colors: one that's gone frees its color last", WorkerColors.pick("d", given: given, live: ["b", "c"]) == 3
+              && WorkerColors.pick("g", given: ["a": 0, "b": 1, "c": 2, "d": 3, "e": 4, "f": 5], live: ["b", "c", "d", "e", "f"]) == 0)
+        check("colors: an old chat's", WorkerColors.fill(["x", "a", "y"], given: ["a": 1]) == ["x": 0, "a": 1, "y": 2], "\(WorkerColors.fill(["x", "a", "y"], given: ["a": 1]))")
+
+        // Tool calls.
+        check("workers: tool calls in words", ClaudeTranscript.toolSummary("mcp__solanum__tell_worker", ["name": "fix-login", "message": "x"]) == "Told fix-login"
+              && ClaudeTranscript.toolSummary("mcp__solanum__open_page", ["url": "http://a"]) == "Solanum: open page http://a"
+              && ClaudeTranscript.toolSummary("mcp__solanum__start_workers", ["workers": [["name": "a"], ["name": "b"], ["name": "c"]]]) == "Start a, b and c")
+        let calls = ["a", "b", "a"].map { ChatTool(id: $0, name: "mcp__solanum__tell_worker", summary: "", workers: [$0]) }
+            + [ChatTool(id: "z", name: "mcp__solanum__open_page", summary: "")]
+        check("workers: a group of them", ChatLog.groupSummary(calls) == "Told a and b, used Solanum: open page", ChatLog.groupSummary(calls))
+        let facts = ChatCards.factsLine(ChatCards.report("fix-login finished its turn (6 min).\nTokens: 1.2M in all (1.1M read, 28k written), 84k of context now.").workers[0])
+        check("reports: tokens in the facts line", facts == "1.2M tokens · 6 min", facts)
+    }
+}
