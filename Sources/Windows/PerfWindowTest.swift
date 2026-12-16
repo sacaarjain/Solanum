@@ -42,7 +42,6 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
         paints = window.paints + window.spinnerPaints + window.statusBarPaints
         terminalPaints = window.terminalPaints
         spins = window.spinnerPaints
-        TerminalWindow.askedForTest = [:]
         programs = HiddenProcess.started
     }
     /// `seconds` since `mark` with nothing done to the window, and what it did meanwhile.
@@ -53,8 +52,6 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
         say("rest, \(name)", "\(f(Double(window.paints + window.spinnerPaints + window.statusBarPaints - paints) / t)) paints/s; window thread "
             + "\(f((u.threadMs - usage.threadMs) / t)) ms/s; process \(f((u.processMs - usage.processMs) / t)) ms/s; "
             + "\(HiddenProcess.started - programs) programs started in \(f(t, 1)) s")
-        say("asked for, \(name)", (TerminalWindow.askedForTest ?? [:]).sorted { $0.value > $1.value }.map { "\($0.key) x\($0.value)" }.joined(separator: "; "))
-        TerminalWindow.askedForTest = nil
         return true
     }
     /// The window told it has the keyboard, or hasn't, without taking it: its cursor blinks.
@@ -122,25 +119,6 @@ func perfWindowTest(window: TerminalWindow) -> [(name: String, action: () -> Voi
         alone("the cursor's blink") { window.blinkForTest() }
         // As the steam and a GIF in it have it, 12 to 20 times a second.
         say("frame, the status bar alone", time(60) { window.repaintStatusBarForTest() })
-        // The space around the cards: its shape kept from frame to frame, or put together again each time (as a card that
-        // moves has it).
-        if let canvas = Canvas(width: 1200, height: 900, fontPixels: 15), sol_canvas_begin(canvas.raw, 0) >= 0 {
-            func frame(_ x: Float) {
-                let cards: [Float] = [x, 38, 220, 800, 232, 38, 600, 300, 232, 344, 600, 494]
-                sol_canvas_backdrop_frame(canvas.raw, 0, 38, 1200, 806, cards, 3, 8, 0x202020)
-            }
-            say("around the cards, its shape kept", time(300) { frame(6) })
-            var x: Float = 6
-            say("around the cards, put together again", time(300) {
-                x += 0.01
-                frame(x)
-            })
-            _ = sol_canvas_end(canvas.raw)
-        }
-        let units = Array("Message 12: a tab's title".utf16), raw = window.canvas.raw
-        say("a label measured", time(2000) { _ = sol_canvas_measure_label(raw, units, Int32(units.count), 12.5, 0) })
-        say("the layout worked out", time(500) { _ = window.currentLayout })
-        say("the environment read", time(200) { _ = ProcessInfo.processInfo.environment["USERPROFILE"] })
         if let t = home?.terminal, let canvas = Canvas(width: 1200, height: 900, fontPixels: 15) {
             let renderer = TerminalRenderer(canvas: canvas, terminal: t)
             var ended = 0.0

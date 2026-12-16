@@ -806,16 +806,10 @@ struct WindowChrome {
     }
 
     func drawStatusBar() {
-        let whole = layout.statusBar
+        let whole = layout.statusBar, bar = layout.statusLine
         sol_canvas_backdrop_rect(canvas.raw, whole.x, whole.y, whole.width, whole.height, TerminalPalette.chrome)
-        FrameTimes.piece("(its theme and extensions", on: canvas) { drawBarEnd() }
-        FrameTimes.piece("its switches and buttons", on: canvas) { drawBarButtons() }
-        FrameTimes.piece("its cup", on: canvas) { drawBarCup() }
-        FrameTimes.piece("its git and folders)", on: canvas) { drawBarFolders() }
-    }
+        let pixels = 12 * scale
 
-    private func drawBarEnd() {
-        let bar = layout.statusLine
         // The theme's name on the right, with its flower. While split, the right column's folder has that half.
         let themePixels = 10.5 * scale
         let themeWidth = width(of: themeName, pixels: themePixels, semibold: true)
@@ -849,9 +843,7 @@ struct WindowChrome {
                                      scale: scale, time: iconTime, outline: true)
             }
         }
-    }
 
-    private func drawBarButtons() {
         // The sidebars' switches, at either end.
         var switches = [(WindowPart.toggleLeft, layout.toggleLeft, Icon.dockLeft, layout.leftWidth > 0)]
         if layout.showsRightToggle { switches.append((.toggleRight, layout.toggleRight, Icon.dockRight, layout.rightWidth > 0)) }
@@ -870,9 +862,6 @@ struct WindowChrome {
             if hovered == .shell { sol_canvas_fill_rounded(canvas.raw, b.x, b.y, b.width, b.height, 4 * scale, fg, 0.10) }
             EditorStrip.drawTerminalSymbol(on: canvas, centerX: b.x + b.width / 2, centerY: b.midY, scale: scale, color: fg, alpha: 0.75, thin: true)
         }
-    }
-
-    private func drawBarCup() {
         // Keep Awake's cup: in the accent color while it's on, grey while it's off. Centered in its button by what's drawn
         // of it, as every icon here is, so it lines up the same on any display.
         let cup = layout.keepAwakeButton
@@ -880,10 +869,7 @@ struct WindowChrome {
         let on = keepAwakeLeft != nil
         Self.drawCup(on: canvas, in: cup, scale: scale, color: on ? TerminalPalette.accent : fg,
                      alpha: on ? 1 : hovered == .keepAwake ? 0.7 : 0.45, steam: on ? (steamTime ?? 0) : nil)
-    }
 
-    private func drawBarFolders() {
-        let bar = layout.statusLine, pixels = 12 * scale, themeX = self.themeX
         // Each column's half: over ssh the host, git, then the folder's parts, each of which opens a menu of what's in it.
         // `hoveredCrumb` counts the left half's parts first, then the right's.
         var offset = 0

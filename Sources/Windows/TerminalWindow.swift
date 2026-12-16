@@ -1310,17 +1310,13 @@ final class TerminalWindow {
     private var printingSince = Date.distantPast, lastPrinted = Date.distantPast, lastInput = Date.distantPast
     private static let printedTimer: UINT_PTR = 24
 
-    private func invalidate(_ line: Int = #line) {
-        if Self.askedForTest != nil { Self.askedForTest!["line \(line)", default: 0] += 1 }
+    private func invalidate() {
         followExtensionPage()
         wholeDue = true
         InvalidateRect(hwnd, nil, false)
     }
 
     // MARK: - Frames of only what changed
-
-    /// For tests: what asked for a frame, by its line in this file, while it's kept.
-    static var askedForTest: [String: Int]?
 
     /// Whether the next frame draws the whole window (`invalidate`), or only terminals that changed (by their tabs' ids,
     /// see `terminalChanged`) or the status bar.
@@ -1388,8 +1384,7 @@ final class TerminalWindow {
 
     /// Something inside a terminal showing has changed (what it printed, its cursor, what's selected): only its card is
     /// drawn again, if nothing else has changed.
-    private func terminalChanged(_ pane: TerminalPane, _ line: Int = #line) {
-        if Self.askedForTest != nil { Self.askedForTest!["a terminal, line \(line)", default: 0] += 1 }
+    private func terminalChanged(_ pane: TerminalPane) {
         followExtensionPage()
         guard !wholeDue, let card = lastWhole?.cards[pane.id] else { return invalidate() }
         terminalsDue.insert(pane.id)
@@ -1621,7 +1616,6 @@ final class TerminalWindow {
     /// anywhere else, or none.
     private func caretBlinked() {
         guard !panes.isEmpty, palette == nil, sheet == nil, menu == nil, dialog == nil else { return invalidate() }
-        if Self.askedForTest != nil { Self.askedForTest!["a caret's blink, \(CaretBlink.fields(on: canvas).count) fields", default: 0] += 1 }
         if activePane.chat.shown { terminalChanged(activePane) }
         for r in CaretBlink.fields(on: canvas) {
             guard let pane = terminal(holding: r) else { return invalidate() }
