@@ -1175,7 +1175,6 @@ final class StatusBarView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        defer { if cursorSpots.changed(handRects, in: self) { window?.invalidateCursorRects(for: self) } }
         let th = Config.shared.theme
         // No line along the top: the bar is the window's chrome, which the cards float on (see `Cards`).
         th.tabBarTint.setFill()
@@ -1483,28 +1482,37 @@ final class StatusBarView: NSView {
     /// agents work). With only mouse moves to say so, the bar lost its hand until the next one: it flickered.
     override func cursorUpdate(with e: NSEvent) { setPointer(e) }
 
-    private var cursorSpots = CursorSpots()
-    private var handRects: [NSRect] { (crumbs.map(\.rect) + buttons.map(\.rect)).map { $0.intersection(bounds) }.filter { !$0.isEmpty } }
+    /// How far from a button, left or right, still counts as on it: enough to meet its neighbor halfway, across the "›"
+    /// between two folders.
+    private static let reach: CGFloat = 8
 
-    override func resetCursorRects() {
-        let hands = handRects
-        for shown in boundsOutsideOverlays {
-            for piece in PageCanvas.subtract(hands, from: shown) { addCursorRect(piece, cursor: .arrow) }
-            for r in hands.map({ $0.intersection(shown) }) where !r.isEmpty { addCursorRect(r, cursor: .pointingHand) }
-        }
+    /// Which of `rects` the pointer at `x` is on: the one it's in, else the nearest within reach.
+    static func nearest(_ x: CGFloat, in rects: [NSRect]) -> Int? {
+        let away = rects.map { $0.isEmpty ? .infinity : max($0.minX - x, x - $0.maxX, 0) }
+        guard let i = away.indices.min(by: { away[$0] < away[$1] }), away[i] <= reach else { return nil }
+        return i
+    }
+
+    /// The folder or button at `p`, over the bar's whole height and with no gaps between neighbors: the pointer blinked to
+    /// an arrow, and the highlight went off, in the couple of points between two icons.
+    private func spot(at p: NSPoint) -> (crumb: Int?, button: Int?) {
+        guard bounds.contains(p), let i = Self.nearest(p.x, in: crumbs.map(\.rect) + buttons.map(\.rect)) else { return (nil, nil) }
+        return i < crumbs.count ? (i, nil) : (nil, i - crumbs.count)
     }
 
     /// A hand over what takes a click, an arrow over the rest; nothing off the bar, or under something over it.
+    /// (No cursor rects here: AppKit sets an arrow each time the pointer leaves one, before the next one's shape.)
     private func setPointer(_ e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         guard bounds.contains(p), isUnderPointer(e) else { return }
-        (handRects.contains { $0.contains(p) } ? NSCursor.pointingHand : NSCursor.arrow).set()
+        let at = spot(at: p)
+        (at.crumb != nil || at.button != nil ? NSCursor.pointingHand : NSCursor.arrow).set()
     }
 
     override func mouseMoved(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
-        let h = crumbs.firstIndex { $0.rect.contains(p) }
-        let hb = buttons.first { $0.rect.contains(p) }?.kind
+        let at = spot(at: p), h = at.crumb
+        let hb = at.button.map { buttons[$0].kind }
         if h != hover || hb != hoverButton {
             hover = h
             hoverButton = hb
@@ -1546,7 +1554,7 @@ final class StatusBarView: NSView {
 
     override func mouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
-        if let b = buttons.first(where: { $0.rect.contains(p) }) {
+        if let b = spot(at: p).button.map({ buttons[$0] }) {
             let at = NSPoint(x: b.rect.minX, y: b.rect.minY - 2)
             switch b.kind {
             case .sidebar: onToggleFileSidebar?()
@@ -1568,7 +1576,7 @@ final class StatusBarView: NSView {
             }
             return
         }
-        guard let i = crumbs.firstIndex(where: { $0.rect.contains(p) }) else { return }
+        guard let i = spot(at: p).crumb else { return }
         let crumb = crumbs[i]
         // ⌃-click: the context menu (Copy Path), as a right-click shows it.
         if e.modifierFlags.contains(.control) { return super.mouseDown(with: e) }
@@ -1652,12 +1660,12 @@ final class StatusBarView: NSView {
     /// extension's or site's icon: its menu (open here or in a new tab, unpin).
     override func menu(for event: NSEvent) -> NSMenu? {
         let p = convert(event.locationInWindow, from: nil)
-        if let b = buttons.first(where: { $0.rect.contains(p) }), case .tile(let id) = b.kind,
+        if let b = spot(at: p).button.map({ buttons[$0] }), case .tile(let id) = b.kind,
            let items = ExtensionTiles.menu(id, in: window?.windowController as? TerminalWindowController, unpin: "Unpin") {
             ThemedDropdown.show(items, under: self, rect: b.rect, minWidth: 220, searchable: false)
             return nil
         }
-        guard let crumb = crumbs.first(where: { $0.rect.contains(p) }) else { return nil }
+        guard let crumb = spot(at: p).crumb.map({ crumbs[$0] }) else { return nil }
         ThemedDropdown.show(contextMenu(crumb.path), at: p, in: self)
         return nil
     }
@@ -2305,9 +2313,8 @@ final class WindowRootView: NSView {
         if moved { columns.forEach { $0.tabBar.needsDisplay = true } }
     }
 
-    /// Something floating over the window opened, closed or moved: the resize strips' and bars' cursors leave it out.
+    /// Something floating over the window opened, closed or moved: the resize strips' cursors leave it out.
     func overlaysChanged() {
-        [statusBar, rightStatusBar].forEach { window?.invalidateCursorRects(for: $0) }
         window?.invalidateCursorRects(for: sidebarHandle)
         window?.invalidateCursorRects(for: rightSidebarHandle)
         window?.invalidateCursorRects(for: divider)

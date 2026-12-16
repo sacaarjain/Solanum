@@ -404,6 +404,10 @@ enum SelfTest {
                 let areas = bar.trackingAreas.filter { $0.owner === bar }
                 check("cursor: the bottom bar is asked for the pointer, over itself only",
                       areas.count == 1 && areas[0].rect == bar.bounds && areas[0].options.contains(.cursorUpdate) && !areas[0].options.contains(.inVisibleRect), "\(areas)")
+                let icons = [NSRect(x: 10, y: 0, width: 22, height: 15), NSRect(x: 34, y: 0, width: 22, height: 15), .zero]
+                check("bottom bar: no gap between two icons, none far from them",
+                      StatusBarView.nearest(33, in: icons) != nil && StatusBarView.nearest(32.5, in: icons) == 0 && StatusBarView.nearest(33.5, in: icons) == 1
+                          && StatusBarView.nearest(3, in: icons) == 0 && StatusBarView.nearest(70, in: icons) == nil && StatusBarView.nearest(5, in: []) == nil)
                 var spots = CursorSpots()
                 let first = spots.changed([r], in: bar), again = spots.changed([r], in: bar), other = spots.changed([], in: bar)
                 bar.setFrameOrigin(NSPoint(x: 0, y: 40))
