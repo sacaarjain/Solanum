@@ -431,7 +431,29 @@ enum ChatWorkers {
             }
         }
         if !busy { close() }
-        return out.filter { !dismissed.contains($0.id) }
+        return latest(out).filter { !dismissed.contains($0.id) }
+    }
+
+    /// Asked again in a later reply, in much the same words: the latest stands for them all. (Two in one reply are two.)
+    private static func latest(_ asks: [Ask]) -> [Ask] {
+        guard asks.count > 1 else { return asks }
+        let words = asks.map { contentWords($0.text) }
+        return asks.indices.filter { i in
+            !asks.indices.contains { j in
+                guard j > i, asks[i].kind == .question, asks[j].kind == .question, asks[i].item != asks[j].item,
+                      asks[i].worker == asks[j].worker || asks[i].worker == nil || asks[j].worker == nil else { return false }
+                if words[i] == words[j] { return true }
+                let both = words[i].intersection(words[j]).count
+                return both >= 3 && Double(both) >= 0.6 * Double(min(words[i].count, words[j].count))
+            }
+        }.map { asks[$0] }
+    }
+
+    private static let smallWords: Set<String> = ["want", "me", "to", "do", "you", "should", "i", "the", "a", "an", "it", "its", "is", "in", "on", "of", "for", "and", "or", "so",
+                                                  "can", "shall", "ok", "that", "this", "these", "those", "they", "them", "when", "now", "with", "at", "then", "be", "would", "like"]
+
+    private static func contentWords(_ t: String) -> Set<String> {
+        Set(t.lowercased().split { !($0.isLetter || $0.isNumber || $0 == "-" || $0 == "/") }.map(String.init)).subtracting(smallWords)
     }
 
     /// Whether the bar's worth showing: not when all that waits is in the last thing in the chat, right above the box.
