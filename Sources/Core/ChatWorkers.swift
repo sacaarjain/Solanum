@@ -417,7 +417,10 @@ enum ChatWorkers {
             case .tools: lastSaid = nil
             case .user(let t):
                 close()
-                let quotes = ChatQuotes.parts(t, names: names).compactMap { $0.quoted ? $0.text : nil }
+                // (Without the "fix-login: " a quote's given: a part of a question is enough to answer it.)
+                let quotes = ChatQuotes.parts(t, names: names).compactMap { p in
+                    p.quoted ? p.worker.flatMap { p.text.hasPrefix($0 + ": ") ? String(p.text.dropFirst($0.count + 2)) : nil } ?? p.text : nil
+                }
                 if quotes.isEmpty { out = [] } else { out.removeAll { a in quotes.contains { ChatQuotes.quotes($0, a.text) } } }
             case .solanum: close()
             case .started, .brief: close(); out = []
