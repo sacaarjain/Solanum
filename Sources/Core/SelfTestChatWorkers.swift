@@ -65,6 +65,9 @@ extension ChatWorkers {
         check("needs you: your next message answers them", waits(chat + [item("u2", .user("yes to all"))]) == [])
         let quoted = ChatQuotes.adding("OK to delete the old screen?", worker: "fix-login", to: "") + "yes"
         check("needs you: one that quotes a question answers that one", waits(chat + [item("u2", .user(quoted))]) == Array(all.prefix(2)), "\(waits(chat + [item("u2", .user(quoted))]))")
+        let part = [item("q", .assistant("fix-login: It also found an old sign-in screen nobody opens. OK to delete it?")), item("r", .assistant("csv-export: Shall I go on?"))]
+        check("needs you: so does one that quotes part of it", waits([part[0], item("s", .solanum("[Solanum] x")), part[1], item("u", .user(ChatQuotes.adding("OK to delete it?", worker: "fix-login", to: "") + "yes"))])
+              == ["csv-export|Shall I go on?"])
         check("needs you: closed by hand", waits(chat, dismissed: ["a1?0"]) == Array(all.dropFirst()))
         let mid = [item("u", .user("go")), item("a", .assistant("Is it the parser? Let me look.")), item("t", .tools([])), item("b", .assistant("Shall I fix it?"))]
         check("needs you: not what it says on its way, nor before it stops", waits(mid, busy: true) == [] && waits(mid) == ["-|Shall I fix it?"], "\(waits(mid))")

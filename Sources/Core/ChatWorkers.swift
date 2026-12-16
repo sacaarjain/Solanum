@@ -417,7 +417,7 @@ enum ChatWorkers {
             case .tools: lastSaid = nil
             case .user(let t):
                 close()
-                let quotes = ChatQuotes.parts(t, names: names).compactMap { $0.quoted ? $0.text : nil }
+                let quotes = ChatQuotes.parts(t, names: names).compactMap { $0.quoted ? $0.words : nil }
                 if quotes.isEmpty { out = [] } else { out.removeAll { a in quotes.contains { ChatQuotes.quotes($0, a.text) } } }
             case .solanum: close()
             case .started, .brief: close(); out = []
@@ -519,6 +519,8 @@ enum ChatQuotes {
         var quoted: Bool
         /// Whose the quote is; your words under it are to that one too.
         var worker: String?
+        /// Without the "fix-login: " a quote opens with (`quote` adds it), to find part of a question by.
+        var words: String { worker.flatMap { text.hasPrefix($0 + ":") ? String(text.dropFirst($0.count + 1)) : nil } ?? text }
     }
 
     /// A message of yours as its quotes and your words, in order; one part when it quotes nothing.
