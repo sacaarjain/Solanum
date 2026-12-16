@@ -61,7 +61,7 @@ final class ProjectInfo {
         for (i, n) in workers.enumerated() { giveColor(n, live: Set(workers[..<i])) }
     }
 
-    init(lead: TabSession, leadPane: String, name: String, folder: String, ownsGroup: Bool) {
+    init(lead: TabSession?, leadPane: String, name: String, folder: String, ownsGroup: Bool) {
         self.lead = lead
         self.leadPane = leadPane
         self.name = name

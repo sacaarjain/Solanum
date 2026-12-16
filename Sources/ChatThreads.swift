@@ -232,24 +232,10 @@ extension ChatCanvas {
 
     // MARK: Chips
 
-    static let workerChipHeight: CGFloat = 23
-    private static let workerChipFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
-
     /// A worker's chip heading its card; its width.
     @discardableResult
     func workerChip(_ name: String, x: CGFloat, y: CGFloat, maxWidth: CGFloat) -> CGFloat {
-        let f = Self.workerChipFont
-        let tw = min(PageCanvas.textWidth(name, f), maxWidth - 32)
-        let r = NSRect(x: x, y: y, width: tw + 32, height: Self.workerChipHeight)
-        let c = look.colors[name] ?? (th.dimText, th.foreground)
-        chipShape(r, c.color, pad: 8)
-        text(name, f, c.text, x: r.minX + 22, y: r.minY + 3, width: tw + 1)
-        return r.width
-    }
-
-    private func chipShape(_ r: NSRect, _ c: NSColor, pad: CGFloat) {
-        fill(r, c.withAlphaComponent(0.26), radius: r.height / 2)
-        fill(NSRect(x: r.minX + pad, y: r.midY - 4, width: 8, height: 8), c, radius: 2.5)
+        nameChip(name, look.colors[name] ?? (th.dimText, th.foreground), small: false, x: x, y: y, maxWidth: maxWidth)
     }
 
     /// The chip behind the name a block opens with, laid out with its text at `r`.
@@ -279,5 +265,24 @@ extension ChatCanvas {
     func label(_ a: NSAttributedString, x: CGFloat, y: CGFloat, width: CGFloat) {
         let r = NSRect(x: x, y: y, width: max(0, width), height: 18)
         if visible(r) { a.draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine]) }
+    }
+}
+
+extension PageCanvas {
+    /// A worker's name on its color, with its square: heading a card, or (`small`) in a row of "Needs you". Its width.
+    @discardableResult
+    func nameChip(_ name: String, _ c: (color: NSColor, text: NSColor), small: Bool, x: CGFloat, y: CGFloat, maxWidth: CGFloat) -> CGFloat {
+        let f = small ? NSFont.systemFont(ofSize: 12, weight: .semibold) : NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let pad: CGFloat = small ? 7 : 8, end: CGFloat = small ? 9 : 10
+        let tw = min(PageCanvas.textWidth(name, f), maxWidth - pad - 14 - end)
+        let r = NSRect(x: x, y: y, width: tw + pad + 14 + end, height: small ? 20 : 23)
+        chipShape(r, c.color, pad: pad)
+        text(name, f, c.text, x: r.minX + pad + 14, y: r.minY + (small ? 2.5 : 3), width: tw + 1)
+        return r.width
+    }
+
+    func chipShape(_ r: NSRect, _ c: NSColor, pad: CGFloat) {
+        fill(r, c.withAlphaComponent(0.26), radius: r.height / 2)
+        fill(NSRect(x: r.minX + pad, y: r.midY - 4, width: 8, height: 8), c, radius: 2.5)
     }
 }

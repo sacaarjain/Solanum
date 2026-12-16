@@ -36,6 +36,13 @@ final class ChatController {
     private var workersRead: WorkersRead?
     /// What "Needs you" has been told not to show again, for this session.
     private(set) var dismissed = Set<String>()
+
+    func dismiss(_ a: ChatWorkers.Ask) {
+        dismissed.insert(a.id)
+        pane.map(refreshNeeds)
+    }
+
+    func allowAgain(_ id: String) { dismissed.remove(id) }
     /// Dev aid (DevTools chat-transcript): a transcript to show, with no Claude Code running.
     var devPath: String?
 
@@ -104,6 +111,7 @@ final class ChatController {
         if shown {
             view.header.needsDisplay = true
             view.refreshQuestion(pane)
+            refreshNeeds(pane)
             if pane.agent?.status != .waiting { readMode(pane) }
         }
     }
@@ -196,6 +204,7 @@ final class ChatController {
                 if summaries != self.view.canvas.summaries { self.view.canvas.summaries = summaries }
                 if threads != nil { self.workersRead = want }
                 self.view.setItems(items, version: version, threads: threads)
+                if threads != nil { self.pane.map(self.refreshNeeds) }
                 self.view.setQueued(queued)
             }
         }
@@ -991,6 +1000,8 @@ final class ChatView: NSView, NSTextViewDelegate {
     private var attachCount = 0
     let preview = ChatImagePreview()
     let suggestions = ChatSuggestions()
+    /// What waits for you, over the box (ChatNeedsYou.swift).
+    let needs = ChatNeedsYou()
     /// Esc closed the list for the word starting here; it stays closed until another word.
     private var dismissedAt: Int?
     static let headerHeight: CGFloat = 46
@@ -1058,6 +1069,9 @@ final class ChatView: NSView, NSTextViewDelegate {
         downButton.onPress = { [weak self] in self?.glideToBottom() }
         downButton.isHidden = true
         addSubview(downButton)
+        needs.chat = self
+        needs.isHidden = true
+        addSubview(needs)
         attachments.chat = self
         attachScroll.documentView = attachments
         attachScroll.drawsBackground = false
@@ -1106,6 +1120,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         header.needsDisplay = true
         bar.needsDisplay = true
         suggestions.needsDisplay = true
+        needs.needsDisplay = true
     }
 
     private var inputHeight: CGFloat {
@@ -1153,8 +1168,12 @@ final class ChatView: NSView, NSTextViewDelegate {
         if window?.firstResponder === input { input.scrollRangeToVisible(input.selectedRange()) }
         let atBottom = canvas.isNearBottom
         header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: Self.headerHeight)
+        // "Needs you" is over the box, and the conversation ends over that.
+        let needsH = needs.isHidden ? 0 : needs.height(in: box.minY - Self.headerHeight)
+        needs.frame = NSRect(x: box.minX, y: box.minY - 8 - needsH, width: box.width, height: needsH)
+        let foot = needs.isHidden ? box.minY : needs.frame.minY
         // Under the header: what's scrolled up out of view shows in the header, blurred (the backdrop), never itself.
-        scroll.frame = NSRect(x: 0, y: Self.headerHeight, width: bounds.width, height: max(0, box.minY - 8 - Self.headerHeight))
+        scroll.frame = NSRect(x: 0, y: Self.headerHeight, width: bounds.width, height: max(0, foot - 8 - Self.headerHeight))
         backdrop.frame = header.frame
         // While a sidebar slides, the conversation (Markdown, code, pictures: ~9ms to lay out a long one) is laid out
         // again only every 48pt of width, not every frame, and exactly once the slide ends; in between it's clipped or
@@ -2040,6 +2059,17 @@ final class ChatCanvas: PageCanvas {
     private(set) var barsFrom = 0
     /// What a reply can be to, as drawn this pass, and the one under the pointer (ChatReply.swift); sent messages' quotes.
     private(set) var replySpots: [ReplySpot] = []
+    /// The message "Needs you" went to, lit a moment, and where it was drawn.
+    var flashedItem: (id: String, at: Date)?
+    private(set) var flashedRect: NSRect?
+    /// Where a message is laid out, looked for while measuring.
+    private var sought: (id: String, rect: NSRect?)?
+    func place(of id: String) -> NSRect? {
+        sought = (id, nil)
+        defer { sought = nil }
+        _ = measure()
+        return sought?.rect
+    }
     var hoveredReply: ReplySpot?
     var quotedBubbles: [String: [BubblePart]] = [:]
     /// The one worker Claude Code's question on screen names.
@@ -2465,7 +2495,7 @@ final class ChatCanvas: PageCanvas {
             let item = items[i]
             if isReplaced(item.id) { continue }
             let whose = threads.turns.indices.contains(i) ? threads.turns[i] : nil
-            let p = entrance(appeared[item.id])
+            let p = entrance(appeared[item.id]), itemTop = y
             let isUser: Bool = { if case .user = item.kind { return true } else { return false } }()
             if isUser {
                 endTurn()
@@ -2489,6 +2519,11 @@ final class ChatCanvas: PageCanvas {
             if isUser, let r = messageRects.last?.0 {
                 userRects.append((r, item.id))
                 if collapsedTurns.contains(item.id) { y = foldedChip(item.id, x: r.maxX, y: y + 6) }
+            }
+            if measuring {
+                if sought?.id == item.id { sought?.rect = NSRect(x: x0, y: itemTop, width: w, height: y - itemTop) }
+            } else if flashedItem?.id == item.id {
+                flashedRect = NSRect(x: x0, y: itemTop, width: w, height: y - itemTop)
             }
             bottom = y
             y += 14
@@ -2527,6 +2562,7 @@ final class ChatCanvas: PageCanvas {
         for m in queuedNow {
             y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w, label: "Queued · sends when Claude finishes") } + 14
         }
+        drawItemFlash()
         drawReplies()
         let h = y + 8
         if measuring { measured = h } else { foundDrawn() }
@@ -3390,27 +3426,34 @@ final class ChatCanvas: PageCanvas {
         let place = wk.branch ?? (wk.shared ? "Lead's folder" : nil)
         let placeW = place.map { PageCanvas.textWidth($0, Self.badgeFont) + 18 } ?? 0
         let nameW = PageCanvas.textWidth(wk.name, Self.boldFont) + 34, doneW = PageCanvas.textWidth("Finished", Self.smallFont)
-        let below = place != nil && nameW + 10 + 13 + doneW + 12 + placeW + statW > w
+        // A second line for what the first has no room for: the branch, then its lines too; "Finished" goes last, to its dot.
+        let headW = nameW + 10 + 13 + doneW + 12
+        let statBelow = statW > 0 && headW + statW > w, below = place != nil && headW + placeW + statW > w || statBelow
+        let says = headW - 12 <= w
         guard draw else { return y + (below ? 52 : 30) }
         var tx = x
         if look.colors[wk.name] != nil {
-            tx += workerChip(wk.name, x: tx, y: y, maxWidth: w - 23 - doneW - statW) + 10
+            tx += workerChip(wk.name, x: tx, y: y, maxWidth: w - 17) + 10
             dot(color, x: tx, midY: y + 11.5)
-            tx += 13 + text("Finished", Self.smallFont, th.foreground.withAlphaComponent(0.85), x: tx + 13, y: y + 3.5, width: doneW + 1) + 12
+            tx += 13 + (says ? 12 : 0) + (!says ? 0 : text("Finished", Self.smallFont, th.foreground.withAlphaComponent(0.85), x: tx + 13, y: y + 3.5, width: doneW + 1))
         } else {
             dot(color, x: tx, midY: y + 12)
             tx += 14 + text(wk.name, Self.boldFont, th.foreground, x: tx + 14, y: y + 3, width: w - statW - 14) + 12
         }
         if let place {
             let px = below ? x : tx, py = below ? y + 27 : y + 3
-            let pw = min(placeW, x + w - px)
+            let pw = min(placeW, x + w - px - (statBelow ? statW : 0))
             symbol(wk.branch != nil ? "arrow.triangle.branch" : "rectangle.split.2x1", NSRect(x: px, y: py - 1, width: 13, height: 19), th.dimText, size: 10, weight: .semibold)
             text(place, Self.badgeFont, th.dimText, x: px + 17, y: py + 1, width: pw - 17)
             if !below { tx += pw + 12 }
+            if statBelow { tx = px + pw + 12 }
+        } else if statBelow {
+            tx = x
         }
         if statW > 0 {
-            text(added, stat, th.ansi[2], x: tx, y: y + 3.5, width: 80)
-            text(removed, stat, th.ansi[1], x: tx + PageCanvas.textWidth(added, stat), y: y + 3.5, width: 80)
+            let sy = statBelow ? y + 27 : y + 3.5
+            text(added, stat, th.ansi[2], x: tx, y: sy, width: 80)
+            text(removed, stat, th.ansi[1], x: tx + PageCanvas.textWidth(added, stat), y: sy, width: 80)
         }
         return y + (below ? 52 : 30)
     }
