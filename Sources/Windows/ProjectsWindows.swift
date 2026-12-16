@@ -459,9 +459,11 @@ enum Projects {
     /// Makes `lead` a project's Lead (once): in its own group if it has one, else in a new purple group named for its folder.
     @discardableResult
     static func promote(_ lead: TerminalPane, folder: String, name chosen: String? = nil) -> ProjectInfo {
+        var colors: [String: Int] = [:]
         if let p = ProjectBook.led(by: lead) {
             // One left with no workers whose Lead has since gone to another group, or out of them: begun again where it is.
             guard p.workers.isEmpty, p.group == nil || p.group !== lead.group else { return p }
+            colors = p.colors
             ProjectBook.remove(p)
         }
         if let p = ProjectBook.project(for: lead.group) { return p }
@@ -471,6 +473,7 @@ enum Projects {
         let name = picked ?? (last.isEmpty || last.hasSuffix(":") ? "Project" : last)
         if let g = lead.group {
             let p = ProjectInfo(lead: lead, name: picked ?? (g.name.isEmpty ? name : g.name), folder: folder, group: g, ownsGroup: false)
+            p.colors = colors
             ProjectBook.add(p)
             return p
         }
@@ -479,6 +482,7 @@ enum Projects {
         g.name = name
         lead.group = g
         let p = ProjectInfo(lead: lead, name: name, folder: folder, group: g, ownsGroup: true)
+        p.colors = colors
         ProjectBook.add(p)
         lead.host?.projectsChanged()
         return p

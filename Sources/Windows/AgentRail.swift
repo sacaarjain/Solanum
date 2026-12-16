@@ -270,7 +270,8 @@ final class AgentRail {
                     ?? Chip(label: "Lead's folder" + (w.claims.isEmpty ? "" : " \u{00B7} " + w.claims.joined(separator: ", ")), tint: Self.sharedTint, kind: .split)
                 y = row(d, id: "worker.\(w.name)", name: w.name, right: right, context: context(of: pane, session: w.session), chip: chip,
                         status: word.text, tint: word.tint, mark: .agent(pane?.agentShown?.kind ?? .claude),
-                        tasks: pane.map { AgentsRunning.shared.tasks(of: $0) } ?? [], y: y, area: area, current: pane === active, lit: pane?.attention) { [weak self] in
+                        tasks: pane.map { AgentsRunning.shared.tasks(of: $0) } ?? [], y: y, area: area, current: pane === active, lit: pane?.attention,
+                        own: p.colors[w.name].map(WorkerColors.rgb)) { [weak self] in
                     if let pane { self?.go(pane) }
                 }
                 if let pane { y = openedRows(d, pane, y: y, area: area, active: active) }
@@ -558,7 +559,8 @@ final class AgentRail {
     /// context is), its state under the name, a branch line, then what it left running. The y after it.
     private func row(_ d: Paint, id: String, name: String, right: [(String, UInt32)]?, context: (String, UInt32)? = nil, chip: Chip? = nil,
                      status: String, tint: AgentRailStatus.Tint, mark: Mark?,
-                     tasks: [AgentTask], y y0: Float, area: UIRect, current: Bool, lit: TabAttention? = nil, go: @escaping () -> Void) -> Float {
+                     tasks: [AgentTask], y y0: Float, area: UIRect, current: Bool, lit: TabAttention? = nil, own: UInt32? = nil,
+                     go: @escaping () -> Void) -> Float {
         let s = d.s, x0 = area.x, w = area.width
         // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
         let lines = TaskLines.group(tasks.map { ($0.shown, $0.started) }).map { $0.shown() }
@@ -582,6 +584,11 @@ final class AgentRail {
         case .dim: shown = nil
         }
         let half = !tasks.isEmpty && shown != nil && shown != .working
+        // A worker's own color: a line at the row's left, and its name (the dot stays its state's).
+        if let own {
+            if !d.measuring { d.p.fill(UIRect(x: r.x + 2 * s, y: r.y + 7 * s, width: 3 * s, height: h - 14 * s), own, 1, radius: 1.5) }
+            statuses[id + ".color"] = String(own, radix: 16)
+        }
         statuses[id + ".dot"] = (shown.map { "\($0)" } ?? "none") + (half ? " half" : "")
         if !d.measuring {
             // The mark, then the dot.
@@ -619,7 +626,8 @@ final class AgentRail {
             }
             rightW += 8 * s
         }
-        d.text(name, UIRect(x: nameX, y: nameY, width: max(end - nameX - rightW, 0), height: 17 * s), pixels: 13, semibold: true)
+        d.text(name, UIRect(x: nameX, y: nameY, width: max(end - nameX - rightW, 0), height: 17 * s), pixels: 13, semibold: true,
+               color: own.map { WorkerTint.text($0) })
         if let lit { litNote(d, lit, UIRect(x: nameX, y: nameY + 19 * s, width: max(end - nameX, 0), height: 16 * s)) }
         d.text(status, UIRect(x: nameX, y: nameY + (19 + noteH) * s, width: max(end - nameX, 0), height: 16 * s), pixels: 12, alpha: Self.statusAlpha)
         var ty = nameY + (38 + noteH) * s

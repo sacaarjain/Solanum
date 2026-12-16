@@ -2433,6 +2433,32 @@ enum WindowSelfTest {
             uiTabs[0].hold == .workers(["w1", "w2"]) && uiTabs[2].hold.map { if case .command("npx playwright test", _) = $0 { return true } else { return false } } == true
                 && uiTabs[1].hold == nil && uiTabs[0].agentSummary == "Claude Code — Waiting on w1 and w2"
         }))
+        // Each worker's own color (its line and name there), given as it started, kept with the session and brought back.
+        steps.append(Step(name: "agents-ui: each worker's own color on its row", action: {}, done: {
+            window.redrawNowForTest()
+            return uiProject?.colors == ["w1": 0, "w2": 1] && uiStatus("worker.w1.color") == "5b8def" && uiStatus("worker.w2.color") == "e36fa8"
+                && uiStatus("lead.color") == "-"
+        }))
+        var restoredColors: [[String: Int]] = []
+        steps.append(Step(name: "agents-ui: the colors come back with the session, an older one's given in order", action: {
+            guard let p = uiProject, let data = try? JSONEncoder().encode({ () -> SavedSession in
+                let was = p.colors
+                p.colors = ["gone": 0, "w1": 4, "w2": 2]
+                defer { p.colors = was }
+                return window.sessionForTest
+            }()), let kept = try? JSONDecoder().decode(SavedSession.self, from: data) else { return }
+            var older = kept
+            for i in older.groups.indices { older.groups[i].project?.colors = nil }
+            var groups: [TabGroup] = []
+            for g in window.panes.compactMap(\.group) where !groups.contains(where: { $0 === g }) { groups.append(g) }
+            restoredColors = [kept, older].map { session in
+                let before = ProjectBook.projects
+                Projects.restore(session, panes: window.panes.enumerated().map { (tab: $0.offset, pane: $0.element) }, groups: groups)
+                let made = ProjectBook.projects.filter { q in !before.contains { $0 === q } }
+                made.forEach(ProjectBook.remove)
+                return made.first?.colors ?? [:]
+            }
+        }, done: { restoredColors == [["gone": 0, "w1": 4, "w2": 2], ["w1": 0, "w2": 1]] }))
         steps.append(Step(name: "agents-ui: a worker asking holds up its Lead", action: {
             uiTabs[1].agentForTest = AgentInfo(kind: .claude, status: .waiting)
         }, done: {

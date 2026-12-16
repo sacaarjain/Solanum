@@ -28,8 +28,16 @@ final class ProjectInfo {
     var handoff = ""
     var setup = ""
     var env: [String: String] = [:]
-    /// Its workers, in the order they started.
-    var workers: [WorkerInfo] = []
+    /// Its workers, in the order they started. One that starts, joins or comes back is given its color here.
+    var workers: [WorkerInfo] = [] {
+        didSet {
+            for (i, w) in workers.enumerated() where colors[w.name] == nil {
+                colors[w.name] = WorkerColors.pick(w.name, given: colors, live: Set(workers[..<i].map(\.name)))
+            }
+        }
+    }
+    /// Each worker's own color by its name (WorkerColors), gone ones too: a name used again keeps its color.
+    var colors: [String: Int] = [:]
     /// The command run in a worker's folder when it reports (ProjectChecks; empty: none), one worker's at a time.
     var checks = ""
     let checkQueue = DispatchQueue(label: "solanum.project-checks")
