@@ -57,7 +57,7 @@ final class ChatController {
     private var workerReader = ChatWorkerReader()
     private var workersFrom: WorkersFrom?
     private var workersWanted: WorkersFrom?
-    /// Goes up when the names or colors change, and the names that did: items laid out before that don't say any of
+    /// Goes up when the names, colors or who's left the project change, and the names that did: items laid out before that don't say any of
     /// them stay as they are.
     private(set) var workersLook = 0
     private(set) var workersChanged: [String] = []
@@ -433,7 +433,7 @@ final class ChatController {
             let items = log.items, version = log.version, m = log.model, queued = log.queued, withdrawn = log.withdrawn, summaries = log.summaries
             let sent = ChatSentPictures.save(log.images, known: saved)
             from?.version = version
-            let found = from.flatMap { $0 == had ? nil : reader.read(items, given: $0.given, busy: $0.busy, dismissed: $0.dismissed) }
+            let found = from.flatMap { $0 == had ? nil : reader.read(items, given: $0.given, live: $0.live, busy: $0.busy, dismissed: $0.dismissed) }
             guard let host = self?.pane?.host else { self?.reading = false; return }
             host.runOnWindowThreadPublic {
                 guard let self else { return }
@@ -462,6 +462,8 @@ final class ChatController {
     private struct WorkersFrom: Equatable {
         var version: Int
         var given: [String: Int]
+        /// Those in the project now; nil when it's not known (a test's transcript without a project).
+        var live: Set<String>?
         var busy: Bool
         var dismissed: Set<String>
     }
@@ -470,7 +472,9 @@ final class ChatController {
     private func workersNow(version: Int) -> WorkersFrom? {
         guard let pane, ProjectBook.worker(pane) == nil else { return nil }
         // A Lead stopped on a question of its own isn't done either.
-        return WorkersFrom(version: version, given: ProjectBook.led(by: pane)?.colors ?? [:], busy: status == .working || status == .waiting, dismissed: dismissed)
+        let project = ProjectBook.led(by: pane)
+        return WorkersFrom(version: version, given: project?.colors ?? [:], live: devPath == nil || project != nil ? liveWorkers : nil,
+                           busy: status == .working || status == .waiting, dismissed: dismissed)
     }
 
     /// Looked at with each tick: worked out again when the project's workers, the Lead's state or what's closed by hand
@@ -480,7 +484,7 @@ final class ChatController {
         workersWanted = from
         let items = self.items, reader = workerReader
         readingQueue.async { [weak self] in
-            let found = reader.read(items, given: from.given, busy: from.busy, dismissed: from.dismissed)
+            let found = reader.read(items, given: from.given, live: from.live, busy: from.busy, dismissed: from.dismissed)
             guard let host = self?.pane?.host else { return }
             host.runOnWindowThreadPublic {
                 guard let self, reader === self.workerReader, self.workersWanted == from else { return }
@@ -496,12 +500,17 @@ final class ChatController {
     private func setWorkers(_ found: ChatWorkerReader.Result, from: WorkersFrom) {
         workersFrom = from
         workersWanted = nil
-        if found.names != workers.names || found.colors != workers.colors {
-            let all = Set(found.colors.keys).union(workers.colors.keys)
-            workersChanged = all.filter { found.colors[$0] != workers.colors[$0] }
+        if found.names != workers.names || found.colors != workers.colors || found.gone != workers.gone {
+            let all = Set(found.colors.keys).union(workers.colors.keys), was = workers
+            workersChanged = all.filter { found.colors[$0] != was.colors[$0] || found.gone[$0] != was.gone[$0] }
             workersLook += 1
         }
         workers = found
+    }
+
+    /// The workers as a piece of the chat is drawn with them; `turn`, whose it is while it names nobody.
+    func workerLook(turn: String? = nil) -> ChatWorkerLook {
+        ChatWorkerLook(names: workers.names, colors: workers.colors, gone: workers.gone, turn: turn)
     }
 
     private func forgetWorkers() {
@@ -533,7 +542,7 @@ final class ChatController {
         forgetWorkers()
         let list = log.items, reader = workerReader
         if let from = workersNow(version: log.version) {
-            setWorkers(readingQueue.sync { reader.read(list, given: from.given, busy: from.busy, dismissed: from.dismissed) }, from: from)
+            setWorkers(readingQueue.sync { reader.read(list, given: from.given, live: from.live, busy: from.busy, dismissed: from.dismissed) }, from: from)
         }
         setItems(list, version: log.version)
     }

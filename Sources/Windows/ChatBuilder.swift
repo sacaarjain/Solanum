@@ -137,7 +137,7 @@ final class ChatBuilder {
     @discardableResult
     func chip(_ name: String, _ look: ChatWorkerLook, x: Float, y: Float, tag: Bool = false, maxWidth: Float = .greatestFiniteMagnitude) -> Float {
         let rgb = look.rgb(name) ?? ChatLook.dim, w = min(p.chipWidth(name, tag: tag), maxWidth)
-        ops.append(.chip(name, rgb, UIRect(x: x, y: y, width: w, height: ChatPaint.chipHeight(tag: tag) * s), tag: tag))
+        ops.append(.chip(name, rgb, UIRect(x: x, y: y, width: w, height: ChatPaint.chipHeight(tag: tag) * s), tag: tag, gone: look.gone[name] != nil))
         return w
     }
 

@@ -17,7 +17,27 @@ func chatWorkersWindowTest(window: TerminalWindow, pane chatPane: @escaping () -
     func placed(_ id: String) -> ChatPlaced? { chat.placedPieces.first { $0.id == id } }
     /// The name chips of an item as laid out.
     func chips(_ id: String) -> [String] {
-        (placed(id)?.ops ?? []).compactMap { op in if case let .chip(name, _, _, _) = op { return name } else { return nil } }
+        (placed(id)?.ops ?? []).compactMap { op in if case let .chip(name, _, _, _, _) = op { return name } else { return nil } }
+    }
+    /// Those of them drawn as a worker's that's left the project.
+    func faded(_ id: String) -> [String] {
+        (placed(id)?.ops ?? []).compactMap { op in if case let .chip(name, _, _, _, true) = op { return name } else { return nil } }
+    }
+    /// Whether an item says a word as a piece of its own (a card's state).
+    func says(_ id: String, _ word: String) -> Bool {
+        (placed(id)?.ops ?? []).contains { op in if case let .text(t, _, _, _, _, _) = op { return t == word } else { return false } }
+    }
+    /// Puts a call to one of Solanum's tools, and its result, at the transcript's end, and reads it.
+    func called(_ id: String, _ tool: String, _ input: [String: Any], _ result: String) {
+        let use: [String: Any] = ["type": "tool_use", "id": "c-" + id, "name": "mcp__solanum__" + tool, "input": input]
+        let back: [String: Any] = ["type": "tool_result", "tool_use_id": "c-" + id, "content": result]
+        let lines: [[String: Any]] = [["type": "assistant", "uuid": id, "message": ["content": [use]]], ["type": "user", "uuid": id + "r", "message": ["content": [back]]]]
+        guard let h = FileHandle(forWritingAtPath: file) else { return }
+        h.seekToEndOfFile()
+        for l in lines { if let data = try? JSONSerialization.data(withJSONObject: l) { h.write(data + Data("\n".utf8)) } }
+        h.closeFile()
+        chat.readNow()
+        chat.invalidate()
     }
     /// What's changed in what's checked, printed once each time it does.
     var said = ""
@@ -88,12 +108,14 @@ func chatWorkersWindowTest(window: TerminalWindow, pane chatPane: @escaping () -
     })
     step("(it leaves, and the chat's at its end)", {
         project?.workers.removeAll { $0.name == "new-one" }
+        project?.colors["new-one"] = nil
+        chat.readWorkers()
         chat.layouts = [:]
         chat.fromBottom = 0
         chat.scrollTarget = 0
     }, done: {
         window.redrawNowForTest()
-        return chat.fromBottom == 0
+        return chat.fromBottom == 0 && chat.workers.gone.isEmpty && chat.workers.colors.count == 3
     })
 
     // MARK: Needs you
@@ -278,6 +300,44 @@ func chatWorkersWindowTest(window: TerminalWindow, pane chatPane: @escaping () -
     }, done: {
         window.redrawNowForTest()
         return tell("\(chat.items.suffix(2).map(\.id)), waiting \(chat.needs.lines), solid \(chat.solidness("w-u16"))") && placed("w-u16") != nil && chat.needs.lines == ["Should an empty name show an error, or just do nothing?"] && chat.solidness("w-u16") == 1 && snapshot("chat-reply-sent")
+    })
+
+    // MARK: Workers that have left
+
+    step("a worker removed: its chips gray, and only what names it laid out again", {
+        if let l = chat.layouts["w-a5.0"] {
+            chat.layouts["w-a5.0"] = ChatLaidOut(kind: l.kind, key: l.key, look: l.look, turn: l.turn, ops: l.ops + [.hit("kept", UIRect(x: 0, y: 0, width: 1, height: 1))],
+                                                 height: l.height, threads: l.threads)
+        }
+        project?.workers.removeAll { $0.name == "csv-export" }
+        chat.readWorkers()
+    }, done: {
+        window.redrawNowForTest()
+        guard chat.workers.gone == ["csv-export": .removed] else { return false }
+        let kept = chat.layouts["w-a5.0"]?.ops.contains { if case .hit("kept", _) = $0 { return true } else { return false } } == true
+        return tell("faded \(faded("w-u6")) \(faded("w-a13.0")), kept \(kept)") && kept && faded("w-u6") == ["csv-export"] && faded("w-a13.0") == ["csv-export"]
+            && faded("w-u3").isEmpty && chat.workers.colors["csv-export"] == 1
+    })
+    step("one merged: its report says so", {
+        project?.workers.removeAll { $0.name == "bump-deps" }
+        called("w-m1", "merge_worker", ["name": "bump-deps"], "Merged solanum/bump-deps (2 commits) into main.")
+    }, done: {
+        window.redrawNowForTest()
+        return tell("gone \(chat.workers.gone)") && chat.workers.gone == ["csv-export": .removed, "bump-deps": .merged] && faded("w-u9") == ["bump-deps"]
+            && says("w-u9", "Merged") && !says("w-u9", "Finished") && says("w-u3", "Finished")
+    })
+    step("(both seen)", {
+        chat.fromBottom = .greatestFiniteMagnitude
+        chat.scrollTarget = chat.fromBottom
+    }, done: { snapshot("chat-workers-gone") })
+    step("one started again is back", {
+        chat.fromBottom = 0
+        chat.scrollTarget = 0
+        project?.workers.append(WorkerInfo(name: "bump-deps", task: "More of it."))
+        called("w-m2", "start_workers", ["workers": [["name": "bump-deps", "task": "More of it."]]], "Started bump-deps.")
+    }, done: {
+        window.redrawNowForTest()
+        return chat.workers.gone == ["csv-export": .removed] && faded("w-u9").isEmpty && says("w-u9", "Finished") && chat.workers.colors["bump-deps"] == 2
     })
 
     step("(the project and its chat gone)", {

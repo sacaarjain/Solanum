@@ -205,7 +205,7 @@ extension ChatController {
         let parts = ChatQuotes.parts(t, names: workers.names)
         guard parts.contains(where: \.quoted) else { return nil }
         let s = b.s, px = ChatLook.body * s, inset = 13 * s
-        let look = ChatWorkerLook(names: workers.names, colors: workers.colors)
+        let look = workerLook()
         let spans = parts.map { p in
             p.quoted ? b.named(MarkdownDoc.inline(p.text), look, colons: true) : MarkdownDoc.inline(p.text).map { ChatSpan(text: $0.text, style: $0.style) }
         }

@@ -149,7 +149,7 @@ extension ChatController {
     private func drawNeedRows(_ paint: ChatPaint, in part: UIRect, of bar: UIRect) {
         let s = paint.s, fg = ChatLook.fg, rowH = ChatNeeds.rowH * s, font = 12.5 * s, most = mostScrolled(part, s)
         needs.scrolled = min(max(0, needs.scrolled), most)
-        let look = ChatWorkerLook(names: workers.names, colors: workers.colors)
+        let look = workerLook()
         sol_canvas_push_clip(paint.canvas.raw, part.x, part.y, part.width, part.height)
         for (i, a) in needs.asks.enumerated() {
             let r = UIRect(x: part.x, y: part.y + Float(i) * rowH - needs.scrolled, width: part.width, height: rowH)
@@ -183,7 +183,7 @@ extension ChatController {
             }
             if let name = a.worker, let rgb = look.rgb(name) {
                 let high = ChatPaint.chipHeight(tag: true) * s, w = min(paint.chipWidth(name, tag: true), r.width * 0.45)
-                paint.chip(name, rgb, UIRect(x: x, y: r.y + (rowH - high) / 2, width: w, height: high), tag: true)
+                paint.chip(name, rgb, UIRect(x: x, y: r.y + (rowH - high) / 2, width: w, height: high), tag: true, gone: look.gone[name] != nil)
                 x += w + 9 * s
             } else {
                 let who = a.worker ?? "Lead", w = min(paint.width(who, pixels: font), r.width * 0.4)

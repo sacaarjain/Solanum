@@ -169,6 +169,16 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   Anything else a command puts in the prompt's place (`ChatLog.hasPrompt`, `pageRows`) is drawn over the box as it is on that
   screen, every key going to it. A message Esc took back before Claude answered is greyed where it is while it's edited, and
   the next one takes its place (`editingID`, `isReplaced`).
+  A Lead's chat tells its workers apart (Core's `ChatWorkers.swift` decides whose each part is, who has left the project
+  and what still waits for you; `ChatWorkerReader` runs with the transcript's reading, off the window's thread, when what
+  it's from changed: `WorkersFrom`). Each has its own color (`WorkerTint.swift`, kept in `ProjectInfo.colors` and the
+  session) on its cards, its name, its chips (gray once it's left) and the line at the chat's left edge (`drawThreads`). An item
+  is laid out again only when its worker changes or it names one whose color or place changed (`workersLook`), and each of Claude's
+  messages is read once (`ChatBlocks`), so another width only lays it out. Reply (`ChatReplies.swift`) puts what's
+  picked, or a whole message, in the box as "> " lines, which stay plain text and are drawn as quotes there and in what
+  you sent. "Needs you" (`ChatNeedsYouBar.swift`), over the box, lists the questions still waiting, and workers stopped on
+  one in their own tabs; it gives way to the lists that open over the box. The window test's `chat workers:` steps
+  (`ChatWorkersWindowTest.swift`) and four of the parity scenes show `scripts/parity/chat-workers.jsonl`.
 - **The Agents side and rings**, as on the Mac: the left sidebar's title row has a Files | Agents switch whose thumb glides
   to the word picked (Show Agents in Sidebar in the palette), the two sides going by under it as if on one strip (`FileSidebar.side`). Each tab keeps its own, kept in the session (`sidebar`),
   and a project starting in a window whose sidebar is out shows Agents, on its Lead's and workers' tabs too. The Agents side (`AgentRail.swift`) follows the

@@ -62,7 +62,7 @@ extension ChatController {
             switch op {
             case let .text(t, r, px, f, _, _): return Run(op: i, text: t, x: r.x, y: p.y + r.y, h: r.height, pixels: px, flags: f, mono: false)
             case let .mono(t, x, y, _, _, _): return Run(op: i, text: t, x: x, y: p.y + y, h: paint.cellHeight, pixels: 0, flags: 0, mono: true)
-            case let .chip(name, _, r, tag):
+            case let .chip(name, _, r, tag, _):
                 let t = paint.chipText(r, tag: tag)
                 return Run(op: i, text: name, x: t.rect.x, y: p.y + r.y, h: r.height, pixels: t.pixels, flags: 1, mono: false, after: tag ? ": " : "")
             default: return nil

@@ -53,10 +53,11 @@ extension ChatController {
             // A worker came or went: only what says its name is laid out again.
             if c.look == workersLook - 1, !says(item, workersChanged) {
                 layouts[item.id]?.look = workersLook
+                if readBlocks[item.id]?.look == c.look { readBlocks[item.id]?.look = workersLook }
                 return c
             }
         }
-        let b = ChatBuilder(paint), look = ChatWorkerLook(names: workers.names, colors: workers.colors, turn: turn)
+        let b = ChatBuilder(paint), look = workerLook(turn: turn)
         let h = layout(item, previousAssistant: prevAssistant, look: look, b: b, width: width)
         // A card or a pill about one worker has its line all down it.
         if let turn, b.threads.isEmpty {
@@ -559,10 +560,10 @@ extension ChatController {
 
     /// A state in a card's header, beside the worker's chip: its round dot, and the word. Returns its width.
     @discardableResult
-    private func stateWord(_ word: String, dot: UInt32?, b: ChatBuilder, x: Float, y: Float) -> Float {
+    private func stateWord(_ word: String, dot: UInt32?, alpha: Float = 0.88, b: ChatBuilder, x: Float, y: Float) -> Float {
         let s = b.s, px = ChatLook.small * s, high = ChatPaint.chipHeight(tag: false) * s, from: Float = dot == nil ? 0 : 14 * s
         if let dot { b.dot(dot, x: x, midY: y + high / 2) }
-        return from + b.text(word, x: x + from, y: y + (high - b.lineHeight(px)) / 2, width: 200 * s, pixels: px, color: ChatLook.fg, alpha: 0.88)
+        return from + b.text(word, x: x + from, y: y + (high - b.lineHeight(px)) / 2, width: 200 * s, pixels: px, color: ChatLook.fg, alpha: alpha)
     }
 
     // MARK: Tool calls
@@ -816,8 +817,10 @@ extension ChatController {
     private func reportHeader(_ wk: ChatCards.Report.Worker, note: String?, look: ChatWorkerLook, b: ChatBuilder, x: Float, y: Float, width w: Float) -> Float {
         let s = b.s, high = ChatPaint.chipHeight(tag: false) * s, state = workerState[wk.name]
         var nx = x + b.chip(wk.name, look, x: x, y: y, maxWidth: w * 0.6) + 10 * s
-        let dot = state == "Merged" ? TerminalPalette.accent : state == "Discarded" ? ChatLook.dim : AgentStatus.done.rgb
-        nx += stateWord("Finished", dot: dot, b: b, x: nx, y: y) + 10 * s
+        // Once it's left the project, that rather than that it finished.
+        let gone = look.gone[wk.name]
+        let dot = gone != nil || state == "Discarded" ? ChatLook.dim : state == "Merged" ? TerminalPalette.accent : AgentStatus.done.rgb
+        nx += stateWord(gone?.word ?? "Finished", dot: dot, alpha: gone == nil ? 0.88 : 0.6, b: b, x: nx, y: y) + 10 * s
         // Its branch, dim, after its symbol; or that it works in the Lead's folder.
         let place = wk.branch ?? (wk.shared ? "Lead's folder" : nil), px = 11.5 * s
         let added = "+\(wk.added)", removed = "\u{2212}\(wk.removed)", changed = wk.added + wk.removed > 0
@@ -913,7 +916,7 @@ extension ChatController {
         }
         var y = y0 + 16 * s
         if let about {
-            b.chip(about, ChatWorkerLook(names: workers.names, colors: workers.colors), x: x + 20 * s, y: y - 2 * s, maxWidth: inner)
+            b.chip(about, workerLook(), x: x + 20 * s, y: y - 2 * s, maxWidth: inner)
             y += 30 * s
         }
         // What it's about: a permission's sentence, the question's own words, or "Claude is asking".

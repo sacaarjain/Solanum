@@ -27,8 +27,9 @@ enum ChatOp {
     case link(String, id: String, UIRect, pixels: Float)
     /// Somewhere a click does something, by its id.
     case hit(String, UIRect)
-    /// A worker's name on a pill in its color, with a square of it: `tag` opens a block of the Lead's, else it heads a card.
-    case chip(String, UInt32, UIRect, tag: Bool)
+    /// A worker's name on a pill in its color, with a square of it: `tag` opens a block of the Lead's, else it heads a card;
+    /// `gone`, the worker's left the project.
+    case chip(String, UInt32, UIRect, tag: Bool, gone: Bool)
     /// "Image #N" on a picture's foot (`UIRect` is the picture's tile), to match it with the "[Image #N]" in the text.
     case imageTag(Int, UIRect)
     /// What follows drawn only within `UIRect` (a row of pictures scrolled sideways), until a `clip(nil)`.
@@ -151,11 +152,19 @@ struct ChatPaint {
         return (UIRect(x: r.x + pad + 14 * s, y: r.y, width: r.width - pad * 2 - 15 * s, height: r.height), Self.chipPixels(tag: tag) * s)
     }
 
-    func chip(_ name: String, _ rgb: UInt32, _ r: UIRect, tag: Bool) {
-        fill(r, rgb, 0.26, radius: r.height / 2)
-        fill(UIRect(x: r.x + Self.chipPad(tag: tag) * s, y: r.y + (r.height - 8 * s) / 2, width: 8 * s, height: 8 * s), rgb, 1, radius: 2.5 * s)
+    /// `gone`: its worker's left the project, so it's gray, with its square only an outline and its name faded.
+    func chip(_ name: String, _ rgb: UInt32, _ r: UIRect, tag: Bool, gone: Bool) {
+        let square = UIRect(x: r.x + Self.chipPad(tag: tag) * s, y: r.y + (r.height - 8 * s) / 2, width: 8 * s, height: 8 * s)
+        if gone {
+            fill(r, ChatLook.fg, 0.07, radius: r.height / 2)
+            let line = 1.5 * s, inset = line / 2
+            sol_canvas_stroke_rounded(canvas.raw, square.x + inset, square.y + inset, square.width - line, square.height - line, 2.5 * s - inset, rgb, WorkerTint.faded, line)
+        } else {
+            fill(r, rgb, 0.26, radius: r.height / 2)
+            fill(square, rgb, 1, radius: 2.5 * s)
+        }
         let t = chipText(r, tag: tag)
-        label(name, t.rect, pixels: t.pixels, flags: 1, color: WorkerTint.text(rgb))
+        label(name, t.rect, pixels: t.pixels, flags: 1, color: WorkerTint.text(rgb), alpha: gone ? WorkerTint.faded : 1)
     }
 
     /// Ops moved by (dx, dy) and drawn; `hover` is the id under the pointer.
@@ -196,9 +205,9 @@ struct ChatPaint {
                 label(t, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), pixels: pixels,
                       // The question card's "answer in the terminal" is dim, as the Mac's; the others in the accent.
                       color: hover == id ? ChatLook.fg : id == "terminal" ? ChatLook.dim : TerminalPalette.accent)
-            case let .chip(name, rgb, r, tag):
+            case let .chip(name, rgb, r, tag, gone):
                 guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
-                chip(name, rgb, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), tag: tag)
+                chip(name, rgb, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), tag: tag, gone: gone)
             case let .imageTag(n, r):
                 guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
                 imageTag(n, in: UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height))

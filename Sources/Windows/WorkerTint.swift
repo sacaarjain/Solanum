@@ -5,6 +5,8 @@ import Foundation
 enum WorkerTint {
     /// The color as text: lighter on a dark theme, darker on a light one, so it reads.
     static func text(_ rgb: UInt32) -> UInt32 { TerminalPalette.mix(TerminalPalette.isDark ? 0xFFFFFF : 0x000000, rgb, 0.45) }
+    /// How much of its color is left in the chip of a worker that's left the project.
+    static let faded: Float = 0.6
 }
 
 /// What a piece of the chat needs to know of the workers to be drawn: the names to color, and whose it is while it names
@@ -12,6 +14,8 @@ enum WorkerTint {
 struct ChatWorkerLook {
     var names = WorkerNames([])
     var colors: [String: Int] = [:]
+    /// Those no longer in the project: their chips are faded.
+    var gone: [String: WorkerGone] = [:]
     var turn: String?
 
     func rgb(_ name: String) -> UInt32? { colors[name].map(WorkerColors.rgb) }
