@@ -2043,12 +2043,18 @@ final class ChatCanvas: PageCanvas {
     /// Whose each run is (its block's worker), for a reply quoting it; and whose is being drawn.
     private(set) var runWorkers: [String?] = []
     var runWorker: String?
+    /// The text being drawn opens with a worker's chip.
+    var drawsTag = false
 
     // MARK: Workers' threads (ChatThreads.swift)
 
     /// Whose each item is, every worker's color, and what waits for the user.
     var threads = ChatWorkerReader.Result() {
-        didSet { if threads.colors != oldValue.colors || threads.names != oldValue.names { forgetThreads() } }
+        didSet {
+            guard threads.colors != oldValue.colors || threads.names != oldValue.names else { return }
+            let now = threads.colors, was = oldValue.colors
+            forgetThreads(naming: Set(now.keys).union(was.keys).filter { now[$0] != was[$0] })
+        }
     }
     private(set) var look = ChatThreadLook()
     /// Texts gone through for whose each block is, by their place in the chat; and tool calls' lines with names colored.
@@ -2075,12 +2081,13 @@ final class ChatCanvas: PageCanvas {
     /// The one worker Claude Code's question on screen names.
     private var questionWorker: String?
 
-    /// Other names, colors or theme: all of it's worked out again as it's drawn.
-    func forgetThreads() {
+    /// Other names, colors or theme: worked out again as it's drawn. With only some workers new (`naming`), what doesn't
+    /// name them is kept: one joining cost the whole conversation's layout.
+    func forgetThreads(naming changed: Set<String>? = nil) {
         quotedBubbles = [:]
         if threads.colors.isEmpty, look.colors.isEmpty { return }
         look = ChatThreadLook(threads, th)
-        threadTexts = [:]
+        if let changed { threadTexts = threadTexts.filter { t in !changed.contains { t.value.source.contains($0) } } } else { threadTexts = [:] }
         namedLabels = [:]
         drawn = [:]
         findQuestionWorker()
@@ -2346,8 +2353,9 @@ final class ChatCanvas: PageCanvas {
 
     /// What drawing a message came to: where it was, and the text, spots and places it added. Every pass (a scroll's
     /// frame, a key typed, the header's blur) went through the Markdown of every message shown to find the few in view;
-    /// one that's out of it adds what it did before instead.
-    private struct Drawn {
+    /// one that's out of it adds what it did before instead. (A class: a pass looks at every message's, and
+    /// needn't copy its lists to look.)
+    private final class Drawn {
         let item: ChatItem
         let width: CGFloat, top: CGFloat, end: CGFloat
         /// The pictures' height goes by the terminal's font.
@@ -2358,7 +2366,7 @@ final class ChatCanvas: PageCanvas {
         var runs: [(rect: NSRect, text: NSAttributedString)] = []
         var kinds: [RunKind] = []
         /// Whose it is while it names nobody, each run's worker, and the lines beside it.
-        var turn: String?
+        let turn: String?
         var owners: [String?] = []
         var bars: [ThreadBar] = []
         var replies: [ReplySpot] = []
@@ -2368,6 +2376,17 @@ final class ChatCanvas: PageCanvas {
         /// A report's workers, and how each was doing (its card says, and has its buttons).
         var workers: [String] = []
         var doing: [String] = []
+
+        init(item: ChatItem, width: CGFloat, top: CGFloat, end: CGFloat, cell: CGFloat, whole: Bool, places: [(NSRect, String)], turn: String?) {
+            self.item = item
+            self.width = width
+            self.top = top
+            self.end = end
+            self.cell = cell
+            self.whole = whole
+            self.places = places
+            self.turn = turn
+        }
     }
     private var drawn: [String: Drawn] = [:]
     /// How far past its place something may draw (a message sliding in, an output's hook).
@@ -2436,7 +2455,7 @@ final class ChatCanvas: PageCanvas {
 
     private func keep(_ item: ChatItem, turn: String?, since n: (places: Int, runs: Int, hits: Int, copies: Int, strips: Int, bars: Int, replies: Int), top: CGFloat, end: CGFloat, width: CGFloat) {
         guard settledIn(item) else { return drawn[item.id] = nil }
-        var d = Drawn(item: item, width: width, top: top, end: end, cell: cellHeight, whole: !measuring, places: Array(messageRects[n.places...]), turn: turn)
+        let d = Drawn(item: item, width: width, top: top, end: end, cell: cellHeight, whole: !measuring, places: Array(messageRects[n.places...]), turn: turn)
         if !measuring {
             d.runs = Array(runs[n.runs...])
             d.kinds = Array(runKinds[n.runs...])
@@ -2491,10 +2510,11 @@ final class ChatCanvas: PageCanvas {
             turn = nil
         }
         userRects = []
+        let turns = threads.turns
         for i in from..<items.count {
             let item = items[i]
             if isReplaced(item.id) { continue }
-            let whose = threads.turns.indices.contains(i) ? threads.turns[i] : nil
+            let whose = i < turns.count ? turns[i] : nil
             let p = entrance(appeared[item.id]), itemTop = y
             let isUser: Bool = { if case .user = item.kind { return true } else { return false } }()
             if isUser {
@@ -3633,7 +3653,7 @@ final class ChatCanvas: PageCanvas {
         runs.append((r, a))
         runKinds.append(runKind)
         runWorkers.append(runWorker)
-        let tagged = a.length > 0 && a.attribute(.workerChip, at: 0, effectiveRange: nil) != nil
+        let tagged = drawsTag
         let found = findIn(run: i, a.string)
         // (A chip's a little taller than its line.)
         if visible(tagged ? r.insetBy(dx: 0, dy: -3) : r) {
@@ -3743,7 +3763,10 @@ enum MarkdownLite {
     static func draw(_ s: String, in canvas: ChatCanvas, x: CGFloat, y y0: CGFloat, width w: CGFloat, measuring: Bool, thread: ChatThreadText? = nil) -> CGFloat {
         var y = y0
         let whole = canvas.runWorker
-        defer { canvas.runWorker = whole }
+        defer {
+            canvas.runWorker = whole
+            canvas.drawsTag = false
+        }
         // A block's text as it's drawn (its worker's, its line added once it's drawn).
         var worker: String?, blockTop: CGFloat = 0, past: CGFloat = 0
         func owned(_ kind: WorkerBlocks.Kind, _ a: NSAttributedString) -> NSAttributedString {
@@ -3751,6 +3774,7 @@ enum MarkdownLite {
             let b = thread.next(kind, a)
             worker = b.worker
             canvas.runWorker = b.worker
+            canvas.drawsTag = b.tagged
             past = 0
             if b.tagged, case .item = kind {
                 // A point with its chip gets more room than a plain one, its line a little past it.
@@ -3874,6 +3898,7 @@ enum MarkdownLite {
                 worker = mine?.worker
                 past = 0
                 if thread != nil { canvas.runWorker = worker }
+                canvas.drawsTag = false
                 y = table(rows, styled: mine?.table, in: canvas, x: x, y: y, width: w, measuring: measuring)
                 drewBlock(to: y)
                 if !measuring, let header = rows.first {

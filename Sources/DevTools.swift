@@ -2763,13 +2763,22 @@ enum SnapshotHelper {
                         v.input.string = String(action.dropFirst(10)).replacingOccurrences(of: "\\n", with: "\n")
                         v.textDidChange(Notification(name: NSText.didChangeNotification))
                     }
-                    // chat-bench:<scroll|type|redraw|panel>:<n>: that many frames of it, drawn one after another, and the CPU each took.
+                    // (cold: with whose each block is worked out again for every message shown, as when the chat opens; worker: as one more
+                    // worker starts.)
+                    // chat-bench:<scroll|type|redraw|cold|worker|panel>:<n>: that many frames of it, drawn one after another, and the CPU each took.
                     if action.hasPrefix("chat-bench:"), let v = c.activeTab?.focusedPane.chat?.view, let w = v.window, let sv = v.canvas.enclosingScrollView {
                         let what = String(action.split(separator: ":")[1]), n = Int(action.split(separator: ":")[2]) ?? 1
                         let wall = Date(), cpu = clock()
-                        for _ in 0..<n {
+                        for i in 0..<n {
                             switch what {
+                            case "worker":
+                                var t = v.canvas.threads
+                                t.colors["bench-worker-\(i)"] = i
+                                t.names = WorkerNames(Array(t.colors.keys))
+                                v.canvas.threads = t
+                                v.canvas.resize(stickToBottom: true)
                             case "scroll": sv.contentView.scroll(to: NSPoint(x: 0, y: max(0, sv.contentView.bounds.minY - 60))); sv.reflectScrolledClipView(sv.contentView)
+                            case "cold": v.canvas.forgetThreads(); v.canvas.resize(stickToBottom: true)
                             case "type": v.input.insertText("a ", replacementRange: v.input.selectedRange())
                             case "panel": c.activeTab?.focusedPane.promptChanges?.devCanvas.needsDisplay = true
                             default: v.canvas.needsDisplay = true
