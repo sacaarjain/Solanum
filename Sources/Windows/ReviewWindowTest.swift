@@ -18,7 +18,7 @@ func reviewWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
     func select(_ p: TerminalPane?) { if let p, let i = window.panes.firstIndex(where: { $0 === p }) { window.selectTab(i) } }
     let panel = window.promptPanel
     let root = WindowsPath.join(NSTemporaryDirectory(), "solanum-review-\(GetCurrentProcessId())")
-    let repo = WindowsPath.join(root, "repo"), worktree = WindowsPath.join(root, "wt")
+    let repo = WindowsPath.join(root, "repo"), worktree = WindowsPath.join(repo, ".claude\\worktrees\\rev-w1")
     let branch = "solanum/rev-w1"
     var base = "", made = false, lead: TerminalPane?, worker: TerminalPane?, project: ProjectInfo?, before = 0
     var waited: String?
@@ -35,7 +35,8 @@ func reviewWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         startThread {
             let set = Projects.sh("git init -q && git config user.email test@example.com && git config user.name Test"
                                   + " && printf 'one\\ntwo\\nthree\\nfour\\nfive\\nsix\\n' > notes.txt && git add . && git commit -qm base && git rev-parse HEAD", in: repo)
-            let wt = Projects.sh("git worktree add -q -b \(branch) ../wt", in: repo)
+            // Where Solanum makes a worker's: it removes no other (ProjectReports.discardScript).
+            let wt = Projects.sh("git worktree add -q -b \(branch) .claude/worktrees/rev-w1", in: repo)
             let work = Projects.sh("printf 'one\\n2\\nthree\\nfour\\nfive\\nsix\\nseven\\n' > notes.txt && printf 'fresh\\n' > new.txt && git add . && git commit -qm work", in: worktree)
             TerminalWindow.onAnyWindowThread {
                 base = set.out.trimmingCharacters(in: .whitespacesAndNewlines)
