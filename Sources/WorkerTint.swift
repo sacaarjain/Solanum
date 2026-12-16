@@ -12,6 +12,9 @@ enum WorkerTint {
 
     static func color(_ index: Int) -> NSColor { all[((index % all.count) + all.count) % all.count] }
 
+    /// A worker's that's left the project.
+    static func faded(_ c: NSColor) -> NSColor { c.withAlphaComponent(0.6) }
+
     /// The color as text: lighter on a dark theme, darker on a light one, so it reads.
     static func text(_ c: NSColor, _ th: Theme) -> NSColor { c.mix(th.isDark ? .white : .black, 0.45) }
 }

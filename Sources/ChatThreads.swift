@@ -10,6 +10,8 @@ extension NSAttributedString.Key {
     static let chatStrong = NSAttributedString.Key("solanum.chatStrong")
     /// A worker's name drawn as its chip: the chip's color.
     static let workerChip = NSAttributedString.Key("solanum.workerChip")
+    /// That chip's worker has left the project.
+    static let workerGone = NSAttributedString.Key("solanum.workerGone")
     /// All that stands for "fix-login: " where a block opens with its chip: the worker's name.
     static let workerTag = NSAttributedString.Key("solanum.workerTag")
 }
@@ -19,11 +21,14 @@ struct ChatThreadLook {
     var names = WorkerNames([])
     /// Each worker's color, and that color as text.
     var colors: [String: (color: NSColor, text: NSColor)] = [:]
+    /// Those no longer in the project: their chips are faded.
+    var gone: [String: WorkerGone] = [:]
 
     init() {}
 
     init(_ r: ChatWorkerReader.Result, _ th: Theme) {
         names = r.names
+        gone = r.gone
         colors = r.colors.mapValues { i in
             let c = WorkerTint.color(i)
             return (c, WorkerTint.text(c, th))
@@ -119,7 +124,7 @@ final class ChatThreadText {
             var tagged = false
             if isMessage, kind != .other, let t = b.tag, let c = look.colors[t.name] {
                 let p = pieces[t.piece], rest = p.at + NSRange(p.piece.text.startIndex..<t.rest, in: p.piece.text).length
-                let chip = Self.chip(t.name, c, like: out.attribute(.paragraphStyle, at: 0, effectiveRange: nil))
+                let chip = Self.chip(t.name, c, gone: look.gone[t.name] != nil, like: out.attribute(.paragraphStyle, at: 0, effectiveRange: nil))
                 out.replaceCharacters(in: NSRange(location: 0, length: rest), with: chip)
                 tagged = true
             }
@@ -170,9 +175,11 @@ final class ChatThreadText {
 
     /// The name with room around it for its chip, which is drawn behind it (ChatCanvas.drawTag): text like the rest, so it's
     /// laid out, selected and found with it.
-    private static func chip(_ name: String, _ c: (color: NSColor, text: NSColor), like para: Any?) -> NSAttributedString {
+    private static func chip(_ name: String, _ c: (color: NSColor, text: NSColor), gone: Bool, like para: Any?) -> NSAttributedString {
         let space = PageCanvas.textWidth("\u{00A0}", chipFont)
-        let base: [NSAttributedString.Key: Any] = [.font: chipFont, .foregroundColor: c.text, .workerTag: name, .paragraphStyle: para ?? NSParagraphStyle.default]
+        var base: [NSAttributedString.Key: Any] = [.font: chipFont, .foregroundColor: gone ? WorkerTint.faded(c.text) : c.text, .workerTag: name,
+                                                   .paragraphStyle: para ?? NSParagraphStyle.default]
+        if gone { base[.workerGone] = true }
         let out = NSMutableAttributedString(string: "\u{00A0}", attributes: base.merging([.workerChip: c.color, .kern: pad + square + gap - space]) { $1 })
         out.append(NSAttributedString(string: name, attributes: base.merging([.workerChip: c.color]) { $1 }))
         out.append(NSAttributedString(string: " ", attributes: base.merging([.kern: chipEnd + after - space]) { $1 }))
@@ -235,7 +242,7 @@ extension ChatCanvas {
     /// A worker's chip heading its card; its width.
     @discardableResult
     func workerChip(_ name: String, x: CGFloat, y: CGFloat, maxWidth: CGFloat) -> CGFloat {
-        nameChip(name, look.colors[name] ?? (th.dimText, th.foreground), small: false, x: x, y: y, maxWidth: maxWidth)
+        nameChip(name, look.colors[name] ?? (th.dimText, th.foreground), gone: look.gone[name] != nil, small: false, x: x, y: y, maxWidth: maxWidth)
     }
 
     /// The chip behind the name a block opens with, laid out with its text at `r`.
@@ -245,7 +252,7 @@ extension ChatCanvas {
         let last = l.glyphIndexForCharacter(at: NSMaxRange(named))
         let line = l.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil), from = l.location(forGlyphAt: 0), to = l.location(forGlyphAt: last)
         let mid = r.minY + line.minY + from.y - ChatThreadText.chipFont.capHeight / 2
-        chipShape(NSRect(x: r.minX + line.minX + from.x, y: mid - 10, width: to.x - from.x + ChatThreadText.chipEnd, height: 20), c, pad: 7)
+        chipShape(NSRect(x: r.minX + line.minX + from.x, y: mid - 10, width: to.x - from.x + ChatThreadText.chipEnd, height: 20), c, gone: a.attribute(.workerGone, at: 0, effectiveRange: nil) != nil, pad: 7)
     }
 
     /// A tool call's line with the workers it was on in their colors; nil when it's on none.
@@ -271,18 +278,24 @@ extension ChatCanvas {
 extension PageCanvas {
     /// A worker's name on its color, with its square: heading a card, or (`small`) in a row of "Needs you". Its width.
     @discardableResult
-    func nameChip(_ name: String, _ c: (color: NSColor, text: NSColor), small: Bool, x: CGFloat, y: CGFloat, maxWidth: CGFloat) -> CGFloat {
+    func nameChip(_ name: String, _ c: (color: NSColor, text: NSColor), gone: Bool, small: Bool, x: CGFloat, y: CGFloat, maxWidth: CGFloat) -> CGFloat {
         let f = small ? NSFont.systemFont(ofSize: 12, weight: .semibold) : NSFont.systemFont(ofSize: 13, weight: .semibold)
         let pad: CGFloat = small ? 7 : 8, end: CGFloat = small ? 9 : 10
         let tw = min(PageCanvas.textWidth(name, f), maxWidth - pad - 14 - end)
         let r = NSRect(x: x, y: y, width: tw + pad + 14 + end, height: small ? 20 : 23)
-        chipShape(r, c.color, pad: pad)
-        text(name, f, c.text, x: r.minX + pad + 14, y: r.minY + (small ? 2.5 : 3), width: tw + 1)
+        chipShape(r, c.color, gone: gone, pad: pad)
+        text(name, f, gone ? WorkerTint.faded(c.text) : c.text, x: r.minX + pad + 14, y: r.minY + (small ? 2.5 : 3), width: tw + 1)
         return r.width
     }
 
-    func chipShape(_ r: NSRect, _ c: NSColor, pad: CGFloat) {
+    /// `gone`: its worker's left the project, so it's gray, and its square only an outline.
+    func chipShape(_ r: NSRect, _ c: NSColor, gone: Bool, pad: CGFloat) {
+        let square = NSRect(x: r.minX + pad, y: r.midY - 4, width: 8, height: 8)
+        guard !gone else {
+            fill(r, Config.shared.theme.foreground.withAlphaComponent(0.07), radius: r.height / 2)
+            return stroke(square, WorkerTint.faded(c), radius: 2.5, width: 1.5)
+        }
         fill(r, c.withAlphaComponent(0.26), radius: r.height / 2)
-        fill(NSRect(x: r.minX + pad, y: r.midY - 4, width: 8, height: 8), c, radius: 2.5)
+        fill(square, c, radius: 2.5)
     }
 }
