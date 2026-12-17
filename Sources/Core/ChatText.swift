@@ -152,13 +152,14 @@ enum ChatText {
 
     /// The box's hint, for what's going on, as the Mac's: a worker's pane, Claude busy, a plan to answer. `about`: a worker's
     /// pill is in the box.
-    static func placeholder(worker: String?, menu: Bool, page: Bool = false, busy: Bool, waiting: Bool, awaitingPlan: Bool, about: Bool = false) -> String {
+    static func placeholder(worker: String?, menu: Bool, page: Bool = false, busy: Bool, waiting: Bool, awaitingPlan: Bool, about: Bool = false, codex: Bool = false) -> String {
         if page { return "Keys go to Claude Code's page above. Esc closes it" }
         if let w = worker { return "Message \(w) directly (usually you'd ask the Lead)…" }
         if menu { return "↑ ↓ to move, Return to pick, Esc to close Claude Code's menu" }
+        if busy, codex { return "Add to what Codex is doing…" }
         if busy { return waiting ? "Press ↑ to edit queued messages" : "Queue a message for when Claude stops…" }
         if awaitingPlan { return "Or reply: \"go\", \"keep it all here\"…" }
-        return about ? ChatFocus.placeholder : "Message Claude…"
+        return about ? ChatFocus.placeholder : codex ? "Message Codex…" : "Message Claude…"
     }
 
     // MARK: Turns: each of your messages and what came after it, until your next

@@ -49,6 +49,12 @@ extension CodexReader {
         check("codex: files changed, with their lines", tools(edits).prefix(2).map { "\($0.summary) +\($0.added) -\($0.removed)" } == ["Edit A.swift +2 -1", "Write B.swift +2 -0"], "\(tools(edits))")
         check("codex: turned down, a server's tool, a search", tools(edits).dropFirst(2).map(\.summary) == ["Bash: rm -r x", "Shop: find order", "WebSearch a b"]
               && tools(edits).dropFirst(2).map(\.failed) == [true, false, false] && tools(edits)[3].result == "3 items", "\(tools(edits).dropFirst(2))")
+        // On Windows: PowerShell's own switches, and paths from the folder it works in, however they're written.
+        let win = log([#"{"type":"session_meta","payload":{"id":"t","cwd":"C:\\w\\Shop","history_mode":"paginated"}}"#,
+                       item(#"{"type":"CommandExecution","id":"p1","command":["C:\\Program Files\\PowerShell\\7\\pwsh.exe","-NoProfile","-Command","git status"],"parsed_cmd":[{"type":"unknown","cmd":"git status"}],"status":"completed","aggregated_output":""}"#),
+                       item(#"{"type":"FileChange","id":"p2","changes":{"c:\\w\\shop\\src\\A.swift":{"type":"add","content":"a\n"}},"status":"completed"}"#),
+                       item(#"{"type":"ImageView","id":"p3","path":"file:///C:/w/Shop/a%20b.png"}"#)])
+        check("codex: on Windows", tools(win).map(\.summary) == ["Bash: git status", "Write src/A.swift", "Read a b.png"], "\(tools(win).map(\.summary))")
         // Stopped (nothing's left going), compacted, taken back.
         let stopped = log([meta, item(#"{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"one"}]}"#), sent(#"{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"sleep 9\"}","call_id":"z"}"#),
                            #"{"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}"#, item(#"{"type":"ContextCompaction","id":"k"}"#), #"{"type":"compacted","payload":{"message":""}}"#])

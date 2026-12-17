@@ -61,7 +61,7 @@ extension ChatController {
         if input.isEmpty {
             let hint = side != nil && workerName == nil ? "Ask another side question, or Esc to go back to the conversation"
                 : ChatText.placeholder(worker: workerName, menu: screenMenu != nil, page: page != nil, busy: busy != nil, waiting: !onTheirWay.waiting.isEmpty,
-                                       awaitingPlan: awaitingPlan, about: pill != nil)
+                                       awaitingPlan: awaitingPlan, about: pill != nil, codex: isCodex)
             let after = pill?.width ?? 0
             paint.label(hint, UIRect(x: tx + after, y: ty, width: width - after, height: lineH), pixels: px, color: ChatLook.dim)
         }
@@ -166,7 +166,8 @@ extension ChatController {
         hits.append(("attach", plus))
         x += 38 * s
         x += chip(paint, modelLabel, id: "model", x: x, bar: bar) + 8 * s
-        x += chip(paint, ChatLog.modeName(mode), id: "mode", x: x, bar: bar) + 14 * s
+        if !isCodex { x += chip(paint, ChatLog.modeName(mode), id: "mode", x: x, bar: bar) }
+        x += 14 * s
         // Usage, when Claude Code's status line shows it, as on the Mac: each a bar filled to its percentage, green, yellow
         // from 70% and red from 90%, with the number in the same color. Every figure fits before any is dropped: in a
         // narrow pane the 5h reset time goes first, then the bars get shorter, then they go, then the labels shorten, and
@@ -177,6 +178,7 @@ extension ChatController {
             if let v = u.context { parts.append(("Context", v)) }
             if let v = u.fiveHour { parts.append(("5h", v)) }
             if let v = u.week { parts.append(("Week", v)) }
+            if let v = u.month { parts.append(("Month", v)) }
             func named(_ label: String, _ short: Bool) -> String { short ? ["Context": "Ctx", "Week": "Wk"][label] ?? label : label }
             func extra(_ label: String, _ showReset: Bool) -> String { showReset && label == "5h" ? u.reset.map { " (\($0))" } ?? "" : "" }
             func partWidth(_ i: Int, _ p: (label: String, value: Int), _ showReset: Bool, _ barW: Float, _ short: Bool) -> Float {
@@ -401,6 +403,7 @@ extension ChatController {
     var commandList: [ChatComplete.Suggestion] {
         let home = ProcessInfo.processInfo.environment["USERPROFILE"] ?? NSHomeDirectory()
         let dir = pane?.terminal.cwd ?? home
+        if isCodex { return ChatComplete.codex }
         if let c = commandsCache, c.dir == dir, Date().timeIntervalSince(c.at) < 30 { return c.list }
         let own = ChatComplete.custom(commands: [(dir + "\\.claude\\commands", "project"), (home + "\\.claude\\commands", "user")],
                                       skills: [(dir + "\\.claude\\skills", "project"), (home + "\\.claude\\skills", "user")])
@@ -543,7 +546,7 @@ extension ChatController {
         case 0x26, 0x28:
             let up = vk == 0x26
             if input.moveLine(up ? -1 : 1, lines: lines, extend: shift) { edited = false; break }
-            if up, input.isEmpty, busy != nil, !onTheirWay.waiting.isEmpty { pullQueued(); return true }
+            if up, input.isEmpty, busy != nil, !isCodex, !onTheirWay.waiting.isEmpty { pullQueued(); return true }
             if !shift { history(up: up) }
             return true
         case 0x21: scroll(by: max(lastView - 60 * scale, 40)); return true

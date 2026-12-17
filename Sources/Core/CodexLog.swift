@@ -261,15 +261,26 @@ struct CodexReader {
 
     /// A path from the folder it works in, when it's in there.
     private func short(_ path: String) -> String {
-        let p = path.hasPrefix("file://") ? URL(string: path)?.path ?? path : path
-        return !cwd.isEmpty && p.hasPrefix(cwd + "/") ? String(p.dropFirst(cwd.count + 1)) : p
+        var p = path
+        if p.hasPrefix("file://") {
+            p = String(p.dropFirst(7))
+            p = p.removingPercentEncoding ?? p
+            // "file:///C:/work" is C:/work.
+            if p.hasPrefix("/"), FilePlaces.isWindows(String(p.dropFirst())) { p.removeFirst() }
+        }
+        guard !cwd.isEmpty, let inside = FilePlaces.inside(p, cwd), !inside.isEmpty else { return p }
+        return inside
     }
 
-    /// The command itself, out of the shell it was run through (["/bin/zsh", "-lc", "ls"] → "ls").
+    /// The command itself, out of the shell it was run through (["/bin/zsh", "-lc", "ls"], or PowerShell with its own
+    /// switches before "-Command", → "ls").
     static func command(_ v: Any?) -> String {
         if let s = v as? String { return s }
         guard let a = v as? [String], !a.isEmpty else { return "a command" }
-        if a.count == 3, a[1].hasPrefix("-"), a[1].hasSuffix("c") || a[1].lowercased() == "-command" { return a[2] }
+        if a.count >= 3 {
+            let flag = a[a.count - 2].lowercased()
+            if a.count == 3 && flag.hasPrefix("-") && flag.hasSuffix("c") || flag == "-command" || flag == "/c" { return a[a.count - 1] }
+        }
         return a.joined(separator: " ")
     }
 

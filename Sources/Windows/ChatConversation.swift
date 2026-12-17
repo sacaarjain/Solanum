@@ -127,7 +127,7 @@ extension ChatController {
         let from = max(0, count - shownCount)
         if items.isEmpty && question == nil && busy == nil && side == nil {
             let b = ChatBuilder(paint)
-            let h = b.wrapped("Claude Code is running in this tab. Type below to talk to it; Terminal, at the top right, shows its screen.",
+            let h = b.wrapped("\(agent.name) is running in this tab. Type below to talk to it; Terminal, at the top right, shows its screen.",
                               x: 0, y: 0, width: w, pixels: ChatLook.small * s, color: ChatLook.dim)
             placed.append(ChatPlaced(id: "intro", ops: b.ops, y: y, h: h))
             y += h + 16 * s
@@ -225,7 +225,7 @@ extension ChatController {
         if let q = question { ty = drawQuestion(q, b: tail, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s) + 14 * s }
         if let b = busy {
             spinnerAt = y + ty
-            tail.text(b, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s, pixels: ChatLook.body * s, color: ChatLook.claude)
+            tail.text(b, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s, pixels: ChatLook.body * s, color: isCodex ? ChatLook.dim : ChatLook.claude)
             ty += 26 * s
         }
         placed.append(ChatPlaced(id: "tail", ops: tail.ops, y: y, h: ty, threads: tail.threads))
@@ -435,6 +435,7 @@ extension ChatController {
 
     /// Claude's mark, by its message.
     private func mark(_ b: ChatBuilder, y: Float) {
+        if isCodex { return b.add(.mark(.codex, UIRect(x: 1 * b.s, y: y + 3 * b.s, width: 13 * b.s, height: 13 * b.s), alpha: 0.85)) }
         b.text("✻", x: 2 * b.s, y: y, width: 18 * b.s, pixels: 14 * b.s, flags: 1, color: ChatLook.claude)
     }
 
@@ -971,7 +972,7 @@ extension ChatController {
     /// until Claude Code moves on.
     private func drawQuestion(_ q: ChatAsk.Question, b: ChatBuilder, x: Float, y y0: Float, width w: Float) -> Float {
         let s = b.s, inner = w - 40 * s, mark = b.mark
-        let who = workerName ?? "Claude"
+        let who = workerName ?? agentName
         let answer = answering.flatMap { $0.question == q ? $0.answer : nil }
         // About one worker, going by its text: its chip over the rest, and its line beside the card.
         let about = questionWorker(q)
@@ -994,7 +995,7 @@ extension ChatController {
         let title: String
         if q.kind == .permission, let action = q.action { title = "\(who) wants to \(action)" }
         else if !q.title.isEmpty { title = q.title }
-        else { title = q.options.isEmpty ? "Claude Code is waiting for you in the terminal" : "\(who) is asking" }
+        else { title = q.options.isEmpty ? "\(agent.name) is waiting for you in the terminal" : "\(who) is asking" }
         if q.kind == .choice {
             // AskUserQuestion: who's asking, and its header chip, over the question.
             b.dot(AgentStatus.waiting.rgb, x: x + 20 * s, midY: y + 10 * s)
@@ -1027,7 +1028,7 @@ extension ChatController {
         if let answer {
             // Answered: what was picked, in place of the options, until Claude Code moves on.
             let bw = b.badge(answer, glyph: 0xE73E, color: TerminalPalette.accent, x: x + 20 * s, y: y + 2 * s, maxWidth: inner)
-            b.text("Sent to Claude Code", x: x + 30 * s + bw, y: y + 2 * s, width: max(0, inner - bw - 10 * s), pixels: ChatLook.small * s, color: ChatLook.dim)
+            b.text("Sent to \(agent.name)", x: x + 30 * s + bw, y: y + 2 * s, width: max(0, inner - bw - 10 * s), pixels: ChatLook.small * s, color: ChatLook.dim)
             return card(y + 40 * s)
         }
         if q.options.isEmpty {
@@ -1107,7 +1108,7 @@ extension ChatController {
     func answered(_ key: String) {
         guard let q = question, let o = q.options.first(where: { $0.key == key }) else { return }
         let picked = q.kind == .permission ? ChatCards.shortLabel(o.label) : o.label
-        let who = workerName ?? "Claude"
+        let who = workerName ?? agentName
         var about = q.kind == .permission ? q.action.map { "\(who) wanted to \($0)" } ?? q.title : q.title.isEmpty ? "\(who) asked" : q.title
         if let code = q.code.first, q.kind == .permission { about += ": " + code }
         let line = ChatSettled(id: (settled.last?.id ?? 0) + 1, answer: picked, about: about, after: items.last?.id)

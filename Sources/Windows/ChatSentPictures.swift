@@ -58,13 +58,21 @@ extension ChatController {
                 turningSolid[item.id] = now
                 continue
             }
+            // Several that waited in Codex go in as one.
+            if isCodex, pending.count > 1, case .user(let t) = item.kind, let n = (2...pending.count).first(where: { n in
+                ChatLog.sameMessage(pending.prefix(n).map(\.text).joined(separator: "\n"), t) }) {
+                pending.removeFirst(n)
+                turningSolid[item.id] = now
+                continue
+            }
             guard case .user(let t) = item.kind, let i = pending.firstIndex(where: { ChatLog.sameMessage($0.text, t) }) else { continue }
             pending.remove(at: i)
             turningSolid[item.id] = now
         }
         // One that hasn't turned up in Claude Code's queue or its transcript within a minute isn't coming.
         for i in pending.indices where queued.contains(where: { ChatLog.sameMessage($0, pending[i].text) }) { pending[i].seenQueued = now }
-        pending.removeAll { now.timeIntervalSince(max($0.at, $0.seenQueued ?? $0.at)) > 60 }
+        // (What waits in Codex isn't in its records until it's taken: it waits here as long as Codex works.)
+        pending.removeAll { !(isCodex && $0.queued && busy != nil) && now.timeIntervalSince(max($0.at, $0.seenQueued ?? $0.at)) > 60 }
         if !turningSolid.isEmpty { animateMessages() }
     }
 
