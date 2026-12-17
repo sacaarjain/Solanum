@@ -922,7 +922,7 @@ final class TerminalWindow {
         }
         endSlide(at: left.isVisible ? 1 : 0)
         if left.isVisible {
-            if let pinned = left.pinned { left.tree.setRoot(pinned) } else { followTerminalFolder() }
+            if let stays = left.stays { left.tree.setRoot(stays) } else { followTerminalFolder() }
         }
     }
 
@@ -1276,6 +1276,8 @@ final class TerminalWindow {
     }
 
     private func detailsChanged() {
+        ProjectPlaces.mayHaveChanged()
+        settlePicks()
         followTerminalFolder()
         if !panes.isEmpty {
             _ = wide(activePane.tabTitle + " — Solanum").withUnsafeBufferPointer { SetWindowTextW(hwnd, $0.baseAddress) }
@@ -1499,11 +1501,11 @@ final class TerminalWindow {
         func home(_ p: TerminalPane) -> String? { p.sshArguments != nil ? p.remote?.home : ProcessInfo.userFolder }
         if !panes.isEmpty {
             let l = leftActivePane
-            chrome.folder = folder(l)
+            chrome.folder = l.pickedFolder ?? folder(l)
             chrome.home = home(l)
             chrome.sshHost = l.sshHost
             if let r = rightActivePane {
-                chrome.rightFolder = folder(r)
+                chrome.rightFolder = r.pickedFolder ?? folder(r)
                 chrome.rightHome = home(r)
                 chrome.rightSSHHost = r.sshHost
             }
@@ -1943,6 +1945,7 @@ final class TerminalWindow {
             visiblePanes.forEach { $0.mouseLeftBoxes() }
             edgeStrip.leave()
             agentRail.leave()
+            _ = [left.tabs.point(nil), right.tabs.point(nil)]
             invalidate()
             if !panes.isEmpty { leaveEditors() }
             return 0
@@ -2036,7 +2039,7 @@ final class TerminalWindow {
                 if !TerminalPalette.stepFade() { KillTimer(hwnd, Self.themeTimer) }
                 invalidate()
             } else if wParam == WPARAM(Self.promptPanelTimer) {
-                let more = promptPanel.tick(), gliding = left.tickSwitch(), sliding = edgeStrip.tick()
+                let more = promptPanel.tick(), gliding = [left.tickSwitch(), left.tabs.tick(), right.tabs.tick()].contains(true), sliding = edgeStrip.tick()
                 if !agentsPill.tick() && !more && !gliding && !sliding { KillTimer(hwnd, Self.promptPanelTimer) }
                 invalidate()
             } else if wParam == WPARAM(Self.readingTimer) {
@@ -2385,6 +2388,10 @@ final class TerminalWindow {
         }
         if menu == nil, palette == nil, dialog == nil, left.isVisible, left.mode == .agents, agentRail.contains(x: px, y: py) {
             SetCursor(LoadCursorW(nil, agentRail.wantsHand(x: px, y: py) ? Win.handCursor : Win.arrowCursor))
+            return 1
+        }
+        if menu == nil, palette == nil, part == .leftSidebar || part == .rightSidebar, (part == .leftSidebar ? left : right).tabs.wantsHand(x: px, y: py) {
+            SetCursor(LoadCursorW(nil, Win.handCursor))
             return 1
         }
         // What's on top decides, not what's under it: a menu shows the arrow; the palette, the I-beam over the field it's
@@ -2988,7 +2995,7 @@ final class TerminalWindow {
     }
 
     private func sidebarLayout(_ sidebar: FileSidebar) -> SidebarLayout {
-        SidebarLayout(area: sidebar === left ? leftSidebarArea : layout.rightSidebar, scale: scale)
+        SidebarLayout(area: sidebar === left ? leftSidebarArea : layout.rightSidebar, scale: scale, tabsHeight: sidebar.tabs.shows ? FilesTabs.height : 0)
     }
 
     private func drawSidebars(on target: Canvas, layout l: WindowLayout) {
@@ -2999,10 +3006,12 @@ final class TerminalWindow {
             let folder = pane?.terminal.cwd, remoteHome = pane?.remote?.home, sshHost = pane?.sshHost, status = pane?.remoteStatus
             sol_canvas_push_clip(target.raw, visible.x, visible.y, visible.width, visible.height)
             let onHost = sidebar.tree.root.map(AnyPath.isUnix) ?? false
-            let showsStatus = sidebar.pinned == nil && status != nil
+            let showsStatus = sidebar.stays == nil && status != nil
+            if let pane { settleTabs(sidebar, pane) }
             // Moved to another folder: its git letters come at once rather than at the next look.
             if sidebar.tree.root != sidebar.gitRoot && !sidebar.gitRunning { refreshSidebarGit(sidebar) }
-            var view = SidebarView(canvas: target, sidebar: sidebar, layout: SidebarLayout(area: area, scale: scale), terminalFolder: folder,
+            var view = SidebarView(canvas: target, sidebar: sidebar,
+                                   layout: SidebarLayout(area: area, scale: scale, tabsHeight: sidebar.tabs.shows ? FilesTabs.height : 0), terminalFolder: folder,
                                    home: onHost ? remoteHome : home, host: onHost || showsStatus ? sshHost : nil, status: showsStatus ? status : nil)
             view.tabName = pane?.customTitle
             if case .sidebarTab(let id, let isLeft)? = naming?.target, isLeft == (sidebar === left), id == pane?.id {
@@ -3058,7 +3067,7 @@ final class TerminalWindow {
     /// Shows the terminal's folder in the sidebars that aren't pinned.
     private func followTerminalFolder() {
         guard !panes.isEmpty else { return }
-        for sidebar in [left, right] where sidebar.isVisible && sidebar.pinned == nil && (sidebar === left || rightIsShowing) {
+        for sidebar in [left, right] where sidebar.isVisible && sidebar.stays == nil && (sidebar === left || rightIsShowing) {
             // Over ssh, the host's folder once the sidebar's connection is up; this machine's otherwise.
             let pane = self.pane(for: sidebar)
             let local = pane.sshArguments == nil ? pane.terminal.cwd ?? ProcessInfo.processInfo.environment["USERPROFILE"] : nil
@@ -3080,6 +3089,7 @@ final class TerminalWindow {
         if minimized { return AppSettings.shared.reloadIfChanged() }
         for sidebar in [left, right] where sidebar.isVisible {
             sidebar.tree.refresh()
+            leaveGoneFolder(sidebar)
             refreshSidebarGit(sidebar)
             // Repositories' pills on their folders are off for now, as on the Mac (see `sidebarRepoPills`).
             refreshSidebarRepos(sidebar)
@@ -3144,12 +3154,16 @@ final class TerminalWindow {
     }
 
     private func saveSidebarPlace(to pane: TerminalPane) {
-        pane.sidebarPlace = SidebarPlace(tree: left.tree.place, pinned: left.pinned, followed: left.followed, mode: left.mode)
+        // On someone else's files for now: it's the tab's own place that's kept, with what's been opened since.
+        var tree = left.beforePick ?? left.tree.place
+        tree.expanded = left.tree.expanded
+        pane.sidebarPlace = SidebarPlace(tree: tree, pinned: left.pinned, followed: left.followed, mode: left.mode)
     }
 
     /// Puts the left sidebar where this tab had it. A tab that hasn't had it yet starts unpinned, following its terminal,
     /// on Files or Agents as the sidebar is (its own once it's left).
     private func restoreSidebarPlace(from pane: TerminalPane) {
+        (left.picked, left.beforePick) = (nil, nil)
         guard let place = pane.sidebarPlace else {
             left.pinned = nil
             left.followed = nil
@@ -3164,7 +3178,150 @@ final class TerminalWindow {
 
     /// A tab's chat was filtered to a worker (ChatController.focus), or to everyone again: its Files side and folder path
     /// go along.
-    func followChat(_ pane: TerminalPane) {}
+    func followChat(_ pane: TerminalPane) {
+        guard visiblePanes.contains(where: { $0 === pane }) else { return }
+        goToChatsPlace(pane)
+        filesChanged()
+    }
+
+    // MARK: Whose files show (FilesTabs)
+
+    /// The project a tab's in, for whose files its sidebar can show: not over ssh, whose folders are the host's.
+    private func project(of pane: TerminalPane) -> ProjectInfo? {
+        pane.sshArguments == nil ? ProjectBook.project(of: pane) ?? ProjectBook.project(for: pane.group) : nil
+    }
+
+    /// The tab each column last showed, for whose files show to start from its own on going to another.
+    private var pickTabs: [Int: UInt] = [:]
+
+    /// A tab just gone to shows its own files, or those of the worker its chat is filtered to; and each sidebar shows those
+    /// its tab has picked.
+    private func settlePicks() {
+        guard !panes.isEmpty else { return }
+        for pane in visiblePanes where pickTabs[isSplit ? pane.column : 0] != pane.id {
+            pickTabs[isSplit ? pane.column : 0] = pane.id
+            pane.pickedFolder = nil
+            goToChatsPlace(pane)
+        }
+        if !isSplit { pickTabs[1] = nil }
+        showPick(left)
+        if rightIsShowing { showPick(right) }
+        // A folder just picked: its branch.
+        for pane in visiblePanes where pane.pickedGit.map({ $0.key == nil }) == true { refreshGit(pane) }
+    }
+
+    /// The sidebar on the folder its tab has picked, or back on the tab's own (its pin's, else the terminal's).
+    private func showPick(_ sidebar: FileSidebar) {
+        // (Between tabs, it's still the last one's: the next one's place comes first.)
+        guard sidebar !== left || leftOwner === leftActivePane else { return }
+        let want = pane(for: sidebar).pickedFolder
+        guard want != sidebar.picked else { return }
+        if sidebar.picked == nil { sidebar.beforePick = sidebar.tree.place }
+        sidebar.picked = want
+        if let want { return sidebar.tree.setRoot(want) }
+        sidebar.beforePick = nil
+        sidebar.followed = nil
+        if let pinned = sidebar.pinned { sidebar.tree.setRoot(pinned) } else { followTerminalFolder() }
+    }
+
+    /// A tab's pick changed: its sidebar, the folder path and the branch go there.
+    private func filesChanged() {
+        settlePicks()
+        followTerminalFolder()
+        invalidate()
+    }
+
+    /// To the folder of the worker `pane`'s chat is filtered to, or with everyone back to the tab's own.
+    private func goToChatsPlace(_ pane: TerminalPane) {
+        guard let name = pane.chat.focus, let p = project(of: pane), let cwd = pane.terminal.cwd else { pane.pickedFolder = nil; return }
+        let places = ProjectPlaces.of(p)
+        guard let to = places.firstIndex(where: { $0.name == name }) else { pane.pickedFolder = nil; return }
+        // Where it was when last asked, meanwhile.
+        if let had = pane.chatsPlace, had.worker == name, had.from == cwd { pane.pickedFolder = had.folder }
+        let before = pane.pickedFolder
+        var later = false
+        counterpart(of: cwd, in: places, to: to) { [weak self, weak pane] there in
+            guard let pane, pane.chat.focus == name, pane.terminal.cwd == cwd else { return }
+            let folder = FilePlaces.key(there) == FilePlaces.key(ProjectPlaces.long(cwd)) ? nil : there
+            pane.chatsPlace = (name, cwd, folder)
+            // (Not over a tab picked in Files since.)
+            guard pane.pickedFolder == before, folder != before else { return }
+            pane.pickedFolder = folder
+            if later { self?.filesChanged() }
+        }
+        later = true
+    }
+
+    /// The same folder in another of the places, looked for off the window's thread (at once for a place's top folder).
+    private func counterpart(of path: String, in places: [FilePlace], to i: Int, then: @escaping (String) -> Void) {
+        let path = ProjectPlaces.long(path)
+        guard let at = FilePlaces.owner(of: path, in: places), FilePlaces.inside(path, places[at].folder) != "" else {
+            return then(FilePlaces.counterpart(of: path, in: places, to: i) { _ in false })
+        }
+        startThread { [weak self] in
+            let there = FilePlaces.counterpart(of: path, in: places, to: i) { p in
+                var folder: ObjCBool = false
+                return FileManager.default.fileExists(atPath: p, isDirectory: &folder) && folder.boolValue
+            }
+            self?.runOnWindowThread { then(there) }
+        }
+    }
+
+    /// A tab of Files' clicked: the folder shown, as it is in that one's, with the same folders open in it. The terminal's own
+    /// folder is followed as ever; another's shows until you go back, or to another tab.
+    private func showFiles(of i: Int, _ sidebar: FileSidebar) {
+        let places = sidebar.tabs.places, pane = self.pane(for: sidebar)
+        guard places.indices.contains(i), i != sidebar.tabs.current else { return }
+        let from = sidebar.tabs.current, root = sidebar.tree.root
+        let go = { [weak self, weak sidebar, weak pane] (folder: String) in
+            guard let self, let sidebar, let pane, self.pane(for: sidebar) === pane, sidebar.tree.root == root else { return }
+            if let from { sidebar.tree.expand(FilePlaces.moved(Set(sidebar.tree.expanded.map(ProjectPlaces.long)), in: places, from: from, to: i)) }
+            let own = pane.terminal.cwd.map { FilePlaces.key(ProjectPlaces.long($0)) == FilePlaces.key(folder) } ?? false
+            if own, sidebar.picked == nil, sidebar.pinned != nil { return self.unpin(sidebar) }
+            // (Gone up from it by hand, and not picked: back to it.)
+            if own, sidebar.picked == nil { sidebar.followed = nil }
+            pane.pickedFolder = own ? nil : folder
+            self.filesChanged()
+        }
+        if let root, from != nil { counterpart(of: root, in: places, to: i, then: go) } else { go(places[i].folder) }
+    }
+
+    /// The list at the end of the tabs' row.
+    private func listFiles(_ sidebar: FileSidebar) {
+        let l = sidebarLayout(sidebar), tabs = sidebar.tabs
+        let items = tabs.listItems { [weak self, weak sidebar] i in if let sidebar { self?.showFiles(of: i, sidebar) } }
+        openMenu(items, x: l.area.x + 8 * scale, y: l.tabs.y + 28 * scale, above: false, search: tabs.places.count > 8 ? "Search" : nil, minWidth: l.area.width - 16 * scale)
+        tabs.listOpen = true
+        menu?.onClose = { [weak tabs] in tabs?.listOpen = false }
+    }
+
+    /// The tabs over a sidebar's tree say whose its folder is: the project's places, and where the tree is in them.
+    private func settleTabs(_ sidebar: FileSidebar, _ pane: TerminalPane) {
+        let local = sidebar.tree.root.map { !AnyPath.isUnix($0) } ?? false
+        let places = local ? project(of: pane).map(ProjectPlaces.of) ?? [] : []
+        if places.isEmpty, sidebar.tabs.places.isEmpty { return }
+        let seen = sidebar !== left || left.mode == .files
+        sidebar.tabs.show(places, root: sidebar.tree.root, home: ProcessInfo.userFolder, glides: seen && sidebar.tabs.shows && animatesSidebars)
+        if sidebar.tabs.isGliding { _ = SetTimer(hwnd, Self.promptPanelTimer, 16, nil) }
+    }
+
+    /// The folder shown is gone (a worker merged or discarded, its worktree removed): back to the tab's own.
+    private func leaveGoneFolder(_ sidebar: FileSidebar) {
+        guard sidebar.tree.rootFailed, let root = sidebar.tree.root, !AnyPath.isUnix(root), sidebar.stays != nil,
+              sidebar.tabs.current != nil || root.lowercased().contains("\\.claude\\worktrees\\") else { return }
+        startThread { [weak self, weak sidebar] in
+            guard !FileManager.default.fileExists(atPath: root) else { return }
+            self?.runOnWindowThread {
+                guard let self, let sidebar, sidebar.tree.root == root else { return }
+                if sidebar.picked != nil {
+                    self.pane(for: sidebar).pickedFolder = nil
+                    self.filesChanged()
+                } else {
+                    self.unpin(sidebar)
+                }
+            }
+        }
+    }
 
     /// Files or Agents picked on the left sidebar's switch (shown, if it was hidden): kept with the tab it shows.
     func setSidebarMode(_ mode: SidebarMode) {
@@ -3203,7 +3360,8 @@ final class TerminalWindow {
             layoutChanged()
         }
         if sidebar.isVisible {
-            if let pinned = sidebar.pinned { sidebar.tree.setRoot(pinned) } else { followTerminalFolder() }
+            settlePicks()
+            if let stays = sidebar.stays { sidebar.tree.setRoot(stays) } else { followTerminalFolder() }
             sidebar.tree.refresh()
         }
         saveSidebarSettings()
@@ -3220,13 +3378,33 @@ final class TerminalWindow {
 
     private func togglePin(_ sidebar: FileSidebar) {
         if !sidebar.isVisible { toggleSidebar(sidebar) }
-        sidebar.pinned = sidebar.pinned == nil ? sidebar.tree.root : nil
-        // Unpinned, it goes back to wherever the terminal has got to.
-        if sidebar.pinned == nil { sidebar.followed = nil }
+        // On a folder picked for now, pinning keeps it there.
+        guard sidebar.picked != nil || sidebar.pinned == nil else { return unpin(sidebar) }
+        sidebar.pinned = sidebar.tree.root
+        dropPick(sidebar)
         followTerminalFolder()
         invalidate()
         // A pin is kept at once, not at the next half-minute's save.
         autosave()
+    }
+
+    /// Back to wherever the terminal has got to.
+    private func unpin(_ sidebar: FileSidebar) {
+        sidebar.pinned = nil
+        sidebar.followed = nil
+        dropPick(sidebar)
+        followTerminalFolder()
+        invalidate()
+        autosave()
+    }
+
+    /// Pinned (or unpinned) by hand: whose files were picked no longer matters.
+    private func dropPick(_ sidebar: FileSidebar) {
+        (sidebar.picked, sidebar.beforePick) = (nil, nil)
+        let pane = self.pane(for: sidebar)
+        guard pane.pickedFolder != nil else { return }
+        pane.pickedFolder = nil
+        refreshGit(pane)
     }
 
     private func toggleHidden(_ sidebar: FileSidebar) {
@@ -3576,6 +3754,7 @@ final class TerminalWindow {
         if terminalHasMouse { return false }
         guard part == .leftSidebar || part == .rightSidebar else {
             agentRail.leave()
+            if [left.tabs.point(nil), right.tabs.point(nil)].contains(true) { invalidate() }
             if left.hoveredSwitch { left.hoveredSwitch = false; invalidate() }
             if left.hoveredRow != nil || right.hoveredRow != nil || left.hoveredButton != nil || right.hoveredButton != nil || left.hoveredTitle || right.hoveredTitle {
                 [left, right].forEach { $0.hoveredRow = nil; $0.hoveredButton = nil; $0.hoveredTitle = false }
@@ -3596,10 +3775,17 @@ final class TerminalWindow {
             if left.mode == .agents, !l.title.contains(x, y) {
                 if message == Win.WM_MOUSEMOVE { setHovered(part, nonClient: false) }
                 if left.hoveredTitle { left.hoveredTitle = false; invalidate() }
+                _ = left.tabs.point(nil)
                 _ = agentRail.mouse(message, x: x, y: y)
                 return true
             }
             agentRail.leave()
+        }
+        // Whose files: a tab of those, or the list of them.
+        if sidebar.tabs.point((x, y)) { invalidate() }
+        if message == Win.WM_LBUTTONUP, let press = sidebar.tabs.press(x: x, y: y) {
+            if case .place(let i) = press { showFiles(of: i, sidebar) } else { listFiles(sidebar) }
+            return true
         }
         let button = SidebarButton.allCases.first { l.button($0.rawValue).contains(x, y) }
         let visible = l.visibleRow(atY: y)
@@ -3714,16 +3900,21 @@ final class TerminalWindow {
     // MARK: - Git
 
     /// Where a tab's git commands run: its folder here, or over ssh the host's, once the sidebar's connection is up.
-    /// Outside a repository with only one inside, that one, which the status bar follows.
+    /// Outside a repository with only one inside, that one, which the status bar follows. Whose files were picked in the
+    /// sidebar, if they were (`pickedFolder`).
     private func gitPlace(for pane: TerminalPane, top: Bool = false) -> GitPlace? {
         guard let folder = folderPlace(for: pane) else { return nil }
-        if let following = pane.gitFollowing { return GitPlace(dir: following, remote: folder.remote) }
-        guard top, let root = pane.git?.root else { return folder }
+        if let following = pane.shownGit.following { return GitPlace(dir: following, remote: folder.remote) }
+        guard top, let root = pane.shownGit.info?.root else { return folder }
         return GitPlace(dir: folder.localPath(root), remote: folder.remote)
     }
 
-    /// The tab's own folder, as git's commands are given it.
+    /// The folder the tab shows (the one picked, else its own), as git's commands are given it.
     private func folderPlace(for pane: TerminalPane) -> GitPlace? {
+        pane.pickedFolder.map { GitPlace(dir: $0, remote: nil) } ?? ownFolderPlace(for: pane)
+    }
+
+    private func ownFolderPlace(for pane: TerminalPane) -> GitPlace? {
         if pane.sshArguments != nil {
             guard let r = pane.remote, r.state == .ready, let dir = pane.remoteTerminalFolder ?? r.home else { return nil }
             return GitPlace(dir: dir, remote: r)
@@ -3732,71 +3923,87 @@ final class TerminalWindow {
         return GitPlace(dir: dir, remote: nil)
     }
 
-    /// Reads the tab's repository state again, at most every few seconds unless `now`.
+    /// Reads the tab's repository state again, at most every few seconds unless `now`: its own folder's, which the Agents side
+    /// and its chat say, and that of the folder picked in its place, which the status bar does.
     private func refreshGit(_ pane: TerminalPane, now: Bool = false) {
-        guard let folder = folderPlace(for: pane) else {
-            if pane.git != nil || !pane.gitRepos.isEmpty { pane.git = nil; pane.gitRepos = []; invalidate() }
-            pane.gitKey = nil
-            pane.gitFollowing = nil
+        refreshGit(pane, pane.ownGit, ownFolderPlace(for: pane), now: now)
+        if let picked = pane.pickedGit { refreshGit(pane, picked, folderPlace(for: pane), now: now) }
+    }
+
+    private func refreshGit(_ pane: TerminalPane, _ g: TabGit, _ folder: GitPlace?, now: Bool) {
+        guard let folder else {
+            if g.info != nil || !g.repos.isEmpty { g.info = nil; g.repos = []; invalidate() }
+            g.key = nil
+            g.following = nil
             return
         }
-        if folder.key != pane.gitKey {
-            pane.gitKey = folder.key
-            pane.git = nil
-            pane.gitFollowing = nil
-            pane.gitRepos = []
-            pane.gitCheckedAt = .distantPast
+        if folder.key != g.key {
+            g.key = folder.key
+            // A folder picked says what was last known of it until it's read.
+            g.info = g === pane.ownGit ? nil : lastGit[folder.key]
+            g.following = nil
+            g.repos = []
+            g.checkedAt = .distantPast
         }
-        guard now || Date().timeIntervalSince(pane.gitCheckedAt) > 4 else { return }
-        pane.gitCheckedAt = Date()
-        let key = folder.key, following = pane.gitFollowing
+        guard now || Date().timeIntervalSince(g.checkedAt) > 4 else { return }
+        g.checkedAt = Date()
+        let key = folder.key, following = g.following
         let place = following.map { GitPlace(dir: $0, remote: folder.remote) } ?? folder
         place.run(GitInfo.statusScript, timeout: 15) { [weak self, weak pane] status, out, _ in
             let info = status == 0 ? GitInfo(statusOutput: out) : nil
             self?.runOnWindowThread {
-                guard let self, let pane, pane.gitKey == key, pane.gitFollowing == following else { return }
+                guard let self, let pane, g === pane.ownGit || g === pane.pickedGit, g.key == key, g.following == following else { return }
                 if info == nil {
                     if following != nil {
                         // The repository it followed is gone: back to the folder.
-                        pane.gitFollowing = nil
-                        pane.git = nil
+                        g.following = nil
+                        g.info = nil
                         self.invalidate()
-                        return self.refreshGit(pane, now: true)
+                        return self.refreshGit(pane, g, folder, now: true)
                     }
-                    self.lookInside(pane, folder)
-                } else if following == nil, !pane.gitRepos.isEmpty {
-                    pane.gitRepos = []
+                    self.lookInside(pane, g, folder)
+                } else if following == nil, !g.repos.isEmpty {
+                    g.repos = []
                     self.invalidate()
                 } else if following != nil {
                     // Still the only one inside? (Looked at again at most every half a minute.)
-                    self.lookInside(pane, folder)
+                    self.lookInside(pane, g, folder)
                 }
-                guard info != pane.git else { return }
-                pane.git = info
+                if following == nil, !folder.onHost {
+                    if self.lastGit.count > 200 { self.lastGit = [:] }
+                    self.lastGit[key] = info
+                }
+                guard info != g.info else { return }
+                // On another branch: the project's worktrees say so too.
+                if let was = g.info?.branch, was != info?.branch, let p = self.project(of: pane) { WorktreesRead.outOfDate(p.folder) }
+                g.info = info
+                ProjectPlaces.mayHaveChanged()
                 self.invalidate()
             }
         }
     }
+    /// What each folder on this PC was last known to be, by its place's key.
+    private var lastGit: [String: GitInfo] = [:]
 
     /// Outside a repository: the repositories inside the folder (looked for again every half a minute). One, the bar
     /// follows as if the folder were it; more, the bar lists.
-    private func lookInside(_ pane: TerminalPane, _ folder: GitPlace) {
-        let following = pane.gitFollowing
+    private func lookInside(_ pane: TerminalPane, _ g: TabGit, _ folder: GitPlace) {
+        let following = g.following
         RepoScanner.scan(folder, maxAge: 30, post: { [weak self] in self?.runOnWindowThread($0) }) { [weak self, weak pane] found in
-            guard let self, let pane, pane.gitKey == folder.key, pane.gitFollowing == following else { return }
+            guard let self, let pane, g === pane.ownGit || g === pane.pickedGit, g.key == folder.key, g.following == following else { return }
             let repos = found.filter { !$0.linked }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             if repos.count == 1 {
-                guard pane.gitFollowing != repos[0].path else { return }
-                pane.gitRepos = []
-                pane.gitFollowing = repos[0].path
-                pane.git = nil
-                self.refreshGit(pane, now: true)
+                guard g.following != repos[0].path else { return }
+                g.repos = []
+                g.following = repos[0].path
+                g.info = nil
+                self.refreshGit(pane, g, folder, now: true)
             } else {
                 // None, or more than one now: the bar lists them rather than following one.
-                guard pane.gitFollowing != nil || repos != pane.gitRepos else { return }
-                pane.gitFollowing = nil
-                pane.git = nil
-                pane.gitRepos = repos
+                guard g.following != nil || repos != g.repos else { return }
+                g.following = nil
+                g.info = nil
+                g.repos = repos
                 self.invalidate()
             }
         }
@@ -3804,11 +4011,11 @@ final class TerminalWindow {
 
     /// The repositories inside the tab's folder, each with its branch and changes: picking one opens its Git Changes.
     private func showRepos(for pane: TerminalPane, at spot: UIRect) {
-        guard let folder = folderPlace(for: pane), !pane.gitRepos.isEmpty else { return }
+        guard let folder = folderPlace(for: pane), !pane.shownGit.repos.isEmpty else { return }
         var items = [MenuItem.header("Repositories in " + AnyPath.name(folder.dir))]
         let sep = folder.onHost ? "/" : "\\"
         let prefix = folder.dir.hasSuffix(sep) ? folder.dir : folder.dir + sep
-        for repo in pane.gitRepos {
+        for repo in pane.shownGit.repos {
             var detail = repo.branch
             if let c = repo.changes, c > 0 { detail += " \u{00B7} \(c) changed" }
             let shown = repo.path.hasPrefix(prefix) ? String(repo.path.dropFirst(prefix.count)) : repo.name
@@ -3835,12 +4042,13 @@ final class TerminalWindow {
     /// to run it in the terminal, where a password or passphrase can be typed.
     private func performGit(_ label: String, _ script: String, typed: String, for pane: TerminalPane, recover: ((String) -> Bool)? = nil) {
         guard let place = gitPlace(for: pane) else { return fileProblem() }
-        pane.gitBusy = label
+        let g = pane.shownGit
+        g.busy = label
         invalidate()
         place.run(script, timeout: 300, errors: true) { [weak self, weak pane] status, out, err in
             self?.runOnWindowThread {
                 guard let self, let pane else { return }
-                pane.gitBusy = nil
+                g.busy = nil
                 self.refreshGit(pane, now: true)
                 pane.panel?.reload()
                 guard status != 0 else { return self.invalidate() }
@@ -3878,11 +4086,16 @@ final class TerminalWindow {
         items.append(.separator)
         if let typed {
             let lock = GitInfo.leftoverLock(in: output)
-            items.append(MenuItem(title: lock == nil ? "Run in Terminal" : "Remove the Lock in Terminal") { [weak pane] in
+            items.append(MenuItem(title: lock == nil ? "Run in Terminal" : "Remove the Lock in Terminal") { [weak self, weak pane] in
                 // Removing a lock is only safe if no other git is running there, so that one waits for Enter.
-                guard let pane else { return }
-                let shell = pane.sshArguments == nil ? pane.shell : nil, steps = typed.components(separatedBy: " && ")
-                _ = pane.typeCommand(Self.chained((lock.map { [Self.removeFile($0, shell: shell)] } ?? []) + steps, shell: shell))
+                guard let self, let pane else { return }
+                // About a folder picked in the sidebar: in a tab there, as this one's shell is somewhere else.
+                let there = pane.pickedFolder
+                if let there, !self.addPane(cwd: there, column: pane.column) { return }
+                let to = there == nil ? pane : self.activePane
+                let shell = to.sshArguments == nil ? to.shell : nil, steps = typed.components(separatedBy: " && ")
+                let command = Self.chained((lock.map { [Self.removeFile($0, shell: shell)] } ?? []) + steps, shell: shell)
+                if there == nil { _ = to.typeCommand(command) } else { to.pendingCommand = command }
             })
         }
         items.append(MenuItem(title: "OK") {})
@@ -3893,19 +4106,20 @@ final class TerminalWindow {
     /// A tab's git state for the status bar: its repository's (with the folder's name when it's one inside the tab's
     /// folder), or how many repositories are inside.
     private func gitBadge(_ pane: TerminalPane) -> GitBadge? {
-        if let info = pane.git {
-            var b = GitBadge(info, busy: pane.gitBusy)
-            b.folder = pane.gitFollowing.map(AnyPath.name)
+        let g = pane.shownGit
+        if let info = g.info {
+            var b = GitBadge(info, busy: g.busy)
+            b.folder = g.following.map(AnyPath.name)
             return b
         }
-        return pane.gitRepos.count > 1 ? GitBadge(repos: pane.gitRepos.count) : nil
+        return g.repos.count > 1 ? GitBadge(repos: g.repos.count) : nil
     }
 
     private func gitClick(_ part: GitPart, at spot: UIRect) {
         gitMenuAnchor = spot
         let pane = activePane
         if part == .repos { return showRepos(for: pane, at: spot) }
-        guard let info = pane.git else { return }
+        guard let info = pane.shownGit.info else { return }
         switch part {
         case .repos: break
         case .branch: showBranches(for: pane)
@@ -3956,7 +4170,7 @@ final class TerminalWindow {
 
     /// The branches, most recently committed to first, in the palette; picking one switches to it.
     private func showBranches(for pane: TerminalPane) {
-        guard let place = gitPlace(for: pane), let info = pane.git else { return }
+        guard let place = gitPlace(for: pane), let info = pane.shownGit.info else { return }
         place.run(GitBranch.script, timeout: 20) { [weak self, weak pane] status, out, _ in
             let branches = status == 0 ? GitBranch.parse(out) : []
             self?.runOnWindowThread {
@@ -4013,7 +4227,7 @@ final class TerminalWindow {
 
     /// Asks for a new branch's name in the palette: Enter creates it from here and switches to it.
     private func askForBranchName(for pane: TerminalPane) {
-        let from = pane.git?.branch ?? "HEAD"
+        let from = pane.shownGit.info?.branch ?? "HEAD"
         palette = PaletteModel(query: "", placeholder: "New branch name, from \(from)", icon: 0xE8AB, emptyMessage: "Type the new branch's name") { [weak self, weak pane] typed in
             let name = typed.trimmingCharacters(in: .whitespaces)
             guard !name.isEmpty, let pane else { return [] }
@@ -4104,6 +4318,11 @@ final class TerminalWindow {
         let pane = target ?? activePane, ext = WindowsExtensions.webPages
         guard WindowsExtensions.isInstalled(ext.id) else { return showExtensions() }
         if let open = pane.editors.first(where: { $0.key == ext.id })?.panel as? WebPagesPanel {
+            // An agent's page stays what it is: a site of the user's opens beside it, in a tab of its own, as on the Mac.
+            if let site, let use = open.agentUse, use.site != site, WebPagesPanel.starting == nil {
+                openWebPagesInOwnTab(site: site)
+                return
+            }
             if focus { _ = focusEditor(ext.id, in: pane) }
             if let site { open.show(site) }
             return
@@ -4421,6 +4640,7 @@ final class TerminalWindow {
 
     /// A project's facts changed: the tab strip again.
     func projectsChanged() {
+        ProjectPlaces.mayHaveChanged()
         settleTabScroll(showingActive: false)
         invalidate()
     }
@@ -5528,13 +5748,25 @@ final class TerminalWindow {
     /// The tab (by its pane's id) the Send to Chat menu's highlighted chat is in, marked in the tab strip.
     var sendTargetPane: UInt?
 
+    /// `question` for the Claude Code in `pane`: into its message box, not sent, or on the clipboard (with a card saying so)
+    /// while that isn't there. With none running, one's started in its terminal, or, when that's busy, in a new tab.
+    func askClaude(_ question: String, in pane: TerminalPane) {
+        if Projects.runsClaude(pane) {
+            guard pane.agent?.status != .waiting, pane.hasMessageBox else { return pane.chatPasteFailed(question) }
+            return pane.putInMessageBox(question)
+        }
+        if !pane.showsTerminal, !pane.editors.isEmpty { toggleTerminal(in: pane) }
+        guard pane.sshArguments == nil, pane.atPrompt, pane.typeCommand("claude") else { return startChat(.claude, text: question, from: pane, box: true) }
+        pane.pasteWhenAgentReady(question, box: true)
+    }
+
     /// A new tab running the agent, in the sending tab's folder (when it's on this PC); the text follows once it's ready.
-    private func startChat(_ kind: AgentKind, text: String, from pane: TerminalPane) {
+    private func startChat(_ kind: AgentKind, text: String, from pane: TerminalPane, box: Bool = false) {
         let cwd = pane.sshArguments == nil ? pane.terminal.cwd : nil
         guard addPane(cwd: cwd, column: pane.column) else { return fileProblem() }
         let chat = activePane
         chat.pendingCommand = kind.command
-        chat.pasteWhenAgentReady(text)
+        chat.pasteWhenAgentReady(text, box: box)
         invalidate()
     }
 
@@ -5789,6 +6021,7 @@ final class TerminalWindow {
     private func pin(_ sidebar: FileSidebar, to folder: String) {
         if sidebar === left { return pinLeft(to: folder) }
         sidebar.pinned = folder
+        dropPick(sidebar)
         sidebar.tree.setRoot(folder)
         invalidate()
     }
@@ -6416,8 +6649,10 @@ final class TerminalWindow {
     private func showCrumbMenu(_ crumb: (label: String, path: String, rect: UIRect, hit: UIRect), copyOnly: Bool) {
         let unix = AnyPath.isUnix(crumb.path)
         let current = unix ? activePane.remoteTerminalFolder : activePane.terminal.cwd
+        // The path's: whose files were picked, else the terminal's.
+        let shown = unix ? current : activePane.pickedFolder ?? current
         let copy = MenuItem(title: "Copy Path") { [weak self] in self?.activePane.setClipboard(crumb.path) }
-        let pin = pinItem(crumb.path, current: current)
+        let pin = pinItem(crumb.path, current: shown)
         guard !copyOnly else {
             openMenu([pin, copy], x: crumb.rect.x, y: crumb.rect.y - 2 * scale, above: true)
             return
@@ -6437,7 +6672,7 @@ final class TerminalWindow {
                 }
                 let separator = unix ? "/" : "\\"
                 for folder in sorted {
-                    let onPath = current.map { same($0) == same(folder.path) || same($0).hasPrefix(same(folder.path) + separator) } ?? false
+                    let onPath = shown.map { same($0) == same(folder.path) || same($0).hasPrefix(same(folder.path) + separator) } ?? false
                     items.append(MenuItem(title: folder.name, isChecked: onPath) { [weak self] in self?.goTo(folder: folder.path) })
                 }
                 if sorted.isEmpty { items.append(MenuItem(title: entries == nil ? "Couldn't read this folder" : "No folders inside", isEnabled: false)) }
@@ -6470,11 +6705,10 @@ final class TerminalWindow {
         if let folder {
             if !left.isVisible { toggleSidebar(left) }
             left.pinned = folder
+            dropPick(left)
             left.tree.setRoot(folder)
         } else {
-            left.pinned = nil
-            left.followed = nil
-            followTerminalFolder()
+            return unpin(left)
         }
         invalidate()
         autosave()
@@ -8395,7 +8629,7 @@ final class TerminalWindow {
     var leftTree: FileTree { left.tree }
     var rightTree: FileTree { right.tree }
     var activeGit: GitInfo? { activePane.git }
-    var activeGitBusy: String? { activePane.gitBusy }
+    var activeGitBusy: String? { activePane.shownGit.busy }
     var activePanel: ColumnPanel? { activePane.panel }
     func gitSpot(_ part: GitPart) -> UIRect? { chrome(on: canvas, layout: layout).gitSpots().first { $0.part == part }?.rect }
     func refreshGitForTest() { refreshGit(activePane, now: true) }
@@ -8421,6 +8655,13 @@ final class TerminalWindow {
     var rightIsVisible: Bool { rightIsShowing }
     var leftIsVisible: Bool { left.isVisible }
     var leftPinned: String? { left.pinned }
+    var leftPicked: String? { left.picked }
+    var leftFiles: FilesTabs { left.tabs }
+    var leftTabsRect: UIRect { sidebarLayout(left).tabs }
+    var leftListRect: UIRect { sidebarLayout(left).list }
+    /// For tests: the folder path and the branch in the status bar (the left column's).
+    var statusFolderForTest: String? { chrome(on: canvas, layout: layout).folder }
+    var statusBranchForTest: String? { panes.isEmpty ? nil : leftActivePane.shownGit.info?.branch }
     /// For tests: the session as it would be saved, and a saved one brought back in this window.
     var sessionForTest: SavedSession { currentSession() }
     func restoreForTest(_ session: SavedSession) { restore(session) }

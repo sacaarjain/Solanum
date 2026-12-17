@@ -84,6 +84,15 @@ final class FileSidebar {
     var width: Float
     /// The folder it stays on, instead of following the terminal.
     var pinned: String?
+    /// It's on this one instead for now: whose files were picked (its tab's `pickedFolder`), until another tab's shown. Not a
+    /// pin: the pin doesn't light for it, and it isn't kept.
+    var picked: String?
+    /// Where the tree was before that, which is what the tab keeps.
+    var beforePick: FileTree.Place?
+    /// The folder it stays on, for either reason.
+    var stays: String? { picked ?? pinned }
+    /// Whose files these are, in a project with more than one checkout.
+    let tabs = FilesTabs()
     /// The terminal folder last followed. It only moves when that changes, so browsing elsewhere stays put until then.
     var followed: String?
     var isFocused = false
@@ -277,8 +286,10 @@ struct SidebarView {
         let side = showsModeSwitch ? sidebar.side() : 0
         guard side < 1 else { return }
         var files = self
-        files.layout = SidebarLayout(area: UIRect(x: a.x - (side * a.width).rounded(), y: a.y, width: a.width, height: a.height), scale: scale)
+        files.layout = SidebarLayout(area: UIRect(x: a.x - (side * a.width).rounded(), y: a.y, width: a.width, height: a.height), scale: scale,
+                                     tabsHeight: layout.tabsHeight)
         files.drawFiles(crumbs)
+        if side == 0 { sidebar.tabs.drawTip(PanelPaint(canvas: canvas, scale: scale), within: a) }
     }
 
     /// The files' side: its buttons, the path and the tree.
@@ -286,7 +297,7 @@ struct SidebarView {
         let a = layout.area, tree = sidebar.tree, folder = tree.root
         for button in SidebarButton.allCases {
             let r = layout.button(button.rawValue)
-            let on = button == .pin && sidebar.pinned != nil
+            let on = button == .pin && sidebar.pinned != nil && sidebar.picked == nil
             if sidebar.hoveredButton == button { sol_canvas_fill_rounded(canvas.raw, r.x, r.y, r.width, r.height, 4 * scale, fg, 0.10) }
             icon(button.glyph, r, pixels: 12 * scale, color: on ? TerminalPalette.accent : nil, alpha: on ? 1 : 0.7)
             if button.hasPlus {
@@ -297,7 +308,9 @@ struct SidebarView {
             }
         }
         let path = folder.map { AnyPath.isUnix($0) ? (crumbs.first == "~" ? "~/" + crumbs.dropFirst().joined(separator: "/") : $0) : crumbs.joined(separator: "\\") } ?? ""
-        if let transfer = sidebar.transfer {
+        if sidebar.tabs.shows {
+            sidebar.tabs.draw(PanelPaint(canvas: canvas, scale: scale), in: layout.tabs, instead: sidebar.transfer)
+        } else if let transfer = sidebar.transfer {
             label(transfer, layout.subtitle, pixels: 11 * scale, alpha: 0.8)
         } else {
             label((sidebar.pinned != nil ? "Pinned · " : "") + (host.map { $0 + ":" } ?? "") + path, layout.subtitle, pixels: 11 * scale, alpha: 0.5)

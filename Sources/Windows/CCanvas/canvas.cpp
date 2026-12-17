@@ -1473,6 +1473,19 @@ void sol_canvas_fill_polygon(SolCanvas *canvas, const float *xy, int32_t count, 
     canvas->smooth([&] { canvas->target->FillGeometry(shape.Get(), canvas->brush.Get()); });
 }
 
+void sol_canvas_fill_around(SolCanvas *canvas, const float *outer, const float *hole, uint32_t rgb, float alpha) {
+    const auto rounded = [](const float *r) { return D2D1::RoundedRect(D2D1::RectF(r[0], r[1], r[0] + r[2], r[1] + r[3]), r[4], r[4]); };
+    ComPtr<ID2D1RoundedRectangleGeometry> whole, cut;
+    ComPtr<ID2D1PathGeometry> shape;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(canvas->d2d->CreateRoundedRectangleGeometry(rounded(outer), &whole)) || FAILED(canvas->d2d->CreateRoundedRectangleGeometry(rounded(hole), &cut)) ||
+        FAILED(canvas->d2d->CreatePathGeometry(&shape)) || FAILED(shape->Open(&sink))) return;
+    const HRESULT cutOut = whole->CombineWithGeometry(cut.Get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, sink.Get());
+    if (FAILED(sink->Close()) || FAILED(cutOut)) return;
+    canvas->brush->SetColor(color(rgb, alpha));
+    canvas->smooth([&] { canvas->target->FillGeometry(shape.Get(), canvas->brush.Get()); });
+}
+
 void sol_canvas_stroke_polyline(SolCanvas *canvas, const float *xy, int32_t count, int32_t closed, uint32_t rgb, float alpha, float width) {
     ComPtr<ID2D1PathGeometry> shape;
     if (!polygon(canvas, xy, count, closed != 0, false, shape)) return;

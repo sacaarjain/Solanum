@@ -41,7 +41,7 @@ final class WebPagesPanel: ColumnPanel {
     }
 
     /// The window the page is a child window of.
-    private let parent: HWND
+    let parent: HWND
     private(set) var siteID: String?
     private(set) var state: State = .empty
     /// Each site's page, made the first time it's shown: each in a WebView2 profile of its own (the site's id), so no
@@ -69,8 +69,8 @@ final class WebPagesPanel: ColumnPanel {
     private var addressEdit: TextFieldState?
     private(set) var lastDownload: String?
     /// The buttons drawn last frame, by what they do, and the one under the pointer.
-    private var parts: [(id: String, rect: UIRect)] = []
-    private var hovered: String?
+    var parts: [(id: String, rect: UIRect)] = []
+    private(set) var hovered: String?
 
     /// For tests: where the WebView2 profile goes (else %LOCALAPPDATA%\Solanum\WebView2).
     nonisolated(unsafe) static var userDataOverride: String?
@@ -124,9 +124,8 @@ final class WebPagesPanel: ColumnPanel {
     }
 
     var site: WebSite? { WebPagesStore.site(siteID) }
-    /// What its sub-tab, and a tab of its own, say: the site's name ("PiDrop"), as the Mac's; an agent's page names
-    /// itself (AgentPagesWindows).
-    var tabTitle: String? { agentUse == nil ? site?.name : nil }
+    /// What its sub-tab, and a tab of its own, say: the site's name ("PiDrop"), as the Mac's; an agent's page, its title.
+    var tabTitle: String? { agentUse == nil ? site?.name : PageTools.names([agentPlace]).first }
     /// The Mac's dimText.
     private static let dimAlpha: Float = 0.55
     var title: String { web?.title ?? "" }
@@ -219,7 +218,10 @@ final class WebPagesPanel: ColumnPanel {
         }
         web.onChanged = { [weak self, weak web] in
             self?.invalidate()
-            if let self, let web, web === self.agentWeb { self.agentChanged() }
+            if let self, let web, web === self.agentWeb {
+                self.agentChanged()
+                Self.redrawAgentBars()
+            }
         }
         web.onCertificate = { [weak self, weak web] url, der in
             guard let self, let web else { return false }
@@ -461,8 +463,7 @@ final class WebPagesPanel: ColumnPanel {
         sol_canvas_fill_rect(c, bar.x, bar.y, bar.width, bar.height, barTint, 1)
         sol_canvas_fill_rect(c, bar.x, bar.maxY - 1, bar.width, 1, fg, borderAlpha)
 
-        // The sites, a chip each, then "+ Add site…"; those that don't fit go under "N more". First, a page an agent
-        // opened by address, which is in no list of sites.
+        // The sites, a chip each, then "+ Add site…"; those that don't fit go under "N more".
         let pad = 14 * s, chipH = (28 * s).rounded(), chipY = (bar.y + 8 * s).rounded(), round = chipH / 2
         let addTitle = "Add site\u{2026}"
         let addW = p.width(addTitle, pixels: 12.5) + 36 * s
@@ -471,15 +472,9 @@ final class WebPagesPanel: ColumnPanel {
             sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, round, accent, 0.55, 1)
         }
         var x = bar.x + pad
-        if let shown = site, WebPagesStore.isAgentSite(shown.id) {
-            let tw = min(220 * s, p.width(shown.name, pixels: 12.5, semibold: true)) + 38 * s
-            let r = UIRect(x: x, y: chipY, width: tw, height: chipH)
-            picked(r)
-            PromptChangesPanel.sparkles(p, UIRect(x: r.x + 10 * s, y: r.y + 8 * s, width: 12 * s, height: 12 * s), color: accent)
-            p.label(shown.name, UIRect(x: r.x + 27 * s, y: r.y, width: tw - 35 * s, height: r.height), pixels: 12.5, semibold: true)
-            x += tw + 6 * s
-        }
-        let sites = WebPagesStore.sites
+        // An agent's page has that agent's pages there, not the user's sites (WebPagesOfAgentWindows.swift).
+        let agents = agentUse != nil, sites = agents ? [] : WebPagesStore.sites
+        if agents { drawAgentPages(p, bar: bar, pad: pad, chipY: chipY, chipH: chipH) }
         hiddenSites = []
         for (i, site) in sites.enumerated() {
             let on = site.id == siteID
@@ -515,11 +510,13 @@ final class WebPagesPanel: ColumnPanel {
             parts.append(("more", r))
             x = r.maxX + 6 * s
         }
-        let add = UIRect(x: x, y: chipY, width: addW, height: chipH)
-        if hovered == "add" { sol_canvas_fill_rounded(c, add.x, add.y, add.width, add.height, round, fg, 0.07) }
-        p.icon(0xE710, UIRect(x: add.x + 10 * s, y: add.y, width: 14 * s, height: add.height), pixels: 10.5, color: accent)
-        p.label(addTitle, UIRect(x: add.x + 27 * s, y: add.y, width: addW - 30 * s, height: add.height), pixels: 12.5, color: accent)
-        parts.append(("add", add))
+        if !agents {
+            let add = UIRect(x: x, y: chipY, width: addW, height: chipH)
+            if hovered == "add" { sol_canvas_fill_rounded(c, add.x, add.y, add.width, add.height, round, fg, 0.07) }
+            p.icon(0xE710, UIRect(x: add.x + 10 * s, y: add.y, width: 14 * s, height: add.height), pixels: 10.5, color: accent)
+            p.label(addTitle, UIRect(x: add.x + 27 * s, y: add.y, width: addW - 30 * s, height: add.height), pixels: 12.5, color: accent)
+            parts.append(("add", add))
+        }
 
         // Back, forward, reload (stop while loading), the shortcut's pin, the address, Open in Browser.
         let y = (bar.y + 42 * s).rounded(), b = (28 * s).rounded()
@@ -774,6 +771,7 @@ final class WebPagesPanel: ColumnPanel {
             endEditingAddress(go: false)
         }
         if message == Win.WM_RBUTTONUP {
+            if let id = under, id.hasPrefix("agent:") || id.hasPrefix("agentx:") { agentPageMenu(id) }
             if let id = under, id.hasPrefix("site:") || id.hasPrefix("chipx:") { siteMenu(String(id.drop { $0 != ":" }.dropFirst())) }
             return true
         }
@@ -805,6 +803,7 @@ final class WebPagesPanel: ColumnPanel {
         case "msg:edit": if let id = siteID { editAddress(id) }
         case "msg:install": openInBrowser("https://developer.microsoft.com/microsoft-edge/webview2/")
         default:
+            if pressAgentPage(id) { break }
             if id.hasPrefix("chipx:") { remove(String(id.dropFirst(6))) }
             else if id.hasPrefix("site:") { show(String(id.dropFirst(5))) }
         }
@@ -824,6 +823,7 @@ final class WebPagesPanel: ColumnPanel {
     /// The sites that didn't fit, under "N more": the one showing ticked, each with its address.
     private func showHiddenSites() {
         guard let r = parts.first(where: { $0.id == "more" })?.rect else { return }
+        if agentUse != nil { return listAgentPages(under: r) }
         let items = hiddenSites.map { site in
             MenuItem(title: site.name, isChecked: site.id == siteID, detail: site.url) { [weak self] in self?.show(site.id) }
         }
@@ -1023,7 +1023,8 @@ final class WebPagesPanel: ColumnPanel {
         } else {
             let site = WebSite(name: name, url: url)
             WebPagesStore.update { $0.append(site) }
-            show(site.id)
+            // An agent's page stays what it is: the user's site opens beside it.
+            if agentUse != nil { window?.showWebPages(site: site.id) } else { show(site.id) }
         }
     }
 
@@ -1123,6 +1124,16 @@ final class WebPagesPanel: ColumnPanel {
         guard let use = agentUse, !WebPagesStore.isAgentSite(use.site), Projects.pane(use.pane) == nil else { return }
         if let w = webs[use.site] { release(w) }
         agentUse = nil
+    }
+
+    /// The agent's page here closed by the user (one above the agent's own terminal): back to the user's own sites.
+    func leaveAgent() {
+        guard let use = agentUse else { return }
+        if let w = webs[use.site] { release(w) }
+        agentUse = nil
+        guard WebPagesStore.isAgentSite(use.site) else { return invalidate() }
+        WebPagesStore.removeAgentSite(use.site)
+        Self.sitesChanged()
     }
 
     /// What's wrong with the agent's page, in words for the agent, when a notice shows instead of the page.

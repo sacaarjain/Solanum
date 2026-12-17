@@ -7,6 +7,9 @@ import WinSDK
 /// in the browser.
 final class MarkdownPreviewPanel: ColumnPanel {
     let path: String
+    /// Whose copy of it this is, in a project whose workers have worktrees of their own.
+    var owner: FilePlace? { AnyPath.isUnix(path) ? nil : whose.place(of: path) }
+    private let whose = FileOwner()
     let name: String
     private let read: (_ limit: Int, _ done: @escaping (Data?, Bool) -> Void) -> Void
     private(set) var blocks: [MarkdownDoc.Block]?
@@ -395,9 +398,14 @@ final class MarkdownPreviewPanel: ColumnPanel {
         // The header: what this is, and close.
         // On the page's own surface, as the Mac's: set off from what's under it by a hairline inset from the page's
         // rounded edges, so the active sub-tab above runs straight into it.
+        let owner = self.owner
+        FileOwner.wash(owner, p, h)
         p.fill(UIRect(x: a.x + 12 * s, y: h.maxY - 1, width: max(a.width - 24 * s, 0), height: 1), fg, 0.10)
         p.icon(0xE8A1, UIRect(x: a.x + 10 * s, y: h.y, width: 18 * s, height: h.height), pixels: 12, alpha: 0.65)
-        p.label("Preview " + name, UIRect(x: a.x + 34 * s, y: h.y, width: max(closeButton(a, s).x - a.x - 44 * s, 0), height: h.height), pixels: 13, semibold: true)
+        let right = closeButton(a, s).x - 10 * s
+        var x = a.x + 34 * s
+        if let owner { x += FileOwner.pill(owner, p, x: x, in: h, room: right - x - 60 * s) }
+        p.label("Preview " + name, UIRect(x: x, y: h.y, width: max(right - x, 0), height: h.height), pixels: 13, semibold: true)
         p.button(0xE8BB, closeButton(a, s), hovered: hoveredClose)
     }
 

@@ -110,15 +110,20 @@ final class TerminalPane: TerminalDelegate, Groupable {
     private var promptChangesTickedAt = Date.distantPast
     /// A name given to the tab, in place of the one it would have.
     var customTitle: String?
-    /// The git repository its folder is in, for the status bar; what git's doing for it there ("Pulling…").
-    var git: GitInfo?
-    var gitBusy: String?
-    var gitKey: String?
-    var gitCheckedAt = Date.distantPast
-    /// Outside a repository, as on the Mac: the one repository inside the folder, which the bar follows as if the folder
-    /// were it (its top folder), or with two or more inside, those (the bar's "3 repos" lists them).
-    var gitFollowing: String?
-    var gitRepos: [GitRepoSummary] = []
+    /// The git repository its folder is in.
+    let ownGit = TabGit()
+    var git: GitInfo? { ownGit.info }
+    /// Whose files show instead of this tab's own, on this PC, as on the Mac: one of the project's tabs clicked in Files, or
+    /// the worker its chat is filtered to. The sidebar and the status bar are there until another tab's shown. Not a pin,
+    /// and not kept with the session.
+    var pickedFolder: String? { didSet { if pickedFolder != oldValue { pickedGit = pickedFolder.map { _ in TabGit() } } } }
+    /// That folder's repository.
+    private(set) var pickedGit: TabGit?
+    /// The one the status bar shows.
+    var shownGit: TabGit { pickedGit ?? ownGit }
+    /// Where the worker its chat was last filtered to has this tab's folder (nil: it works in it too), so coming back to the
+    /// tab goes there at once.
+    var chatsPlace: (worker: String, from: String, folder: String?)?
     /// Pages open above the terminal (Git Graph, Git Changes, a commit, a file), as on the Mac; see EditorArea.swift.
     var editors: [EditorItem] = []
     var activeEditor = 0
@@ -2488,22 +2493,34 @@ final class TerminalPane: TerminalDelegate, Groupable {
     }
 
     /// Text waiting for the agent starting here to be ready, and how long it may wait.
-    private var chatPaste: (text: String, deadline: Date)?
+    private var chatPaste: (text: String, deadline: Date, box: Bool)?
 
     /// Pastes `text` once the agent starting in this tab is ready for it. A question it asks first (trusting the folder,
     /// say) can take as long as it takes.
-    func pasteWhenAgentReady(_ text: String) {
-        chatPaste = (text, Date().addingTimeInterval(45))
+    /// `box`: only into Claude Code's message box.
+    func pasteWhenAgentReady(_ text: String, box: Bool = false) {
+        chatPaste = (text, Date().addingTimeInterval(45), box)
     }
+
+    /// `text` in the message box that shows, the chat's or Claude Code's own, for you to send.
+    func putInMessageBox(_ text: String) {
+        guard chat.shown else { return pasteText(text) }
+        chat.input.insert(text)
+        chat.invalidate()
+    }
+
+    /// Claude Code's message box is there to paste into: not a question of its own (whether the folder's trusted, as it
+    /// starts), nor a side question's panel.
+    var hasMessageBox: Bool { ChatLog.hasPrompt((0..<terminal.rows).map { terminal.screen[$0].text() }) && !sidePanelUp }
 
     private func checkChatPaste() {
         guard let waiting = chatPaste else { return }
         _ = updateAgent()
         if agent?.status == .waiting { chatPaste?.deadline = Date().addingTimeInterval(45) }
-        let ready = agent != nil && AgentChats.readyForPaste(status: agent?.status, quietFor: Date().timeIntervalSince(lastOutputAt))
+        let ready = agent != nil && AgentChats.readyForPaste(status: agent?.status, quietFor: Date().timeIntervalSince(lastOutputAt)) && (!waiting.box || hasMessageBox)
         guard ready || Date() > waiting.deadline else { return }
         chatPaste = nil
-        if ready { pasteText(waiting.text) } else { chatPasteFailed(waiting.text) }
+        if ready { waiting.box ? putInMessageBox(waiting.text) : pasteText(waiting.text) } else { chatPasteFailed(waiting.text) }
     }
 
     /// Into this tab's chat, unless it's asking a question (which could take the paste as its answer).
@@ -3031,4 +3048,18 @@ final class TerminalPane: TerminalDelegate, Groupable {
         let m = canvas.metrics
         return (Int(Float(t.cols) * m.cellWidth), Int(Float(t.rows) * m.cellHeight))
     }
+}
+
+/// What's known of a folder's git repository, for the status bar.
+final class TabGit {
+    var info: GitInfo?
+    /// What git's doing there ("Pulling…").
+    var busy: String?
+    /// The folder this is about.
+    var key: String?
+    var checkedAt = Date.distantPast
+    /// Outside a repository, as on the Mac: the one repository inside the folder, which the bar follows as if the folder
+    /// were it (its top folder), or with two or more inside, those (the bar's "3 repos" lists them).
+    var following: String?
+    var repos: [GitRepoSummary] = []
 }

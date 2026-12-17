@@ -41,6 +41,9 @@ final class FileEditorPanel: ColumnPanel {
     let name: String
     let folder: String
     let isLocal: Bool
+    /// Whose copy of it this is, in a project whose workers have worktrees of their own.
+    var owner: FilePlace? { isLocal ? whose.place(of: path) : nil }
+    private let whose = FileOwner()
     /// Reads the file (up to `limit` bytes): its bytes and whether there was more. Writes it, `done` with what went wrong.
     private let read: (_ limit: Int, _ done: @escaping (Data?, Bool) -> Void) -> Void
     private let write: (_ data: Data, _ done: @escaping (String?) -> Void) -> Void
@@ -1482,7 +1485,8 @@ final class FileEditorPanel: ColumnPanel {
     }
 
     private func drawHeader(_ a: UIRect, _ p: PanelPaint, _ s: Float, _ fg: UInt32) {
-        let h = header(a, s), buttons = buttonRects(a, s)
+        let h = header(a, s), buttons = buttonRects(a, s), owner = self.owner
+        FileOwner.wash(owner, p, h)
         // On the page's own surface, as the Mac's: set off from what's under it by a hairline inset from the page's
         // rounded edges, so the active sub-tab above runs straight into it.
         p.fill(UIRect(x: a.x + 12 * s, y: h.maxY - 1, width: max(a.width - 24 * s, 0), height: 1), fg, 0.10)
@@ -1491,9 +1495,11 @@ final class FileEditorPanel: ColumnPanel {
             p.icon(FileKind(name: name).glyph, UIRect(x: a.x + 10 * s, y: h.y, width: 18 * s, height: h.height), pixels: 12, alpha: 0.65)
         }
         let right = (buttons.last?.1.x ?? a.maxX) - 10 * s
-        let nameW = min(p.width(name, pixels: 13, semibold: true), max(right - a.x - 36 * s, 0))
-        p.label(name, UIRect(x: a.x + 34 * s, y: h.y, width: nameW + 2, height: h.height), pixels: 13, semibold: true)
-        var x = a.x + 34 * s + nameW + 8 * s
+        var x = a.x + 34 * s
+        if let owner { x += FileOwner.pill(owner, p, x: x, in: h, room: right - x - 60 * s) }
+        let nameW = min(p.width(name, pixels: 13, semibold: true), max(right - x - 2 * s, 0))
+        p.label(name, UIRect(x: x, y: h.y, width: nameW + 2, height: h.height), pixels: 13, semibold: true)
+        x += nameW + 8 * s
         // Unsaved: a dot after the name, as on the Mac.
         if hasUnsavedChanges {
             sol_canvas_fill_ellipse(p.canvas.raw, x + 3 * s, h.midY, 3.5 * s, 3.5 * s, fg, 0.75)
