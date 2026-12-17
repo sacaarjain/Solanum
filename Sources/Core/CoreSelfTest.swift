@@ -1082,7 +1082,8 @@ enum CoreSelfTest {
                   && !ProjectReports.canDeliver(leadDone: true, bracketed: true, quietFor: 3, lastKey: t0.addingTimeInterval(6), stoppedAt: t0.addingTimeInterval(5))
                   && !ProjectReports.canDeliver(leadDone: false, bracketed: true, quietFor: 3, lastKey: t0, stoppedAt: t0.addingTimeInterval(5))
                   && !ProjectReports.canDeliver(leadDone: true, bracketed: true, quietFor: 0.5, lastKey: t0, stoppedAt: t0.addingTimeInterval(5))
-                  && !ProjectReports.canDeliver(leadDone: true, bracketed: true, quietFor: 3, lastKey: t0, stoppedAt: nil))
+                  && !ProjectReports.canDeliver(leadDone: true, bracketed: true, quietFor: 3, lastKey: t0, stoppedAt: nil)
+                  && !ProjectReports.canDeliver(leadDone: true, bracketed: true, quietFor: 3, lastKey: t0, stoppedAt: t0.addingTimeInterval(5), aside: true))
             let usageLog = """
             {"type":"assistant","message":{"id":"m1","usage":{"input_tokens":10,"cache_read_input_tokens":1000,"output_tokens":50}}}
             {"type":"assistant","message":{"id":"m1","usage":{"input_tokens":10,"cache_read_input_tokens":1000,"output_tokens":50}}}

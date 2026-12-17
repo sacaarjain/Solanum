@@ -155,25 +155,40 @@ extension ChatController {
         pane.send("\u{1b}")
     }
 
-    /// Stopped before Claude had answered, a message goes back to its box: to this one, then, to edit and send again.
+    /// Stopped before Claude had answered, a message goes back to its box: to this one, then, to edit and send again, over
+    /// what's being written here. (Left there, it'd be joined to the next one sent.)
     private func takeBackPromptBox() {
-        guard let pane, view.input.string.isEmpty else { return }
+        guard let pane else { return }
+        let draft = view.input.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let own = images.compactMap { p in imageNumbers[p].map { (path: p, n: $0) } }
+        func back(_ text: String, _ pictures: [(path: String, n: Int)]) {
+            view.canvas.pending.removeAll { ChatLog.sameMessage($0.text, text) }
+            view.canvas.resending = nil
+            lastSent = nil
+            guard !draft.isEmpty || !own.isEmpty else { return fill(text, pictures: pictures) }
+            // (What's in the box keeps its pictures' numbers.)
+            let all = ChatPictures.numbered([(draft, own), (text, pictures)])
+            fill(all[1].text + (draft.isEmpty ? "" : "\n\n" + all[0].text), pictures: all[1].pictures + all[0].pictures)
+        }
         let t = pane.terminal
         let box = ChatLog.promptBox((0..<t.rows).map { t.screen[$0].text() }, cursorRow: t.cursorY)
         let recent = lastSent.flatMap { Date().timeIntervalSince($0.at) < 30 ? $0 : nil }
         guard let text = box, !text.hasPrefix("Try \""), !text.hasPrefix("Press up to edit") else {
             // Nothing back there. One that never got into the conversation is given back from here; one that did was sent.
-            if let d = recent, !view.canvas.items.suffix(12).contains(where: { if case .user(let t) = $0.kind { return ChatLog.sameMessage(t, d.text) } else { return false } }) { giveBack(d) }
+            if let d = recent, !view.canvas.items.suffix(12).contains(where: { if case .user(let t) = $0.kind { return ChatLog.sameMessage(t, d.text) } else { return false } }) { back(d.text, d.pictures) }
             return
         }
         if let d = recent, text.contains("[Pasted text #") || ChatLog.sameMessage(text, d.text) {
             view.canvas.takenBack(d.text)
-            giveBack(d)
+            back(d.text, d.pictures)
         } else {
-            view.canvas.takenBack(text)
+            let whole = unanswered()
+            // Something else that was in its box stays there while there's a draft here.
+            guard whole != nil || draft.isEmpty && own.isEmpty else { return }
+            view.canvas.takenBack(whole ?? text)
             view.canvas.pending = []
             // Its pictures come back with it, to go again when it's sent again.
-            fill(text, pictures: claudePictures(in: text))
+            back(whole ?? text, claudePictures(in: whole ?? text))
         }
         clearClaudesBox()
     }
@@ -193,6 +208,11 @@ extension ChatController {
 
     /// The panel closed for good, whatever it's doing (Esc only stops an answer that's still coming).
     func closeSide() { menuKey("\u{18}x") }
+}
+
+extension TerminalView {
+    /// A side question's panel is up on Claude Code's screen: what's pasted would go in it.
+    var sidePanelUp: Bool { ChatSide.isUp((0..<terminal.rows).map { terminal.screen[$0].text() }) }
 }
 
 extension ChatView {
