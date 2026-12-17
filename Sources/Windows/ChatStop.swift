@@ -188,7 +188,8 @@ extension ChatController {
         guard let pane, stopping == nil, !onTheirWay.waiting.isEmpty else { return }
         pane.refreshAgent(now: true)
         guard status == .working else { return }
-        keys("\u{1b}")
+        // (Antigravity's Esc puts what's queued back in its box: Alt+M sends it.)
+        keys(isAgy ? "\u{1b}m" : "\u{1b}")
     }
 
     /// Those of what was brought back that Claude had taken all the same, out of the box: they're in the conversation.
@@ -221,7 +222,7 @@ extension ChatController {
     /// The pictures behind each "[Image #N]" in what was in Claude Code's box: the files it keeps them in.
     private func claudePictures(in text: String) -> Pictures {
         let numbers = ChatPictures.numbers(in: text)
-        guard !numbers.isEmpty, !isCodex, let pane, let canvas = pane.host?.canvas, let session = ClaudeImages.session(under: pane.shellProcessID) else { return [] }
+        guard !numbers.isEmpty, !isCodex, !isAgy, let pane, let canvas = pane.host?.canvas, let session = ClaudeImages.session(under: pane.shellProcessID) else { return [] }
         var retry = false
         return Set(numbers).sorted().compactMap { n in ClaudeImages.lookup(n, session: session, canvas: canvas, retry: &retry).map { (path: $0.path, n: n) } }
     }
@@ -348,7 +349,7 @@ extension ChatController {
         }
         link("Send now", "queue.now")
         dot()
-        plain(w <= 420 * s ? "Queued" : isCodex ? "Queued · Codex sees it after this step" : "Queued · sends when Claude finishes")
+        plain(w <= 420 * s ? "Queued" : isCodex ? "Queued · Codex sees it after this step" : "Queued · sends when \(agentName) finishes")
         return 20 * s
     }
 

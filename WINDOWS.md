@@ -198,6 +198,10 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   Codex puts in its title, and when it was started (what a process has open, which the Mac looks at first, isn't to be had
   here). It can't give back what's queued, so there's no Edit, and ↑ goes through what you've sent. A full page of its own
   (/resume) says to answer in the terminal. The window test's `chat codex:` steps are in `ChatCodexWindowTest.swift`.
+  Antigravity (agy) has it too (`isAgy`): Core's `AgyLog` reads its log (brain\\<id>\\.system_generated\\logs\\transcript_full.jsonl),
+  `AgyScreen` its screen (its box is as Claude Code's), and `AgyTabs` finds the conversation by its window title, else its
+  folder's latest (the Mac sees the one it has open). Its queue is read off its screen, and Send now is its Alt+M. The
+  window test's `chat agy:` steps are in the same file.
 - **The Agents side and rings**, as on the Mac: the left sidebar's title row has a Files | Agents switch whose thumb glides
   to the word picked (Show Agents in Sidebar in the palette), the two sides going by under it as if on one strip (`FileSidebar.side`). Each tab keeps its own, kept in the session (`sidebar`),
   and a project starting in a window whose sidebar is out shows Agents, on its Lead's and workers' tabs too. The Agents side (`AgentRail.swift`) follows the

@@ -225,7 +225,7 @@ extension ChatController {
         if let q = question { ty = drawQuestion(q, b: tail, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s) + 14 * s }
         if let b = busy {
             spinnerAt = y + ty
-            tail.text(b, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s, pixels: ChatLook.body * s, color: isCodex ? ChatLook.dim : ChatLook.claude)
+            tail.text(b, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s, pixels: ChatLook.body * s, color: isCodex || isAgy ? ChatLook.dim : ChatLook.claude)
             ty += 26 * s
         }
         placed.append(ChatPlaced(id: "tail", ops: tail.ops, y: y, h: ty, threads: tail.threads))
@@ -435,7 +435,7 @@ extension ChatController {
 
     /// Claude's mark, by its message.
     private func mark(_ b: ChatBuilder, y: Float) {
-        if isCodex { return b.add(.mark(.codex, UIRect(x: 1 * b.s, y: y + 3 * b.s, width: 13 * b.s, height: 13 * b.s), alpha: 0.85)) }
+        if isCodex || isAgy { return b.add(.mark(agent, UIRect(x: 1 * b.s, y: y + 3 * b.s, width: 13 * b.s, height: 13 * b.s), alpha: 0.85)) }
         b.text("✻", x: 2 * b.s, y: y, width: 18 * b.s, pixels: 14 * b.s, flags: 1, color: ChatLook.claude)
     }
 

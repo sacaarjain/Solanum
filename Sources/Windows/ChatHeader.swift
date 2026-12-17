@@ -29,8 +29,8 @@ extension ChatController {
         var x = r.x + 18 * s
         if info.lead {
             paint.icon(0xE734, UIRect(x: x, y: mid - 9 * s, width: 14 * s, height: 18 * s), pixels: 12.5 * s, color: ChatLook.fg)
-        } else if isCodex {
-            AgentMarks.draw(.codex, on: canvas, in: UIRect(x: x, y: mid - 7.5 * s, width: 15 * s, height: 15 * s), scale: s)
+        } else if isCodex || isAgy {
+            AgentMarks.draw(agent, on: canvas, in: UIRect(x: x, y: mid - 7.5 * s, width: 15 * s, height: 15 * s), scale: s)
         } else {
             paint.label("✻", UIRect(x: x, y: mid - 10 * s, width: 18 * s, height: 20 * s), pixels: 14 * s, flags: 1, color: ChatLook.claude)
         }

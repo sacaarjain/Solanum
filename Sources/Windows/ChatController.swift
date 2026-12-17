@@ -48,12 +48,15 @@ final class ChatController {
     var devAgent: AgentKind?
 
     /// The agents with a chat, and the one this tab runs.
-    static let agents: [AgentKind] = [.claude, .codex]
+    static let agents: [AgentKind] = [.claude, .codex, .antigravity]
     private(set) var ran = AgentKind.claude
     var agent: AgentKind { devAgent ?? ran }
     var isCodex: Bool { agent == .codex }
+    var isAgy: Bool { agent == .antigravity }
+    /// Antigravity's model, as its footer says it ("Gemini 4 Hydrogen").
+    var agyModel: String?
     /// What it's called in the chat: "Claude", "Codex".
-    var agentName: String { isCodex ? "Codex" : "Claude" }
+    var agentName: String { isCodex ? "Codex" : isAgy ? "Antigravity" : "Claude" }
     /// Where the Codex here keeps its conversations.
     private var codexFiles: CodexFiles?
 
@@ -464,12 +467,12 @@ final class ChatController {
             looked = true
             let codex = isCodex ? CodexTabs.conversation(of: pane) : nil
             codexFiles = codex?.files
-            if let id = isCodex ? codex?.id : ClaudeImages.session(under: pane.shellProcessID) {
+            if let id = isCodex ? codex?.id : isAgy ? AgyTabs.conversation(of: pane) : ClaudeImages.session(under: pane.shellProcessID) {
                 if id != session {
                     session = id
                     startOver(id)
                 }
-            } else if isCodex, session != nil {
+            } else if isCodex || isAgy, session != nil {
                 // On a new one (/new), with nothing said in it yet.
                 session = nil
                 startOver(nil)
@@ -478,12 +481,12 @@ final class ChatController {
         guard let id = session else { return }
         reading = true
         let start = offset, known = path, log = self.log, saved = sentPictures, reader = workerReader
-        let codex = isCodex && devPath == nil ? codexFiles : nil, look = looked
+        let codex = isCodex && devPath == nil ? codexFiles : nil, look = looked, agyLog = isAgy && devPath == nil ? AgyTabs.files.log(id) : nil
         var from = workersNow(version: 0)
         let had = workersFrom
         readingQueue.async { [weak self] in
             // (Codex goes on in another file when you go back to an earlier message: the latest's looked for now and then.)
-            let p = codex.map { look || known == nil ? $0.path(id) ?? known : known } ?? known ?? Self.transcript(id)
+            let p = codex.map { look || known == nil ? $0.path(id) ?? known : known } ?? known ?? agyLog ?? Self.transcript(id)
             if let known, p != known {
                 guard let host = self?.pane?.host else { self?.reading = false; return }
                 return host.runOnWindowThreadPublic {
@@ -535,7 +538,8 @@ final class ChatController {
                 if queued != self.queued { self.pulled = false }
                 self.withdrawn = withdrawn
                 self.summaries = summaries
-                self.queued = queued
+                // (Antigravity's queue is read off its screen.)
+                if !self.isAgy { self.queued = queued }
                 self.sideAnswers = aside
                 self.questionsStay = stay
                 if let found, let from { self.setWorkers(found, from: from) }
@@ -714,7 +718,7 @@ final class ChatController {
     func refreshScreen() {
         guard pane != nil, devPath == nil || devStatus != nil else { return }
         let rows = screenRows, cursor = cursorRow
-        if isCodex { return refreshCodexScreen(rows, cursor: cursor) }
+        if isCodex || isAgy { return refreshCodexScreen(rows, cursor: cursor) }
         var q: ChatAsk.Question?
         var menu: ChatLog.ScreenMenu?
         // A "/" command sent from here owns what follows it, until Claude Code's prompt is back.
@@ -784,15 +788,20 @@ final class ChatController {
 
     /// The same of Codex's: its question or menu as a card, and its busy line. It has no page or side question to draw here.
     private func refreshCodexScreen(_ rows: [String], cursor: Int) {
-        var q = CodexScreen.question(rows)
-        if q == nil, status == .waiting || status != .working && menuCommand != nil && !CodexScreen.hasPrompt(rows, cursorRow: cursor) {
+        var q = isAgy ? (status == .waiting ? AgyScreen.question(rows) : nil) : CodexScreen.question(rows)
+        if isAgy {
+            let waiting = AgyScreen.queued(rows)
+            if waiting != queued { queued = waiting; pulled = false; invalidate() }
+        }
+        if q == nil, status == .waiting || !isAgy && status != .working && menuCommand != nil && !CodexScreen.hasPrompt(rows, cursorRow: cursor) {
             // A page of its own, or a menu that can't be read: to see to in the terminal.
             q = ChatAsk.Question(kind: .other, title: "", options: [])
         }
         if q == nil, opening == nil { menuCommand = nil }
         var b: String?
         if status == .working {
-            b = stopping != nil ? "Stopping…" : CodexScreen.busy(Array(rows[min(max(0, cursor - 30), rows.count)..<min(rows.count, max(cursor, 0) + 2)])) ?? "Working…"
+            let near = Array(rows[min(max(0, cursor - 30), rows.count)..<min(rows.count, max(cursor, 0) + 2)])
+            b = stopping != nil ? "Stopping…" : (isAgy ? AgyScreen.busy(near) : CodexScreen.busy(near)) ?? "Working…"
         }
         guard q != question || b != busy || screenMenu != nil || page != nil || side != nil else { return }
         question = q
@@ -817,7 +826,7 @@ final class ChatController {
                     return false
                 }
                 // (What Codex opens is a card, or its box is back with nothing opened.)
-                if tries >= 40 || printed || (tries > 5 && self.busy != nil) || (self.isCodex && (self.question != nil || tries > 8)) { self.opening = nil }
+                if tries >= 40 || printed || (tries > 5 && self.busy != nil) || ((self.isCodex || self.isAgy) && (self.question != nil || tries > 8)) { self.opening = nil }
                 self.invalidate()
                 if self.opening != nil { look(tries + 1) }
             }
@@ -837,6 +846,15 @@ final class ChatController {
         // (They're further down the screen while a side question's panel is up.)
         // (Codex's figures are in its records, and its line's the user's to arrange.)
         guard pane != nil, !isCodex, devPath == nil || devRows != nil, side == nil else { return }
+        if isAgy {
+            // Its mode and model, in its footer.
+            let all = screenRows
+            if let f = AgyScreen.footer(Array(all[min(max(0, cursorRow - 2), all.count)...])), f.mode != mode || f.model != agyModel {
+                (mode, agyModel) = (f.mode, f.model)
+                invalidate()
+            }
+            return
+        }
         let all = screenRows, cursor = cursorRow
         func rows(_ from: Int, _ to: Int) -> [String] { from < to ? Array(all[from..<to]) : [] }
         let near = rows(max(0, min(all.count, cursor - 3)), min(all.count, cursor + 8))
@@ -912,7 +930,7 @@ final class ChatController {
             return true
         }
         if status == .waiting, submit {
-            if let q = (isCodex ? CodexScreen.question(screenRows) : ChatAsk.question(screenRows)?.question) ?? question, !q.options.isEmpty,
+            if let q = (isCodex ? CodexScreen.question(screenRows) : isAgy ? AgyScreen.question(screenRows) : ChatAsk.question(screenRows)?.question) ?? question, !q.options.isEmpty,
                let picked = ProjectTools.pick(typed, from: q.options.map { ($0.key, $0.label) }) {
                 answer(q.options[picked.index].key)
                 if let words = picked.typeIn {
@@ -988,7 +1006,7 @@ final class ChatController {
     }
 
     /// A command's page or menu is on Claude Code's screen, in its prompt's place.
-    private var pageOpen: Bool { !isCodex && promptSeen && (screenMenu != nil || page != nil) && !ChatLog.hasPrompt(screenRows) }
+    private var pageOpen: Bool { !isCodex && !isAgy && promptSeen && (screenMenu != nil || page != nil) && !ChatLog.hasPrompt(screenRows) }
 
     /// A message sent while Claude Code shows a menu it can't answer: Esc first, then the message once it's gone.
     func closeQuestion(then send: @escaping () -> Void, tries: Int = 0) {
@@ -1044,7 +1062,7 @@ final class ChatController {
 
     // MARK: Model and mode
 
-    var modelLabel: String { pickedModel ?? model.map(ChatLog.modelName) ?? "Model" }
+    var modelLabel: String { pickedModel ?? (isAgy ? agyModel : nil) ?? model.map(ChatLog.modelName) ?? "Model" }
 
     /// /model <alias>, typed into Claude Code.
     func setModel(_ alias: String, label: String) {
@@ -1270,7 +1288,7 @@ final class ChatController {
 
     private func modelMenu() {
         guard let pane else { return }
-        if isCodex {
+        if isCodex || isAgy {
             // Its own menu of them, as a card.
             let choose = MenuItem(title: "Choose a model… (/model)", run: { [weak self] in
                 guard let self, self.send("/model") else { return }
@@ -1294,7 +1312,7 @@ final class ChatController {
     private func modeMenu() {
         guard let pane else { return }
         // The ones Shift+Tab cycles through (auto mode where Claude Code offers it).
-        let items = ["default", "acceptEdits", "plan", "auto"].map { m in
+        let items = (isAgy ? ["acceptEdits", "auto", "plan"] : ["default", "acceptEdits", "plan", "auto"]).map { m in
             MenuItem(title: ChatLog.modeName(m), isChecked: mode == m, run: { [weak self] in self?.setMode(m) })
         }
         pane.showChatMenu(items, hits.last { $0.id == "mode" }?.rect ?? boxRect, true)

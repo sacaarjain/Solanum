@@ -61,7 +61,7 @@ extension ChatController {
         if input.isEmpty {
             let hint = side != nil && workerName == nil ? "Ask another side question, or Esc to go back to the conversation"
                 : ChatText.placeholder(worker: workerName, menu: screenMenu != nil, page: page != nil, busy: busy != nil, waiting: !onTheirWay.waiting.isEmpty,
-                                       awaitingPlan: awaitingPlan, about: pill != nil, codex: isCodex)
+                                       awaitingPlan: awaitingPlan, about: pill != nil, codex: isCodex, name: agentName)
             let after = pill?.width ?? 0
             paint.label(hint, UIRect(x: tx + after, y: ty, width: width - after, height: lineH), pixels: px, color: ChatLook.dim)
         }
@@ -404,6 +404,7 @@ extension ChatController {
         let home = ProcessInfo.processInfo.environment["USERPROFILE"] ?? NSHomeDirectory()
         let dir = pane?.terminal.cwd ?? home
         if isCodex { return ChatComplete.codex }
+        if isAgy { return ChatComplete.agy }
         if let c = commandsCache, c.dir == dir, Date().timeIntervalSince(c.at) < 30 { return c.list }
         let own = ChatComplete.custom(commands: [(dir + "\\.claude\\commands", "project"), (home + "\\.claude\\commands", "user")],
                                       skills: [(dir + "\\.claude\\skills", "project"), (home + "\\.claude\\skills", "user")])

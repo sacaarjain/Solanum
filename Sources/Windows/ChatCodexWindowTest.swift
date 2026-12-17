@@ -113,3 +113,67 @@ func chatCodexWindowTest(window: TerminalWindow, pane chatPane: @escaping () -> 
     }, done: { !chat.isCodex && !chat.items.contains { $0.id == "cx-a2" } })
     return steps
 }
+
+/// The window test's "chat agy:" steps: the same chat on Antigravity, its log and its screens as the real one's are (1.5.27).
+func chatAgyWindowTest(window: TerminalWindow, pane chatPane: @escaping () -> TerminalPane, snapshots: String?) -> [(name: String, action: () -> Void, done: () -> Bool)] {
+    var steps: [(name: String, action: () -> Void, done: () -> Bool)] = []
+    var home: TerminalPane?
+    var chat: ChatController { (home ?? chatPane()).chat }
+    let file = NSTemporaryDirectory() + "solanum-chat-agy-\(ProcessInfo.processInfo.processIdentifier).jsonl"
+    var before: (path: String?, model: String?, mode: String) = (nil, nil, "default")
+    func step(_ name: String, _ action: @escaping () -> Void = {}, done: @escaping () -> Bool) {
+        steps.append(("chat agy: " + name, action, {
+            chat.refreshScreen()
+            chat.readMode()
+            window.redrawNowForTest()
+            return done()
+        }))
+    }
+    func snapshot(_ name: String) -> Bool { snapshots.map { window.saveSnapshot(to: $0 + "\\" + name + ".png") } ?? true }
+    func hit(_ id: String) -> UIRect? { chat.hits.last { $0.id == id }?.rect }
+    func click(_ id: String) { if let r = hit(id) { window.click(r) } }
+    func add(_ step: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: step), let h = FileHandle(forWritingAtPath: file) else { return }
+        h.seekToEndOfFile()
+        h.write(data + Data("\n".utf8))
+        h.closeFile()
+        chat.readNow()
+    }
+    let across = String(repeating: "─", count: 60), foot = "esc to cancel                         accept-edits · Gemini 4 Hydrogen · medium"
+    func screen(_ rows: [String], _ status: AgentStatus) { (chat.devRows, chat.devCursor, chat.devStatus) = (rows + [across, "> ", across, foot], rows.count + 1, status) }
+
+    step("its conversation, from its log", {
+        home = chatPane()
+        before = (chat.devPath, chat.model, chat.mode)
+        try? "".write(toFile: file, atomically: true, encoding: .utf8)
+        (chat.devKeys, chat.pending, chat.lastSent, chat.model) = ([], [], nil, nil)
+        chat.devAgent = .antigravity
+        chat.devPath = file
+        add(["step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "content": "<USER_REQUEST>\nWhat's in this folder?\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe time.\n</ADDITIONAL_METADATA>"])
+        add(["step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-hydrogen-medium", "tool_calls": [["name": "run_command", "args": ["CommandLine": "dir", "toolSummary": "List the folder"]]]])
+        add(["step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE", "exit_code": 0, "content": "Created At: a\nCompleted At: b\nCommand exited with code 0.\n\nCommand output:\nREADME.md\r\n"])
+        add(["step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Just a **README**."])
+        screen(["> What's in this folder?", "", "● Ran (dir)", "", "  Just a README.", ""], .done)
+    }, done: {
+        guard case .tools(let calls)? = chat.items.dropFirst().first?.kind, calls.first?.summary == "Bash: List the folder", calls.first?.result == "README.md\n" else { return false }
+        return chat.items.count == 3 && chat.agentName == "Antigravity" && chat.modelLabel == "Gemini 4 Hydrogen" && chat.mode == "acceptEdits" && hit("mode") != nil && snapshot("chat-agy")
+    })
+    step("its permission as a card", {
+        let ask = ["Requesting permission for:", "   git push", "", "Run this command?", "> 1. Yes, run command", "  2. Yes, and always allow in this conversation for commands that start with 'git push'", "  3. No, cancel", "",
+                   "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", foot]
+        (chat.devRows, chat.devCursor, chat.devStatus) = (["> Push it", "", "Command", across, ""] + ask, 14, .waiting)
+    }, done: { chat.question?.kind == .permission && chat.question?.code == ["git push"] && hit("answer.1") != nil && snapshot("chat-agy-ask") })
+    step("its busy line, and what's queued, read off its screen", {
+        screen(["> Run the tests", "", "○ Running (swift test)", "⢿  Running command... 3s", "▸ and the docs (alt+m to send immediately)"], .working)
+    }, done: { chat.busy == "Running command… 3s" && chat.queued == ["and the docs"] && chat.onTheirWay.waiting.map(\.text) == ["and the docs"] })
+    step("Send now is its Alt+M", { chat.devKeys = []; click("queue.now") }, done: { chat.devKeys == ["\u{1b}m"] })
+    step("(its chat gone)", {
+        (chat.devAgent, chat.devPath, chat.devStatus, chat.devRows, chat.devKeys) = (nil, before.path, nil, nil, [])
+        (chat.model, chat.mode, chat.agyModel, chat.queued) = (before.model, before.mode, nil, [])
+        (chat.question, chat.busy, chat.pending, chat.stopping, chat.lastSent) = (nil, nil, [], nil, nil)
+        chat.readNow()
+        chat.invalidate()
+        try? FileManager.default.removeItem(atPath: file)
+    }, done: { !chat.isAgy && chat.agentName == "Claude" })
+    return steps
+}
