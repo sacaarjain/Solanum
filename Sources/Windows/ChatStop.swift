@@ -297,6 +297,8 @@ extension ChatController {
 
     /// Another side question, for the panel that's up.
     func askAside(_ text: String) {
+        // To the card's end, as for a message: the view may be at the top of a long answer before it.
+        (fromBottom, scrollTarget, sideAt) = (0, 0, nil)
         paste(text.hasPrefix("/btw ") ? String(text.dropFirst(5)) : text)
         later(0.2) { [weak self] in self?.menuKey("\r") }
     }

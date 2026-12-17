@@ -377,6 +377,7 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         crew?.workers = zip(helpers, names).prefix(n).map { WorkerInfo(name: $1, task: "Work on it", pane: $0) }
         lead.chat.readWorkers()
         select(lead)
+        window.setSidebarMode(.files)
         window.agentsChanged()
     }
     /// The window as wide and tall as puts the Lead's chat in so much room, in points.
@@ -387,6 +388,9 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
     }
     step("(three workers' tabs)", {
         chat?.input = ChatInputText()
+        // (Claude Code's empty prompt stood in for: the shell's own would show over the box, as a command's page does.)
+        chat?.devRows = ["\u{25CF} Done.", "", rule40, "\u{276F} ", rule40]
+        chat?.devCursor = 3
         openHelpers(3)
     }, done: { helpers.count == 3 && helpers.allSatisfy(\.atPrompt) })
     step("chat-filter: the workers in the chat's header, everyone shown", {
@@ -415,7 +419,7 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         chat?.invalidate()
     }, done: {
         window.redrawNowForTest()
-        return chat?.focus == "fix-login" && chat?.pillWorker == "fix-login" && chat?.needs.own == 2 && chat?.filter.sliding == false && snapshot("chat-filter-one")
+        return chat?.page == nil && chat?.focus == "fix-login" && chat?.pillWorker == "fix-login" && chat?.needs.own == 2 && chat?.filter.sliding == false && snapshot("chat-filter-one")
     })
     step("chat-filter-needs: Needs you open on one, its own first", {
         chat?.input = ChatInputText()

@@ -252,6 +252,8 @@ func chatFilterWindowTest(window: TerminalWindow, pane chatPane: @escaping () ->
             && (placed("f-a7.0")?.threads ?? []).allSatisfy { $0.worker == nil } && chat.copies.filter { $0.what.kind == .quote }.count == 2 && chat.copies.filter { $0.what.kind == .table }.count == 1
     })
     step("the pointer on it shows Copy", {
+        // (Its message from the top, in a window too short for all of it.)
+        if let p = placed("f-a7.0") { scroll(to: max(0, chat.lastContent - chat.lastView - p.y + 30 * chat.scale)) }
         if let c = chat.copies.first(where: { $0.what.kind == .quote }) { window.hover(UIRect(x: c.rect.x + 40 * chat.scale, y: c.rect.y, width: 60, height: c.rect.height)) }
     }, done: { chat.hits.contains { $0.id.hasPrefix("copy.") } && snapshot("chat-quote") })
     step("which copies it as it reads, and formatted for what takes that", { click(chat.hits.last { $0.id.hasPrefix("copy.") }?.rect) }, done: {
