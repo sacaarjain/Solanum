@@ -108,6 +108,17 @@ extension CoreSelfTest {
         check("files: a worker in another's folder is with that one", who.map { $0.shares.map(\.name) } == [["ink", "qa"], ["two"], [], []] && who[0].about == "EZ-584 · also ink and qa" && who[2].tabs == ["server"] && who[0].tabs.isEmpty, "\(who)")
         check("files: before they're read, those known", all("/d/Work", nil) == ["Lead|/d/Work|x|-1", "made|/d/Work/.claude/worktrees/made|solanum/made|2"] && FilePlaces.all(lead: "/d", branch: nil, workers: [], trees: [("/d", "main")]).isEmpty)
 
+        // The same on Windows: git prints C:/…, shells say C:\…, and case doesn't count.
+        let winTrees = FilePlaces.trees("worktree C:/Work/Shop\nHEAD 9ed08771aa\nbranch refs/heads/main\n\nworktree C:/Work/Shop/.claude/worktrees/ink\nHEAD 642815f3aa\nbranch refs/heads/solanum/ink\n\nworktree D:/loose\nHEAD 393e5547aa\ndetached\n\nworktree C:/Users/Me/AppData/Local/Solanum/update\nHEAD 22\ndetached\n")
+        let win = FilePlaces.all(lead: #"c:\work\shop\client"#, branch: nil, workers: [.init(name: "ink", color: 0, worktree: (#"C:\Work\Shop\.claude\worktrees\ink"#, "solanum/ink"), changed: 1), .init(name: "qa", color: 1, cwd: #"C:\WORK\Shop\docs"#)],
+                                 trees: winTrees, skip: [#"C:\Users\me\AppData\Local\Solanum\update"#], tabs: [("server", #"d:\Loose\x"#)])
+        check("files: Windows' paths, either slash and any case", win.map { "\($0.name)|\($0.folder)|\($0.branch ?? "-")" } == [#"Lead|C:\Work\Shop|main"#, #"ink|C:\Work\Shop\.claude\worktrees\ink|solanum/ink"#, #"loose|D:\loose|393e554"#]
+              && win.map { $0.shares.map(\.name) } == [["qa"], [], []] && win[2].tabs == ["server"], "\(win)")
+        check("files: the same folder there, as Windows writes it", FilePlaces.counterpart(of: #"c:\work\shop\Sources\Core"#, in: win, to: 1) { $0.hasSuffix(#"\Sources"#) } == #"C:\Work\Shop\.claude\worktrees\ink\Sources"#
+              && FilePlaces.inside(#"C:\Work\Shop\Sources\Core"#, "c:/work/shop/") == "Sources/Core" && FilePlaces.inside(#"C:\Work\Shopping"#, "c:/work/shop") == nil
+              && FilePlaces.inside("/r/Shop/x", "/r/shop") == nil && FilePlaces.inside(#"C:\a\b"#, "C:/") == "a/b"
+              && FilePlaces.moved([#"C:\Work\Shop\Sources"#, #"D:\loose\x"#], in: win, from: 0, to: 1) == [#"C:\Work\Shop\.claude\worktrees\ink\Sources"#])
+
         // Usage and the budget.
         func line(_ id: String, _ out: Int, _ read: Int, side: Bool = false) -> String {
             #"{"type":"assistant","isSidechain":\#(side),"message":{"id":"\#(id)","usage":{"input_tokens":10,"cache_creation_input_tokens":\#(read),"cache_read_input_tokens":0,"output_tokens":\#(out)}}}"#

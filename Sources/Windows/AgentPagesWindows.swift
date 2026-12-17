@@ -690,12 +690,12 @@ extension Projects {
                 window.closePane(new)
                 return .failure(.reply("Couldn't open the page.", error: true))
             }
-            // Its tab is named for the page (its address's host until it has a title).
-            if let item = new.editors.first(where: { $0.panel === panel }) { item.title = site.name }
-            panel.agentChanged = { [weak new, weak panel] in
-                guard let new, let panel, let item = new.editors.first(where: { $0.panel === panel }), let w = panel.agentWeb else { return }
-                let t = w.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !t.isEmpty, t != item.title { item.title = t; changed() }
+            // Its tab is named for the page (its address until it has a title: WebPagesPanel.tabTitle).
+            var said = panel.tabTitle
+            panel.agentChanged = { [weak panel] in
+                guard let panel, panel.tabTitle != said else { return }
+                said = panel.tabTitle
+                changed()
             }
             panel.park()
             changed()

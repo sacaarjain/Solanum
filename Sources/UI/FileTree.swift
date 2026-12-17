@@ -209,6 +209,9 @@ final class FileTree {
         rebuild()
     }
 
+    /// Folders open too, wherever they are: their files are listed as they come under the folder shown (`setRoot`).
+    func expand(_ more: Set<String>) { expanded.formUnion(more) }
+
     func collapseAll() {
         expanded = []
         rebuild()
@@ -306,14 +309,17 @@ final class FileTree {
 /// Where a sidebar's parts go inside its area.
 struct SidebarLayout {
     let area: UIRect, scale: Float
+    /// How tall the tabs of whose files these are (FilesTabs), in place of the path; 0 without them.
+    var tabsHeight: Float = 0
 
     var title: UIRect { UIRect(x: area.x + 12 * scale, y: area.y + 6 * scale, width: area.width - 24 * scale, height: 22 * scale) }
     var buttonsY: Float { title.maxY + 2 * scale }
     private var buttonSide: Float { (24 * scale).rounded() }
     func button(_ i: Int) -> UIRect { UIRect(x: area.x + 8 * scale + Float(i) * (buttonSide + 2 * scale), y: buttonsY, width: buttonSide, height: buttonSide) }
     var subtitle: UIRect { UIRect(x: area.x + 12 * scale, y: buttonsY + buttonSide + 2 * scale, width: area.width - 24 * scale, height: 18 * scale) }
+    var tabs: UIRect { UIRect(x: area.x, y: (subtitle.y + 1 * scale).rounded(), width: area.width, height: (tabsHeight * scale).rounded()) }
     var list: UIRect {
-        let top = subtitle.maxY + 2 * scale
+        let top = tabsHeight > 0 ? tabs.maxY : subtitle.maxY + 2 * scale
         return UIRect(x: area.x, y: top, width: area.width, height: max(area.maxY - top, 0))
     }
     var rowHeight: Float { (22 * scale).rounded() }

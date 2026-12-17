@@ -82,6 +82,9 @@ void sol_canvas_backdrop_rounded(SolCanvas *canvas, float x, float y, float widt
 /// (how far it got) when it drew the wash solid instead.
 int32_t sol_canvas_frost_rounded(SolCanvas *canvas, float x, float y, float width, float height, float radius, float blur, uint32_t tint,
                                  float tintAlpha);
+/// A rounded rectangle (`outer`: x, y, width, height, radius) filled except where another one, `hole`, is: the window
+/// dimmed around a card, and the card's shadow, without darkening what its glass shows.
+void sol_canvas_fill_around(SolCanvas *canvas, const float *outer, const float *hole, uint32_t color, float alpha);
 /// The desktop wallpaper drawn under the window's see-through backgrounds, so it shows through them rather than the
 /// windows behind: `path` (null for just `background`) placed on a monitor of `width` by `height` pixels as Windows
 /// places it (`position`, a DESKTOP_WALLPAPER_POSITION), blurred by `blur` pixels. A null path and a background of

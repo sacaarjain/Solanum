@@ -27,14 +27,9 @@ struct PaletteView {
     }
 
     func draw() {
-        let p = layout.panel, radius = 12 * scale
-        // A soft edge of shadow, then the panel.
-        for (grow, alpha) in [(Float(10), Float(0.06)), (6, 0.08), (3, 0.12)] {
-            let g = grow * scale
-            sol_canvas_fill_rounded(canvas.raw, p.x - g, p.y - g + 2 * scale, p.width + g * 2, p.height + g * 2, radius + g, 0x000000, alpha)
-        }
-        sol_canvas_fill_rounded(canvas.raw, p.x, p.y, p.width, p.height, radius, TerminalPalette.mix(TerminalPalette.surface, TerminalPalette.chrome, 0.75), 1)
-        sol_canvas_stroke_rounded(canvas.raw, p.x + 0.5, p.y + 0.5, p.width - 1, p.height - 1, radius, fg, 0.14, 1)
+        let p = layout.panel
+        // Frosted glass, as the forms' cards are, the window as bright around it.
+        GlassCard.draw(p, on: canvas, width: 0, height: 0, scale: scale, radius: 12, dims: false)
         drawField()
         sol_canvas_fill_rect(canvas.raw, p.x + 10 * scale, layout.dividerY, p.width - 20 * scale, 1, fg, 0.10)
         if model.rows.isEmpty {
