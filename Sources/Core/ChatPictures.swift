@@ -32,6 +32,22 @@ enum ChatPictures {
     /// The next picture's number: one more than any in the box.
     static func nextNumber(_ pictures: [(path: String, n: Int)]) -> Int { (pictures.map(\.n).max() ?? 0) + 1 }
 
+    /// Messages to go in one box, the numbers of their pictures made to differ: an earlier one's stay.
+    static func numbered(_ parts: [(text: String, pictures: [(path: String, n: Int)])]) -> [(text: String, pictures: [(path: String, n: Int)])] {
+        var used = Set<Int>(), last = parts.flatMap { numbers(in: $0.text) + $0.pictures.map(\.n) }.max() ?? 0
+        return parts.map { part in
+            var text = part.text
+            let pictures = part.pictures.map { p -> (path: String, n: Int) in
+                guard used.contains(p.n) else { return p }
+                last += 1
+                text = text.replacingOccurrences(of: token(p.n), with: token(last))
+                return (p.path, last)
+            }
+            used.formUnion(numbers(in: text) + pictures.map(\.n))
+            return (text, pictures)
+        }
+    }
+
     /// The text with its pictures as pieces to paste: each picture where its "[Image #N]" is (those without one first),
     /// the text between them. Empty text pieces are left out.
     static func pieces(_ text: String, pictures: [(path: String, n: Int)]) -> [Part] {
@@ -115,6 +131,9 @@ enum ChatPictures {
         report("chat view: a picture whose token's gone goes too", kept(pics, in: "only [Image #2] here").map(\.n) == [2] && nextNumber(pics) == 4, "")
         report("chat view: the pictures' numbers in a message, in order", numbers(in: "[Image #64] and [Image #65], not [Image #x] or [Image #7") == [64, 65]
                && numbers(in: "none") == [], "\(numbers(in: "[Image #64] and [Image #65]"))")
+        let two = numbered([("see [Image #1]", [(path: "a", n: 1)]), ("and [Image #1] [Image #2]", [(path: "b", n: 1), (path: "c", n: 2)])])
+        report("chat view: two messages in one box, their pictures' numbers apart", two.map(\.text) == ["see [Image #1]", "and [Image #3] [Image #2]"]
+               && two[1].pictures.map(\.n) == [3, 2] && two[1].pictures.map(\.path) == ["b", "c"], "\(two)")
         report("chat view: a path with spaces pasted in quotes", pastedPath("C:\\b c.png") == "\"C:\\b c.png\"" && pastedPath("C:\\a.png") == "C:\\a.png"
                && isImage("x.JPG") && !isImage("x.swift"), "")
         // A 2x2 24-bit bitmap, bottom row first: blue, green / red, white.

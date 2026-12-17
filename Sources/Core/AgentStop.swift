@@ -48,6 +48,9 @@ struct ChatSide: Equatable {
         return keys.hasPrefix("esc to go back") || keys.hasPrefix("esc to stop")
     }
 
+    /// Whether it's up on this screen: what's pasted then goes in it, as another side question.
+    static func isUp(_ rows: [String]) -> Bool { rows.contains(where: isFoot) && read(rows) != nil }
+
     static func read(_ rows: [String]) -> ChatSide? {
         guard let foot = rows.lastIndex(where: isFoot), let top = rows[..<foot].lastIndex(where: { trim($0).hasPrefix("╭") }), foot - top > 2 else { return nil }
         let inside = rows[(top + 1)..<foot].map { r -> String in
