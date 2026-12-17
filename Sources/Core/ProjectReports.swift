@@ -211,7 +211,7 @@ enum ProjectReports {
         let notes = pending.filter { $0.hasPrefix("[Solanum]") }.map { $0.dropFirst(9).trimmingCharacters(in: .whitespacesAndNewlines) }
         let reports = pending.filter { !$0.hasPrefix("[Solanum]") }
         var parts: [String] = []
-        if !notes.isEmpty { parts.append("[Solanum] " + notes.joined(separator: "\n\n")) }
+        if !notes.isEmpty { parts.append("[Solanum] " + ProjectCollisions.joined(notes).joined(separator: "\n\n")) }
         if !reports.isEmpty {
             let head = reports.count == 1 ? "A worker finished:" : "\(reports.count) worker reports:"
             parts.append(notes.isEmpty ? "[Solanum] " + head : head)
@@ -230,10 +230,11 @@ enum ProjectReports {
 
     /// Whether a report can be pasted into the Lead now: Claude Code there finished its turn (not working, not asking
     /// something, where a paste would be taken as the answer), has been quiet a moment, and the user hasn't typed into
-    /// it since (they'd be writing a prompt, which the report would join).
-    static func canDeliver(leadDone: Bool, bracketed: Bool, quietFor: TimeInterval, lastKey: Date, stoppedAt: Date?) -> Bool {
-        guard leadDone, bracketed, quietFor >= 1.5, let stoppedAt else { return false }
-        return lastKey < stoppedAt
+    /// it since (they'd be writing a prompt, which the report would join). `aside`: whether a side question's panel (/btw)
+    /// is up there, which would take it as another question; looked at last, as it reads the screen.
+    static func canDeliver(leadDone: Bool, bracketed: Bool, quietFor: TimeInterval, lastKey: Date, stoppedAt: Date?, aside: @autoclosure () -> Bool = false) -> Bool {
+        guard leadDone, bracketed, quietFor >= 1.5, let stoppedAt, lastKey < stoppedAt else { return false }
+        return !aside()
     }
 
     /// A worker's activity and tokens so far, for project_status: "now: Edit a.swift (20 s ago); to-do 2/5: Writing

@@ -166,6 +166,7 @@ extension ChatWorkers {
         let kept = [(question: "what is 2+2?", answer: "**4**"), (question: "and 2 planets?", answer: "Mars\n\nVenus")]
         let full = long?.filled(from: kept)
         check("side question: whole, once the transcript has it", one?.filled(from: kept).exchanges.first?.answer == "**4**" && full?.exchanges.map(\.answer) == ["**4**", "Mars\n\nVenus"] && full?.above == 0)
+        check("side question: whether its panel's up", ChatSide.isUp(panel([" ❯ q", "", " ⏺ a"])) && !ChatSide.isUp(["│ esc to go back", "❯ "]) && !ChatSide.isUp([]))
         check("side question: in a narrow pane, its keys cut short", ChatSide.read(panel([" ❯ q", "", " ⏺ a"], foot: "esc to go back · ctrl+x c/f/s to copy/fork/send"))?.exchanges.first?.answer == "a")
         check("side question: none on an ordinary screen", ChatSide.read(["  hi", wide, "❯ ", wide, "  status"]) == nil)
         let sideLog = ChatLog()

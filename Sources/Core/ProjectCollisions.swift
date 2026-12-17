@@ -98,21 +98,68 @@ enum ProjectCollisions {
         return r.lowerBound == r.upperBound ? "line \(r.lowerBound)" : "lines \(r.lowerBound)–\(r.upperBound)"
     }
 
-    /// What the Lead's told.
     /// Whether a message from `message(_:)` is about `worker` (to take it back once that worker's merged or gone).
     static func isAbout(_ message: String, worker w: String) -> Bool {
         message.hasPrefix("[Solanum] \(w) changed ") || message.hasPrefix("[Solanum] \(w) and ") || message.contains(" and \(w) both changed ")
     }
 
+    /// Who changed what, as its message starts.
+    private static func who(_ c: Collision) -> String {
+        c.b == lead ? "\(c.a) changed \(c.file)\(yours)" : "\(c.a) and \(c.b) both changed \(c.file)"
+    }
+
+    private static let yours = ", which you have uncommitted changes in"
+    private static let apart = ", in different places, so git should merge both; worth a look when you merge."
+
+    /// What the Lead's told.
     static func message(_ c: Collision) -> String {
-        let who = c.b == lead ? "\(c.a) changed \(c.file), which you have uncommitted changes in" : "\(c.a) and \(c.b) both changed \(c.file)"
-        guard let r = c.lines else {
-            return "[Solanum] \(who), in different places, so git should merge both; worth a look when you merge."
-        }
+        let who = who(c)
+        guard let r = c.lines else { return "[Solanum] \(who)\(apart)" }
         let what = r.upperBound >= Int.max / 4 ? "(it's binary or new in both: one will have to win)" : "(\(lineText(r)) overlap)"
         let next = c.b == lead
             ? "Merging it will stop there: commit yours first, or tell \(c.a) to leave that part (tell_worker)."
             : "Merging the second will stop there: tell one to leave that part to the other (tell_worker), or plan to resolve it when you merge."
         return "[Solanum] \(who) \(what). \(next)"
+    }
+
+    /// Messages waiting for the Lead (without their "[Solanum]") with those of one pair that changed several files in
+    /// different places said once, where the first was.
+    static func joined(_ notes: [String]) -> [String] {
+        var out: [String] = [], places: [String: Int] = [:], files: [String: [String]] = [:]
+        for n in notes {
+            guard n.hasSuffix(apart), let verb = n.range(of: " changed ") else { out.append(n); continue }
+            var file = String(n[verb.upperBound...].dropLast(apart.count))
+            let mine = file.hasSuffix(yours)
+            if mine { file = String(file.dropLast(yours.count)) }
+            let who = String(n[..<verb.upperBound]), key = who + (mine ? "+" : "-")
+            files[key, default: []].append(file)
+            guard let at = places[key] else {
+                places[key] = out.count
+                out.append(n)
+                continue
+            }
+            let all = files[key] ?? []
+            out[at] = "\(who)\(all.count) files\(mine ? " you have uncommitted changes in" : ""), in different places, so git should merge them; worth a look when you merge: "
+                + all.dropLast().joined(separator: ", ") + " and " + (all.last ?? "") + "."
+        }
+        return out
+    }
+
+    /// Takes back what's waiting to be told of a pair and file that no longer collide (`kept`: those that do): one has
+    /// committed, or undone it. It's told again if it comes back.
+    static func dropSettled(_ pending: inout [String], kept: [Collision], told: inout Set<String>) {
+        func isOf(_ m: String, _ c: Collision) -> Bool {
+            let start = "[Solanum] " + who(c)
+            return m.hasPrefix(start + ",") || m.hasPrefix(start + " (")
+        }
+        pending.removeAll { m in
+            guard m.hasPrefix("[Solanum] "), m.hasSuffix(apart) || m.contains(" overlap). ") || m.contains("one will have to win). "),
+                  !kept.contains(where: { isOf(m, $0) }) else { return false }
+            told = told.filter { k in
+                let p = k.components(separatedBy: "|")
+                return p.count != 4 || !isOf(m, Collision(a: p[0], b: p[1], file: p[2], lines: nil))
+            }
+            return true
+        }
     }
 }

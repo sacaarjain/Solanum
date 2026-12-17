@@ -596,7 +596,7 @@ extension Projects {
             let stopped = turnEnded[id] ?? live.map(\.ended).min()
             guard p.pty?.foregroundAgent == .claude || p.devPretendingClaude, ProjectReports.canDeliver(
                 leadDone: p.agent?.status == .done, bracketed: p.terminal.bracketedPaste || p.devPretendingClaude,
-                quietFor: Date().timeIntervalSince(p.lastOutputAt), lastKey: p.lastKeyAt, stoppedAt: stopped) else { continue }
+                quietFor: Date().timeIntervalSince(p.lastOutputAt), lastKey: p.lastKeyAt, stoppedAt: stopped, aside: p.sidePanelUp) else { continue }
             tabNotes[id] = nil
             turnEnded[id] = nil
             // Headless test runs: said, not typed into the shell pretending to be Claude Code.
