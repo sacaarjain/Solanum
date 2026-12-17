@@ -45,7 +45,12 @@ final class ChatController {
     var devPath: String?
     var devStatus: AgentStatus?
 
-    init(pane: TerminalPane) { self.pane = pane }
+    init(pane: TerminalPane) {
+        self.pane = pane
+        // (The questions closed by hand, read before the first chat asks for them, and not on the window's thread.)
+        readingQueue.async { _ = Self.questionsRead }
+    }
+    private static let questionsRead: Bool = !closedQuestions.since.isEmpty
 
     // MARK: Conversation state (drawn by ChatConversation.swift)
 
@@ -60,15 +65,38 @@ final class ChatController {
     /// Goes up when the names, colors or who's left the project change, and the names that did: items laid out before that don't say any of
     /// them stay as they are.
     private(set) var workersLook = 0
+    /// Goes up each time whose each part is has been worked out again.
+    private(set) var workersVersion = 0
     private(set) var workersChanged: [String] = []
     /// The worker the question on screen is about, as last looked for (questionWorker).
     var askedAbout: (question: ChatAsk.Question, look: Int, worker: String?)?
     /// The lines beside what's about each worker, as last drawn in view.
     var threadLines: [(worker: String, rect: UIRect)] = []
-    /// The worker the chat's filtered to, or nil for everyone. The window's told when it changes (TerminalWindow.followChat).
+    /// The worker the chat's filtered to, or nil for everyone (ChatFocusing.swift: set with `focus(on:)`). The window's told
+    /// when it changes (TerminalWindow.followChat).
     var focus: String?
-    /// Questions closed by hand in the "Needs you" bar.
+    /// Messages shown whole all the same: a line in place of some clicked, or sent from here since.
+    var focusOpened = Set<String>()
+    var focusSent = Set<String>()
+    /// What shows of the conversation while it's filtered, and what that was worked out from.
+    var focusRows: (from: ChatFocusFrom, rows: [ChatFocus.Row])?
+    /// Where the conversation was before it went to one worker, and where the next frame puts it.
+    var cameFrom: ChatPlaceKept?
+    var pendingPlace: ChatPlacePending?
+    /// What's in the box goes without the worker's name (its pill's \u{2715}), and so did what was being written before going
+    /// through the messages sent before.
+    var pillOff = false
+    var draftPillOff = false
+    /// The name in the box's text a message opens with ("fix-login: \u{2026}"), as last looked for.
+    var boxAddress: (text: String, look: Int, name: String?)?
+    /// The filter in the header (ChatFilterBar.swift).
+    var filter = ChatFilterBar()
+    /// A worker's name pressed in the conversation: let go of without a drag, the chat goes to it.
+    var pressedName: String?
+    /// Questions closed by hand in the "Needs you" bar (kept, by conversation: ChatQuestions.Closed).
     var dismissed = Set<String>()
+    /// The first item from which questions stay until they're settled (ChatLog.questionsFrom).
+    private(set) var questionsStay = Int.max
     var openGroups = Set<String>()
     var openCalls = Set<String>()
     var fullResults = Set<String>()
@@ -95,6 +123,11 @@ final class ChatController {
     var sideLaid: ChatSideLaid?
     /// The side questions of the transcript's latest thread, answered in full.
     private(set) var sideAnswers: [(question: String, answer: String)] = []
+    /// Its panel as it's read whole (nil: none's up), and which of its questions shows (nil: the last).
+    var sideReading: ChatSideReading?
+    var sideAt: Int?
+    /// The card's to show from its top, when it's taller than the view, the next time it's drawn.
+    var pendingSideTop = false
     /// A command just sent ("/mcp"), while what it opens is looked for: said over the box.
     var opening: String?
     /// The rows of a command's page on Claude Code's screen (/config, a server of /mcp's), in its prompt's place, where
@@ -212,6 +245,14 @@ final class ChatController {
     /// The Lead's message under the pointer (its item's id), and the Reply button it shows, as last drawn (ChatReplies.swift).
     var hoveredReply: String?
     var replyButtonRect: UIRect?
+
+    /// The code, tables and quotes that can be copied, as last drawn in view (ChatCopies.swift), the one under the pointer, and
+    /// the one just copied.
+    var copies: [ChatCopy] = []
+    var hoveredCopy: String?
+    var copied: (key: String, at: Date)?
+    /// The tip for what the pointer's on, and where that is, once it's rested there a moment (ChatTips.swift).
+    var tip: (id: String, rect: UIRect, shown: Bool)?
 
     /// "Needs you", over the box (ChatNeedsYouBar.swift): what it shows, what that was worked out from, what each stopped
     /// worker asked when last read, and the message a row went to: to scroll to, and lit a moment.
@@ -394,7 +435,8 @@ final class ChatController {
             session = "dev"
             path = dev
             offset = 0
-            log = ChatLog(isWorker: worker)
+            log = newLog(isWorker: worker)
+            endFocus()
             forgetWorkers()
         }
         if devPath == nil, Date().timeIntervalSince(checkedSessionAt) > 2 || session == nil {
@@ -403,7 +445,8 @@ final class ChatController {
                 session = id
                 path = nil
                 offset = 0
-                log = ChatLog(isWorker: worker)
+                log = newLog(isWorker: worker)
+                endFocus()
                 sentPictures = [:]
                 queued = []
                 sideAnswers = []
@@ -417,7 +460,7 @@ final class ChatController {
                 settled = []
                 answering = nil
                 stripOffsets = [:]
-                dismissed = []
+                dismissed = Set(Self.closedQuestions.chats[id] ?? [])
                 forgetWorkers()
                 setItems([], version: -1)
             }
@@ -443,8 +486,10 @@ final class ChatController {
             }
             let items = log.items, version = log.version, m = log.model, queued = log.queued, withdrawn = log.withdrawn, summaries = log.summaries, aside = log.sideAnswers
             let sent = ChatSentPictures.save(log.images, known: saved)
+            let stay = log.questionsFrom ?? .max
             from?.version = version
-            let found = from.flatMap { $0 == had ? nil : reader.read(items, given: $0.given, live: $0.live, busy: $0.busy, dismissed: $0.dismissed) }
+            from?.stay = stay
+            let found = from.flatMap { $0 == had ? nil : reader.read(items, given: $0.given, live: $0.live, busy: $0.busy, dismissed: $0.dismissed, stay: $0.stay) }
             guard let host = self?.pane?.host else { self?.reading = false; return }
             host.runOnWindowThreadPublic {
                 guard let self else { return }
@@ -462,6 +507,7 @@ final class ChatController {
                 self.summaries = summaries
                 self.queued = queued
                 self.sideAnswers = aside
+                self.questionsStay = stay
                 if let found, let from { self.setWorkers(found, from: from) }
                 self.setItems(items, version: version)
             }
@@ -478,6 +524,7 @@ final class ChatController {
         var live: Set<String>?
         var busy: Bool
         var dismissed: Set<String>
+        var stay: Int
     }
 
     /// That, as it is now; nil in a worker's own chat, which has none.
@@ -486,7 +533,7 @@ final class ChatController {
         // A Lead stopped on a question of its own isn't done either.
         let project = ProjectBook.led(by: pane)
         return WorkersFrom(version: version, given: project?.colors ?? [:], live: devPath == nil || project != nil ? liveWorkers : nil,
-                           busy: status == .working || status == .waiting, dismissed: dismissed)
+                           busy: status == .working || status == .waiting, dismissed: dismissed, stay: questionsStay)
     }
 
     /// Looked at with each tick: worked out again when the project's workers, the Lead's state or what's closed by hand
@@ -496,7 +543,7 @@ final class ChatController {
         workersWanted = from
         let items = self.items, reader = workerReader
         readingQueue.async { [weak self] in
-            let found = reader.read(items, given: from.given, live: from.live, busy: from.busy, dismissed: from.dismissed)
+            let found = reader.read(items, given: from.given, live: from.live, busy: from.busy, dismissed: from.dismissed, stay: from.stay)
             guard let host = self?.pane?.host else { return }
             host.runOnWindowThreadPublic {
                 guard let self, reader === self.workerReader, self.workersWanted == from else { return }
@@ -518,11 +565,37 @@ final class ChatController {
             workersLook += 1
         }
         workers = found
+        workersVersion += 1
+        if let f = focus, found.colors[f] == nil { endFocus() }
+    }
+
+    // MARK: Questions closed by hand
+
+    /// Where they're kept (nil, in a test: nowhere), and those kept, read once.
+    static var questionsFolder: URL? = AppSettings.folder
+    static var closedQuestions = questionsFolder.map { ChatQuestions.Closed.read(in: $0) } ?? ChatQuestions.Closed(since: "")
+    private static let questionsQueue = DispatchQueue(label: "solanum.chat-questions", qos: .utility)
+
+    private func newLog(isWorker: Bool) -> ChatLog { ChatLog(isWorker: isWorker, questionsSince: Self.closedQuestions.since) }
+
+    /// Off the list for good in this conversation. (A worker stopped on one isn't of it: its next question shows.)
+    func dismiss(_ asks: [ChatWorkers.Ask]) {
+        dismissed.formUnion(asks.map(\.id))
+        if let session {
+            Self.closedQuestions.set(dismissed.filter { !$0.hasPrefix("worker:") }, for: session)
+            if let folder = Self.questionsFolder {
+                let all = Self.closedQuestions
+                Self.questionsQueue.async { all.write(in: folder) }
+            }
+        }
+        hover = nil
+        refreshNeeds()
+        invalidate()
     }
 
     /// The workers as a piece of the chat is drawn with them; `turn`, whose it is while it names nobody.
     func workerLook(turn: String? = nil) -> ChatWorkerLook {
-        ChatWorkerLook(names: workers.names, colors: workers.colors, gone: workers.gone, turn: turn)
+        ChatWorkerLook(names: workers.names, colors: workers.colors, gone: workers.gone, turn: turn, focus: focus)
     }
 
     private func forgetWorkers() {
@@ -532,6 +605,7 @@ final class ChatController {
         if !workers.names.isEmpty { workersLook += 1 }
         workersChanged = []
         workers = ChatWorkerReader.Result()
+        workersVersion += 1
         layouts = [:]
         readBlocks = [:]
     }
@@ -539,9 +613,11 @@ final class ChatController {
     /// For tests: the transcript read at once, on this thread.
     func readNow() {
         guard let p = devPath, let data = FileManager.default.contents(atPath: p) else { return }
-        log = ChatLog(isWorker: false)
+        log = newLog(isWorker: false)
         log.feed(data)
+        if path != p { endFocus() }
         path = p
+        questionsStay = log.questionsFrom ?? .max
         session = "dev"
         offset = UInt64(data.count)
         model = log.model
@@ -555,7 +631,7 @@ final class ChatController {
         forgetWorkers()
         let list = log.items, reader = workerReader
         if let from = workersNow(version: log.version) {
-            setWorkers(readingQueue.sync { reader.read(list, given: from.given, live: from.live, busy: from.busy, dismissed: from.dismissed) }, from: from)
+            setWorkers(readingQueue.sync { reader.read(list, given: from.given, live: from.live, busy: from.busy, dismissed: from.dismissed, stay: from.stay) }, from: from)
         }
         setItems(list, version: log.version)
     }
@@ -630,12 +706,16 @@ final class ChatController {
             if stopping != nil { b = "Stopping…" }
         }
         if aside != side {
-            // It comes into view, as it opens.
+            // It comes into view, as it opens; its answer, come whole, from its top when it's longer than the view.
             if side == nil { (fromBottom, scrollTarget) = (0, 0) }
+            if let aside, !aside.loading, aside.exchanges.last?.asking == false, fromBottom < 40 * scale,
+               side?.loading == true || side?.exchanges.last?.asking != false { pendingSideTop = true }
+            if side?.exchanges.count != aside?.exchanges.count { sideAt = nil }
             side = aside
             if aside != nil { opening = nil }
             invalidate()
         }
+        if aside == nil, sideAt != nil { sideAt = nil }
         if q != question || b != busy || menu != screenMenu {
             question = q
             busy = b
@@ -737,23 +817,24 @@ final class ChatController {
     }
 
     /// What's typed in the chat, sent to Claude Code: pasted, then Return. A slash command is typed instead, as Claude
-    /// Code reads commands only from what's typed. While it asks a question, what's typed answers it when it can.
+    /// Code reads commands only from what's typed. While it asks a question, what's typed answers it when it can. `as`: what's
+    /// sent when it's a message rather than an answer (with who it's about in front: ChatFocus.addressed).
     @discardableResult
-    func send(_ text: String, submit: Bool = true) -> Bool {
+    func send(_ typed: String, as message: String? = nil, submit: Bool = true) -> Bool {
         guard pane != nil, devPath == nil || devStatus != nil else { return false }
         // A side question's panel would take it as another for it: put away first (what's typed in the box is, see submit).
         if side != nil, submit {
-            closeSide { [weak self] in self?.send(text, submit: submit) }
+            closeSide { [weak self] in self?.send(typed, as: message, submit: submit) }
             return true
         }
         // A command's page is open: it'd take the text as its own. Closed first.
         if pageOpen, submit, status != .waiting {
-            closeQuestion { [weak self] in self?.send(text, submit: submit) }
+            closeQuestion { [weak self] in self?.send(typed, as: message, submit: submit) }
             return true
         }
         if status == .waiting, submit {
             if let q = ChatAsk.question(screenRows)?.question ?? question, !q.options.isEmpty,
-               let picked = ProjectTools.pick(text, from: q.options.map { ($0.key, $0.label) }) {
+               let picked = ProjectTools.pick(typed, from: q.options.map { ($0.key, $0.label) }) {
                 answer(q.options[picked.index].key)
                 if let words = picked.typeIn {
                     later(0.6) { [weak self] in
@@ -764,9 +845,10 @@ final class ChatController {
                 return true
             }
             // A menu with nothing to type into (/model): it's closed, and this goes as a message.
-            closeQuestion { [weak self] in self?.send(text, submit: submit) }
+            closeQuestion { [weak self] in self?.send(typed, as: message, submit: submit) }
             return true
         }
+        let text = message ?? typed
         if text.hasPrefix("/"), !text.contains("\n") {
             keys(text)
             if submit { pressReturn(after: 0.25) }
@@ -779,20 +861,22 @@ final class ChatController {
 
     /// The box's message sent: greyed where it'll be until Claude Code has it.
     func submit() {
-        let text = input.trimmed
-        guard !text.isEmpty || !pictures.isEmpty else { return }
+        let own = input.trimmed
+        guard !own.isEmpty || !pictures.isEmpty else { return }
         if let m = screenMenu, !m.items.isEmpty { return menuKey("\r") }
         // A side question's panel is up, and what's typed goes to it: another for it, not a message.
         if side != nil {
-            guard !text.isEmpty else { return }
-            askAside(text)
+            guard !own.isEmpty else { return }
+            askAside(own)
             pictures = []
             input = ChatInputText()
             return updateSuggestions()
         }
+        // To the worker whose pill's in the box.
+        let text = pillWorker.map { ChatFocus.addressed(own, to: $0, names: workers.names) } ?? own
         // With pictures, a piece at a time: each picture's path pasted on its own where its "[Image #N]" is.
         let parts = ChatPictures.pieces(text, pictures: pictures)
-        guard pictures.isEmpty ? send(text) : send(parts: parts) else { return }
+        guard pictures.isEmpty ? send(own, as: text) : send(parts: parts) else { return }
         if !text.hasPrefix("/"), editingID != nil {
             // In place of the one taken back, greyed there until Claude Code has it.
             resending = text
@@ -806,6 +890,7 @@ final class ChatController {
         pictures = []
         historyIndex = nil
         input = ChatInputText()
+        pillOff = false
         boxScroll = 0
         fromBottom = 0
         scrollTarget = 0
@@ -857,7 +942,7 @@ final class ChatController {
         pending.removeAll { ChatLog.sameMessage($0.text, d.text) }
         markTakenBack(d.text)
         pictures = d.pictures
-        input.set(d.text)
+        input.set(boxed(d.text))
         lastSent = nil
         updateSuggestions()
         invalidate()
@@ -1050,7 +1135,7 @@ final class ChatController {
     /// What a click on something with an id does.
     func perform(_ id: String) {
         func after(_ prefix: String) -> String? { id.hasPrefix(prefix) ? String(id.dropFirst(prefix.count)) : nil }
-        if performNeed(id) { return invalidate() }
+        if performNeed(id) || performFocus(id) || performCopy(id) { return invalidate() }
         if id == "earlier" { shownCount += 150 }
         else if id == "bottom" { scroll(by: -scrollTarget) }
         else if let g = after("group.") { if openGroups.contains(g) { openGroups.remove(g) } else { openGroups.insert(g) } }
@@ -1081,15 +1166,15 @@ final class ChatController {
         else if id == "queue.now" { sendQueueNow() }
         else if id == "queue.edit" { pullQueued() }
         else if id == "side.close" { closeSide() }
+        else if id == "side.prev" { pageSide(-1) }
+        else if id == "side.next" { pageSide(1) }
         else if id == "side.up" { menuKey("\u{1b}[5~") }
         else if id == "side.down" { menuKey("\u{1b}[6~") }
         else if id == "model" { modelMenu() }
         else if id == "mode" { modeMenu() }
         else if id == "attach" { attachMenu() }
         else if id == "reply.selection" { replyToSelection() }
-        else if id == "reply.message", let m = hoveredReply, let item = items.first(where: { $0.id == m }), case .assistant(let t) = item.kind {
-            reply(t, worker: placedPieces.first { $0.id == m }?.worker)
-        }
+        else if id == "reply.message", let m = hoveredReply, let p = placedPieces.first(where: { $0.id == m }), let t = saidInReply(p) { reply(t, worker: p.worker) }
         invalidate()
     }
 

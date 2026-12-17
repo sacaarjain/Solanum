@@ -14,9 +14,9 @@ extension ChatController {
 
     /// The box's lines as it wraps them, at the width it has.
     func boxLines(_ paint: ChatPaint, width: Float) -> [ChatText.Line] {
-        let q = quotesInBox
-        if !q.lines.isEmpty { return quotedBoxLines(paint, width: width, q) }
-        return ChatText.wrap(input.text, width: width, measure: { paint.width($0, pixels: px) })
+        let q = quotesInBox, pill = boxPill(paint)
+        if !q.lines.isEmpty { return quotedBoxLines(paint, width: width, q, pill: pill) }
+        return ChatText.wrap(input.text, width: width, first: pill?.width ?? 0, measure: { paint.width($0, pixels: px) })
     }
 
     private var lastBoxWidth: Float { max(boxRect.width - 28 * scale, 20) }
@@ -57,12 +57,13 @@ extension ChatController {
         paint.stroke(box, ChatLook.fg, focused ? 0.24 : 0.12, radius: 14 * s)
         let stripH = pictureStripHeight(s)
         if stripH > 0 { drawPictures(paint, in: UIRect(x: box.x + 12 * s, y: box.y + 10 * s, width: box.width - 24 * s, height: stripH)) }
-        let tx = box.x + 14 * s, ty = box.y + 10 * s + stripH
+        let tx = box.x + 14 * s, ty = box.y + 10 * s + stripH, pill = boxPill(paint)
         if input.isEmpty {
             let hint = side != nil && workerName == nil ? "Ask another side question, or Esc to go back to the conversation"
                 : ChatText.placeholder(worker: workerName, menu: screenMenu != nil, page: page != nil, busy: busy != nil, waiting: !onTheirWay.waiting.isEmpty,
-                                       awaitingPlan: awaitingPlan)
-            paint.label(hint, UIRect(x: tx, y: ty, width: width, height: lineH), pixels: px, color: ChatLook.dim)
+                                       awaitingPlan: awaitingPlan, about: pill != nil)
+            let after = pill?.width ?? 0
+            paint.label(hint, UIRect(x: tx + after, y: ty, width: width - after, height: lineH), pixels: px, color: ChatLook.dim)
         }
         let chars = Array(input.text)
         let tokens = pictures.map { Array(ChatPictures.token($0.n)) }
@@ -81,9 +82,23 @@ extension ChatController {
                 let x0 = x(l, max(sel.lowerBound, l.start)), x1 = sel.upperBound > l.end ? x(l, l.end) + 6 * s : x(l, sel.upperBound)
                 paint.fill(UIRect(x: tx + x0, y: ly + 1 * s, width: max(x1 - x0, 2 * s), height: lineH - 2 * s), TerminalPalette.accent, 0.35)
             }
+            // The worker it's to, on the line its name will open.
+            if let pill, pill.at == l.start { drawBoxPill(paint, pill.name, x: tx, y: ly, lineHeight: lineH) }
             if let quoted = quotes.line(at: l.start) {
                 drawQuotedLine(paint, chars, l, quoted, quotes, x: tx, y: ly, height: lineH, width: width)
-            } else if l.end > l.start { drawLine(paint, chars, l, x: tx, y: ly, width: width, tokens: tokens) { x(l, $0) } }
+            } else if l.end > l.start {
+                // A worker's name it opens with ("fix-login: …"), which shows as its pill once it's sent, in its color.
+                let to = k == 0 && !workers.names.isEmpty ? ChatFocus.address(input.text, names: workers.names)?.name : nil
+                if let to, let c = workers.colors[to], to.count < l.end {
+                    let w = x(l, to.count + 1)
+                    paint.label(to + ":", UIRect(x: tx, y: ly, width: w + 4 * s, height: lineH), pixels: px, color: WorkerTint.text(WorkerColors.rgb(c)))
+                    sol_canvas_push_clip(paint.canvas.raw, tx + w, ly, max(0, width + 8 * s - w), lineH)
+                    drawLine(paint, chars, l, x: tx, y: ly, width: width, tokens: tokens) { x(l, $0) }
+                    sol_canvas_pop_clip(paint.canvas.raw)
+                } else {
+                    drawLine(paint, chars, l, x: tx, y: ly, width: width, tokens: tokens) { x(l, $0) }
+                }
+            }
             if focused, CaretBlink.shown, input.selection == nil, ChatText.line(of: input.caret, in: lines) == k {
                 // In the text's color, as the Mac's caret.
                 paint.fill(UIRect(x: (tx + x(l, input.caret)).rounded(), y: ly + 2 * s, width: max((1.5 * s).rounded(), 1), height: lineH - 4 * s), ChatLook.fg, 1)
@@ -472,6 +487,7 @@ extension ChatController {
         let lines = paint.map { boxLines($0, width: lastBoxWidth) } ?? ChatText.wrap(input.text, width: .greatestFiniteMagnitude, measure: { Float($0.count) })
         defer { if let p = paint { keepCaretInView(boxLines(p, width: lastBoxWidth)) }; invalidate() }
         if vk == 0x1B, closePreview() { return true }
+        tip = nil
         if page != nil { return pageKey(vk, shift: shift, ctrl: ctrl) }
         // Claude Code's own menu, over the box: its keys go to it.
         if screenMenu != nil, !ctrl {
@@ -499,6 +515,8 @@ extension ChatController {
             default: break
             }
         }
+        // Side questions: ← and → in an empty box go between them.
+        if side != nil, input.isEmpty, !ctrl, !shift, vk == 0x25 || vk == 0x27, pageSide(vk == 0x25 ? -1 : 1) { return true }
         var edited = true
         switch vk {
         case 0x0D:
@@ -536,6 +554,10 @@ extension ChatController {
             return true
         case 0x43 where ctrl:
             if let t = input.selectedText ?? selectedConversationText { pane?.setClipboard(t) }
+            return true
+        case 0x52 where ctrl && !shift:
+            // Ctrl+R: Reply to what's picked in the conversation, as its button does (nothing, with nothing picked).
+            replyToSelection()
             return true
         case 0x58 where ctrl:
             if let t = input.selectedText { pane?.setClipboard(t); input.deleteBackward() }
@@ -576,16 +598,18 @@ extension ChatController {
         if let h = historyIndex { i = h + (up ? -1 : 1) } else {
             guard up else { return }
             draft = input.text
+            draftPillOff = pillOff
             i = sent.count - 1
         }
         if i >= sent.count {
             historyIndex = nil
+            pillOff = draftPillOff
             input.set(draft)
             return
         }
         i = max(0, i)
         historyIndex = i
-        input.set(sent[i])
+        input.set(boxed(sent[i]))
     }
 
     // MARK: The mouse in the box

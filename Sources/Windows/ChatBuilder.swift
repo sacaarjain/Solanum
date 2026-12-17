@@ -7,6 +7,8 @@ final class ChatBuilder {
     private(set) var ops: [ChatOp] = []
     /// Whose each stretch of it is, from its top (none: nobody's).
     private(set) var threads: [ChatThread] = []
+    /// Where each block of the Lead's words that shows is (markdown's `leads`).
+    private(set) var parts: [ChatPart] = []
     var s: Float { p.s }
     var fg: UInt32 { ChatLook.fg }
 
@@ -137,7 +139,9 @@ final class ChatBuilder {
     @discardableResult
     func chip(_ name: String, _ look: ChatWorkerLook, x: Float, y: Float, tag: Bool = false, maxWidth: Float = .greatestFiniteMagnitude) -> Float {
         let rgb = look.rgb(name) ?? ChatLook.dim, w = min(p.chipWidth(name, tag: tag), maxWidth)
-        ops.append(.chip(name, rgb, UIRect(x: x, y: y, width: w, height: ChatPaint.chipHeight(tag: tag) * s), tag: tag, gone: look.gone[name] != nil))
+        let r = UIRect(x: x, y: y, width: w, height: ChatPaint.chipHeight(tag: tag) * s)
+        ops.append(.chip(name, rgb, r, tag: tag, gone: look.gone[name] != nil))
+        nameHit(name, look, r)
         return w
     }
 
@@ -149,6 +153,7 @@ final class ChatBuilder {
         func put(_ part: Substring, _ name: String?) {
             guard !part.isEmpty else { return }
             add(.mono(String(part), x: cx, y: y, color: name.map(look.ink) ?? fg, alpha: name == nil ? alpha : 1, bold: name != nil))
+            if let name { nameHit(name, look, UIRect(x: cx, y: y, width: Float(part.count) * p.cellWidth, height: p.cellHeight)) }
             cx += Float(part.count) * p.cellWidth
         }
         for m in found {
@@ -191,7 +196,7 @@ final class ChatBuilder {
                   workers: ChatWorkerLook? = nil, leads: Bool = false) -> Float {
         let px = pixels ?? ChatLook.body * s, ink = color ?? fg, turn = workers?.turn, look = read.whose.isEmpty ? nil : workers
         var at = y, first = true, past: Float = 0
-        for (n, block) in read.blocks.enumerated() {
+        for (n, block) in read.blocks.enumerated() where read.shows.isEmpty || read.shows[n] {
             if !first { at += 8 * s }
             first = false
             let own = look == nil ? nil : read.whose[n]
@@ -216,6 +221,7 @@ final class ChatBuilder {
             var close: Float = 0
             defer {
                 if leads {
+                    parts.append(ChatPart(n: n, y: top, maxY: max(at, top)))
                     if own != nil { thread(own?.worker, from: top - past, to: max(at, top) + past) }
                     else if turn != nil { thread(block == .rule ? nil : turn, from: top, to: max(at, top)) }
                 }
@@ -244,16 +250,26 @@ final class ChatBuilder {
                 at = flow(w.spans, x0: textX, width: width - (textX - x), y: at, pixels: px, color: ink, alpha: alpha * (checked == true ? 0.6 : 1), after: w.after)
                 close = 4 * s  // a list's items sit closer than paragraphs
             case .quote(let spans):
-                let top = at
-                let w = words(spans, from: x + 14 * s)
-                at = flow(w.spans, x0: x + 14 * s, width: width - 14 * s, y: at, pixels: px, color: ink, alpha: alpha * 0.7, after: w.after)
+                // All its lines together: one bar beside it, and what's in it (a list, code, paragraphs) drawn as it'd be
+                // anywhere. Often a draft to send on, so it has a Copy button.
+                let top = at, quote = read.quotes[n]
+                if let inside = quote?.inside.first {
+                    at += markdown(inside, x: x + 14 * s, y: at, width: width - 14 * s, color: color, alpha: alpha * 0.88, pixels: pixels)
+                } else {
+                    let w = words(spans, from: x + 14 * s)
+                    at = flow(w.spans, x0: x + 14 * s, width: width - 14 * s, y: at, pixels: px, color: ink, alpha: alpha * 0.88, after: w.after)
+                }
                 fill(UIRect(x: x, y: top, width: 3 * s, height: at - top), ink, 0.25, radius: 1.5 * s)
+                if let lines = quote?.lines {
+                    add(.copyable(ChatCopyable(kind: .quote, text: MarkdownDoc.plainText(lines), markdown: lines.joined(separator: "\n")), UIRect(x: x, y: top, width: width, height: at - top)))
+                }
             case .code(_, let lines):
                 let inner = 12 * s
                 let mark = self.mark
                 let h = mono(lines.joined(separator: "\n"), x: x + inner, y: at + inner, width: width - inner * 2, color: ink, alpha: alpha)
                 let box = UIRect(x: x, y: at, width: width, height: h + inner * 2)
                 insert([.fill(box, color: TerminalPalette.isDark ? 0x000000 : fg, alpha: TerminalPalette.isDark ? 0.25 : 0.05, radius: 8 * s, hover: nil, hoverAlpha: 0)], at: mark)
+                add(.copyable(ChatCopyable(kind: .code, text: lines.joined(separator: "\n")), box))
                 at = box.maxY
             case .table(let header, let rows):
                 // Its names are found in all its cells in a row, each ended by a space of its own (WorkerBlocks.next).
@@ -263,8 +279,10 @@ final class ChatBuilder {
                     guard let own, let look, !own.mentions.isEmpty else { return spans.map { ChatSpan(text: $0.text, style: $0.style) } }
                     return Self.named(spans, own.mentions, from: piece, look)
                 }
-                let head = header.map(cell), body = rows.map { $0.map(cell) }
-                at = table(header: head, rows: body, x: x, y: at, width: width, pixels: px, color: ink, alpha: alpha)
+                let head = header.map(cell), body = rows.map { $0.map(cell) }, drawn = table(header: head, rows: body, x: x, y: at, width: width, pixels: px, color: ink, alpha: alpha)
+                let md = ([header, header.map { _ in [MarkdownDoc.Span(text: "---", style: .plain)] }] + rows).map { "| " + $0.map { MarkdownDoc.source($0).replacingOccurrences(of: "|", with: "\\|") }.joined(separator: " | ") + " |" }
+                add(.copyable(ChatCopyable(kind: .table, text: md.joined(separator: "\n")), UIRect(x: x, y: at, width: drawn.width, height: drawn.maxY - at)))
+                at = drawn.maxY
             case .rule:
                 fill(UIRect(x: x, y: at + 6 * s, width: width, height: max(1, s.rounded())), ink, 0.14)
                 at += 14 * s
@@ -303,7 +321,7 @@ final class ChatBuilder {
                 var code = ChatSpan(text: String(t[start...]), style: .code)
                 code.inks = own.map { m in
                     let from = t.distance(from: start, to: m.range.lowerBound)
-                    return (from..<(from + m.name.count), look.ink(m.name))
+                    return (from..<(from + m.name.count), look.ink(m.name), m.name == look.focus ? nil : m.name)
                 }
                 out.append(code)
                 continue
@@ -311,7 +329,7 @@ final class ChatBuilder {
             var at = start
             for m in own {
                 if at < m.range.lowerBound { out.append(ChatSpan(text: String(t[at..<m.range.lowerBound]), style: span.style, joins: at > start)) }
-                out.append(ChatSpan(text: m.name, style: span.style, ink: look.ink(m.name), joins: m.range.lowerBound > start))
+                out.append(ChatSpan(text: m.name, style: span.style, ink: look.ink(m.name), name: m.name == look.focus ? nil : m.name, joins: m.range.lowerBound > start))
                 at = m.range.upperBound
             }
             if at < t.endIndex { out.append(ChatSpan(text: String(t[at...]), style: span.style, joins: true)) }
@@ -397,12 +415,16 @@ final class ChatBuilder {
                         at = to
                     }
                     for m in span.inks {
+                        if let name = m.name, m.range.upperBound <= shown.count {
+                            hit(ChatController.nameID + name, UIRect(x: x + 4 * s + Float(m.range.lowerBound) * cw, y: ty, width: Float(m.range.count) * cw, height: ch))
+                        }
                         put(min(m.range.lowerBound, shown.count), nil)
                         put(min(m.range.upperBound, shown.count), m.ink)
                     }
                     put(shown.count, nil)
                 } else {
                     ops.append(.text(piece, UIRect(x: x, y: line, width: min(w + 2, x0 + width - x + 2), height: lh), pixels: pixels, flags: f, color: ink, alpha: alpha))
+                    if let name = span.name { hit(ChatController.nameID + name, UIRect(x: x, y: line, width: tw, height: lh)) }
                     if span.style == .strike { fill(UIRect(x: x, y: line + lh / 2, width: tw, height: max(1, s.rounded())), ink, alpha) }
                     if case .link = span.style { fill(UIRect(x: x, y: line + lh - 4 * s, width: tw, height: max(1, s.rounded())), ink, 0.35) }
                 }
@@ -414,9 +436,9 @@ final class ChatBuilder {
 
     /// A table as GitHub shows it: each column as wide as its cells, sharing the room when they don't fit, their text
     /// wrapping (ChatText.columnWidths); the header row bold and shaded.
-    private func table(header: [[ChatSpan]], rows: [[[ChatSpan]]], x: Float, y: Float, width: Float, pixels: Float, color: UInt32, alpha: Float) -> Float {
+    private func table(header: [[ChatSpan]], rows: [[[ChatSpan]]], x: Float, y: Float, width: Float, pixels: Float, color: UInt32, alpha: Float) -> (maxY: Float, width: Float) {
         let count = max(header.count, rows.map(\.count).max() ?? 0)
-        guard count > 0 else { return y }
+        guard count > 0 else { return (y, 0) }
         let pad = 10 * s, padY = 5 * s, cw = p.cellWidth
         func extent(_ spans: [ChatSpan], bold: Bool) -> (whole: Float, piece: Float) {
             var whole: Float = 0, piece: Float = 0
@@ -459,6 +481,13 @@ final class ChatBuilder {
             fill(UIRect(x: x, y: bottom - line, width: total, height: line), fg, r == 0 ? 0.2 : 0.1)
             at = bottom
         }
-        return at
+        return (at, min(total, width))
     }
+}
+
+/// A block of the Lead's words as laid out, by its place in the message: where it is from the piece's top.
+struct ChatPart {
+    var n: Int
+    var y: Float
+    var maxY: Float
 }

@@ -36,8 +36,12 @@ extension ChatController {
         let switchW = 140 * s, switchH = 26 * s
         let room = r.width - switchW - 40 * s - (x - r.x)
         let name = min(paint.width(info.name, pixels: 14 * s, flags: 1), room * 0.5)
-        paint.label(info.name, UIRect(x: x, y: r.y, width: name + 2, height: r.height), pixels: 14 * s, flags: 1, color: ChatLook.fg)
-        x += name + 10 * s
+        // A Lead's workers, against the switch; the branch in what they leave (and in a very narrow pane, they take the title's).
+        let filtered = drawFilter(paint, from: x, title: name + 10 * s, to: r.maxX - switchW - 14 * s, branch: info.branch.map { Float($0.count) * paint.cellWidth } ?? 0, in: r)
+        if filtered?.title != false {
+            paint.label(info.name, UIRect(x: x, y: r.y, width: name + 2, height: r.height), pixels: 14 * s, flags: 1, color: ChatLook.fg)
+            x += name + 10 * s
+        }
         if let b = info.branch {
             if info.worker {
                 let bw = min(Float(b.count) * paint.cellWidth, max(0, room * 0.5 - 70 * s))
@@ -49,8 +53,9 @@ extension ChatController {
                 x = br.maxX + 8 * s
                 paint.label("· a worker", UIRect(x: x, y: r.y, width: max(0, r.maxX - switchW - 30 * s - x), height: r.height), pixels: 12.5 * s, color: ChatLook.dim)
             } else {
-                let cells = max(Int((r.maxX - switchW - 30 * s - x) / max(paint.cellWidth, 1)), 0)
-                if cells > 3 { paint.mono(String(b.prefix(cells)), x: x, y: mid - paint.cellHeight / 2, color: ChatLook.dim) }
+                let cells = max(Int(((filtered?.branchEnd ?? r.maxX - switchW - 30 * s) - x) / max(paint.cellWidth, 1) + 0.2), 0)
+                // (Cut to almost nothing, it's only a "…".)
+                if cells >= b.count || cells > 3 { paint.mono(cells < b.count ? String(b.prefix(cells - 1)) + "\u{2026}" : b, x: x, y: mid - paint.cellHeight / 2, color: ChatLook.dim) }
             }
         }
         // Its bottom edge.
@@ -90,6 +95,7 @@ extension ChatController {
         drawBox(paint, at: box, focused: focused)
         drawPreview(paint, in: a)
         drawShellsTip(paint, within: a)
+        drawTip(paint, within: a)
     }
 
     // MARK: The mouse
@@ -115,16 +121,23 @@ extension ChatController {
         if running, let h = headerRect, h.contains(x, y) || (e == .leave && hover?.hasPrefix("switch.") == true) {
             let id = headerHits.last { $0.rect.contains(x, y) }?.id
             if e == .move || e == .leave {
-                if id != hover { hover = id; invalidate() }
+                if id != hover {
+                    hover = id
+                    tipMoved(to: id, headerHits.last { $0.id == id }?.rect)
+                    invalidate()
+                }
+                if hoveredReply != nil || hoveredCopy != nil { hoveredReply = nil; hoveredCopy = nil; invalidate() }
             } else if e == .down || e == .doubleDown, let id {
-                perform(id)
+                tip = nil
+                if !performFilter(id) { perform(id) }
             }
             return true
         }
         guard shown else { return false }
         switch e {
         case .leave:
-            if hover != nil || hoveredReply != nil { hover = nil; hoveredReply = nil; invalidate() }
+            tip = nil
+            if hover != nil || hoveredReply != nil || hoveredCopy != nil { hover = nil; hoveredReply = nil; hoveredCopy = nil; invalidate() }
         case .move:
             if selectingConversation {
                 dragConversation(x: x, y: y)
@@ -136,14 +149,22 @@ extension ChatController {
                 invalidate()
                 return true
             }
-            let id = hits.last { $0.rect.contains(x, y) }?.id
-            if id != hover { hover = id; invalidate() }
+            let on = hits.last { $0.rect.contains(x, y) }
+            if on?.id != hover { hover = on?.id; invalidate() }
+            if on?.id != tip?.id || on?.rect != tip?.rect { tipMoved(to: on?.id, on?.rect) }
             replyHover(x: x, y: y)
+            copyHover(x: x, y: y)
         case .down, .doubleDown:
+            tip = nil
             let pressed = hits.last(where: { $0.rect.contains(x, y) })?.id
             // A press anywhere else puts the larger picture away.
             if preview != nil, pressed != "preview.open", pressed?.hasPrefix("pic.") != true { closePreview() }
-            if let id = pressed {
+            if let id = pressed, id.hasPrefix(Self.nameID) {
+                // A worker's name: text like the rest, to select from; only clicked, the chat goes to it (on letting go).
+                pressConversation(x: x, y: y, clicks: e == .doubleDown ? 2 : 1)
+                pressedName = e == .down ? id : nil
+                invalidate()
+            } else if let id = pressed {
                 perform(id)
             } else if boxRect.contains(x, y), let i = boxIndex(atX: x, y: y) {
                 input.press(at: i, extend: shift, clicks: e == .doubleDown ? 2 : 1)
@@ -156,7 +177,13 @@ extension ChatController {
             }
         case .up:
             selectingInBox = false
-            if selectingConversation {
+            let name = pressedName
+            pressedName = nil
+            if let name, !hasConversationSelection {
+                selectingConversation = false
+                clearConversationSelection()
+                perform(name)
+            } else if selectingConversation {
                 releaseConversation(x: x, y: y)
                 invalidate()
             }
@@ -185,7 +212,7 @@ extension ChatController {
             invalidate()
             return
         }
-        if wheelPictures(notches: notches, x: x, y: y) || wheelNeeds(notches: notches, x: x, y: y) { return }
+        if wheelFilter(notches: notches, x: x, y: y) || wheelPictures(notches: notches, x: x, y: y) || wheelNeeds(notches: notches, x: x, y: y) { return }
         // Shift and the wheel over a message's row of pictures that doesn't all fit: the row moves sideways.
         if GetKeyState(Win.VK_SHIFT) < 0, let st = strips.last(where: { $0.rect.contains(x, y) }) {
             scrollStrip(st.key, by: -notches * 60 * scale)

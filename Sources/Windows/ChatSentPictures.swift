@@ -49,6 +49,8 @@ extension ChatController {
         let now = Date()
         var editing = editing
         for item in new {
+            // Sent while the chat's on one worker: it stays in it.
+            if focus != nil, case .user = item.kind, editing || !pending.isEmpty { focusSent.insert(item.id) }
             if editing, case .user = item.kind {
                 // Sent in place of the one taken back.
                 editing = false

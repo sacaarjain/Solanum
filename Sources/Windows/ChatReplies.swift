@@ -18,6 +18,8 @@ struct ChatBoxQuotes {
     var names: [(range: Range<Int>, ink: UInt32)] = []
     /// Quoted lines one after another are one quote, with one bar.
     var bars: [(range: Range<Int>, rgb: UInt32)] = []
+    /// The workers quoted.
+    var workers = Set<String>()
 
     func line(at i: Int) -> Range<Int>? { lines.first { $0.lowerBound <= i && i <= $0.upperBound } }
 }
@@ -32,6 +34,7 @@ extension ChatController {
 
     /// Quotes `text` at the end of what's in the box, with the caret under it.
     func reply(_ text: String, worker: String?) {
+        if text.isEmpty { return }
         input.set(ChatQuotes.adding(text, worker: worker, to: input.text))
         historyIndex = nil
         clearConversationSelection()
@@ -77,39 +80,47 @@ extension ChatController {
         }
     }
 
-    private func replyWidth(_ paint: ChatPaint) -> Float { (paint.width("Reply", pixels: 12.5 * paint.s, flags: 1) + 38 * paint.s).rounded() }
+    /// What's picked's button has its key on it; a message's fits in the gap over it, so its words are smaller.
+    private static let replyKey = "Ctrl+R"
+    private func replyWidth(_ paint: ChatPaint, small: Bool) -> Float {
+        let s = paint.s
+        return (paint.width("Reply", pixels: (small ? 11.5 : 12.5) * s, flags: 1) + (small ? 32 * s : 38 * s + paint.width(Self.replyKey, pixels: 11.5 * s) + 7 * s)).rounded()
+    }
 
     /// The Reply buttons, over the conversation: on the message under the pointer, and by the end of what's picked.
     func drawReplies(_ paint: ChatPaint, x0: Float, top: Float, width w: Float, in view: UIRect) {
         let s = paint.s
         replyButtonRect = nil
         if let id = hoveredReply, let p = placedPieces.first(where: { $0.id == id }) {
-            let bw = replyWidth(paint), high = (22 * s).rounded(), py = top + p.y
-            // Mostly in the gap above it; in view while the message's top isn't.
-            let y = max(py - 17 * s, view.y + 4 * s)
-            if y < py + p.h, y + high <= view.maxY {
-                let r = UIRect(x: (x0 + w - bw).rounded(), y: y.rounded(), width: bw, height: high)
+            // At its right, in the gap above it, clear of its first line's end and of the last words before it.
+            let bw = replyWidth(paint, small: true), high = (16 * s).rounded(), y = (top + p.y - 16.5 * s).rounded()
+            if y >= view.y, y + high <= view.maxY {
+                let r = UIRect(x: (x0 + w - bw).rounded(), y: y, width: bw, height: high)
                 replyButtonRect = r
-                replyButton("reply.message", r, paint)
+                replyButton("reply.message", r, small: true, paint)
             }
         }
         if !selectingConversation, let end = selectionEnd(paint) {
-            let bw = replyWidth(paint), high = (24 * s).rounded()
+            let bw = replyWidth(paint, small: false), high = (24 * s).rounded()
             let ex = x0 + end.maxX, ey = top + end.y
             guard ey + end.height > view.y, ey < view.maxY else { return }
             let x = min(max(view.x + 8 * s, ex - bw + 10 * s), view.maxX - bw - 8 * s)
             // Above the line, or under it at the very top.
             let y = ey - 29 * s < view.y ? ey + end.height + 5 * s : ey - 29 * s
-            replyButton("reply.selection", UIRect(x: x.rounded(), y: y.rounded(), width: bw, height: high), paint)
+            replyButton("reply.selection", UIRect(x: x.rounded(), y: y.rounded(), width: bw, height: high), small: false, paint)
         }
     }
 
-    private func replyButton(_ id: String, _ r: UIRect, _ paint: ChatPaint) {
+    private func replyButton(_ id: String, _ r: UIRect, small: Bool, _ paint: ChatPaint) {
         let s = paint.s, fg = ChatLook.fg
         paint.fill(r, TerminalPalette.mix(fg, TerminalPalette.background, hover == id ? 0.24 : 0.15), 1, radius: 8 * s)
         paint.stroke(r, fg, 0.2, radius: 8 * s)
-        paint.icon(0xE97A, UIRect(x: r.x + 9 * s, y: r.y, width: 14 * s, height: r.height), pixels: 11 * s, color: fg)
-        paint.label("Reply", UIRect(x: r.x + 27 * s, y: r.y, width: r.width - 29 * s, height: r.height), pixels: 12.5 * s, flags: 1, color: fg)
+        paint.icon(0xE97A, UIRect(x: r.x + (small ? 7 : 9) * s, y: r.y, width: 14 * s, height: r.height), pixels: (small ? 9.5 : 11) * s, color: fg)
+        paint.label("Reply", UIRect(x: r.x + (small ? 23 : 27) * s, y: r.y, width: r.width - (small ? 24 : 29) * s, height: r.height), pixels: (small ? 11.5 : 12.5) * s, flags: 1, color: fg)
+        if !small {
+            let kw = paint.width(Self.replyKey, pixels: 11.5 * s)
+            paint.label(Self.replyKey, UIRect(x: r.maxX - kw - 10 * s, y: r.y, width: kw + 2, height: r.height), pixels: 11.5 * s, color: fg, alpha: 0.55)
+        }
         hits.append((id, r))
     }
 
@@ -122,6 +133,7 @@ extension ChatController {
         var q = ChatBoxQuotes(text: t, look: workersLook, dark: dark)
         let lines = ChatQuotes.quotedLines(t)
         if !lines.isEmpty {
+            q.workers = Set(workers.names.names.filter { n in ChatQuotes.parts(t, names: WorkerNames([n])).contains { $0.quoted && $0.worker == n } })
             // Whose each quote is, as for a sent message; one with nothing in it isn't among those.
             var owners = ChatQuotes.parts(t, names: workers.names).filter(\.quoted).map(\.worker)[...]
             var groups: [[Range<String.Index>]] = []
@@ -153,22 +165,26 @@ extension ChatController {
     func quoteIndent(_ paint: ChatPaint) -> Float { paint.width("> ", pixels: ChatLook.body * paint.s) }
 
     /// The box's lines with quotes in it: a quote's own a little narrower, for their indent.
-    func quotedBoxLines(_ paint: ChatPaint, width: Float, _ q: ChatBoxQuotes) -> [ChatText.Line] {
+    /// (And the line the worker's pill is on, with what it leaves of it.)
+    func quotedBoxLines(_ paint: ChatPaint, width: Float, _ q: ChatBoxQuotes, pill: (name: String, at: Int, width: Float)?) -> [ChatText.Line] {
         let px = ChatLook.body * paint.s, narrow = width - quoteIndent(paint) - 4 * paint.s
         var out: [ChatText.Line] = [], at = 0
         for paragraph in input.text.split(separator: "\n", omittingEmptySubsequences: false) {
             let room = q.line(at: at) == nil ? width : narrow
-            out += ChatText.wrap(String(paragraph), width: room, measure: { paint.width($0, pixels: px) }).map { ChatText.Line(start: $0.start + at, end: $0.end + at) }
+            out += ChatText.wrap(String(paragraph), width: room, first: pill?.at == at ? pill?.width ?? 0 : 0, measure: { paint.width($0, pixels: px) }).map { ChatText.Line(start: $0.start + at, end: $0.end + at) }
             at += paragraph.count + 1
         }
         return out
     }
 
     /// Where a character of one of the box's lines is, from its left: its names are semibold, and a quote's lines after its
-    /// first start under its first word.
+    /// first start under its first word; what's after the worker's pill, past that.
     func boxX(_ paint: ChatPaint, _ chars: [Character], _ line: ChatText.Line, _ to: Int, _ q: ChatBoxQuotes) -> Float {
         let px = ChatLook.body * paint.s, end = max(line.start, min(to, line.end))
-        guard let quoted = q.line(at: line.start) else { return paint.width(String(chars[line.start..<end]), pixels: px) }
+        guard let quoted = q.line(at: line.start) else {
+            let pill = boxPill(paint)
+            return (pill?.at == line.start ? pill?.width ?? 0 : 0) + paint.width(String(chars[line.start..<end]), pixels: px)
+        }
         var x = line.start > quoted.lowerBound ? quoteIndent(paint) : 0, at = line.start
         for n in q.names where n.range.upperBound > line.start && n.range.lowerBound < end {
             let from = max(n.range.lowerBound, at), upTo = min(n.range.upperBound, end)
@@ -199,24 +215,29 @@ extension ChatController {
     // MARK: Quotes in your messages
 
     /// The text of a message of yours that quotes something, laid out from the top left: each quote dim after its bar, its
-    /// names in color, and your words under it. Returns its size; nil when it quotes nothing.
+    /// names in color, and your words under it, after the pill of the worker they're to when they open with its name. Returns
+    /// its size; nil when it quotes nothing and isn't sent to a worker.
     func quotedText(_ t: String, b: ChatBuilder, room: Float, shade: Float) -> (width: Float, height: Float)? {
-        guard t.hasPrefix(">") || t.contains("\n>") else { return nil }
-        let parts = ChatQuotes.parts(t, names: workers.names)
-        guard parts.contains(where: \.quoted) else { return nil }
+        guard t.hasPrefix(">") || t.contains("\n>") || ChatFocus.address(t, names: workers.names) != nil else { return nil }
+        let parts = ChatQuotes.parts(t, names: workers.names), to = parts.map { $0.quoted ? nil : ChatFocus.address($0.text, names: workers.names) }
+        guard zip(parts, to).contains(where: { $0.quoted || $1 != nil }) else { return nil }
         let s = b.s, px = ChatLook.body * s, inset = 13 * s
-        let look = workerLook()
-        let spans = parts.map { p in
-            p.quoted ? b.named(MarkdownDoc.inline(p.text), look, colons: true) : MarkdownDoc.inline(p.text).map { ChatSpan(text: $0.text, style: $0.style) }
+        var look = workerLook()
+        // On its way, the pill's color is as faint as the rest.
+        if shade < 1 { look.shade = shade }
+        let spans = zip(parts, to).map { p, to in
+            p.quoted ? b.named(MarkdownDoc.inline(p.text), look, colons: true) : MarkdownDoc.inline(to?.rest ?? p.text).map { ChatSpan(text: $0.text, style: $0.style) }
         }
+        let pills = to.map { $0.map { min(room * 0.6, b.p.chipWidth($0.name, tag: true)) + 7 * s } ?? 0 }
         var widest: Float = 0
-        for (p, words) in zip(parts, spans) { widest = max(widest, b.width(words, pixels: px) + (p.quoted ? inset : 0)) }
+        for (i, p) in parts.enumerated() { widest = max(widest, b.width(spans[i], pixels: px) + (p.quoted ? inset : pills[i])) }
         let w = min(room, widest + 2)
         var y: Float = 0
         for (i, p) in parts.enumerated() {
             let from = p.quoted ? inset : 0
             if i > 0 { y += (p.quoted ? 10 : 4) * s }
-            let end = b.flow(spans[i], x0: from, width: w - from, y: y, pixels: px, color: p.quoted ? ChatLook.dim : ChatLook.fg, alpha: shade)
+            if let name = to[i]?.name { b.chip(name, look, x: 0, y: y + (b.lineHeight(px) - ChatPaint.chipHeight(tag: true) * s) / 2, tag: true, maxWidth: pills[i] - 7 * s) }
+            let end = b.flow(spans[i], x0: from, width: w - from, y: y, pixels: px, color: p.quoted ? ChatLook.dim : ChatLook.fg, alpha: shade, after: pills[i])
             if p.quoted { b.fill(UIRect(x: 0, y: y + 1 * s, width: 3 * s, height: end - y - 2 * s), quoteBar(p.worker), shade, radius: 1.5 * s) }
             y = end
         }
