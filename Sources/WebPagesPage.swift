@@ -134,7 +134,6 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         noticeScroll.refit()
         layoutToast()
         headlessShot?.frame = webArea
-        sheet?.frame = bounds
     }
 
     private func layoutToast() {
@@ -326,12 +325,31 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         present(s)
     }
 
+    /// A form over the whole window (the page can be a short strip above the terminal).
     private func present(_ s: WebSiteSheet) {
         closeSheet()
+        guard let content = window?.contentView else { return NSSound.beep() }
         sheet = s
-        s.frame = bounds
-        addSubview(s)
+        s.frame = content.bounds
+        s.autoresizingMask = [.width, .height]
+        content.addSubview(s, positioned: .above, relativeTo: nil)
         s.appear()
+    }
+
+    // Its form goes with it, when another tab's shown or it's closed.
+    override func viewDidHide() {
+        super.viewDidHide()
+        dropSheet()
+    }
+
+    override func viewWillMove(toWindow w: NSWindow?) {
+        super.viewWillMove(toWindow: w)
+        if w !== window { dropSheet() }
+    }
+
+    private func dropSheet() {
+        sheet?.removeFromSuperview()
+        sheet = nil
     }
 
     func closeSheet() {
