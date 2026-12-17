@@ -211,7 +211,7 @@ enum ProjectReports {
         let notes = pending.filter { $0.hasPrefix("[Solanum]") }.map { $0.dropFirst(9).trimmingCharacters(in: .whitespacesAndNewlines) }
         let reports = pending.filter { !$0.hasPrefix("[Solanum]") }
         var parts: [String] = []
-        if !notes.isEmpty { parts.append("[Solanum] " + notes.joined(separator: "\n\n")) }
+        if !notes.isEmpty { parts.append("[Solanum] " + ProjectCollisions.joined(notes).joined(separator: "\n\n")) }
         if !reports.isEmpty {
             let head = reports.count == 1 ? "A worker finished:" : "\(reports.count) worker reports:"
             parts.append(notes.isEmpty ? "[Solanum] " + head : head)

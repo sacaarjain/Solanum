@@ -13,7 +13,7 @@ import WebKit
 // onto it go to the page as in a browser, and downloads are saved to Downloads with a note to reveal them.
 
 final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
-    private let bar = WebBar()
+    let bar = WebBar()
     private let notice = WebNotice()
     private lazy var noticeScroll = CanvasScroll(notice)
     private let toast = WebToast()
@@ -54,7 +54,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
     var web: WKWebView? { current.flatMap { webs[$0] } }
 
     /// The tab says the site's name ("PiDrop"), not "Web".
-    var tabTitle: String? { currentSite?.name }
+    var tabTitle: String? { agentUse != nil ? PageTools.names([agentPlace]).first : currentSite?.name }
     /// A site gets the whole width in a tab of its own; the sidebar comes back on any other tab.
     var sidebar: ExtensionSidebar { .hidden }
 
@@ -91,6 +91,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         for name in [Notification.Name.solanumAgentsChanged, .solanumProjectsChanged] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.checkAgentGone()
+                if self?.agentUse != nil { self?.redrawBar() }
             })
         }
         // A page an agent opened (open_page) starts on its site, not the user's last.
@@ -428,6 +429,10 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         pendingLoads[ObjectIdentifier(w)] = nil
         if let url = w.url { store.lastURL[id] = url }
         bar.needsDisplay = true
+        if agentUse != nil {
+            onSubtitleChanged?()
+            Self.redrawAgentBars()
+        }
         if let site = store.site(id), problems[id] == nil { WebShortcuts.fetchIfNeeded(site, from: w) }
         if Headless.active { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.refreshHeadlessShot() } }
     }
@@ -674,6 +679,19 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
         refresh()
     }
 
+    /// The agent's page here closed by the user (one above the agent's own terminal): back to the user's own sites.
+    func leaveAgent() {
+        guard let use = agentUse else { return }
+        if let w = webs[use.site] { release(w, site: use.site) }
+        agentUse = nil
+        agentSeen = false
+        guard store.isAgentSite(use.site) else { return refresh() }
+        store.removeAgentSite(use.site)
+        sitesChanged()
+    }
+
+    func redrawBar() { bar.needsDisplay = true }
+
     /// Safari's inspector on each web view: an agent's always, the user's as Settings say.
     private func updateInspectable() {
         for (id, w) in webs { w.isInspectable = agentUse?.site == id || Config.shared.webInspector }
@@ -833,6 +851,7 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
             s += " drop-target=\(v.map { String(describing: type(of: $0)) } ?? "none") (hit \(root.hitTest(p).map { String(describing: type(of: $0)) } ?? "none"))"
         }
         if let a = agentUse { s += " agent=\(a.id)\(store.isAgentSite(a.site) ? " (by address)" : " (saved site)")" }
+        if agentUse != nil { s += " pages=\(PageTools.names(agentPages.map { $0.page.agentPlace })) tab=\(tabTitle ?? "-")" }
         if let sheet { s += " sheet=\(sheet.devState)" }
         if !toast.isHidden { s += " toast=\(toast.devText)" }
         return s
@@ -865,6 +884,8 @@ final class WebBar: PageCanvas, DropdownAnchor, NSTextFieldDelegate {
     var dropdownWanted: Bool { true }
     var dropdownOpen = false { didSet { needsDisplay = true } }
     private var chips: [(id: String, rect: NSRect)] = []
+    /// An agent's pages as drawn (renderAgentPages): which, where, and the address for its tooltip.
+    var agentChips: [(index: Int, rect: NSRect, address: String)] = []
 
     func chipRect(_ id: String) -> NSRect? { chips.first { $0.id == id }?.rect }
 
@@ -874,6 +895,56 @@ final class WebBar: PageCanvas, DropdownAnchor, NSTextFieldDelegate {
         fill(NSRect(x: 0, y: 0, width: w, height: Self.height), th.tabBarTint)
         line(Self.height - 1, from: 0, to: w)
 
+        // An agent's page has that agent's pages there, not the user's sites (WebPagesOfAgent.swift).
+        if page.agentUse != nil { renderAgentPages(page, width: w, pad: pad) } else { renderSites(page, width: w, pad: pad) }
+
+        // Back, forward, reload, the address, Open in Browser.
+        let y: CGFloat = 42
+        let web = page.web
+        let problem = page.current.flatMap { page.problems[$0] } != nil
+        var bx = pad - 4
+        for (id, sym, enabled, act) in [
+            ("back", "chevron.left", (web?.canGoBack ?? false) || (problem && web?.url != nil), { [weak page] in page?.goBack() }),
+            ("forward", "chevron.right", web?.canGoForward ?? false, { [weak page] in page?.goForward() }),
+            ("reload", web?.isLoading == true ? "xmark" : "arrow.clockwise", web != nil, { [weak page] in page?.reload() }),
+            ("pin", page.currentSite?.pinned == true ? "pin.fill" : "pin", page.currentSite != nil && !page.store.isAgentSite(page.current), { [weak page] in
+                guard let page, let s = page.currentSite else { return }
+                page.setPinned(s.id, !s.pinned)
+            }),
+        ] as [(String, String, Bool, () -> Void)] {
+            let r = NSRect(x: bx, y: y, width: 28, height: 28)
+            if enabled && hover == id { fill(r, th.foreground.withAlphaComponent(isPressed(id) ? 0.14 : 0.08), radius: PageCanvas.radius) }
+            let on = id == "pin" && page.currentSite?.pinned == true
+            // The pin's glyph sits higher in its box than the arrows': nudged down to line up with them.
+            symbol(sym, id == "pin" ? r.offsetBy(dx: 0, dy: 1.5) : r, on ? th.accent : enabled ? th.foreground.withAlphaComponent(0.85) : th.dimText.withAlphaComponent(0.4), size: 11.5, weight: .semibold)
+            if enabled { hit(r, id, act) }
+            bx += 30
+        }
+        let shown = page.shownAddress
+        if let shown {
+            let ax = bx + 8
+            let secure = shown.scheme?.lowercased() == "https"
+            symbol(secure ? "lock" : "lock.open", NSRect(x: ax, y: y, width: 12, height: 28), th.dimText, size: 10, weight: .medium)
+            let mono = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+            addressRect = NSRect(x: ax + 14, y: y + 2, width: max(0, w - ax - 14 - pad - 36), height: 24)
+            if !editingAddress {
+                if hover == "address" { fill(addressRect, th.foreground.withAlphaComponent(0.06), radius: 6) }
+                text(shown.absoluteString, mono, th.dimText, x: ax + 18, y: y + 7, width: max(0, w - ax - 18 - pad - 40))
+                hit(addressRect, "address") { [weak self] in self?.beginEditingAddress() }
+            }
+            let open = NSRect(x: w - pad - 28, y: y, width: 28, height: 28)
+            if hover == "browser" { fill(open, th.foreground.withAlphaComponent(isPressed("browser") ? 0.14 : 0.08), radius: PageCanvas.radius) }
+            symbol("safari", open, th.foreground.withAlphaComponent(0.75), size: 12, weight: .regular)
+            hit(open, "browser") { [weak page] in page?.openInBrowser(page?.shownAddress) }
+        }
+        // How far the page has loaded, along the bottom edge.
+        if let web, web.isLoading, !problem {
+            fill(NSRect(x: 0, y: Self.height - 2, width: w * CGFloat(max(0.05, web.estimatedProgress)), height: 2), th.accent)
+        }
+        return Self.height
+    }
+
+    private func renderSites(_ page: WebPagesView, width w: CGFloat, pad: CGFloat) {
         // The sites, a chip each, then "+ Add site…"; those that don't fit go under "N more".
         chips = []
         let font = NSFont.systemFont(ofSize: 12.5, weight: .medium), bold = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
@@ -882,16 +953,6 @@ final class WebBar: PageCanvas, DropdownAnchor, NSTextFieldDelegate {
         var x = pad
         let sites = page.store.sites
         var hidden: [WebSite] = []
-        // A page an agent opened by address: a chip of its own, first, as the one showing (it's in no list of sites).
-        if let s = page.currentSite, page.store.isAgentSite(s.id) {
-            let tw = min(220, PageCanvas.textWidth(s.name, bold)) + 38
-            let r = NSRect(x: x, y: 8, width: tw, height: 28)
-            fill(r, th.accent.withAlphaComponent(th.isDark ? 0.22 : 0.16), radius: 14)
-            stroke(r, th.accent.withAlphaComponent(0.55), radius: 14)
-            symbol("sparkles", NSRect(x: r.minX + 10, y: r.minY, width: 14, height: r.height), th.accent, size: 10, weight: .semibold)
-            text(s.name, bold, th.foreground, x: r.minX + 27, y: r.minY + 6, width: tw - 35)
-            x += tw + 6
-        }
         for (i, s) in sites.enumerated() {
             let on = s.id == page.current
             let tw = min(200, PageCanvas.textWidth(s.name, on ? bold : font)) + 38
@@ -939,51 +1000,6 @@ final class WebBar: PageCanvas, DropdownAnchor, NSTextFieldDelegate {
         symbol("plus", NSRect(x: add.minX + 10, y: add.minY, width: 14, height: add.height), th.accent, size: 10.5, weight: .bold)
         text("Add site…", addFont, th.accent, x: add.minX + 27, y: add.minY + 6, width: addW - 30)
         hit(add, "add") { [weak page] in page?.showAddSheet() }
-
-        // Back, forward, reload, the address, Open in Browser.
-        let y: CGFloat = 42
-        let web = page.web
-        let problem = page.current.flatMap { page.problems[$0] } != nil
-        var bx = pad - 4
-        for (id, sym, enabled, act) in [
-            ("back", "chevron.left", (web?.canGoBack ?? false) || (problem && web?.url != nil), { [weak page] in page?.goBack() }),
-            ("forward", "chevron.right", web?.canGoForward ?? false, { [weak page] in page?.goForward() }),
-            ("reload", web?.isLoading == true ? "xmark" : "arrow.clockwise", web != nil, { [weak page] in page?.reload() }),
-            ("pin", page.currentSite?.pinned == true ? "pin.fill" : "pin", page.currentSite != nil && !page.store.isAgentSite(page.current), { [weak page] in
-                guard let page, let s = page.currentSite else { return }
-                page.setPinned(s.id, !s.pinned)
-            }),
-        ] as [(String, String, Bool, () -> Void)] {
-            let r = NSRect(x: bx, y: y, width: 28, height: 28)
-            if enabled && hover == id { fill(r, th.foreground.withAlphaComponent(isPressed(id) ? 0.14 : 0.08), radius: PageCanvas.radius) }
-            let on = id == "pin" && page.currentSite?.pinned == true
-            // The pin's glyph sits higher in its box than the arrows': nudged down to line up with them.
-            symbol(sym, id == "pin" ? r.offsetBy(dx: 0, dy: 1.5) : r, on ? th.accent : enabled ? th.foreground.withAlphaComponent(0.85) : th.dimText.withAlphaComponent(0.4), size: 11.5, weight: .semibold)
-            if enabled { hit(r, id, act) }
-            bx += 30
-        }
-        let shown = page.shownAddress
-        if let shown {
-            let ax = bx + 8
-            let secure = shown.scheme?.lowercased() == "https"
-            symbol(secure ? "lock" : "lock.open", NSRect(x: ax, y: y, width: 12, height: 28), th.dimText, size: 10, weight: .medium)
-            let mono = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
-            addressRect = NSRect(x: ax + 14, y: y + 2, width: max(0, w - ax - 14 - pad - 36), height: 24)
-            if !editingAddress {
-                if hover == "address" { fill(addressRect, th.foreground.withAlphaComponent(0.06), radius: 6) }
-                text(shown.absoluteString, mono, th.dimText, x: ax + 18, y: y + 7, width: max(0, w - ax - 18 - pad - 40))
-                hit(addressRect, "address") { [weak self] in self?.beginEditingAddress() }
-            }
-            let open = NSRect(x: w - pad - 28, y: y, width: 28, height: 28)
-            if hover == "browser" { fill(open, th.foreground.withAlphaComponent(isPressed("browser") ? 0.14 : 0.08), radius: PageCanvas.radius) }
-            symbol("safari", open, th.foreground.withAlphaComponent(0.75), size: 12, weight: .regular)
-            hit(open, "browser") { [weak page] in page?.openInBrowser(page?.shownAddress) }
-        }
-        // How far the page has loaded, along the bottom edge.
-        if let web, web.isLoading, !problem {
-            fill(NSRect(x: 0, y: Self.height - 2, width: w * CGFloat(max(0.05, web.estimatedProgress)), height: 2), th.accent)
-        }
-        return Self.height
     }
 
     /// The address as a field to type in, all of it selected.
@@ -1044,6 +1060,8 @@ final class WebBar: PageCanvas, DropdownAnchor, NSTextFieldDelegate {
         case "add": return "Save a site by name and address"
         case "address": return "Click to type an address"
         default:
+            if id.hasPrefix("agentx.") { return "Close this page" }
+            if id.hasPrefix("agent.") { return agentChips.first { "agent.\($0.index)" == id }?.address }
             if id.hasPrefix("chipx."), let s = page?.store.site(String(id.dropFirst(6))) { return "Remove \(s.name)…" }
             if id.hasPrefix("chip."), let s = page?.store.site(String(id.dropFirst(5))) { return s.url + " · right-click for more" }
             return nil
@@ -1052,6 +1070,7 @@ final class WebBar: PageCanvas, DropdownAnchor, NSTextFieldDelegate {
 
     override func rightMouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
+        if page?.agentUse != nil { if !agentMenu(at: p) { super.rightMouseDown(with: e) }; return }
         guard let page, let chip = chips.first(where: { $0.rect.contains(p) }), let site = page.store.site(chip.id) else { return super.rightMouseDown(with: e) }
         page.showSiteMenu(site, rect: chip.rect)
     }

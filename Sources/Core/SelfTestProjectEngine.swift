@@ -73,6 +73,16 @@ extension CoreSelfTest {
               && ProjectCollisions.isAbout(m2, worker: "csv-export") && !ProjectCollisions.isAbout(m2, worker: "fix-login")
               && !ProjectCollisions.isAbout("[Solanum] fix-login finished its turn (6 min).", worker: "fix-login"))
 
+        let apart = ["a.swift", "b.swift", "c.swift"].map { ProjectCollisions.Collision(a: "fix-login", b: ProjectCollisions.lead, file: $0, lines: nil) }
+        let both = ProjectCollisions.Collision(a: "csv-export", b: "fix-login", file: "a.swift", lines: nil)
+        let told = ProjectReports.message(apart.map(ProjectCollisions.message) + [m1, ProjectCollisions.message(both)])
+        check("engine: one pair's files in different places, said once", told == "[Solanum] fix-login changed 3 files you have uncommitted changes in, in different places, so git should merge them; worth a look when you merge: a.swift, b.swift and c.swift.\n\n"
+              + [m1, ProjectCollisions.message(both)].map { $0.dropFirst(10) }.joined(separator: "\n\n"), told)
+        check("engine: one file alone, as it was", ProjectReports.message([m2]) == m2)
+        var waiting = apart.map(ProjectCollisions.message) + [m1, "[Solanum] Kept."], known = Set((apart + [found[0]]).map(\.key))
+        ProjectCollisions.dropSettled(&waiting, kept: [apart[1]], told: &known)
+        check("engine: a collision settled before the Lead's told isn't told", waiting == [ProjectCollisions.message(apart[1]), "[Solanum] Kept."] && known == [apart[1].key], "\(waiting) \(known)")
+
         // Usage and the budget.
         func line(_ id: String, _ out: Int, _ read: Int, side: Bool = false) -> String {
             #"{"type":"assistant","isSidechain":\#(side),"message":{"id":"\#(id)","usage":{"input_tokens":10,"cache_creation_input_tokens":\#(read),"cache_read_input_tokens":0,"output_tokens":\#(out)}}}"#

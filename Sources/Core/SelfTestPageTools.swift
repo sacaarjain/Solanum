@@ -21,6 +21,13 @@ extension CoreSelfTest {
               && ok("../c", base: "http://127.0.0.1:41010/a/b") == "http://127.0.0.1:41010/c" && ok("?q=1", base: "https://example.com/p") == "https://example.com/p?q=1"
               && ok("/two.html") == nil, String(describing: ok("../c", base: "http://127.0.0.1:41010/a/b")))
         check("page tools: a relative address stays to the page's rules", ok("//example.com/x", base: "http://127.0.0.1/") == nil)
+        func at(_ t: String?, _ u: String) -> (title: String?, url: URL?) { (t, URL(string: u)) }
+        let names = PageTools.names([at("Shop", "http://localhost:3000/"), at("", "http://127.0.0.1:8793/focus.html"), at("Docs", "http://localhost:3000/a"), at(" Docs ", "http://localhost:3000/b"),
+                                     at(nil, "http://127.0.0.1:8793/x/focus.html"), at(nil, "http://localhost:3000/")])
+        check("page tools: an agent's pages named", names == ["Shop", "127.0.0.1:8793/focus.html", "Docs · localhost:3000/a", "Docs · localhost:3000/b", "127.0.0.1:8793/focus.html (2)", "localhost:3000"], "\(names)")
+        func fit(_ room: Double, _ current: Int?) -> [Int] { PageTools.fitting([100, 100, 100, 100], gap: 10, more: 50, room: room, current: current) }
+        check("page tools: which of an agent's pages fit", fit(430, 0) == [0, 1, 2, 3] && fit(429, 0) == [0, 1, 2] && fit(429, 3) == [0, 1, 3] && fit(300, 2) == [0, 2] && fit(40, 1) == [1] && fit(40, nil) == [],
+              "\(fit(429, 0)) \(fit(429, 3)) \(fit(300, 2)) \(fit(40, 1))")
         check("page tools: the same page", PageTools.samePage(URL(string: "http://localhost:3000/"), URL(string: "http://localhost:3000#top"))
               && PageTools.samePage(URL(string: "http://LOCALHOST:3000/a/"), URL(string: "http://localhost:3000/a"))
               && !PageTools.samePage(URL(string: "http://localhost:3000/a"), URL(string: "http://localhost:3000/b")) && !PageTools.samePage(nil, nil))
