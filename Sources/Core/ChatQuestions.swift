@@ -9,15 +9,44 @@ import Foundation
 enum ChatQuestions {
     static let tool = "settle_questions"
 
+    /// Whether a transcript's record says this Claude knows of the tool: what its servers told it as it began (or as they
+    /// connected), the tool itself when that comes later, or a call of it.
+    static func told(_ r: [String: Any]) -> Bool {
+        switch r["type"] as? String {
+        case "attachment":
+            guard let a = r["attachment"] as? [String: Any] else { return false }
+            switch a["type"] as? String {
+            case "mcp_instructions_delta": return (a["addedBlocks"] as? [String])?.contains { $0.contains(tool) } == true
+            case "deferred_tools_delta": return (a["addedNames"] as? [String])?.contains { $0.hasSuffix("__" + tool) } == true
+            default: return false
+            }
+        case "assistant":
+            return ((r["message"] as? [String: Any])?["content"] as? [[String: Any]])?.contains { ($0["name"] as? String)?.hasSuffix("__" + tool) == true } == true
+        default: return false
+        }
+    }
+
+    /// The question a short message answers in the question's own words ("blinking line in text box", to "was it the mouse
+    /// pointer, or the blinking line in the text box?"): nearly all it says is in that one, and in no other as much.
+    private static func inItsWords(_ message: String, _ open: [ChatWorkers.Ask]) -> String? {
+        guard !message.contains("?"), message.split(whereSeparator: \.isWhitespace).count <= 12 else { return nil }
+        let said = ChatWorkers.contentWords(message)
+        guard said.count >= 2 else { return nil }
+        let best = open.map { ($0.id, Double(said.intersection(ChatWorkers.contentWords($0.text)).count) / Double(said.count)) }.filter { $0.1 >= 0.8 }.sorted { $0.1 > $1.1 }
+        return best.count > 1 && best[0].1 == best[1].1 ? nil : best.first?.0
+    }
+
     /// Which of `asks` a message of yours settles by itself; the rest wait for Claude to say. A few words of yes or no are
-    /// to the one question just asked; with several, only "all" or "both" says which. (One quoting a question, or sent to
+    /// to the one question just asked; with several, only "all" or "both" says which. So does one in the question's own words. (One quoting a question, or sent to
     /// one worker, is ChatWorkers.waiting's.)
     static func answered(by message: String, _ asks: [ChatWorkers.Ask]) -> Set<String> {
         // A plan is answered in words as with its buttons.
         let plans = Set(asks.filter { $0.kind == .plan }.map(\.id)), open = asks.filter { $0.kind == .question }
         guard let last = open.last else { return plans }
         let words = message.lowercased().split { !($0.isLetter || $0.isNumber || $0 == "'" || $0 == "’") }.map { $0.replacingOccurrences(of: "’", with: "'") }
-        guard let first = words.first, yesNo.contains(first) || ["go ahead", "do it", "do that", "please do", "sounds good", "go for"].contains(words.prefix(2).joined(separator: " ")) else { return plans }
+        guard let first = words.first, yesNo.contains(first) || ["go ahead", "do it", "do that", "please do", "just do", "sounds good", "go for"].contains(words.prefix(2).joined(separator: " ")) else {
+            return inItsWords(message, open).map { plans.union([$0]) } ?? plans
+        }
         let short = words.count <= 12
         if short, words.contains(where: { ["all", "both", "everything"].contains($0) }) { return plans.union(open.map(\.id)) }
         let latest = open.filter { $0.item == last.item }

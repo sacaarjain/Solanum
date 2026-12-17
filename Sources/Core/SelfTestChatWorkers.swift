@@ -89,8 +89,20 @@ extension ChatWorkers {
         check("questions: an ordinary chat's too", plain.read([item("a", .assistant("Done. Want me to push it?"))], given: [:], busy: false).asks.map(\.text) == ["Done. Want me to push it?"])
         let log = ChatLog(questionsSince: "2026-12-17T00:00:00.000Z")
         func line(_ t: String, _ type: String, _ at: String, _ id: String) -> String { "{\"type\":\"\(type)\",\"uuid\":\"\(id)\",\"timestamp\":\"\(at)\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"\(t)\"}]}}\n" }
-        log.feed(Data((line("Old one?", "assistant", "2026-12-16T09:00:00.000Z", "1") + line("New one?", "assistant", "2026-12-17T09:00:00.000Z", "2")).utf8))
+        let told = #"{"type":"attachment","uuid":"m","timestamp":"2026-12-16T08:00:00.000Z","attachment":{"type":"mcp_instructions_delta","addedNames":["solanum"],"addedBlocks":["Solanum: call settle_questions first thing."]}}"# + "\n"
+        let dated = line("Old one?", "assistant", "2026-12-16T09:00:00.000Z", "1") + line("New one?", "assistant", "2026-12-17T09:00:00.000Z", "2")
+        log.feed(Data((told + dated).utf8))
         check("questions: from when they stay, in a transcript", log.questionsFrom == 1, "\(log.questionsFrom ?? -1)")
+        let untold = ChatLog(questionsSince: "2026-12-17T00:00:00.000Z")
+        untold.feed(Data((dated + told.replacingOccurrences(of: "settle_questions", with: "wait_for")).utf8))
+        let before = untold.questionsFrom
+        untold.feed(Data((#"{"type":"attachment","uuid":"d","attachment":{"type":"deferred_tools_delta","addedNames":["mcp__solanum__settle_questions"]}}"# + "\n" + line("And now?", "assistant", "2026-12-17T10:00:00.000Z", "3")).utf8))
+        check("questions: they don't stay with a Claude that has no way to check them off, until it has", before == nil && untold.questionsFrom == 2, "\(before ?? -1) \(untold.questionsFrom ?? -1)")
+        let choice = [item("a", .assistant("I'll look.\n\nWas it the mouse pointer flickering, or the blinking line in the text box?")), item("s", .solanum("[Solanum] x")), item("b", .assistant("Shall I push the branch to GitHub?"))]
+        func said(_ t: String) -> Int { waits(choice + [item("u", .user(t))]).count }
+        check("questions: answered in its own words", said("blinking line in text box") == 1 && said("the mouse pointer") == 1 && said("push the branch") == 1)
+        check("questions: not by what only touches on it", said("make the text box taller") == 2 && said("which line in the text box?") == 2 && said("pointer") == 2 && said("what about the windows build") == 2
+              && said("the text box in the settings page has a blinking line that looks off to me, fix that too please") == 2)
         var closed = ChatQuestions.Closed(since: "x")
         for i in 0..<305 { closed.set(["q\(i)"], for: "c\(i)") }
         closed.set([], for: "c304")

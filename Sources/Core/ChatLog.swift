@@ -177,8 +177,10 @@ final class ChatLog {
     private(set) var sideAnswers: [(question: String, answer: String)] = []
 
     /// Since when a question stays until it's settled (ChatQuestions.Closed.since), and the first item from then: records
-    /// with no time count as after it.
+    /// with no time count as after it. And only once Claude's been told of the tool that settles them: without Solanum's
+    /// server it can't say one's answered, so your next message is the end of them.
     private let questionsSince: String?
+    private var settlesQuestions = false
     private(set) var questionsFrom: Int?
 
     init(isWorker: Bool = false, questionsSince: String? = nil) {
@@ -211,7 +213,8 @@ final class ChatLog {
         if let u = r["uuid"] as? String, !seen.insert(u.hashValue).inserted { return false }
         let id = r["uuid"] as? String ?? UUID().uuidString
         recordParent = r["parentUuid"] as? String
-        if questionsFrom == nil, (r["timestamp"] as? String).map({ $0 >= questionsSince ?? "" }) ?? true { questionsFrom = items.count }
+        if !settlesQuestions { settlesQuestions = ChatQuestions.told(r) }
+        if questionsFrom == nil, settlesQuestions, (r["timestamp"] as? String).map({ $0 >= questionsSince ?? "" }) ?? true { questionsFrom = items.count }
         switch r["type"] as? String {
         case "user":
             guard let message = r["message"] as? [String: Any] else { return false }
