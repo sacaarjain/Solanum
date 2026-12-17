@@ -4112,26 +4112,18 @@ enum MarkdownLite {
 
     /// How wide a table's drawn, in `width`.
     static func tableWidth(_ rows: [[String]], width w: CGFloat) -> CGFloat {
-        let body = NSFont.systemFont(ofSize: 13), bold = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        let n = rows.map(\.count).max() ?? 0
-        var total: CGFloat = 0
-        for c in 0..<n {
-            var widest: CGFloat = 0
-            for (i, r) in rows.enumerated() where c < r.count { widest = max(widest, PageCanvas.textWidth(r[c], i == 0 ? bold : body)) }
-            total += min(widest, 360) + 16
-        }
-        return min(w, total)
+        min(w, StyledTable(cells(rows)).natural.reduce(0) { $0 + min($1, 376) })
     }
 
     /// A table's rows in columns sized to their contents (shrunk to fit `width`): the first row bold, a rule under it.
     static func table(_ rows: [[String]], styled: StyledTable? = nil, in canvas: ChatCanvas, x: CGFloat, y y0: CGFloat, width w: CGFloat, measuring: Bool) -> CGFloat {
         guard !rows.isEmpty else { return y0 }
         let th = Config.shared.theme
-        let body = NSFont.systemFont(ofSize: 13), bold = NSFont.systemFont(ofSize: 13, weight: .semibold)
         let n = rows.map(\.count).max() ?? 0
         // Each column as wide as its widest cell when they all fit; otherwise the narrow ones keep theirs and the wide
         // ones share the rest by how wide they'd be. Cells wrap (they were cut short with "…").
-        let natural = styled?.natural ?? (0..<n).map { c in (rows.enumerated().map { i, r in c < r.count ? PageCanvas.textWidth(r[c], i == 0 ? bold : body) : 0 }.max() ?? 0) + 16 }
+        let styled = styled ?? StyledTable(cells(rows))
+        let natural = styled.natural
         var widths = natural
         if natural.reduce(0, +) > w {
             var fixed = Set<Int>()
@@ -4150,8 +4142,7 @@ enum MarkdownLite {
         }
         let total = widths.reduce(0, +)
         var y = y0
-        let all = styled?.cells ?? cells(rows)
-        for (i, cells) in all.enumerated() {
+        for (i, cells) in styled.cells.enumerated() {
             let rowH = max(24, (cells.enumerated().map { c, a in canvas.attributedHeight(a, width: max(1, widths[c] - 12)) }.max() ?? 0) + 8)
             if !measuring {
                 var cx = x
@@ -4173,8 +4164,12 @@ enum MarkdownLite {
         let p = NSMutableParagraphStyle()
         p.lineBreakMode = .byWordWrapping
         return rows.enumerated().map { i, r in
-            r.map { NSAttributedString(string: $0, attributes: [.font: i == 0 ? bold : body, .paragraphStyle: p,
-                                                                .foregroundColor: th.foreground.withAlphaComponent(i == 0 ? 1 : 0.9)]) }
+            r.map { cell in
+                // Code, bold and links in a cell, as anywhere else.
+                let a = NSMutableAttributedString(attributedString: inline(cell, font: i == 0 ? bold : body, color: th.foreground.withAlphaComponent(i == 0 ? 1 : 0.9)))
+                a.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: a.length))
+                return a
+            }
         }
     }
 

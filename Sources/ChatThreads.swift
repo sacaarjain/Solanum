@@ -147,11 +147,12 @@ final class ChatThreadText {
     /// A table: its names as any block's.
     func next(table rows: [[String]]) -> Block {
         take {
-            let cells = rows.flatMap { $0 }
-            let found = walk.next(.other, cells.map { WorkerNames.Piece(text: $0, strong: $0.contains("`") || $0.contains("**")) })
+            // (Looked for in what's drawn, without its markup: that's where they're colored.)
+            let cells = MarkdownLite.cells(rows)
+            let found = walk.next(.other, zip(cells.flatMap { $0 }, rows.flatMap { $0 }).map { WorkerNames.Piece(text: $0.string, strong: $1.contains("`") || $1.contains("**")) })
             guard !found.mentions.isEmpty else { return Block(worker: found.worker, about: found.about) }
             var n = 0
-            let styled = MarkdownLite.cells(rows).map { row in
+            let styled = cells.map { row in
                 row.map { cell -> NSAttributedString in
                     defer { n += 1 }
                     let mine = found.mentions.filter { $0.piece == n }
