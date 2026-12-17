@@ -24,6 +24,7 @@ final class ThemeSheet: PageCanvas {
     /// The theme shared, as its JSON file (for the GitHub fallback).
     private var sharing: Theme?
     private var card = NSRect.zero
+    private let glass = SheetGlass()
     private var closing = false
     private weak var previousResponder: NSResponder?
     private var picture: NSImage?
@@ -41,10 +42,12 @@ final class ThemeSheet: PageCanvas {
         v.frame = content.bounds
         v.autoresizingMask = [.width, .height]
         content.addSubview(v, positioned: .above, relativeTo: nil)
+        v.glass.go(under: v)
         v.previousResponder = w.firstResponder
         w.makeFirstResponder(v)
         v.alphaValue = 0
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.15; v.animator().alphaValue = 1 }
+        v.glass.alphaValue = 0
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.15; v.animator().alphaValue = 1; v.glass.animator().alphaValue = 1 }
         return v
     }
 
@@ -78,6 +81,7 @@ final class ThemeSheet: PageCanvas {
         let h = measuring ? 0 : body(at: card.minY, measure: true)
         card = NSRect(x: round((bounds.width - Self.cardWidth) / 2), y: round(max(20, (bounds.height - h) / 2)), width: Self.cardWidth, height: h)
         if !measuring {
+            glass.cover(card, of: self)
             SheetCard.draw(card, over: bounds)
             _ = body(at: card.minY, measure: false)
         }
@@ -379,6 +383,11 @@ final class ThemeSheet: PageCanvas {
     }
     override func cancelOperation(_ sender: Any?) { close() }
 
+    override func viewWillMove(toSuperview s: NSView?) {
+        super.viewWillMove(toSuperview: s)
+        if s == nil { glass.removeFromSuperview() }
+    }
+
     func close(animated: Bool = true) {
         guard superview != nil, !closing else { return }
         closing = true
@@ -389,7 +398,7 @@ final class ThemeSheet: PageCanvas {
             w.makeFirstResponder(back)
         }
         if animated {
-            NSAnimationContext.runAnimationGroup({ $0.duration = 0.12; animator().alphaValue = 0 }) { [weak self] in self?.removeFromSuperview() }
+            NSAnimationContext.runAnimationGroup({ $0.duration = 0.12; animator().alphaValue = 0; glass.animator().alphaValue = 0 }) { [weak self] in self?.removeFromSuperview() }
         } else {
             removeFromSuperview()
         }

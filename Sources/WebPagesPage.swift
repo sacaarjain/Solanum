@@ -1244,14 +1244,16 @@ final class WebSiteSheet: NSView {
     let address = ThemedField("", placeholder: "http://192.168.1.20:8080", mono: true)
     /// Returns what's wrong, or nil when it's done (the form then closes).
     var onSubmit: ((WebSiteSheet) -> String?)?
-    var error: String? { didSet { canvas.needsDisplay = true } }
+    var error: String? { didSet { needsLayout = true; canvas.needsDisplay = true } }
     private let canvas = WebSheetCanvas()
+    private let glass = SheetGlass()
 
     init(_ kind: Kind, page: WebPagesView) {
         self.kind = kind
         self.page = page
         super.init(frame: .zero)
         canvas.sheet = self
+        addSubview(glass)
         addSubview(canvas)
         for f in [name, address] {
             f.layer?.cornerRadius = PageCanvas.radius
@@ -1315,6 +1317,7 @@ final class WebSiteSheet: NSView {
         super.layout()
         canvas.frame = bounds
         let c = card
+        glass.cover(c, of: self)
         let top: CGFloat = { if case .add = kind { return 98 }; return 82 }()
         name.frame = NSRect(x: c.minX + 28, y: c.minY + top, width: c.width - 56, height: 30)
         address.frame = NSRect(x: c.minX + 28, y: c.minY + top + 64, width: c.width - 56, height: 30)

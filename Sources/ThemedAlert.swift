@@ -12,6 +12,7 @@ final class ThemedAlertView: NSView {
     private let textLabel: NSTextField
     private let okButton = AlertButton()
     private var card = NSRect.zero
+    private let glass = SheetGlass()
     private var onClose: (() -> Void)?
     private var closing = false
     private weak var previousResponder: NSResponder?
@@ -38,10 +39,12 @@ final class ThemedAlertView: NSView {
         v.frame = content.bounds
         v.autoresizingMask = [.width, .height]
         v.alphaValue = 0
+        v.glass.alphaValue = 0
         content.addSubview(v, positioned: .above, relativeTo: nil)
+        v.glass.go(under: v)
         v.previousResponder = w.firstResponder
         w.makeFirstResponder(v)
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.15; v.animator().alphaValue = 1 }
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.15; v.animator().alphaValue = 1; v.glass.animator().alphaValue = 1 }
         return v
     }
 
@@ -83,6 +86,7 @@ final class ThemedAlertView: NSView {
         let textH = ceil(textLabel.sizeThatFits(NSSize(width: inner, height: .greatestFiniteMagnitude)).height)
         let h = pad + markSize + 14 + titleH + 6 + textH + 20 + 30 + pad
         card = NSRect(x: round((bounds.width - w) / 2), y: round((bounds.height - h) / 2), width: w, height: h)
+        glass.cover(card, of: self)
         var y = card.minY + pad + markSize + 14
         titleLabel.frame = NSRect(x: card.minX + pad, y: y, width: inner, height: titleH)
         y += titleH + 6
@@ -131,6 +135,11 @@ final class ThemedAlertView: NSView {
     }
     override func cancelOperation(_ sender: Any?) { close() }
 
+    override func viewWillMove(toSuperview s: NSView?) {
+        super.viewWillMove(toSuperview: s)
+        if s == nil { glass.removeFromSuperview() }
+    }
+
     func close(animated: Bool = true) {
         guard superview != nil, !closing else { return }
         closing = true
@@ -141,7 +150,7 @@ final class ThemedAlertView: NSView {
             w.makeFirstResponder(back)
         }
         if animated {
-            NSAnimationContext.runAnimationGroup({ $0.duration = 0.12; animator().alphaValue = 0 }) { [weak self] in
+            NSAnimationContext.runAnimationGroup({ $0.duration = 0.12; animator().alphaValue = 0; glass.animator().alphaValue = 0 }) { [weak self] in
                 self?.removeFromSuperview()
             }
         } else {

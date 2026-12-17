@@ -132,6 +132,7 @@ private final class ProjectFormCanvas: PageCanvas {
 /// A sheet over the window: the window dims, and a card in the middle holds the form. Esc or Cancel closes it.
 final class ProjectSheet: NSView, NSTextFieldDelegate {
     private let canvas = ProjectFormCanvas()
+    private let glass = SheetGlass()
     private var fields: [SheetField] = []
     /// Where each field goes on the card (set as the card draws), by its index.
     private var slots: [Int: NSRect] = [:]
@@ -147,6 +148,7 @@ final class ProjectSheet: NSView, NSTextFieldDelegate {
         self.width = width
         super.init(frame: .zero)
         wantsLayer = true
+        addSubview(glass)
         addSubview(canvas)
         canvas.paint = { [weak self] c in
             guard let self, let lay = self.layoutCard else { return 0 }
@@ -211,6 +213,7 @@ final class ProjectSheet: NSView, NSTextFieldDelegate {
         // The card behind the form is drawn here: grown or moved (a row shown, like Its files), it's drawn again, or the
         // form would hang out of the old one.
         if card != was { needsDisplay = true }
+        glass.cover(card, of: self)
         canvas.frame = card
         canvas.needsDisplay = true
         for (i, f) in fields.enumerated() {

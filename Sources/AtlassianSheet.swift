@@ -33,6 +33,7 @@ final class AtlassianSheet: NSView {
     var busy = false { didSet { canvas.needsDisplay = true } }
     var error: String? { didSet { needsLayout = true; canvas.needsDisplay = true } }
     private let canvas = SheetCanvas()
+    private let glass = SheetGlass()
     var devCanvas: PageCanvas { canvas }
 
     init(_ title: String, subtitle: String? = nil, rows: [Row], primary: String, danger: Bool = false, page: AtlassianPageView) {
@@ -44,6 +45,7 @@ final class AtlassianSheet: NSView {
         self.page = page
         super.init(frame: .zero)
         canvas.sheet = self
+        addSubview(glass)
         addSubview(canvas)
         build()
         // The text boxes take their colors here (the one-line fields do it themselves).
@@ -174,6 +176,7 @@ final class AtlassianSheet: NSView {
         super.layout()
         canvas.frame = bounds
         let c = card
+        glass.cover(c, of: self)
         for (r, f) in zip(rows, rowFrames) {
             let frame = f.offsetBy(dx: c.minX, dy: c.minY)
             switch r {

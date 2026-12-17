@@ -12,6 +12,7 @@ final class GitWorktreeSheet: NSView, NSTextFieldDelegate {
     private let cancel = BarButton("Cancel", filled: false)
     private let add = BarButton("Add Worktree", filled: true)
     private var card = NSRect.zero
+    private let glass = SheetGlass()
     private var onAdd: ((String) -> Void)?
     private weak var previousResponder: NSResponder?
     private let pad: CGFloat = 22
@@ -26,6 +27,7 @@ final class GitWorktreeSheet: NSView, NSTextFieldDelegate {
         v.frame = content.bounds
         v.autoresizingMask = [.width, .height]
         content.addSubview(v, positioned: .above, relativeTo: nil)
+        v.glass.go(under: v)
         v.previousResponder = window.firstResponder
         window.makeFirstResponder(v.field)
         return v
@@ -66,6 +68,7 @@ final class GitWorktreeSheet: NSView, NSTextFieldDelegate {
         let textH = ceil(textLabel.sizeThatFits(NSSize(width: inner, height: .greatestFiniteMagnitude)).height)
         let h = pad + 20 + 8 + textH + 14 + 34 + 18 + 30 + pad
         card = NSRect(x: round((bounds.width - w) / 2), y: round((bounds.height - h) / 2), width: w, height: h)
+        glass.cover(card, of: self)
         var y = card.minY + pad
         titleLabel.frame = NSRect(x: card.minX + pad, y: y, width: inner, height: 20)
         y += 28
@@ -113,6 +116,11 @@ final class GitWorktreeSheet: NSView, NSTextFieldDelegate {
     override func rightMouseDown(with event: NSEvent) {}
     override func scrollWheel(with event: NSEvent) {}
     override func cancelOperation(_ sender: Any?) { close() }
+
+    override func viewWillMove(toSuperview s: NSView?) {
+        super.viewWillMove(toSuperview: s)
+        if s == nil { glass.removeFromSuperview() }
+    }
 
     func close() {
         guard superview != nil else { return }
