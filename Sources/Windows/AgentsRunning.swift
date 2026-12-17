@@ -261,6 +261,19 @@ final class AgentsRunning {
             let ua = AgentSummary.order(a.element.shown), ub = AgentSummary.order(b.element.shown)
             return ua != ub ? ua < ub : a.offset < b.offset
         }.map(\.element)
+        // The dots go in the order you've put the list in, each project's together where its row is; else in tab order.
+        if !ownOrder.isEmpty {
+            var rank: [ObjectIdentifier: Int] = [:], groupRank: [ObjectIdentifier: Int] = [:]
+            for (i, e) in list.enumerated() {
+                if let p = e.pane { rank[ObjectIdentifier(p)] = i }
+                if let g = e.cluster, groupRank[ObjectIdentifier(g)] == nil { groupRank[ObjectIdentifier(g)] = i }
+            }
+            func at(_ e: Entry) -> Int { e.pane.flatMap { rank[ObjectIdentifier($0)] } ?? e.cluster.flatMap { groupRank[ObjectIdentifier($0)] } ?? Int.max }
+            inTabOrder = inTabOrder.enumerated().sorted { a, b in
+                let ra = at(a.element), rb = at(b.element)
+                return ra != rb ? ra < rb : a.offset < b.offset
+            }.map(\.element)
+        }
         if let a = announcing, Date() >= a.until || a.pane.agentNote == nil || !panes.contains(where: { $0 === a.pane }) { announcing = nil }
         scanTasks(panes)
         // (Each task by its minutes running too, so the list's "12m" moves on; the dots' order, as tabs move.)

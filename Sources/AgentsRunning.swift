@@ -79,7 +79,8 @@ final class AgentsRunning {
     /// Every agent, a project's workers each on their own (the pill's count and dots).
     private(set) var all: [Entry] = []
     /// Every agent as `all` has them, each project's (or group's) together, but in tab order across the windows rather
-    /// than the window's own first: the edge strip's, which stay put as you go from tab to tab.
+    /// than the window's own first: the edge strip's, which stay put as you go from tab to tab. Once you've dragged the list
+    /// into an order of your own, in that.
     private(set) var inTabOrder: [Entry] = []
 
     /// The pills laid out again at the next refresh (one folded or opened its projects, so its width changes).
@@ -278,6 +279,19 @@ final class AgentsRunning {
             let ua = Self.order(a.element.shown), ub = Self.order(b.element.shown)
             return ua != ub ? ua < ub : a.offset < b.offset
         }.map(\.element)
+        // The dots go in the order you've put the list in, each project's together where its row is; else in tab order.
+        if !ownOrder.isEmpty {
+            var rank: [ObjectIdentifier: Int] = [:], groupRank: [ObjectIdentifier: Int] = [:]
+            for (i, e) in list.enumerated() {
+                if let p = e.pane { rank[ObjectIdentifier(p)] = i }
+                if let g = e.cluster, groupRank[ObjectIdentifier(g)] == nil { groupRank[ObjectIdentifier(g)] = i }
+            }
+            func at(_ e: Entry) -> Int { e.pane.flatMap { rank[ObjectIdentifier($0)] } ?? e.cluster.flatMap { groupRank[ObjectIdentifier($0)] } ?? Int.max }
+            inTabOrder = inTabOrder.enumerated().sorted { a, b in
+                let ra = at(a.element), rb = at(b.element)
+                return ra != rb ? ra < rb : a.offset < b.offset
+            }.map(\.element)
+        }
         if let a = announcing, a.pane.agentNote == nil || !list.contains(where: { $0.pane === a.pane }) { announcing = nil }
         scanTasks(list.compactMap(\.pane))
         // (Each task by its minutes running too, so the list's "12m" moves on.)
