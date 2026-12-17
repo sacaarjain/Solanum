@@ -88,12 +88,12 @@ extension ChatFocus {
         let both = [item("s1", done("fix-login")), item("a1", .assistant("Keep it at 5?")), item("s2", done("csv-export")), item("a2", .assistant("A row of its own?\n\nShall I tell both?"))]
         func left(_ m: String, _ chat: [ChatItem]? = nil) -> [String] { read((chat ?? both) + [item("u", .user(m))]).asks.map(\.text) }
         check("needs you: one to a worker answers its questions alone", read(both).asks.count == 3 && left("fix-login: yes") == ["A row of its own?", "Shall I tell both?"]
-              && left("csv-export: yes") == ["Keep it at 5?"] && left("yes") == [], "\(left("fix-login: yes")) \(left("csv-export: yes"))")
-        check("needs you: only a worker's name, at the very start, with its colon", left("fix-login yes") == [] && left("so fix-login: yes") == [] && left("other: yes") == [] && left("fast-search: yes").count == 3)
+              && left("csv-export: yes") == ["Keep it at 5?", "A row of its own?", "Shall I tell both?"] && left("csv-export: yes to both") == ["Keep it at 5?"] && left("yes to all") == [], "\(left("fix-login: yes")) \(left("csv-export: yes"))")
+        check("needs you: only a worker's name, at the very start, with its colon", left("fix-login yes").count == 3 && left("so fix-login: yes").count == 3 && left("other: yes").count == 3 && left("fast-search: yes").count == 3)
         check("needs you: one that quotes too answers what it quotes", left("fix-login: both\n> csv-export: A row of its own?\nyes") == ["Keep it at 5?", "Shall I tell both?"],
               "\(left("fix-login: both\n> csv-export: A row of its own?\nyes"))")
         let after = both + [item("u", .user("fix-login: go on")), item("a3", .assistant("Delete it as well?"))]
-        check("needs you: nor does one to it answer the others' after more from it", left("fix-login: yes", after) == ["A row of its own?", "Shall I tell both?"] && read(after).asks.count == 3, "\(read(after).asks)")
+        check("needs you: nor does one to it answer the others' after more from it", left("fix-login: yes", after) == ["Keep it at 5?", "A row of its own?", "Shall I tell both?"] && left("fix-login: yes to both", after) == ["A row of its own?", "Shall I tell both?"] && read(after).asks.count == 4, "\(read(after).asks)")
         check("focus: a card's words", filterTo("fix-login", shown: false, short: false) == "Filter to fix-login" && filterTo("fix-login", shown: true, short: true) == "Show everyone"
               && filterTo("fix-login", shown: false, short: true) == filter)
 

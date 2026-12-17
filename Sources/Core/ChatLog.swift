@@ -21,6 +21,8 @@ struct ChatTool: Equatable {
     var workers: [String] = []
     /// What it did to them ("Told"), before their names.
     var verb = ""
+    /// settle_questions: a few words of each question it checks off, nil for all; none for any other tool.
+    var settles: [String]? = []
 
     static func workers(_ name: String, _ input: [String: Any]) -> [String] {
         guard let tool = ClaudeTranscript.solanumTool(name), ClaudeTranscript.workerVerbs[tool] != nil else { return [] }
@@ -154,6 +156,7 @@ final class ChatLog {
         guard items.indices.contains(i) else { return }
         for item in items[i...] { userParent[item.id] = nil; images[item.id] = nil; summaries[item.id] = nil; withdrawn.remove(item.id) }
         items.removeSubrange(i...)
+        if let q = questionsFrom, q > i { questionsFrom = i }
         toolAt = toolAt.filter { $0.value.0 < i }
     }
 
@@ -169,7 +172,15 @@ final class ChatLog {
     /// The side questions (/btw) of the thread last written, and their answers (they're no part of the conversation).
     private(set) var sideAnswers: [(question: String, answer: String)] = []
 
-    init(isWorker: Bool = false) { self.isWorker = isWorker }
+    /// Since when a question stays until it's settled (ChatQuestions.Closed.since), and the first item from then: records
+    /// with no time count as after it.
+    private let questionsSince: String?
+    private(set) var questionsFrom: Int?
+
+    init(isWorker: Bool = false, questionsSince: String? = nil) {
+        self.isWorker = isWorker
+        self.questionsSince = questionsSince
+    }
 
     /// More of the file, as it's written.
     func feed(_ data: Data) {
@@ -195,6 +206,7 @@ final class ChatLog {
         guard r["isSidechain"] as? Bool != true else { return false }
         let id = r["uuid"] as? String ?? UUID().uuidString
         recordParent = r["parentUuid"] as? String
+        if questionsFrom == nil, (r["timestamp"] as? String).map({ $0 >= questionsSince ?? "" }) ?? true { questionsFrom = items.count }
         switch r["type"] as? String {
         case "user":
             guard let message = r["message"] as? [String: Any] else { return false }
@@ -258,6 +270,7 @@ final class ChatLog {
                     (call.added, call.removed) = Self.editLines(name, input)
                     call.workers = ChatTool.workers(name, input)
                     call.verb = ClaudeTranscript.workerVerb(name, input) ?? ""
+                    if ClaudeTranscript.solanumTool(name) == ChatQuestions.tool { call.settles = ChatQuestions.settles(input) }
                     if case .tools(var calls)? = items.last?.kind {
                         calls.append(call)
                         items[items.count - 1].kind = .tools(calls)

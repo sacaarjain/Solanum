@@ -83,6 +83,15 @@ enum ProjectTools {
     (join_project). Keep the user told what's done and what's left.
 
     \(namedMessages)
+
+    \(questionsInstructions)
+    """
+
+    /// The questions left with the user, and how they come off "Needs you" (ChatQuestions).
+    static let questionsInstructions = """
+    What you ask the user at the end of a turn stays in a "Needs you" bar over the chat until it's settled. When their message \
+    answers some of it, outright or in passing, or it no longer matters, call settle_questions first thing with a few words of \
+    each. What they passed over stays there: no need to ask it again.
     """
 
     /// What a message of the user's that opens with a worker's name means (ChatFocus.addressed puts it there while the chat
@@ -97,11 +106,14 @@ enum ProjectTools {
     static let leadIntro = "[Solanum] This tab is now a Solanum project, and you're its Lead. When the user asks for something with substantial, independent pieces, you can hand them to workers: other Claude Code sessions in tabs beside this one, each in its own worktree. Propose the split with propose_plan (the user sees a card they can start with a click), and Solanum tells you when each worker finishes. Keep small or sequential work yourself. Nothing to do yet: say in a line that you're ready, and wait for their request."
 
     static func tool(_ name: String, _ title: String, _ description: String, _ props: [String: Any] = [:], required: [String] = [],
-                     readOnly: Bool) -> [String: Any] {
+                     readOnly: Bool, always: Bool = false) -> [String: Any] {
         var schema: [String: Any] = ["type": "object", "properties": props]
         if !required.isEmpty { schema["required"] = required }
-        return ["name": name, "title": title, "description": description, "inputSchema": schema,
-                "annotations": ["readOnlyHint": readOnly, "openWorldHint": false, "title": title]]
+        var out: [String: Any] = ["name": name, "title": title, "description": description, "inputSchema": schema,
+                                  "annotations": ["readOnlyHint": readOnly, "openWorldHint": false, "title": title]]
+        // Claude Code tells the model a tool's name alone until it asks for more; one to be used in passing is told whole.
+        if always { out["_meta"] = ["anthropic/alwaysLoad": true] }
+        return out
     }
 
     static let handoffProperty: [String: Any] = ["type": "string", "description":
@@ -271,6 +283,11 @@ enum ProjectTools {
     static let tellWorkerExtra = " A worker can tell another worker in its project (the Lead gets a copy)."
 
     static let coordinationDefinitions: [[String: Any]] = [
+        tool("settle_questions", "Check off questions",
+             "The questions you end a turn with are kept in front of the user, in a \"Needs you\" bar, until you check them off here. Call it first thing whenever the user's message answers one or more of them, even in passing or by what it implies (\"call it Lumen\" answers \"what should it be called?\"), or makes one pointless; one they passed over stays. It only tidies the bar: don't mention it to them. Returns what's still open.",
+             ["questions": ["type": "array", "items": ["type": "string"], "description": "A few words of each question settled, as you asked it: \"push the 18 commits\"."],
+              "all": ["type": "boolean", "description": "Every open question is settled."]],
+             readOnly: true, always: true),
         tool("wait_for", "Wait for something",
              "Waits until something happens, instead of sleeping or polling: whichever you name comes first, up to timeout_seconds (default 600, at most 1800). Returns what happened, or that it's still waiting (call again to keep waiting). Your other calls aren't held up.",
              ["worker": ["type": "string", "description": "As the Lead: a worker's name, or \"any\": until it reports, asks something or tells you something; what it sent comes back here instead of later. Reports already waiting come back at once."],

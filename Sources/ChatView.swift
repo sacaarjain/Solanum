@@ -39,11 +39,17 @@ final class ChatController {
         var dismissed: Set<String>
     }
     private var workersRead: WorkersRead?
-    /// What "Needs you" has been told not to show again, for this session.
+    /// What "Needs you" has been told not to show again in this conversation (kept: ChatQuestions.Closed).
     private(set) var dismissed = Set<String>()
+    static var closedQuestions = ChatQuestions.Closed.read(in: Config.shared.dir)
 
-    func dismiss(_ a: ChatWorkers.Ask) {
-        dismissed.insert(a.id)
+    func dismiss(_ asks: [ChatWorkers.Ask]) {
+        dismissed.formUnion(asks.map(\.id))
+        // (A worker stopped on one isn't of this conversation: its next question shows.)
+        if let session {
+            Self.closedQuestions.set(dismissed.filter { !$0.hasPrefix("worker:") }, for: session)
+            Self.closedQuestions.write(in: Config.shared.dir)
+        }
         pane.map(refreshNeeds)
     }
 
@@ -194,7 +200,7 @@ final class ChatController {
             let side = log.sideAnswers
             let items = log.items, version = log.version, queued = log.queued, sent = log.images, withdrawn = log.withdrawn, summaries = log.summaries
             want.version = version
-            let threads = isWorker || want == last ? nil : reader.read(items, given: want.given, live: want.live, busy: want.busy, dismissed: want.dismissed)
+            let threads = isWorker || want == last ? nil : reader.read(items, given: want.given, live: want.live, busy: want.busy, dismissed: want.dismissed, stay: log.questionsFrom ?? .max)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.reading = false
@@ -221,10 +227,10 @@ final class ChatController {
     /// Another session's transcript: read from its start, with nothing kept of the last one's.
     private func startOver(_ pane: TerminalView) {
         offset = 0
-        log = ChatLog(isWorker: pane.tab?.worker != nil)
+        log = ChatLog(isWorker: pane.tab?.worker != nil, questionsSince: Self.closedQuestions.since)
         workersReader = ChatWorkerReader()
         workersRead = nil
-        dismissed = []
+        dismissed = Set(session.flatMap { Self.closedQuestions.chats[$0] } ?? [])
         view.setItems([], version: -1, threads: ChatWorkerReader.Result())
     }
 

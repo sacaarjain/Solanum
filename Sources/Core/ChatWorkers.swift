@@ -420,15 +420,16 @@ enum ChatWorkers {
     }
 
     /// What in a Lead's chat waits for the user, oldest first. A question counts in the last thing the Lead said before it
-    /// stopped (what it says between its tool calls it goes on to answer itself), and is answered by your next message; one
-    /// that quotes some of them (ChatQuotes) answers those alone, one to a worker ("fix-login: yes") only that one's, and the
-    /// rest keep waiting. `busy`: the Lead's working, so
-    /// the end of its chat isn't the end of its turn. `dismissed`: asks closed by hand.
-    static func waiting(_ items: [ChatItem], names: WorkerNames, turns: [String?], busy: Bool, dismissed: Set<String> = []) -> [Ask] {
-        waiting(items, names: names, turns: turns, spoken: ChatFocus.spoken(items, turns: turns, names: names), busy: busy, dismissed: dismissed) { questions(in: $1, names: names, turn: $2) }
+    /// stopped (what it says between its tool calls it goes on to answer itself), and stays until it's settled: by a message
+    /// of yours that quotes it (ChatQuotes), or is plainly its answer (ChatQuestions.answered; one to a worker, "fix-login:
+    /// yes", is to that one's alone), or by Claude, which checks off what you've answered in other words
+    /// (settle_questions). `stay`: the first item from which that's so; before it, your next message ends them all. `busy`:
+    /// the Lead's working, so the end of its chat isn't the end of its turn. `dismissed`: asks closed by hand.
+    static func waiting(_ items: [ChatItem], names: WorkerNames, turns: [String?], busy: Bool, dismissed: Set<String> = [], stay: Int = 0) -> [Ask] {
+        waiting(items, names: names, turns: turns, spoken: ChatFocus.spoken(items, turns: turns, names: names), busy: busy, dismissed: dismissed, stay: stay) { questions(in: $1, names: names, turn: $2) }
     }
 
-    fileprivate static func waiting(_ items: [ChatItem], names: WorkerNames, turns: [String?], spoken: [String?], busy: Bool, dismissed: Set<String>,
+    fileprivate static func waiting(_ items: [ChatItem], names: WorkerNames, turns: [String?], spoken: [String?], busy: Bool, dismissed: Set<String>, stay: Int,
                                     questions: (String, String, String?) -> [(text: String, worker: String?)]) -> [Ask] {
         var out: [Ask] = []
         var lastSaid: Int?
@@ -438,17 +439,31 @@ enum ChatWorkers {
             for (n, q) in questions(items[i].id, t, turns.indices.contains(i) ? turns[i] : nil).enumerated() {
                 out.append(Ask(id: "\(items[i].id)?\(n)", kind: .question, item: items[i].id, worker: q.worker, text: q.text))
             }
+            // (Now, not at the end: once the latest is answered, so are those it stood for.)
+            out = latest(out)
         }
         for (i, item) in items.enumerated() {
             switch item.kind {
             case .assistant: lastSaid = i
-            case .tools: lastSaid = nil
+            case .tools(let calls):
+                for c in calls where c.settles?.isEmpty != true {
+                    let gone = ChatQuestions.matching(c.settles, out).ids
+                    out.removeAll { gone.contains($0.id) }
+                }
+                // Checking questions off isn't going on with the work: what it said just before is still its last word.
+                if calls.isEmpty || calls.contains(where: { $0.settles?.isEmpty == true }) { lastSaid = nil }
             case .user(let t):
                 close()
                 let quotes = ChatQuotes.parts(t, names: names).compactMap { $0.quoted ? $0.words : nil }
-                if quotes.isEmpty, let to = ChatFocus.address(t, names: names)?.name {
-                    out.removeAll { a in ChatFocus.who(a, names: names, spoken: items.lastIndex { $0.id == a.item }.flatMap { $0 < spoken.count ? spoken[$0] : nil }).contains(to) }
-                } else if quotes.isEmpty { out = [] } else { out.removeAll { a in quotes.contains { ChatQuotes.quotes($0, a.text) } } }
+                if !quotes.isEmpty {
+                    out.removeAll { a in quotes.contains { ChatQuotes.quotes($0, a.text) } }
+                    continue
+                }
+                // To one worker: only its own.
+                let to = ChatFocus.address(t, names: names)
+                let theirs = to.map { w in out.filter { a in ChatFocus.who(a, names: names, spoken: items.lastIndex { $0.id == a.item }.flatMap { $0 < spoken.count ? spoken[$0] : nil }).contains(w.name) } } ?? out
+                let gone = i < stay ? Set(theirs.map(\.id)) : ChatQuestions.answered(by: to?.rest ?? t, theirs)
+                out.removeAll { gone.contains($0.id) }
             case .solanum: close()
             case .started, .brief: close(); out = []
             case .plan(let p):
@@ -461,7 +476,7 @@ enum ChatWorkers {
             }
         }
         if !busy { close() }
-        return latest(out).filter { !dismissed.contains($0.id) }
+        return out.filter { !dismissed.contains($0.id) }
     }
 
     /// Asked again in a later reply, in much the same words: the latest stands for them all. (Two in one reply are two.)
@@ -482,7 +497,7 @@ enum ChatWorkers {
     private static let smallWords: Set<String> = ["want", "me", "to", "do", "you", "should", "i", "the", "a", "an", "it", "its", "is", "in", "on", "of", "for", "and", "or", "so",
                                                   "can", "shall", "ok", "that", "this", "these", "those", "they", "them", "when", "now", "with", "at", "then", "be", "would", "like"]
 
-    private static func contentWords(_ t: String) -> Set<String> {
+    static func contentWords(_ t: String) -> Set<String> {
         Set(t.lowercased().split { !($0.isLetter || $0.isNumber || $0 == "-" || $0 == "/") }.map(String.init)).subtracting(smallWords)
     }
 }
@@ -551,9 +566,16 @@ final class ChatWorkerReader {
     private var spokenTo: [String: String?] = [:]
     private var parts: [String: (turn: String?, size: Int, about: [String])] = [:]
 
+    private func asked(_ id: String, _ text: String, _ turn: String?) -> [(text: String, worker: String?)] {
+        if let q = questions[id] { return q }
+        let q = ChatWorkers.questions(in: text, names: names, turn: turn)
+        questions[id] = q
+        return q
+    }
+
     /// `given`: the project's colors, and so its workers' names; `live`: those in it now (nil: not known, so only those the
     /// chat says were merged count as gone); `busy`: the Lead's working.
-    func read(_ items: [ChatItem], given: [String: Int], live: Set<String>? = nil, busy: Bool, dismissed: Set<String> = []) -> Result {
+    func read(_ items: [ChatItem], given: [String: Int], live: Set<String>? = nil, busy: Bool, dismissed: Set<String> = [], stay: Int = 0) -> Result {
         let inChat = ChatWorkers.names(in: items) { id, find in
             if let n = said[id] { return n }
             let n = find()
@@ -568,8 +590,9 @@ final class ChatWorkerReader {
             spokenTo = [:]
             parts = [:]
         }
+        // An ordinary chat: only what it asks.
         guard !names.isEmpty else {
-            return Result(asks: [], colors: [:])
+            return Result(asks: ChatWorkers.waiting(items, names: names, turns: [], spoken: [], busy: busy, dismissed: dismissed, stay: stay, questions: asked), colors: [:])
         }
         let turns = ChatWorkers.turns(items) { id, text in
             if let a = about[id] { return a }
@@ -583,12 +606,7 @@ final class ChatWorkerReader {
             spokenTo[id] = .some(w)
             return w
         }
-        let asks = ChatWorkers.waiting(items, names: names, turns: turns, spoken: spoken, busy: busy, dismissed: dismissed) { id, text, turn in
-            if let q = questions[id] { return q }
-            let q = ChatWorkers.questions(in: text, names: names, turn: turn)
-            questions[id] = q
-            return q
-        }
+        let asks = ChatWorkers.waiting(items, names: names, turns: turns, spoken: spoken, busy: busy, dismissed: dismissed, stay: stay, questions: asked)
         let (been, merged) = ChatWorkers.comings(items) { id, _ in about[id] ?? [] }
         var gone: [String: WorkerGone] = [:]
         for n in live.map({ been.union(given.keys).subtracting($0) }) ?? merged { gone[n] = merged.contains(n) ? .merged : .removed }

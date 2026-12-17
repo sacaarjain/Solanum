@@ -508,6 +508,10 @@ extension ClaudeTranscript {
         }
         let who = ChatTool.workers(name, input)
         if let verb = workerVerb(name, input), !who.isEmpty { return verb + " " + joined(who) }
+        if solanumTool(name) == ChatQuestions.tool {
+            guard let s = ChatQuestions.settles(input) else { return "Checked off its open questions" }
+            return s.isEmpty ? "Looked at its open questions" : "Checked off: " + cut(s.joined(separator: " · "), 90)
+        }
         let name = toolName(name)
         if let p = input["file_path"] as? String ?? input["notebook_path"] as? String { return "\(name) \(short(p))" }
         if name == "Bash", let c = input["description"] as? String ?? input["command"] as? String { return "Bash: " + cut(c) }

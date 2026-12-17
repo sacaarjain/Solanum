@@ -59,6 +59,7 @@ final class ChatNeedsYou: PageCanvas {
 
     override func tip(for id: String) -> String? {
         if id.hasPrefix("need.close.") { return "Don't show this one again" }
+        if id == "need.clear" { return "Take all of these off the list" }
         if id.hasPrefix("need.reply.") { return "Quote it in your message" }
         return nil
     }
@@ -77,6 +78,13 @@ final class ChatNeedsYou: PageCanvas {
         if let more = said.more { text(more, Self.font, th.dimText, x: x, y: r.minY + 9, width: r.maxX - 36 - x) } else if !open { text(Self.line(asks[0].text), Self.font, th.dimText, x: x, y: r.minY + 9, width: r.maxX - 36 - x) }
         symbol(open ? "chevron.down" : "chevron.up", NSRect(x: r.maxX - 28, y: r.minY, width: 16, height: Self.headH), th.dimText, size: 9.5, weight: .semibold)
         hit(NSRect(x: r.minX, y: r.minY, width: r.width, height: Self.headH), "need.toggle") { [weak self] in self?.toggle() }
+        // Open, with several of Claude's own: all of them at once. (A worker stopped on one waits whatever's closed here.)
+        let own = asks.filter { $0.kind == .question }
+        if open, own.count > 1 {
+            let w = PageCanvas.textWidth("Clear all", Self.font) + 1
+            text("Clear all", Self.font, hover == "need.clear" ? th.foreground : th.accent, x: r.maxX - 40 - w, y: r.minY + 9, width: w)
+            hit(NSRect(x: r.maxX - 46 - w, y: r.minY, width: w + 12, height: Self.headH), "need.clear") { [weak self] in self?.chat?.controller?.dismiss(own) }
+        }
         if open { rows(NSRect(x: r.minX, y: r.minY + Self.headH, width: r.width, height: r.height - Self.headH)) }
         stroke(r, th.foreground.withAlphaComponent(0.14), radius: 12)
         return bounds.height
@@ -98,7 +106,7 @@ final class ChatNeedsYou: PageCanvas {
             var x = r.minX + 12, right = r.maxX - 12
             if hot {
                 symbol("xmark", NSRect(x: right - 16, y: r.minY, width: 16, height: r.height), hover == "need.close.\(i)" ? th.foreground : th.dimText, size: 9.5, weight: .semibold)
-                hit(NSRect(x: right - 20, y: r.minY, width: 28, height: r.height).intersection(part), "need.close.\(i)") { [weak self] in self?.chat?.controller?.dismiss(a) }
+                hit(NSRect(x: right - 20, y: r.minY, width: 28, height: r.height).intersection(part), "need.close.\(i)") { [weak self] in self?.chat?.controller?.dismiss([a]) }
                 right -= 26
                 let w = PageCanvas.textWidth("Reply", Self.font)
                 text("Reply", Self.font, hover == "need.reply.\(i)" ? th.foreground : th.accent, x: right - w, y: r.minY + 9, width: w + 1)
@@ -107,7 +115,7 @@ final class ChatNeedsYou: PageCanvas {
             }
             if let w = a.worker, let look = chat?.canvas.look, let c = look.colors[w] {
                 x += nameChip(w, c, gone: look.gone[w] != nil, small: true, x: x, y: r.minY + 7, maxWidth: r.width * 0.45) + 9
-            } else {
+            } else if a.worker != nil || chat?.canvas.look.names.isEmpty == false {
                 x += text(a.worker ?? "Lead", Self.font, th.foreground.withAlphaComponent(0.85), x: x, y: r.minY + 9, width: r.width * 0.4) + 9
             }
             text(Self.line(a.text), Self.textFont, th.foreground, x: x, y: r.minY + 8.5, width: right - x)
@@ -145,6 +153,17 @@ final class ChatNeedsYou: PageCanvas {
     }
 
     static func askID(_ worker: String) -> String { "worker:\(worker):" }
+}
+
+extension Projects {
+    /// settle_questions: the call itself, in the transcript, is what takes them off (ChatWorkers.waiting); this says what's left.
+    static func settleQuestions(_ req: ProjectTools.Request) -> Data {
+        onMain {
+            guard let pane = caller(req) else { return notInSolanum }
+            let asks = pane.chat.flatMap { $0.view.isHidden ? nil : $0.view.canvas.threads.asks }
+            return ProjectTools.reply(ChatQuestions.reply(ChatQuestions.settles(req.args), asks))
+        }
+    }
 }
 
 extension ChatController {

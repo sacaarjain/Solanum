@@ -62,7 +62,35 @@ extension ChatWorkers {
         }
         let all = ["fix-login|Good. Want me to merge it?", "csv-export|Which of the two?", "fix-login|OK to delete the old screen?"]
         check("needs you: what's been asked since your last message", waits(chat) == all, "\(waits(chat))")
-        check("needs you: your next message answers them", waits(chat + [item("u2", .user("yes to all"))]) == [])
+        func after(_ m: String, _ more: [ChatItem] = []) -> [String] { waits(chat + [item("u2", .user(m))] + more) }
+        func settle(_ s: [String]?) -> ChatItem { var c = ChatTool(id: "t", name: "mcp__solanum__settle_questions", summary: ""); c.settles = s; return item("t9", .tools([c])) }
+        check("questions: yes to all of them answers them", after("yes to all") == [] && after("Both, please. Yes") == all && after("ok, do both") == [])
+        func one(_ m: String) -> Int { waits([item("a", .assistant("Shall I merge the login fix?")), item("s", .solanum("[Solanum] x")), item("b", .assistant("OK to delete the old screen?")), item("u", .user(m))]).count }
+        check("questions: a plain yes or no is to the one just asked", one("yes") == 1 && one("No.") == 1 && one("go ahead") == 1 && one("ok, but keep the old screen's tests, since we delete those in the next release and not before") == 1
+              && one("why?") == 2 && after("yes") == all, "\(one("yes")) \(one("go ahead"))")
+        check("questions: something else leaves them all", after("what's the weather") == all && after("how are you handling questions btw?") == all
+              && after("Ok, now something else entirely: can you look at why the build is so slow on the other machine today") == all)
+        check("questions: Claude checks them off, by a few words or in others", after("sure thing", [settle(["merge it"])]) == Array(all.dropFirst()) && after("hm", [settle(["deleting that old screen"])]) == Array(all.prefix(2))
+              && after("hm", [settle(nil)]) == [] && after("hm", [settle(["the weather"])]) == all && after("hm", [settle([])]) == all, "\(after("hm", [settle(["deleting that old screen"])]))")
+        check("questions: checking them off isn't going on", waits([item("a", .assistant("Shall I go on?")), settle(["something else"])]) == ["-|Shall I go on?"]
+              && waits([item("a", .assistant("Shall I go on?")), item("t", .tools([ChatTool(id: "b", name: "Bash", summary: "")]))]) == [])
+        check("questions: the latest answered, so are those it stood for", waits([item("a", .assistant("Shall I go on?")), item("u", .user("wait")), item("b", .assistant("Shall I go on?")), item("v", .user("yes"))]) == [])
+        func old(_ stay: Int) -> Int { waiting(chat + [item("u2", .user("something else"))], names: names, turns: Self.turns(chat, names: names), busy: false, stay: stay).count }
+        check("questions: before they stayed, your next message was the end of them", old(chat.count + 1) == 0 && old(chat.count) == 3)
+        let open = waiting(chat, names: names, turns: Self.turns(chat, names: names), busy: false)
+        check("questions: what the tool answers", ChatQuestions.reply(["merge it", "the weather"], open) == "Checked off 1 question. None of the open ones is: \"the weather\".\nStill open for the user:\n- Which of the two?\n- OK to delete the old screen?"
+              && ChatQuestions.reply(nil, open) == "Checked off 3 questions. None are open now." && ChatQuestions.reply([], nil) == "Noted.", ChatQuestions.reply(["merge it", "the weather"], open))
+        check("questions: what it's called with", ChatQuestions.settles(["all": true]) == nil && ChatQuestions.settles(["questions": ["a", " "]]) == ["a"] && ChatQuestions.settles(["questions": "a"]) == ["a"] && ChatQuestions.settles([:]) == [])
+        let plain = ChatWorkerReader()
+        check("questions: an ordinary chat's too", plain.read([item("a", .assistant("Done. Want me to push it?"))], given: [:], busy: false).asks.map(\.text) == ["Done. Want me to push it?"])
+        let log = ChatLog(questionsSince: "2026-12-17T00:00:00.000Z")
+        func line(_ t: String, _ type: String, _ at: String, _ id: String) -> String { "{\"type\":\"\(type)\",\"uuid\":\"\(id)\",\"timestamp\":\"\(at)\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"\(t)\"}]}}\n" }
+        log.feed(Data((line("Old one?", "assistant", "2026-12-16T09:00:00.000Z", "1") + line("New one?", "assistant", "2026-12-17T09:00:00.000Z", "2")).utf8))
+        check("questions: from when they stay, in a transcript", log.questionsFrom == 1, "\(log.questionsFrom ?? -1)")
+        var closed = ChatQuestions.Closed(since: "x")
+        for i in 0..<305 { closed.set(["q\(i)"], for: "c\(i)") }
+        closed.set([], for: "c304")
+        check("questions: those closed by hand, kept for the latest chats", closed.chats.count == 299 && closed.chats["c4"] == nil && closed.chats["c5"] == ["q5"] && closed.chats["c304"] == nil)
         let quoted = ChatQuotes.adding("OK to delete the old screen?", worker: "fix-login", to: "") + "yes"
         check("needs you: one that quotes a question answers that one", waits(chat + [item("u2", .user(quoted))]) == Array(all.prefix(2)), "\(waits(chat + [item("u2", .user(quoted))]))")
         let part = [item("q", .assistant("fix-login: It also found an old sign-in screen nobody opens. OK to delete it?")), item("r", .assistant("csv-export: Shall I go on?"))]
@@ -106,7 +134,7 @@ extension ChatWorkers {
               && gone([start, mergedOne, call("c4", "start_workers", ["fix-login"], "Started")], ["docs", "csv-export"]) == ["fix-login": .removed])
         let planned = item("p", .plan(ChatPlan(id: "p", input: ["workers": [["name": "new-one", "task": "x"]]])))
         check("workers: one only planned hasn't gone", gone([start, planned], ["fix-login", "csv-export", "docs"]).isEmpty)
-        check("workers: a chat without any", reader.read([item("a", .assistant("Shall I?"))], given: [:], busy: false) == ChatWorkerReader.Result())
+        check("workers: a chat without any", { $0.names.isEmpty && $0.turns.isEmpty && $0.colors.isEmpty && $0.asks.count == 1 }(reader.read([item("a", .assistant("Shall I?"))], given: [:], busy: false)))
 
         // Quoting.
         let box = ChatQuotes.adding("Do you want a setting?\n\nIt's easy.", worker: "csv-export", to: "Hi \n")
