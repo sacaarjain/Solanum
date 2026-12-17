@@ -169,7 +169,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     private let extensionSubtitle = NSTextField(labelWithString: "")
     private var picking = false
     private var side: Side { showingExtension && extensionSide != nil ? .ext : Side(mode) }
-    private var allSideViews: [NSView] { [scroll, subtitleLabel, railScroll, extensionSubtitle] + buttons + [extensionSide?.view].compactMap { $0 } }
+    private var allSideViews: [NSView] { [scroll, subtitleLabel, banner, railScroll, extensionSubtitle] + buttons + [extensionSide?.view].compactMap { $0 } }
 
     /// What the extension page showing wants here: its view, put straight in place and picked when it's new (the page
     /// just came up); nil while no such page shows. The same view again only catches up its title.
@@ -199,6 +199,20 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     /// Dev aids (DevTools sidebar-pick, print-ext-sidebar): a segment of the switch picked as a click would, and what shows.
     func devPick(_ i: Int) { modeSwitch.onPickIndex?(i) }
+    /// Dev aid (sidebar-slide:<i>): that segment picked, and what shows of Files' parts as they slide: each one's place, and
+    /// whether it's moving.
+    func devSlide(_ i: Int) {
+        func say(_ when: String) {
+            let parts = [("tabs", banner), ("path", subtitleLabel), ("buttons", buttons[0]), ("tree", scroll), ("agents", railScroll)] as [(String, NSView)]
+            let s = parts.map { n, v in "\(n)=\(v.isHidden ? "hidden" : "y\(Int(v.frame.minY))")\(v.layer?.animation(forKey: "slide") == nil ? "" : "~")" }.joined(separator: " ")
+            FileHandle.standardError.write("slide \(when): \(s)\n".data(using: .utf8)!)
+        }
+        say("before")
+        devPick(i)
+        say("start")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { say("midway") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { say("after") }
+    }
     var devExtensionState: String {
         "side=\(side) mode=\(mode) switch=\(modeSwitch.titles.joined(separator: "|"))@\(modeSwitch.selected) thumb=\(modeSwitch.devThumb) title=\(titleLabel.stringValue) "
             + "extView=\(extensionSide.map { "\(type(of: $0.view)) hidden=\($0.view.isHidden) frame=\(NSStringFromRect($0.view.frame))" } ?? "none")"
@@ -228,7 +242,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     private func slideIn(from old: Side, to new: Side) {
         guard window != nil, showsModeSwitch, old != new, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         layoutSubtreeIfNeeded()
-        let files: [NSView] = [scroll, subtitleLabel] + buttons
+        let files: [NSView] = [scroll, hasBanner ? banner : subtitleLabel] + buttons
         func views(_ s: Side) -> [NSView] {
             switch s {
             case .files: return files
@@ -281,7 +295,9 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     private var postingGitStatus = false
     private let placeholder = NSTextField(wrappingLabelWithString: "")
     /// The title, the buttons and the folder shown, or, in a project with worktrees, whose folder it is.
-    private var headerHeight: CGFloat { banner.isHidden ? 76 : 57 + FilesBanner.height }
+    private var headerHeight: CGFloat { hasBanner ? 57 + FilesBanner.height : 76 }
+    /// Files has the banner (kept while another side shows, so the tree stays where it is as it slides away).
+    private var hasBanner = false
     private let banner = FilesBanner()
 
     override init(frame: NSRect) {
@@ -435,7 +451,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         if shown == .ext { modeSwitch.showExtension() } else { modeSwitch.mode = mode }
         updateAgentsDot()
         buttons.forEach { $0.isHidden = !files }
-        updateBanner()
+        if files { updateBanner() } else { banner.isHidden = true; subtitleLabel.isHidden = true }
         scroll.isHidden = !files
         if !files { placeholder.isHidden = true }
         railScroll.isHidden = shown != .agents
@@ -737,7 +753,8 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     /// The banner: for a tab in a project whose workers have worktrees of their own, on this Mac.
     private func updateBanner() {
-        let project = fs.isRemote || side != .files ? nil : activeProject
+        guard side == .files else { return }
+        let project = fs.isRemote ? nil : activeProject
         let places = project.map(Projects.places) ?? []
         // The one shown merged or discarded, its folder gone: back to the tab's own.
         if isPinned, !fs.isRemote, let rootPath, banner.current != nil || rootPath.contains("/.claude/worktrees/"), !FileManager.default.fileExists(atPath: rootPath) {
@@ -746,12 +763,12 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         let at = rootPath.flatMap { FilePlaces.owner(of: $0, in: places) }
         banner.show(places, current: at, inside: at.flatMap { i in rootPath.flatMap { FilePlaces.inside($0, places[i].folder) } } ?? rootPath.map { FilePaths.abbreviate($0, home: fs.home) } ?? "")
         let hide = places.isEmpty || rootPath == nil
-        if banner.isHidden != hide {
-            banner.isHidden = hide
+        if hasBanner == hide {
+            hasBanner = !hide
             needsLayout = true
         }
-        subtitleLabel.isHidden = side != .files || !hide
-        needsDisplay = true
+        banner.isHidden = hide
+        subtitleLabel.isHidden = !hide
     }
 
     /// To another's files: the folder shown, as it is there, with the same folders open in it.
