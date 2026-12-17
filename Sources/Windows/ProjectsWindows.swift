@@ -419,7 +419,7 @@ enum Projects {
         }
         let ok = runsAgent(lead) && ProjectReports.canDeliver(
             leadDone: lead.agent?.status == .done, bracketed: lead.terminal.bracketedPaste || lead.agent != nil,
-            quietFor: Date().timeIntervalSince(lead.lastOutputAt), lastKey: lead.lastKeyAt, stoppedAt: p.leadStoppedAt)
+            quietFor: Date().timeIntervalSince(lead.lastOutputAt), lastKey: lead.lastKeyAt, stoppedAt: p.leadStoppedAt, aside: lead.sidePanelUp)
         guard ok else { return }
         let text = ProjectReports.message(p.pending)
         p.pending = []

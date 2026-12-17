@@ -102,7 +102,7 @@ extension ChatController {
             pending.removeAll { ChatLog.sameMessage($0.text, back.text) }
             lastSent = nil
             // (What's in the box keeps its pictures' numbers.)
-            let all = Self.numbered([(input.text, pictures), back])
+            let all = ChatPictures.numbered([(input.text, pictures), back])
             fill([all[1].text] + (input.isEmpty ? [] : [all[0].text]), pictures: all[1].pictures + all[0].pictures)
             if untouched { held?.parts.insert(all[1].text, at: 0) }
         }
@@ -145,7 +145,7 @@ extension ChatController {
         pending.removeAll { p in waiting.contains { ChatLog.sameMessage($0.text, p.text) } }
         var back = waiting.map { m in (text: m.text, pictures: m.pictures.isEmpty ? claudePictures(in: m.text) : zip(m.pictures, m.numbers).map { (path: $0, n: $1) }) }
         if !input.trimmed.isEmpty { back.append((input.trimmed, pictures)) }
-        let all = Self.numbered(back)
+        let all = ChatPictures.numbered(back)
         let held = ChatHeld(texts: all.prefix(waiting.count).map(\.text), parts: all.map(\.text), known: Set(items.map(\.id)))
         fill(held.parts, pictures: all.flatMap(\.pictures))
         lastSent = nil
@@ -205,22 +205,6 @@ extension ChatController {
         boxScroll = 0
         updateSuggestions()
         invalidate()
-    }
-
-    /// Messages to go in one box, the numbers of their pictures made to differ: an earlier one's stay.
-    static func numbered(_ parts: [(text: String, pictures: Pictures)]) -> [(text: String, pictures: Pictures)] {
-        var used = Set<Int>(), last = parts.flatMap { ChatPictures.numbers(in: $0.text) + $0.pictures.map(\.n) }.max() ?? 0
-        return parts.map { part in
-            var text = part.text
-            let pictures = part.pictures.map { p -> (path: String, n: Int) in
-                guard used.contains(p.n) else { return p }
-                last += 1
-                text = text.replacingOccurrences(of: ChatPictures.token(p.n), with: ChatPictures.token(last))
-                return (p.path, last)
-            }
-            used.formUnion(ChatPictures.numbers(in: text) + pictures.map(\.n))
-            return (text, pictures)
-        }
     }
 
     /// The pictures behind each "[Image #N]" in what was in Claude Code's box: the files it keeps them in.
@@ -359,4 +343,9 @@ extension ChatController {
         b.insert(b.plainCard(UIRect(x: x, y: 0, width: w, height: h)), at: mark)
         return h
     }
+}
+
+extension TerminalPane {
+    /// A side question's panel is up on Claude Code's screen: what's pasted would go in it.
+    var sidePanelUp: Bool { ChatSide.isUp((0..<terminal.rows).map { terminal.screen[$0].text() }) }
 }

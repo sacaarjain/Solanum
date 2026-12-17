@@ -166,7 +166,7 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   Esc and the box's Stop (`ChatStop.swift`, as the Mac's) stop Claude for good: Esc again while it goes on (Core's `AgentStop`,
   the tab's agent looked at now each time, `refreshAgent(now:)`, not once a second), "Stopping…" meanwhile. What was queued is
   brought back to the box first, over what's being written, and so is the message it was on if it hadn't begun to answer, their
-  pictures numbered apart (`numbered`). Under what's queued are Send now (one Esc: Claude Code goes on with its queue) and Edit,
+  pictures numbered apart (`ChatPictures.numbered`). Under what's queued are Send now (one Esc: Claude Code goes on with its queue) and Edit,
   which is ↑ in an empty box too: the queue comes back to the box and Claude goes on (`pullQueued`). A side question (/btw) is
   a card at the end (`sideCard`), read from Claude Code's panel by Core's `ChatSide` and in full from the transcript
   (`sideAnswers`); what's typed asks it another, and Esc closes it before it stops Claude. The window test's `chat stop:` steps

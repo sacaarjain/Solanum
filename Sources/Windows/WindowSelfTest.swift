@@ -3364,12 +3364,25 @@ enum WindowSelfTest {
         steps.append(Step(name: "chat view: scrolled to the top, Page Up", action: {
             for _ in 0..<12 { _ = window.keyDown(0x21, shift: false, ctrl: false, alt: false) }
         }, done: { (chat.fromBottom > 0 || chat.lastContent <= chat.lastView) && chat.hits.contains { $0.id.hasPrefix("group.") } }))
+        // Its part in view can be clicked, and no more: brought a little into view, at the conversation's foot.
+        func toolGroup() -> UIRect? { chat.hits.last { $0.id.hasPrefix("group.") }?.rect }
+        steps.append(Step(name: "chat view: a tool group half out of view isn't clicked over the box", action: {}, done: {
+            guard !chat.gliding else { return false }
+            window.redrawNowForTest()
+            let s = chat.scale, v = chat.conversationRect
+            guard let p = chat.placedPieces.first(where: { p in p.ops.contains { if case let .hit(id, _) = $0 { return id.hasPrefix("group.") } else { return false } } }) else { return false }
+            // Its top 10 over the view's foot (its first row is the group's).
+            let off = chat.contentOrigin.y + p.y - (v.maxY - 10 * s)
+            if abs(off) > 1 { chat.scroll(by: -off); return false }
+            guard let r = toolGroup() else { return false }
+            return r.maxY <= v.maxY && r.height > 0 && r.height < 12 * s && chat.pointer(x: r.x + r.width / 2, y: r.y + r.height / 2) == .hand
+                && chat.hits.filter { $0.rect.contains(r.x + r.width / 2, v.maxY + 4 * s) }.isEmpty
+        }))
         steps.append(Step(name: "chat view: a tool group opens with a click", action: {
-            if let r = chat.hits.last(where: { $0.id.hasPrefix("group.") })?.rect { window.click(r) }
+            if let r = toolGroup() { window.click(r) }
         }, done: {
             // (And the pointer's a hand over it.)
-            let r = chat.hits.last { $0.id.hasPrefix("group.") }?.rect
-            return !chat.openGroups.isEmpty && r.flatMap { chat.pointer(x: $0.x + $0.width / 2, y: $0.y + $0.height / 2) } == .hand
+            !chat.openGroups.isEmpty && toolGroup().flatMap { chat.pointer(x: $0.x + $0.width / 2, y: $0.y + $0.height / 2) } == .hand
         }))
         steps.append(Step(name: "chat view: back at the end", action: { chat.scroll(by: -1_000_000) },
                           done: { chat.fromBottom == 0 && chat.hits.contains { $0.id == "plan.start.s-p1" } }))
@@ -3925,6 +3938,11 @@ enum WindowSelfTest {
             stopsAtFailure = true
             print("Only \(wanted.joined(separator: ", ")): \(steps.count) steps.")
         }
+        // Sections whose steps each go on from the one before (none takes over a few seconds): once one has failed, the rest
+        // aren't waited on as long, or the run is out of time before the sections after it.
+        let goingOn: Set<String> = ["chat workers", "chat stop"]
+        var failedIn = Set<String>()
+        func section(_ i: Int) -> String { String(steps[i].name.prefix { $0 != ":" }) }
         var index = 0
         var deadline = Date().addingTimeInterval(45)
         steps[0].action()
@@ -3938,6 +3956,7 @@ enum WindowSelfTest {
             let passed = step.done()
             guard passed || Date() > deadline else { return }
             results.check(step.name, passed, pane.visibleText.suffix(600).description)
+            if !passed { failedIn.insert(section(index)) }
             index += 1
             if !passed && stopsAtFailure { index = steps.count + 1 }
             guard index < steps.count else {
@@ -3949,7 +3968,7 @@ enum WindowSelfTest {
                 window.close()
                 return
             }
-            deadline = Date().addingTimeInterval(25)
+            deadline = Date().addingTimeInterval(goingOn.contains(section(index)) && failedIn.contains(section(index)) ? 4 : 25)
             steps[index].action()
         }
         TerminalWindow.runLoop()

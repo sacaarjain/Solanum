@@ -195,7 +195,8 @@ func chatStopWindowTest(window: TerminalWindow, pane chatPane: @escaping () -> T
     func hit(_ id: String) -> UIRect? { chat.hits.last { $0.id == id }?.rect }
     func click(_ id: String) { if let r = hit(id) { window.click(r) } }
     func press(_ vk: Int32) { _ = window.keyDown(vk, shift: false, ctrl: false, alt: false) }
-    func write(_ text: String) { home?.type(text) }
+    /// (At once: `type` posts its characters, which come after an Enter pressed with them.)
+    func write(_ text: String) { for unit in text.utf16 { chat.typed(unit) } }
     func send(_ text: String) {
         write(text)
         press(Win.VK_RETURN)

@@ -360,6 +360,7 @@ extension Projects {
         let here = Set(liveWorkers(p).map(\.name) + [ProjectCollisions.lead])
         let sifted = ProjectCollisions.sift(found, here: here, told: &p.collisionsTold)
         p.collisions = sifted.kept
+        ProjectCollisions.dropSettled(&p.pending, kept: sifted.kept, told: &p.collisionsTold)
         p.pending += sifted.messages
         if !sifted.messages.isEmpty { deliverSoon() }
     }

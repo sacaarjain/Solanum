@@ -261,8 +261,10 @@ extension ChatController {
             drawSelection(in: piece, paint: paint, dx: x0, dy: py)
             for op in piece.ops {
                 guard case let .hit(id, r) = op else { continue }
-                let abs = UIRect(x: r.x + x0, y: r.y + py, width: r.width, height: r.height)
-                guard abs.maxY > view.y, abs.y < view.maxY else { continue }
+                // What's in view of it: the rest is under the header, the box or what's over it, and isn't there to click.
+                let from = max(r.y + py, view.y), to = min(r.y + r.height + py, view.maxY)
+                guard to > from else { continue }
+                let abs = UIRect(x: r.x + x0, y: from, width: r.width, height: to - from)
                 // A row of pictures that scrolls sideways isn't something to click: kept for the wheel.
                 if id.hasPrefix("strip.") { strips.append((String(id.dropFirst("strip.".count)), abs)) } else { hits.append((id, abs)) }
             }
