@@ -44,10 +44,10 @@ extension ChatController {
     }
 
     /// The item laid out at `width`, from the kept copy when nothing it shows has changed. `turn`: the worker it's about
-    /// while it names nobody; `only`: the worker it's drawn only for.
-    private func laidOut(_ item: ChatItem, turn: String?, only: String?, previous: ChatItem.Kind?, width: Float, paint: ChatPaint) -> ChatLaidOut {
+    /// while it names nobody; `only`: the worker it's drawn only for; `frame`: what's the same for all of this frame's items.
+    private func laidOut(_ item: ChatItem, turn: String?, only: String?, previous: ChatItem.Kind?, width: Float, frame: String, paint: ChatPaint) -> ChatLaidOut {
         let prevAssistant: Bool = { if case .assistant? = previous { return true } else { return false } }()
-        let key = "\(width)|\(paint.s)|\(paint.cellWidth)|\(prevAssistant)|" + (focus.map { "\($0)|\(only != nil)|" } ?? "") + stateKey(item), kept = layoutID(item.id)
+        let key = frame + (prevAssistant ? "a" : "-") + (only == nil ? "|" : "o|") + stateKey(item), kept = layoutID(item.id)
         if let c = layouts[kept], c.key == key, c.turn == turn, c.kind == item.kind {
             if c.look == workersLook { return c }
             // A worker came or went: only what says its name is laid out again.
@@ -150,6 +150,7 @@ extension ChatController {
             if let t = turn { frames.append((t.id, t.top, max(0, bottom - t.top))) }
             turn = nil
         }
+        let frame = "\(w)|\(s)|\(paint.cellWidth)|\(focus ?? "")|"
         let whose = only == nil ? workers.turns : workers.spoken, turns = whose.count == items.count ? whose : []
         for row in from..<count {
             var n = row, part: String?
@@ -178,7 +179,7 @@ extension ChatController {
             } else if let t = turn, collapsedTurns.contains(t.id) {
                 continue
             }
-            let l = laidOut(item, turn: turns.isEmpty ? nil : turns[n], only: part, previous: previous, width: w, paint: paint)
+            let l = laidOut(item, turn: turns.isEmpty ? nil : turns[n], only: part, previous: previous, width: w, frame: frame, paint: paint)
             placed.append(ChatPlaced(id: item.id, ops: l.ops, y: y, h: l.height, user: isUser, threads: l.threads, parts: l.parts, partial: l.partial))
             y += l.height
             if isUser, collapsedTurns.contains(item.id) {
