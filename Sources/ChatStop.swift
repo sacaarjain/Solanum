@@ -151,7 +151,8 @@ extension ChatController {
         guard let pane, stopping == nil, !view.canvas.queuedNow.isEmpty else { return }
         pane.updateAgent()
         guard pane.agent?.status == .working else { return }
-        pane.send("\u{1b}")
+        // (Antigravity's Esc puts what's queued back in its box: Alt+M sends it.)
+        pane.send(isAgy ? "\u{1b}m" : "\u{1b}")
     }
 
     /// Stopped before Claude had answered, a message goes back to its box: to this one, then, to edit and send again, over
@@ -296,7 +297,7 @@ extension ChatCanvas {
             plain("  ·  ")
         }
         link("Send now", "queue.now") { [weak self] in self?.chat?.controller?.sendQueueNow() }
-        plain(w <= 420 ? "Queued  ·  " : codex ? "Queued · Codex sees it after this step  ·  " : "Queued · sends when Claude finishes  ·  ")
+        plain(w <= 420 ? "Queued  ·  " : codex ? "Queued · Codex sees it after this step  ·  " : "Queued · sends when \(chat?.controller?.agentName ?? "Claude") finishes  ·  ")
         return y + 20
     }
 

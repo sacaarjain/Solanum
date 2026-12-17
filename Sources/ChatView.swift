@@ -13,11 +13,14 @@ final class ChatController {
     private(set) weak var pane: TerminalView?
     let view = ChatView()
     /// The agents with a chat, and the one this pane runs.
-    static let agents: [AgentKind] = [.claude, .codex]
+    static let agents: [AgentKind] = [.claude, .codex, .antigravity]
     private(set) var agent = AgentKind.claude
     var isCodex: Bool { agent == .codex }
-    /// What it's called in the chat: "Claude", "Codex".
-    var agentName: String { isCodex ? "Codex" : "Claude" }
+    var isAgy: Bool { agent == .antigravity }
+    /// What it's called in the chat: "Claude", "Codex", "Antigravity".
+    var agentName: String { isCodex ? "Codex" : isAgy ? "Antigravity" : "Claude" }
+    /// Antigravity's model, as its footer says it ("Gemini 4 Hydrogen").
+    private var agyModel: String?
     /// Claude Code being stopped (ChatStop.swift): how many Escs so far, when the last was, and what was brought back.
     var stopping: ChatStopping?
     /// The side questions of the transcript's latest thread, answered in full.
@@ -183,14 +186,14 @@ final class ChatController {
             checkedSessionAt = Date()
             let codex = isCodex ? CodexSessions.conversation(of: pane) : nil
             codexFiles = codex?.files
-            let id = isCodex ? codex?.id : Projects.session(of: pane)
+            let id = isCodex ? codex?.id : isAgy ? AgySessions.id(of: pane) : Projects.session(of: pane)
             if let id, id != session {
                 // (A Codex has no conversation until something's said in it: what was just sent goes on waiting for it.)
                 let first = isCodex && session == nil
                 session = id
                 path = nil
                 startOver(pane, keepingSent: first)
-            } else if id == nil, isCodex, session != nil {
+            } else if id == nil, isCodex || isAgy, session != nil {
                 // On a new one (/new), with nothing said in it yet.
                 session = nil
                 path = nil
@@ -205,10 +208,10 @@ final class ChatController {
         let project = pane.tab?.group?.project.flatMap { $0.leadPane == pane.paneID ? $0 : nil }
         var want = WorkersRead(version: 0, given: project?.colors ?? [:], live: devPath == nil || project != nil ? liveWorkers : nil,
                                busy: status == .working || status == .waiting, dismissed: dismissed)
-        let last = workersRead, reader = workersReader, codex = isCodex ? codexFiles : nil, look = looked
+        let last = workersRead, reader = workersReader, codex = isCodex ? codexFiles : nil, look = looked, agyLog = isAgy ? AgySessions.files.log(id) : nil
         queue.async { [weak self] in
             // (Codex goes on in another file when you go back to an earlier message: the latest's looked for now and then.)
-            let p = codex.map { look || known == nil ? $0.path(id) ?? known : known } ?? known ?? ClaudeSessions.transcript(id)
+            let p = codex.map { look || known == nil ? $0.path(id) ?? known : known } ?? known ?? agyLog ?? ClaudeSessions.transcript(id)
             if let known, p != known {
                 return DispatchQueue.main.async {
                     guard let self else { return }
@@ -262,7 +265,8 @@ final class ChatController {
                 if threads != nil { self.workersRead = want }
                 self.view.setItems(items, version: version, threads: threads)
                 if threads != nil { self.pane.map(self.refreshNeeds) }
-                self.view.setQueued(queued)
+                // (Antigravity's queue is read off its screen.)
+                if !self.isAgy { self.view.setQueued(queued) }
             }
         }
     }
@@ -474,7 +478,7 @@ final class ChatController {
         // Opened, or it printed something and nothing opened, or long enough: the box goes over to it, or away.
         let printed = view.canvas.items.last.map { if case .output = $0.kind { return true } else { return false } } ?? false
         // (What Codex opens is a card, or its box is back with nothing opened.)
-        if s.screenMenu != nil || view.canvas.side != nil || tries >= 40 || (printed && tries > 3) || (isCodex && (view.canvas.question != nil || tries > 8)) {
+        if s.screenMenu != nil || view.canvas.side != nil || tries >= 40 || (printed && tries > 3) || ((isCodex || isAgy) && (view.canvas.question != nil || tries > 8)) {
             if s.loading != nil {
                 s.loading = nil
                 s.isHidden = s.screenMenu == nil && s.items.isEmpty
@@ -512,7 +516,7 @@ final class ChatController {
     /// The pictures behind each "[Image #N]" in what was in Claude Code's box: the files it keeps them in (or a copy
     /// pasted here), to go with that text into the chat's box.
     func claudePictures(in text: String) -> [(path: String, n: Int)] {
-        guard let pane, !isCodex, let pid = pane.pty?.foregroundPID, let cwd = PTYProcess.directory(of: pid),
+        guard let pane, !isCodex, !isAgy, let pid = pane.pty?.foregroundPID, let cwd = PTYProcess.directory(of: pid),
               let re = try? NSRegularExpression(pattern: #"\[Image #(\d+)\]"#) else { return [] }
         var pictures: [(path: String, n: Int)] = []
         for m in re.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
@@ -584,6 +588,7 @@ final class ChatController {
 
     var modelLabel: String {
         if let p = pickedModel { return p }
+        if isAgy, let m = agyModel { return m }
         return model.map(ChatLog.modelName) ?? "Model"
     }
 
@@ -615,6 +620,15 @@ final class ChatController {
     func readMode(_ pane: TerminalView) {
         // (Codex's figures are in its records, and its line's the user's to arrange.)
         guard !isCodex else { return }
+        if isAgy {
+            // Its mode and model, in its footer.
+            let t = pane.terminal
+            if let f = AgyScreen.footer((max(0, t.cursorY - 2)..<t.rows).map { t.screen[$0].text() }), f.mode != mode || f.model != agyModel {
+                (mode, agyModel) = (f.mode, f.model)
+                view.bar.needsDisplay = true
+            }
+            return
+        }
         // Its status line is under its input box, by the cursor (at the screen's foot only once output has filled it).
         let t = pane.terminal
         let rows = (max(0, t.cursorY - 3)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
@@ -871,6 +885,7 @@ final class ChatController {
     var commandList: [ChatComplete.Suggestion] {
         let dir = pane?.currentDirectory ?? NSHomeDirectory()
         if isCodex { return ChatComplete.codex }
+        if isAgy { return ChatComplete.agy }
         if let c = commandsCache, c.dir == dir, Date().timeIntervalSince(c.at) < 30 { return c.list }
         let home = NSHomeDirectory()
         let own = ChatComplete.custom(commands: [(dir + "/.claude/commands", "project"), (home + "/.claude/commands", "user")],
@@ -1296,6 +1311,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         let name = controller?.agentName ?? "Claude"
         if canvas.busy != nil {
             if controller?.isCodex == true { return "Add to what Codex is doing…" }
+            if controller?.isAgy == true { return canvas.waiting.isEmpty ? "Queue a message for when Antigravity stops…" : "Press ↑ to edit queued messages" }
             return canvas.waiting.isEmpty ? "Queue a message for when Claude stops…" : "Press ↑ to edit queued messages"
         }
         if canvas.awaitingPlan { return "Or reply: \"go\", \"keep it all here\"…" }
@@ -1484,11 +1500,16 @@ final class ChatView: NSView, NSTextViewDelegate {
     func refreshQuestion(_ pane: TerminalView) {
         let status = pane.agent?.status
         var question: ChatAsk.Question?
-        let codex = controller?.isCodex == true
-        let side = codex ? nil : sideQuestion(pane)
+        let codex = controller?.isCodex == true, agy = controller?.isAgy == true
+        let side = codex || agy ? nil : sideQuestion(pane)
         // A menu Claude Code shows (/model, /mcp, /agents…) opened from the box: over the box, to pick from.
         var onScreen: ChatLog.ScreenMenu?
-        if codex {
+        if agy {
+            let t = pane.terminal, rows = (0..<t.rows).map { t.screen[$0].text() }
+            if status == .waiting { question = AgyScreen.question(rows) ?? ChatAsk.Question(kind: .other, title: "", options: []) }
+            if question == nil, suggestions.loading == nil { controller?.menuCommand = nil }
+            setQueued(AgyScreen.queued(rows))
+        } else if codex {
             let t = pane.terminal, rows = (0..<t.rows).map { t.screen[$0].text() }
             if let q = CodexScreen.question(rows) {
                 question = q
@@ -1520,7 +1541,7 @@ final class ChatView: NSView, NSTextViewDelegate {
             // Its busy line is just above its input box, where the cursor is.
             let t = pane.terminal
             let rows = (max(0, t.cursorY - (codex ? 30 : 10))..<min(t.rows, t.cursorY + 2)).map { t.screen[$0].text().trimmingCharacters(in: .whitespaces) }
-            busy = codex ? CodexScreen.busy(rows) ?? "Working…" : rows.last { $0.contains("esc to interrupt") || ($0.contains("…") && $0.contains("(")) }.map(ChatCards.busy) ?? "Working…"
+            busy = codex ? CodexScreen.busy(rows) ?? "Working…" : agy ? AgyScreen.busy(rows) ?? "Working…" : rows.last { $0.contains("esc to interrupt") || ($0.contains("…") && $0.contains("(")) }.map(ChatCards.busy) ?? "Working…"
             if controller?.stopping != nil { busy = "Stopping…" }
         }
         // Done working before its reply is in the transcript (written a moment later): the busy line stays until
@@ -2788,7 +2809,7 @@ final class ChatCanvas: PageCanvas {
         drawThreadLines(x: x0)
         if let b = busy {
             spinner(x: x0, y: y)
-            text(b, Self.bodyFont, chat?.controller?.isCodex == true ? th.dimText : Self.claude, x: x0 + Self.indent, y: y, width: w - Self.indent)
+            text(b, Self.bodyFont, chat?.controller.map { $0.isCodex || $0.isAgy } == true ? th.dimText : Self.claude, x: x0 + Self.indent, y: y, width: w - Self.indent)
             y += 26
         }
         // What's queued behind Claude's work, under its busy line.
@@ -2977,7 +2998,7 @@ final class ChatCanvas: PageCanvas {
 
     /// Claude's mark, by its message.
     private func mark(x: CGFloat, y: CGFloat) {
-        if chat?.controller?.isCodex == true { return AgentKind.codex.drawMark(in: NSRect(x: x + 1, y: y + 2, width: 13, height: 13), alpha: 0.85) }
+        if let c = chat?.controller, c.isCodex || c.isAgy { return c.agent.drawMark(in: NSRect(x: x + 1, y: y + 2, width: 13, height: 13), alpha: 0.85) }
         let m = ChatHeader.claudeMark
         let r = NSRect(x: x + 2, y: y, width: m.size.width, height: m.size.height)
         if visible(r) { m.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil) }
@@ -4411,8 +4432,8 @@ final class ChatHeader: PageCanvas {
         if info.lead {
             symbol("star", NSRect(x: x, y: mid - 9, width: 14, height: 18), th.foreground, size: 12.5, weight: .semibold)
         } else {
-            if chat?.controller?.isCodex == true {
-                AgentKind.codex.drawMark(in: NSRect(x: x, y: mid - 7.5, width: 15, height: 15))
+            if let c = chat?.controller, c.isCodex || c.isAgy {
+                c.agent.drawMark(in: NSRect(x: x, y: mid - 7.5, width: 15, height: 15))
             } else {
                 Self.claudeMark.draw(in: NSRect(x: x + 1, y: mid - 9, width: Self.claudeMark.size.width, height: Self.claudeMark.size.height),
                                      from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
@@ -4920,7 +4941,7 @@ final class ChatInputBar: PageCanvas {
     private func modelMenu(at r: NSRect) {
         guard let c = chat?.controller else { return }
         let menu = NSMenu()
-        if c.isCodex {
+        if c.isCodex || c.isAgy {
             // Its own menu of them, as a card.
             menu.addItem(ActionMenuItem("Choose a model… (/model)") { if c.send("/model") { c.watchForMenu(command: "/model") } else { NSSound.beep() } })
             return ThemedDropdown.show(menu, under: self, rect: r, minWidth: 190)
@@ -4943,7 +4964,7 @@ final class ChatInputBar: PageCanvas {
         guard let c = chat?.controller else { return }
         let menu = NSMenu()
         // The ones ⇧⇥ cycles through (auto mode where Claude Code offers it).
-        for m in ["default", "acceptEdits", "plan", "auto"] {
+        for m in c.isAgy ? ["acceptEdits", "auto", "plan"] : ["default", "acceptEdits", "plan", "auto"] {
             menu.addItem(ActionMenuItem(ChatLog.modeName(m), checked: c.mode == m) { c.setMode(m) })
         }
         ThemedDropdown.show(menu, under: self, rect: r, minWidth: 180)

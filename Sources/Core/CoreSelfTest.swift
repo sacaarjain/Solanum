@@ -1309,17 +1309,21 @@ enum CoreSelfTest {
                 let claudeBox = [across, "❯ ", across, "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt"]
                 check("agent status: your numbered reply isn't a menu", state(replied + ["✻ Thinking… (5s · esc to interrupt)", ""] + claudeBox) == .working
                       && state(replied + ["⏺ Done.", ""] + claudeBox) == .done && state(["❯ 1. press esc", "  2. enter to send", ""] + [across, "❯ ", across, "  ? for shortcuts"]) == .done
-                      && state(["› 1. Yes", "  2. yes", "", "• Working (3s • esc to interrupt)", "", "› Ask Codex to do anything", "", "  gpt-5.5-codex default"]) == .working,
+                      && state(["› 1. Yes", "  2. yes", "", "• Working (3s • esc to interrupt)", "", "› Ask Codex to do anything", "", "  gpt-5.5-codex default"]) == .working
+                  && state(["> 1. Yes", "  2. yes", "", "⣾  Generating...", across, ">", across, "esc to cancel                    auto · Gemini 4 Hydrogen · medium"]) == .working,
                       "\(state(replied + ["✻ Thinking… (5s · esc to interrupt)", ""] + claudeBox)) \(state(replied + ["⏺ Done.", ""] + claudeBox))")
                 check("agent status: a menu after one is", state(replied + [across, " Bash command", "", "   git push", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", " Esc to cancel"]) == .waiting
                       && state(["› 1. Yes", "  2. yes", "", "  Would you like to run the following command?", "", "› 1. Yes, proceed (y)", "  2. No (esc)", "", "  Press enter to confirm or esc to cancel"]) == .waiting
-                      && state([across, " ☐ Color", "", "Which color?", "", "❯ 1. Blue", "  2. Green", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"]) == .waiting, "")
+                      && state([across, " ☐ Color", "", "Which color?", "", "❯ 1. Blue", "  2. Green", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"]) == .waiting
+                  && state(["Switch Model", "", "> Gemini 4 Hydrogen (current)", "  Gemini 4 Carbon", "", "Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back"]) == .waiting
+                  && state([across, "> /", across, "> /add-dir   Add a directory", "  /agents   List agents", "", "  ↑/↓ Navigate · enter Select · tab Complete"]) == .done, "")
             }
             ChatText.selfTest { check($0, $1, $2) }
             ChatWorkers.selfTest { check($0, $1, $2) }
             ChatFocus.selfTest { check($0, $1, $2) }
             ChatPictures.selfTest { check($0, $1, $2) }
             CodexReader.selfTest { check($0, $1, $2) }
+            AgyReader.selfTest { check($0, $1, $2) }
             let planLog = ChatLog()
             planLog.feed(Data(([#"{"type":"assistant","uuid":"p","message":{"content":[{"type":"tool_use","id":"tp","name":"mcp__solanum__propose_plan","input":{"summary":"Two independent pieces.","workers":[{"name":"Fix Login","task":"Fix it."},{"name":"docs","task":"Write.","files":["docs/**"]}],"keep":"The changelog.","worktrees":false}}]}}"#,
                                 #"{"type":"user","uuid":"pr","message":{"content":[{"type":"tool_result","tool_use_id":"tp","content":"Shown."}]}}"#].joined(separator: "\n") + "\n").utf8))

@@ -132,3 +132,43 @@ extension CodexFiles {
               && log.items.map(\.kind) == [.user("one"), .user("three"), .user("four")] && files.folder(f) == "/w/shop" && files.recent() == [f, a], "\(parts.map(\.path)) \(log.items)")
     }
 }
+
+extension AgyReader {
+    /// Antigravity in the chat view: its log as it writes it (1.5.27), and its screens.
+    static func selfTest(_ check: (String, Bool, String) -> Void) {
+        func log(_ lines: [String]) -> ChatLog {
+            let l = ChatLog()
+            l.feed(Data((lines.joined(separator: "\n") + "\n").utf8))
+            return l
+        }
+        func tools(_ l: ChatLog) -> [ChatTool] { l.items.flatMap { i -> [ChatTool] in if case .tools(let c) = i.kind { return c } else { return [] } } }
+        let talk = log([#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nRun ls here\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: now.\n</ADDITIONAL_METADATA>"}"#,
+                        #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-hydrogen-medium","thinking":"secret","tool_calls":[{"name":"run_command","args":{"CommandLine":"ls","toolSummary":"List the files"}},{"name":"read_file","args":{"Path":"/w/shop/README.md"}}]}"#,
+                        #"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","exit_code":0,"content":"Created At: a\nCompleted At: b\nCommand exited with code 0.\n\nCommand output:\na.swift\r\nREADME.md\r\n"}"#,
+                        #"{"step_index":3,"source":"MODEL","type":"GENERIC","status":"ERROR","error":"permission check failed: user denied permission"}"#,
+                        #"{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"There are **two** files."}"#,
+                        #"{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"edit_file","args":{"Path":"/w/a.swift","Edits":[{"Target":"a","Replacement":"b\nc"}]}},{"name":"mcp_solanum_open_page","args":{"url":"http://127.0.0.1:3000"}}]}"#,
+                        #"{"step_index":6,"source":"MODEL","type":"GENERIC","status":"CANCELED","content":"Step was canceled"}"#])
+        let calls = tools(talk)
+        check("agy: your message, its words, its calls and their results", talk.items.first?.kind == .user("Run ls here") && talk.items.contains { $0.kind == .assistant("There are **two** files.") }
+              && calls.map(\.summary) == ["Bash: List the files", "Read shop/README.md", "Edit w/a.swift", "Solanum: open page http://127.0.0.1:3000"] && calls[0].result == "a.swift\nREADME.md\n"
+              && calls[1].failed && calls[2].added == 2 && calls[2].removed == 1 && calls[2].failed && calls[3].result != nil
+              && talk.items.last?.kind == .notice("Interrupted") && talk.model.map(ChatLog.modelName) == "Gemini 4 Hydrogen", "\(talk.items.map(\.kind))")
+        let ask = ["> Run the command: git log --oneline -1", "", "● Ran (git log --oneline -1) (ctrl+o to expand)", "", "Command", String(repeating: "─", count: 40), "",
+                   "Requesting permission for:", "   git log --oneline -1", "", "Run this command?", "> 1. Yes, run command", "  2. Yes, and always allow in this conversation for commands that start with 'git log'",
+                   "  3. No, cancel", "", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel                         accept-edits · Gemini 4 Hydrogen · medium · ⚑ 1 needs you"]
+        let q = AgyScreen.question(ask)
+        check("agy: its permission as a card", q?.kind == .permission && q?.action == "run a command" && q?.code == ["git log --oneline -1"] && q?.options.map(\.key) == ["1", "2", "3"], "\(String(describing: q))")
+        let model = ["> ", String(repeating: "─", count: 40), "Switch Model", "", "  Search:", "          ────────────────────", "", "> Gemini 4 Hydrogen (current)", "  Gemini 4 Carbon", "  Claude Opus 5.5", "",
+                     "  Effort  ◂ ●━━◉── ▸", "", "Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back"]
+        let m = AgyScreen.question(model)
+        check("agy: a menu of its own", m?.title == "Switch Model" && m?.options.map(\.label) == ["Gemini 4 Hydrogen (current)", "Gemini 4 Carbon", "Claude Opus 5.5"] && m?.options.first?.key == "nav:0:0", "\(String(describing: m))")
+        let working = ["> Run the command sleep 20", "", "○ Running (sleep 20) (ctrl+o to expand)", "⢿  Running command... 1s", "▸ also say hi (alt+m to send immediately)", String(repeating: "─", count: 40), ">", String(repeating: "─", count: 40),
+                       "  Press up to edit queued messages                                   accept-edits · Gemini 4 Hydrogen · medium"]
+        check("agy: busy, what's queued, its mode and model", AgyScreen.busy(working) == "Running command… 1s" && AgyScreen.queued(working) == ["also say hi"]
+              && AgyScreen.footer(working).map { "\($0.mode) \($0.model)" } == "acceptEdits Gemini 4 Hydrogen" && AgyScreen.busy(model) == nil, "")
+        check("agy: which conversation", AgyScreen.name(inTitle: "⚑ 1 needs you · Antigravity CLI · Git Log Command") == "Git Log Command" && AgyScreen.name(inTitle: "zsh") == nil
+              && AgyFiles(home: "/nowhere").pick(open: ["f411c491-6b8d-458b-a694-3a7df6e06cdd", "x.db"], title: nil, folder: "/w") == "f411c491-6b8d-458b-a694-3a7df6e06cdd"
+              && AgyFiles(home: "/nowhere").pick(open: [], title: "Antigravity CLI · Old one", folder: "/w") == nil, "")
+    }
+}

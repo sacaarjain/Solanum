@@ -59,12 +59,21 @@ enum CodexSessions {
 
     /// The conversations whose locks the Codex in front has open: itself, or one a wrapper started (npm's runs it under node).
     private static func held(by group: pid_t) -> [String] {
-        var pids = [pid_t](repeating: 0, count: 64)
-        let n = proc_listpgrppids(group, &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        return ([group] + pids.prefix(max(0, min(Int(n), pids.count))).filter { $0 > 0 && $0 != group }).flatMap(locks(of:))
+        openFiles(group: group).compactMap { path in
+            guard path.contains("/thread-writer-locks/"), path.hasSuffix(".lock") else { return nil }
+            let id = String(path.split(separator: "/").last!.dropLast(5))
+            return CodexFiles.began(id) != nil ? id : nil
+        }
     }
 
-    private static func locks(of pid: pid_t) -> [String] {
+    /// The files the processes of a foreground group have open (an agent, or a wrapper's and the agent it runs).
+    static func openFiles(group: pid_t) -> [String] {
+        var pids = [pid_t](repeating: 0, count: 64)
+        let n = proc_listpgrppids(group, &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        return ([group] + pids.prefix(max(0, min(Int(n), pids.count))).filter { $0 > 0 && $0 != group }).flatMap(files(of:))
+    }
+
+    private static func files(of pid: pid_t) -> [String] {
         let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         guard size > 0 else { return [] }
         var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / MemoryLayout<proc_fdinfo>.stride + 8)
@@ -74,10 +83,7 @@ enum CodexSessions {
         for fd in fds.prefix(Int(got) / MemoryLayout<proc_fdinfo>.stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
             var info = vnode_fdinfowithpath()
             guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, Int32(MemoryLayout<vnode_fdinfowithpath>.size)) > 0 else { continue }
-            let path = withUnsafeBytes(of: &info.pvip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            guard path.contains("/thread-writer-locks/"), path.hasSuffix(".lock") else { continue }
-            let id = String(path.split(separator: "/").last!.dropLast(5))
-            if CodexFiles.began(id) != nil { found.append(id) }
+            found.append(withUnsafeBytes(of: &info.pvip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) })
         }
         return found
     }

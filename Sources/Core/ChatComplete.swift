@@ -47,6 +47,17 @@ enum ChatComplete {
         ("side", "Start a side conversation"), ("skills", "Use skills"), ("status", "Show the session's settings and usage"), ("worktree", "Carry on in a new worktree"),
     ].map { Suggestion(insert: "/" + $0.0, label: "/" + $0.0, detail: $0.1) }
 
+    /// Antigravity's own commands, those of use from the chat.
+    static let agy: [Suggestion] = [
+        ("add-dir", "Add a folder to the workspace"), ("agents", "List its custom agents"), ("btw", "Ask a side question"), ("clear", "Start a new conversation"),
+        ("compact", "Summarize the conversation to free up room"), ("config", "Open the settings"), ("context", "Show what's using the context"),
+        ("diff", "See the changes, turn by turn"), ("effort", "Set how hard it thinks"), ("exit", "Quit Antigravity"), ("fork", "Carry on in a copy of this conversation"),
+        ("goal", "Work until a goal is met"), ("hooks", "Manage hooks"), ("mcp", "Manage MCP servers"), ("model", "Choose the model"),
+        ("permissions", "Manage what it may do"), ("plugin", "Manage plugins"), ("rename", "Name this conversation"), ("resume", "Go back to an earlier conversation"),
+        ("rewind", "Go back to an earlier message"), ("schedule", "Run something on a schedule"), ("skills", "List its skills"), ("tasks", "See what's running in the background"),
+        ("usage", "See how much of your quota is used"),
+    ].map { Suggestion(insert: "/" + $0.0, label: "/" + $0.0, detail: $0.1) }
+
     /// Claude Code's own commands.
     static let builtins: [(String, String)] = [
         ("add-dir", "Add a working directory"), ("agents", "Manage agents"), ("btw", "Ask a side question, apart from the conversation"), ("bug", "Report a bug"),

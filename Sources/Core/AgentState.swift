@@ -161,7 +161,8 @@ extension Terminal {
     /// A row of an agent's box, to type in: its "❯" or "›" first on the row (or after an older box's side), empty or not.
     private static func isBox(_ row: String) -> Bool {
         let t = row.drop { $0 == "│" }.prefix(3)
-        return row.first == "❯" || row.first == "›" || row.first == "│" && t.contains { $0 == "❯" || $0 == ">" }
+        // (Antigravity's is "> " at the row's start.)
+        return row.first == "❯" || row.first == "›" || row.hasPrefix("> ") || row == ">" || row.first == "│" && t.contains { $0 == "❯" || $0 == ">" }
     }
 
     /// What the agent drawing this screen is doing. Only its live UI at the bottom of what's drawn is read:
@@ -198,7 +199,9 @@ extension Terminal {
             if keys, near.filter({ matches(Self.option, $0) }).count >= 2 { return .waiting }
         }
         // Antigravity's menus aren't numbered: its hint under one says so ("↑/↓ Navigate · enter Confirm").
-        if lines.suffix(8).contains(where: { let l = $0.lowercased(); return l.contains("navigate") && l.contains("confirm") }) { return .waiting }
+        // And its own menus (/model): "↑/↓ Navigate … enter Select … esc Go Back"; not the list of commands as "/" is typed in
+        // its box ("enter Select · tab Complete").
+        if lines.suffix(8).contains(where: { let l = $0.lowercased(); return l.contains("navigate") && (l.contains("confirm") || l.contains("enter select") && !l.contains("tab complete")) }) { return .waiting }
         if lines.contains(where: { matches(Self.spinnerLine, $0) || matches(Self.interruptHint, $0.lowercased()) }) { return .working }
         // Antigravity working: a braille spinner leading a line ("⣽  Generating...", "⣟  Checking… 4s"), or its foot
         // offering "esc to cancel" (it says "? for shortcuts" when idle).

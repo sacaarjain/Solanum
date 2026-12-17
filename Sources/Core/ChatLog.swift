@@ -211,6 +211,8 @@ final class ChatLog {
 
     /// The conversation is Codex's, and what reads it.
     private var codex: CodexReader?
+    /// The conversation is Antigravity's, and what reads it.
+    private var agy: AgyReader?
     /// The conversation's room used and the plan's limits, where its records say (Codex's do).
     private(set) var recordedUsage: Usage?
 
@@ -287,6 +289,12 @@ final class ChatLog {
     }
 
     private func take(_ r: [String: Any]) -> Bool {
+        if agy != nil || AgyReader.isRecord(r) {
+            var reader = agy ?? AgyReader()
+            let events = reader.read(r)
+            agy = reader
+            return events.reduce(false) { apply($1) || $0 }
+        }
         if codex != nil || CodexReader.isRecord(r) {
             var reader = codex ?? CodexReader()
             let events = reader.read(r)
@@ -640,6 +648,11 @@ final class ChatLog {
     /// A model's id as people say it: "claude-opus-5-5" → "Opus 5.5", "claude-sonnet-4-5-20250929" → "Sonnet 4.5".
     static func modelName(_ id: String) -> String {
         var parts = id.split(separator: "-").map(String.init)
+        if parts.first?.lowercased() == "gemini", parts.count > 1 {
+            // "gemini-4-hydrogen-medium" → "Gemini 4 Hydrogen" (how hard it thinks is its own setting).
+            let efforts: Set<String> = ["none", "low", "medium", "high", "xhigh", "max"]
+            return parts.filter { !efforts.contains($0.lowercased()) }.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        }
         if parts.first?.lowercased() == "gpt", parts.count > 1 {
             // "gpt-5.5-codex" → "GPT-5.5 Codex".
             return (["GPT-" + parts[1]] + parts.dropFirst(2).map { $0.prefix(1).uppercased() + $0.dropFirst() }).joined(separator: " ")
