@@ -144,7 +144,7 @@ extension ChatView {
         boxPill.isHidden = false
         // Faint while nothing's put in front of what's typed: a command, say.
         let said = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        boxPill.faint = !said.isEmpty && ChatFocus.addressed(said, to: name, names: canvas.look.names) == said
+        boxPill.faint = ChatFocus.words(said) != nil && ChatFocus.addressed(said, to: name, names: canvas.look.names) == said
     }
 
     /// The pill's ✕: what's being written goes without the name (the next message has it again).
@@ -162,7 +162,7 @@ extension ChatView {
         return text
     }
 
-    /// Dev aid (DevTools print-focus): who shows, each thing in view and how far down it is, the lines for the rest, and the box.
+    /// Dev aid (DevTools print-chat-focus): who shows, each thing in view and how far down it is, the lines for the rest, and the box.
     var devFocus: String {
         let top = canvas.visibleRect.minY, foot = canvas.visibleRect.maxY
         let seen = canvas.places().filter { $0.end > top && $0.top < foot }.map { "\($0.id.prefix(12))@\(Int($0.top - top))" }

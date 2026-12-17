@@ -37,6 +37,8 @@ struct ChatSide: Equatable {
     /// Lines of it above and below what the panel shows.
     var above = 0
     var below = 0
+    /// The rest of it's being read (ChatSidePanel).
+    var loading = false
 
     /// The panel's last line of keys ("│   esc to go back · ctrl+x c/f/s to copy/fork/send · …", as much of it as fits): a
     /// quick look for whether it's up.
@@ -51,7 +53,19 @@ struct ChatSide: Equatable {
     /// Whether it's up on this screen: what's pasted then goes in it, as another side question.
     static func isUp(_ rows: [String]) -> Bool { rows.contains(where: isFoot) && read(rows) != nil }
 
+    /// What the panel shows: its lines, how many more are above and below them, and how wide it is.
+    struct Shown: Equatable {
+        var lines: [String] = []
+        var above = 0
+        var below = 0
+        var width = 0
+    }
+
     static func read(_ rows: [String]) -> ChatSide? {
+        shown(rows).map { ChatSide(exchanges: exchanges($0.lines, width: $0.width), above: $0.above, below: $0.below) }
+    }
+
+    static func shown(_ rows: [String]) -> Shown? {
         guard let foot = rows.lastIndex(where: isFoot), let top = rows[..<foot].lastIndex(where: { trim($0).hasPrefix("╭") }), foot - top > 2 else { return nil }
         let inside = rows[(top + 1)..<foot].map { r -> String in
             var t = Substring(r.replacingOccurrences(of: "\u{a0}", with: " ")).drop { $0 == " " }
@@ -63,16 +77,29 @@ struct ChatSide: Equatable {
         }
         // Its own box is the last line, under a rule; what's over that is the questions and answers.
         guard let rule = inside.lastIndex(where: { $0.count > 10 && $0.allSatisfy { $0 == "─" } }) else { return nil }
-        var side = ChatSide(), now: Exchange?, inAnswer = false
+        var out = Shown(width: trim(rows[top]).count)
+        for l in inside[..<rule] { if let more = scrolled(trim(l)) { (out.above, out.below) = more } else { out.lines.append(l) } }
+        return out
+    }
+
+    /// The questions and answers in the panel's lines, those it broke to fit its `width` made whole again.
+    static func exchanges(_ lines: [String], width: Int = 0) -> [Exchange] {
+        var out: [Exchange] = [], now: Exchange?, inAnswer = false, before = ""
+        // Broken there: its first word wouldn't have fitted on the line before (borders and their room are about 8).
+        func goesOn(_ l: String, _ t: String) -> Bool {
+            guard width > 30, !before.isEmpty, !t.isEmpty, let word = t.split(separator: " ").first, before.count + 1 + word.count > width - 8 else { return false }
+            if ["- ", "• ", "* ", "#", "```", "| ", "│"].contains(where: t.hasPrefix) { return false }
+            return !(word.last == "." && word.dropLast().allSatisfy(\.isNumber))
+        }
         func close() {
             guard var e = now else { return }
             e.answer = e.answer.trimmingCharacters(in: .newlines)
-            side.exchanges.append(e)
+            out.append(e)
             now = nil
         }
-        for l in inside[..<rule] {
+        for l in lines {
             let t = trim(l)
-            if let more = scrolled(t) { (side.above, side.below) = more; continue }
+            defer { before = t.isEmpty ? "" : l }
             if l.hasPrefix("❯ ") {
                 close()
                 now = Exchange(question: String(l.dropFirst(2)))
@@ -85,14 +112,14 @@ struct ChatSide: Equatable {
                 now?.asking = true
             } else if inAnswer || now == nil {
                 if now == nil { if t.isEmpty { continue }; now = Exchange(); inAnswer = true }
-                now?.answer += "\n" + (l.hasPrefix("  ") ? String(l.dropFirst(2)) : l)
+                if now?.answer.isEmpty == false, goesOn(l, t) { now?.answer += " " + t } else { now?.answer += "\n" + (l.hasPrefix("  ") ? String(l.dropFirst(2)) : l) }
             } else if !t.isEmpty {
                 let so = now?.question ?? ""
                 now?.question = so + " " + t  // A long question, on its next line.
             }
         }
         close()
-        return side
+        return out
     }
 
     /// With the answers the transcript has in full in place of what's on screen.
@@ -121,5 +148,50 @@ struct ChatSide: Equatable {
         guard t.hasSuffix(" more"), t.hasPrefix("↑ ") || t.hasPrefix("↓ ") else { return nil }
         func n(_ mark: Character) -> Int { t.firstIndex(of: mark).map { Int(t[t.index(after: $0)...].drop { $0 == " " }.prefix { $0.isNumber }) ?? 0 } ?? 0 }
         return (n("↑"), n("↓"))
+    }
+}
+
+/// All of a side question's panel, put together from what it shows as it's scrolled: it says how many lines are above and
+/// below, so each one's place is known. (The transcript has the answers only once Claude's turn ends.)
+struct ChatSidePanel {
+    enum Scroll: Equatable { case up, down }
+
+    private var lines: [String?] = []
+    private var width = 0
+    private var last = ChatSide.Shown()
+
+    /// What it shows now.
+    mutating func add(_ s: ChatSide.Shown) {
+        let total = s.above + s.lines.count + s.below
+        // Wrapped anew, or another panel: nothing read so far is where it was.
+        if s.width != width || total < lines.count || differs(s) { lines = [] }
+        width = s.width
+        if total != lines.count {
+            // Longer: an answer came, or another question. What's before the last one read stays as it was.
+            if let q = lines.lastIndex(where: { $0?.hasPrefix("❯ ") == true }) { lines.removeSubrange(q...) } else { lines = [] }
+            lines += Array(repeating: nil, count: max(0, total - lines.count))
+        }
+        for (i, l) in s.lines.enumerated() { lines[s.above + i] = l }
+        last = s
+    }
+
+    /// Whether what's there isn't what was read at the same places (but for a line or two: one turns while it answers).
+    private func differs(_ s: ChatSide.Shown) -> Bool {
+        guard s.above + s.lines.count + s.below == lines.count else { return false }
+        let known = s.lines.indices.filter { lines[s.above + $0] != nil }
+        return known.filter { lines[s.above + $0] != s.lines[$0] }.count > max(2, known.count / 2)
+    }
+
+    /// Which way to scroll it for what hasn't been read: nil with all of it read, or while it's still answering.
+    var next: Scroll? {
+        guard lines.contains(where: { $0 == nil }), !ChatSide.exchanges(last.lines).contains(where: \.asking) else { return nil }
+        return lines[..<min(last.above, lines.count)].contains { $0 == nil } ? .up : .down
+    }
+
+    /// The questions and answers: all of them once they've been read, else what it shows.
+    var side: ChatSide {
+        let all = lines.compactMap { $0 }
+        if all.count == lines.count { return ChatSide(exchanges: ChatSide.exchanges(all, width: width)) }
+        return ChatSide(exchanges: ChatSide.exchanges(last.lines, width: width), above: last.above, below: last.below)
     }
 }

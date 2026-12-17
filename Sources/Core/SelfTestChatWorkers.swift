@@ -166,6 +166,28 @@ extension ChatWorkers {
         let kept = [(question: "what is 2+2?", answer: "**4**"), (question: "and 2 planets?", answer: "Mars\n\nVenus")]
         let full = long?.filled(from: kept)
         check("side question: whole, once the transcript has it", one?.filled(from: kept).exchanges.first?.answer == "**4**" && full?.exchanges.map(\.answer) == ["**4**", "Mars\n\nVenus"] && full?.above == 0)
+        // Put together as it's scrolled: 40 lines of it, 10 at a time.
+        do {
+            let all = ["❯ list them", "", "⏺ 1. one"] + (2...30).map { "  \($0). n" } + ["", "❯ and one more?", "", "⏺ yes", "  it is"]
+            func shows(_ at: Int, _ n: Int = 10) -> ChatSide.Shown { .init(lines: Array(all[at..<min(all.count, at + n)]), above: at, below: max(0, all.count - at - n), width: 80) }
+            var whole = ChatSidePanel(), ways: [ChatSidePanel.Scroll?] = []
+            for at in [27, 17, 7, 0] { whole.add(shows(at)); ways.append(whole.next) }
+            let put = whole.side
+            check("side question: read whole as it's scrolled", ways == [.up, .up, .up, nil] && put.above == 0 && put.exchanges.map(\.question) == ["list them", "and one more?"]
+                  && put.exchanges.first?.answer.split(separator: "\n").count == 30 && put.exchanges.last?.answer == "yes\nit is", "\(ways) \(put)")
+            var down = ChatSidePanel()
+            down.add(shows(0)); let way = down.next
+            down.add(shows(10)); down.add(shows(20)); down.add(shows(27))
+            check("side question: scrolled down for the rest", way == .down && down.next == nil && down.side.exchanges == put.exchanges)
+            // Another question under it: what was read before it stays, and it's only its answer that's waited for.
+            let more = all + ["", "❯ third?", "", "✶ Answering…"]
+            whole.add(.init(lines: Array(more.suffix(10)), above: more.count - 10, below: 0, width: 80))
+            check("side question: another asked", whole.next == nil && whole.side.exchanges.count == 3 && whole.side.exchanges.last?.asking == true && whole.side.exchanges[0] == put.exchanges[0], "\(whole.side)")
+            whole.add(.init(lines: Array(all[0..<10]), above: 0, below: all.count - 10, width: 60))
+            check("side question: wrapped anew, read again", whole.next == .down && whole.side.below > 0)
+        }
+        let broken = ChatSide.exchanges(["❯ q", "", "⏺ 1. Nile: it flows north through", "  northeastern Africa.", "  2. Short", "  3. Another one that is as long as", "  - this", "  let x = 1", "", "  The end."], width: 42)
+        check("side question: lines broken to fit, whole again", broken.first?.answer == "1. Nile: it flows north through northeastern Africa.\n2. Short\n3. Another one that is as long as\n- this\nlet x = 1\n\nThe end.", "\(broken)")
         check("side question: whether its panel's up", ChatSide.isUp(panel([" ❯ q", "", " ⏺ a"])) && !ChatSide.isUp(["│ esc to go back", "❯ "]) && !ChatSide.isUp([]))
         check("side question: in a narrow pane, its keys cut short", ChatSide.read(panel([" ❯ q", "", " ⏺ a"], foot: "esc to go back · ctrl+x c/f/s to copy/fork/send"))?.exchanges.first?.answer == "a")
         check("side question: none on an ordinary screen", ChatSide.read(["  hi", wide, "❯ ", wide, "  status"]) == nil)

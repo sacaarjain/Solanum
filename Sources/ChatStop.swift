@@ -220,8 +220,49 @@ extension ChatView {
     func sideQuestion(_ pane: TerminalView) -> ChatSide? {
         let t = pane.terminal
         let near = max(0, t.cursorY - 8)..<min(t.rows, t.cursorY + 9)
-        guard near.contains(where: { ChatSide.isFoot(t.screen[$0].text()) }) else { return nil }
-        return ChatSide.read((0..<t.rows).map { t.screen[$0].text() })?.filled(from: controller?.sideAnswers ?? [])
+        guard near.contains(where: { ChatSide.isFoot(t.screen[$0].text()) }), let shown = ChatSide.shown((0..<t.rows).map { t.screen[$0].text() }) else {
+            sideReading = nil
+            return nil
+        }
+        var r = sideReading ?? SideReading()
+        r.panel.add(shown)
+        var side = r.panel.side
+        // Only part of it fits on Claude Code's screen: scrolled through once, for the rest. (A page that hasn't moved it
+        // yet is waited for; one that never does leaves what there is, with buttons to go through it.)
+        if let way = r.panel.next, r.still < 4 {
+            let moved = r.asked != shown.above
+            if moved || Date().timeIntervalSince(r.at) > 0.4 {
+                r.still = moved ? 0 : r.still + 1
+                (r.asked, r.at) = (shown.above, Date())
+                controller?.menuKey(way == .up ? "\u{1b}[5~" : "\u{1b}[6~")
+            }
+            side.loading = true
+        } else if r.panel.next == nil {
+            (r.asked, r.still) = (nil, 0)
+        }
+        sideReading = r
+        return side.filled(from: controller?.sideAnswers ?? [])
+    }
+
+    /// A side question's panel being read whole: what's been read, and the last page asked for (from where, and when).
+    struct SideReading {
+        var panel = ChatSidePanel()
+        var asked: Int?
+        var at = Date.distantPast
+        var still = 0
+    }
+
+    /// Another of the side questions, with its answer: -1 the one before, 1 the one after. Whether there was one.
+    @discardableResult
+    func pageSide(_ by: Int) -> Bool {
+        guard let n = canvas.side?.exchanges.count, n > 1 else { return false }
+        let at = min(max(0, canvas.sideShown + by), n - 1)
+        guard at != canvas.sideShown else { return false }
+        canvas.sideAt = at == n - 1 ? nil : at
+        canvas.resize(stickToBottom: true)
+        canvas.display()
+        canvas.showSideTop()
+        return true
     }
 }
 
@@ -257,21 +298,50 @@ extension ChatCanvas {
         return y + 20
     }
 
-    /// A side question and its answer (and those before it in the same thread), apart from the conversation.
+    /// Which of the side questions shows: the last, until the arrows go to another.
+    var sideShown: Int { min(sideAt ?? .max, max(0, (side?.exchanges.count ?? 1) - 1)) }
+
+    /// The card from its top, when it's taller than the view: the question, then its answer.
+    func showSideTop() {
+        // (The chat's header is over the top of it.)
+        let over = chat?.controller?.headerInset ?? 0
+        guard let top = sideTop, let view = enclosingScrollView?.contentSize.height, frame.height - top > view - over else { return }
+        scroll(NSPoint(x: 0, y: max(0, top - over - 12)))
+    }
+
+    /// A side question and its answer, apart from the conversation; with others before it in the same thread, arrows go
+    /// between them.
     func drawSide(_ s: ChatSide, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
-        let inner = w - 40
+        let inner = w - 40, n = s.exchanges.count, at = sideShown
+        if !measuring { sideTop = y0 }
         return twice(y0, { draw, top in
             var y = top + 14
             if draw {
                 symbol("bubble.left.and.bubble.right", NSRect(x: x + 20, y: y, width: 18, height: 18), th.dimText, size: 12, weight: .medium)
                 let tw = text("Side question", Self.bold, th.foreground, x: x + 46, y: y, width: inner - 90)
-                if w > 440 { text("not part of the conversation", Self.small, th.dimText, x: x + 56 + tw, y: y + 1.5, width: inner - 110 - tw) }
+                if w > (n > 1 ? 560 : 440) { text("not part of the conversation", Self.small, th.dimText, x: x + 56 + tw, y: y + 1.5, width: inner - 110 - tw) }
                 let cw = PageCanvas.textWidth("Close", Self.small) + 1
                 text("Close", Self.small, hover == "side.close" ? th.foreground : th.accent, x: x + w - 20 - cw, y: y + 1.5, width: cw)
                 hit(NSRect(x: x + w - 26 - cw, y: y - 3, width: cw + 12, height: 24), "side.close") { [weak self] in self?.chat?.controller?.closeSide() }
+                if n > 1 {
+                    let of = "\(at + 1) of \(n)", ow = PageCanvas.textWidth(of, Self.small) + 1
+                    var bx = x + w - 20 - cw - 18
+                    func arrow(_ id: String, _ sym: String, _ can: Bool, _ by: Int) {
+                        bx -= 22
+                        let r = NSRect(x: bx, y: y - 1, width: 22, height: 22)
+                        if can, hover == id { fill(r, th.foreground.withAlphaComponent(0.1), radius: 6) }
+                        symbol(sym, r, can ? th.foreground.withAlphaComponent(0.85) : th.dimText.withAlphaComponent(0.4), size: 10.5, weight: .semibold)
+                        if can { hit(r, id) { [weak self] in self?.chat?.pageSide(by) } }
+                    }
+                    arrow("side.next", "chevron.right", at < n - 1, 1)
+                    bx -= ow + 4
+                    text(of, Self.small, th.dimText, x: bx, y: y + 1.5, width: ow)
+                    bx -= 4
+                    arrow("side.prev", "chevron.left", at > 0, -1)
+                }
             }
             y += 30
-            for e in s.exchanges {
+            if s.exchanges.indices.contains(at), case let e = s.exchanges[at] {
                 if let q = e.question {
                     let a = MarkdownLite.inline(q, font: Self.bold, color: th.foreground)
                     y += (draw ? drawAttributed(a, x: x + 20, y: y, width: inner) : attributedHeight(a, width: inner)) + 6
@@ -283,8 +353,11 @@ extension ChatCanvas {
                 }
                 y += 8
             }
-            // Only part of it's on Claude Code's screen, and the rest isn't in the transcript until Claude's turn ends.
-            if s.above + s.below > 0 {
+            // Only part of it's on Claude Code's screen: the rest is being read there, or couldn't be.
+            if s.loading {
+                if draw { text("Reading the rest…", Self.small, th.dimText, x: x + 20, y: y, width: inner) }
+                y += 24
+            } else if s.above + s.below > 0 {
                 if draw {
                     var bx = x + 20
                     if s.above > 0 { bx += button("Earlier", id: "side.up", x: bx, y: y, height: 26, style: .secondary) { [weak self] in self?.chat?.controller?.menuKey("\u{1b}[5~") } + 8 }
