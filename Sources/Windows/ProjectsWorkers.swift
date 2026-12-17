@@ -862,7 +862,7 @@ extension Projects {
         var pressed = 0, at = Date.distantPast
         while true {
             let step: AgentStop.Step? = onMain {
-                pane.refreshAgent()
+                pane.refreshAgent(now: true)
                 guard pane.host != nil, runsAgent(pane), let a = pane.agent else { return nil }
                 let s = AgentStop.step(working: a.status == .working || a.status == .waiting, pressed: pressed, sincePress: Date().timeIntervalSince(at))
                 if s == .press {

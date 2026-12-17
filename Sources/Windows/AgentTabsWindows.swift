@@ -358,7 +358,7 @@ extension Projects {
             let stopped = turnEnded[id] ?? live.map(\.ended).min()
             guard runsClaude(p), ProjectReports.canDeliver(
                 leadDone: p.agent?.status == .done, bracketed: true,
-                quietFor: Date().timeIntervalSince(p.lastOutputAt), lastKey: p.lastKeyAt, stoppedAt: stopped) else { continue }
+                quietFor: Date().timeIntervalSince(p.lastOutputAt), lastKey: p.lastKeyAt, stoppedAt: stopped, aside: p.sidePanelUp) else { continue }
             tabNotes[id] = nil
             turnEnded[id] = nil
             p.sendPaste(ProjectReports.message(live.map(\.text)))

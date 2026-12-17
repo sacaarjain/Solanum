@@ -59,10 +59,10 @@ extension ChatController {
         for part in parts {
             switch part {
             case .text(let s):
-                later(at) { [weak self] in self?.paste(s) }
+                sending(after: at) { $0.paste(s) }
                 at += 0.08
             case .image(let path):
-                later(at) { [weak self] in self?.paste(ChatPictures.pastedPath(path)) }
+                sending(after: at) { $0.paste(ChatPictures.pastedPath(path)) }
                 at += 0.3
             }
         }
