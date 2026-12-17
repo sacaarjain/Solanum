@@ -281,7 +281,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     private var postingGitStatus = false
     private let placeholder = NSTextField(wrappingLabelWithString: "")
     /// The title, the buttons and the folder shown, or, in a project with worktrees, whose folder it is.
-    private var headerHeight: CGFloat { banner.isHidden ? 76 : 57 + FilesBanner.height + 6 }
+    private var headerHeight: CGFloat { banner.isHidden ? 76 : 57 + FilesBanner.height }
     private let banner = FilesBanner()
 
     override init(frame: NSRect) {
@@ -503,13 +503,6 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         // A card on the window's chrome (see `Cards`): the outline around it is the gutter's.
         th.tabBarTint.setFill()
         bounds.fill()
-        // Whose files these are, all the way down: a line in their color at the edge, and a little of it beside.
-        if !banner.isHidden, let i = banner.current {
-            let c = banner.places[i].tint(th), tree = scroll.frame
-            NSGradient(starting: c.withAlphaComponent(th.isDark ? 0.10 : 0.08), ending: c.withAlphaComponent(0))?.draw(in: NSRect(x: 0, y: tree.minY, width: tree.width * 0.6, height: tree.height), angle: 0)
-            c.setFill()
-            NSRect(x: 0, y: tree.minY, width: 3, height: tree.height).fill()
-        }
         // Hovering the tab's name outlines it like a text field: clicking edits it, in the same box stretched to
         // the full width and outlined in the accent.
         let renaming = !titleEditor.isHidden

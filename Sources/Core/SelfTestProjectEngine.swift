@@ -99,10 +99,13 @@ extension CoreSelfTest {
         let listed = FilePlaces.trees("worktree /d/Work\nHEAD 9ed08771aa\nbranch refs/heads/EZ-584\n\nworktree /d/signin-wt\nHEAD 642815f3aa\nbranch refs/heads/EZ-581-scan\n\nworktree /d/loose\nHEAD 393e5547aa\ndetached\n\nworktree /d/gone\nHEAD 1\nprunable gitdir file points to non-existent location\n\nworktree /s/update\nHEAD 22\ndetached\n")
         func all(_ lead: String, _ t: [(folder: String, branch: String?)]?) -> [String] {
             FilePlaces.all(lead: lead, branch: "x", workers: [.init(name: "ink", color: 0, cwd: "/d/Work/client"), .init(name: "scan", color: 1, cwd: "/d/signin-wt/client"), .init(name: "made", color: 2, worktree: ("/d/Work/.claude/worktrees/made", "solanum/made"), changed: 2)],
-                           trees: t, skip: ["/s/update/"]).map { "\($0.name)|\($0.folder)|\($0.branch ?? "-")|\($0.color ?? -1)\($0.spare ? "|spare" : "")" }
+                           trees: t, skip: ["/s/update/"], tabs: [("server", "/d/loose/x"), ("vite", "/d/Work/client")]).map { "\($0.name)|\($0.folder)|\($0.branch ?? "-")|\($0.color ?? -1)\($0.spare ? "|spare" : "")" }
         }
         check("files: each where it is, a checkout that was there already too", all("/d/Work/client", listed) == ["Lead|/d/Work|EZ-584|-1", "scan|/d/signin-wt|EZ-581-scan|1", "made|/d/Work/.claude/worktrees/made|solanum/made|2", "loose|/d/loose|393e554|-1|spare"],
               "\(all("/d/Work/client", listed))")
+        let who = FilePlaces.all(lead: "/d/Work", branch: nil, workers: [.init(name: "ink", color: 0, cwd: "/d/Work/client"), .init(name: "scan", color: 1, cwd: "/d/signin-wt"), .init(name: "qa", color: 2), .init(name: "two", color: 3, cwd: "/d/signin-wt/a")],
+                                 trees: listed, tabs: [("server", "/d/loose/x"), ("vite", "/d/Work/client")])
+        check("files: a worker in another's folder is with that one", who.map { $0.shares.map(\.name) } == [["ink", "qa"], ["two"], [], []] && who[0].about == "EZ-584 · also ink and qa" && who[2].tabs == ["server"] && who[0].tabs.isEmpty, "\(who)")
         check("files: before they're read, those known", all("/d/Work", nil) == ["Lead|/d/Work|x|-1", "made|/d/Work/.claude/worktrees/made|solanum/made|2"] && FilePlaces.all(lead: "/d", branch: nil, workers: [], trees: [("/d", "main")]).isEmpty)
 
         // Usage and the budget.

@@ -1,8 +1,8 @@
 import AppKit
 
-// Whose files the Files side shows, in a project whose workers have worktrees of their own: a banner in that one's color over
-// the tree, with a square for each of the others. A click on one goes to the same folder there, the tab staying where it is
-// (it's the side's pin, which each tab keeps). The rules are Core's (FilePlaces), shared with Windows.
+// Whose files the Files side shows, in a project with more than one checkout: their names in a row over the tree, as tabs. A
+// click on one goes to the same folder there, the tab of the window staying where it is (it's the side's pin, which each tab
+// keeps). The rules are Core's (FilePlaces), shared with Windows.
 
 extension Projects {
     /// Each repository's worktrees by the folder asked from, read again every fifteen seconds or so while asked for.
@@ -29,7 +29,11 @@ extension Projects {
             FilePlaces.Worker(name: w.info.name, color: p.colors[w.info.name] ?? 0, worktree: w.info.worktree.map { ($0.folder, $0.branch) },
                               cwd: w.tab.focusedPane.remote == nil ? w.tab.focusedPane.currentDirectory : nil, changed: w.info.worktree == nil ? nil : w.info.live.files)
         }
-        return FilePlaces.all(lead: p.folder, branch: AgentWords.branch(of: p.folder), workers: workers, trees: worktrees(of: p.folder), skip: [Updater.worktree])
+        let column = p.lead?.owner as? TabColumn
+        let tabs = (column?.tabs ?? []).filter { $0.worker == nil && $0 !== p.lead }.compactMap { t in
+            t.focusedPane.remote == nil ? t.focusedPane.currentDirectory.map { (title: t.title, cwd: $0) } : nil
+        }
+        return FilePlaces.all(lead: p.folder, branch: AgentWords.branch(of: p.folder), workers: workers, trees: worktrees(of: p.folder), skip: [Updater.worktree], tabs: tabs)
     }
 
     /// Whose copy a file on this Mac is, of every project's.
@@ -48,7 +52,7 @@ extension FilePlace {
 }
 
 final class FilesBanner: PageCanvas, DropdownAnchor {
-    static let height: CGFloat = 42
+    static let height: CGFloat = 49
     private(set) var places: [FilePlace] = []
     /// The one shown; nil: a folder that's none of theirs.
     private(set) var current: Int?
@@ -58,8 +62,9 @@ final class FilesBanner: PageCanvas, DropdownAnchor {
     var dropdownWanted: Bool { !isHidden }
     var dropdownOpen = false { didSet { needsDisplay = true } }
 
-    private static let nameFont = NSFont.systemFont(ofSize: 13, weight: .semibold), subFont = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
-    private static let cell: CGFloat = 23, gap: CGFloat = 2
+    private static let font = NSFont.systemFont(ofSize: 12.5, weight: .medium), bold = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+    private static let subFont = NSFont.systemFont(ofSize: 10.5), moreFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+    private static let pad: CGFloat = 12, gap: CGFloat = 16, rowH: CGFloat = 26
 
     func show(_ places: [FilePlace], current: Int?, inside: String) {
         guard places != self.places || current != self.current || inside != self.inside else { return }
@@ -68,66 +73,58 @@ final class FilesBanner: PageCanvas, DropdownAnchor {
     }
 
     override func tip(for id: String) -> String? {
-        if id == "list" { return current.map { places[$0].folder } ?? "Whose files to show" }
+        if id == "list" { return "Every worker and worktree" }
+        if id == "about" { return current.map { i in ([places[i].folder] + (places[i].shares.isEmpty ? [] : [ClaudeTranscript.joined(places[i].shares.map(\.name)) + (places[i].shares.count == 1 ? " works" : " work") + " here too"])).joined(separator: "\n") } }
         guard id.hasPrefix("place."), let i = Int(id.dropFirst(6)), places.indices.contains(i) else { return nil }
-        let p = places[i], whose = p.spare ? "the files of the worktree \(p.name)" : "\(p.name)'s files"
-        return i == current ? whose.prefix(1).uppercased() + whose.dropFirst() : "Show " + whose
+        return places[i].folder
     }
 
-    /// The Lead's star, a worker's square, or a worktree's outlined one, centered in `r`.
-    private func mark(_ p: FilePlace, in r: NSRect, size: CGFloat) {
-        if p.isLead { return symbol("star.fill", r, p.tint(th), size: size, weight: .semibold) }
-        if p.spare { return stroke(NSRect(x: r.midX - size / 2 + 0.75, y: r.midY - size / 2 + 0.75, width: size - 1.5, height: size - 1.5), p.tint(th), radius: size * 0.25, width: 1.5) }
-        fill(NSRect(x: r.midX - size / 2, y: r.midY - size / 2, width: size, height: size), p.tint(th), radius: size * 0.3)
-    }
-
+    /// Names in a row, the one shown bright and underlined in its color, its branch under them. The worktrees no one's in are
+    /// in the list at the end of the row, with the names that don't fit, unless one of them's what shows.
     override func render() -> CGFloat {
         guard !places.isEmpty else { return Self.height }
-        let r = NSRect(x: 8.5, y: 0.5, width: bounds.width - 17, height: Self.height - 1), now = current.map { places[$0] }
-        let tint = now?.tint(th) ?? th.dimText
-        fill(r, tint.withAlphaComponent(th.isDark ? 0.22 : 0.16), radius: 9)
-        stroke(r, tint.withAlphaComponent(0.6), radius: 9)
-        // The squares at the right: as many as leave the name its room, the one shown always among them.
-        let least: CGFloat = 92
-        let shown = PageTools.fitting(places.map { _ in Double(Self.cell) }, gap: Double(Self.gap), more: 20, room: Double(max(0, r.width - least - 10)), current: current)
-        let more = places.count - shown.count
-        var x = r.maxX - 8 - CGFloat(shown.count) * (Self.cell + Self.gap) + Self.gap - (more > 0 ? 22 : 0)
-        let left = x
-        for i in shown {
-            let p = places[i], c = NSRect(x: x, y: r.midY - Self.cell / 2, width: Self.cell, height: Self.cell), id = "place.\(i)"
-            if i == current {
-                fill(c, p.tint(th).withAlphaComponent(0.34), radius: 7)
-                stroke(c.insetBy(dx: 0.5, dy: 0.5), p.tint(th), radius: 7, width: 1.3)
-            } else if hover == id { fill(c, th.foreground.withAlphaComponent(0.12), radius: 7) }
-            mark(p, in: c, size: p.isLead ? 10 : 10.5)
-            hit(c.insetBy(dx: -Self.gap / 2, dy: -6), id) { [weak self] in self?.onPick?(i) }
-            x += Self.cell + Self.gap
+        let w = bounds.width, rule = Self.rowH - 0.5
+        let tabs = places.indices.filter { !places[$0].spare || $0 == current }
+        let widths = tabs.map { min(150, ceil(PageCanvas.textWidth(places[$0].name, Self.bold))) }
+        let shown = PageTools.fitting(widths.map(Double.init), gap: Double(Self.gap), more: 18, room: Double(max(0, w - Self.pad * 2 - 18)), current: current.flatMap { tabs.firstIndex(of: $0) })
+        line(rule, from: Self.pad, to: w - Self.pad, th.foreground.withAlphaComponent(th.isDark ? 0.10 : 0.12))
+        var x = Self.pad
+        for k in shown {
+            let i = tabs[k], p = places[i], id = "place.\(i)", on = i == current, tw = widths[k]
+            text(p.name, on ? Self.bold : Self.font, th.foreground.withAlphaComponent(on ? 1 : hover == id ? 0.9 : 0.6), x: x, y: 3, width: tw + 1)
+            if on { fill(NSRect(x: x, y: rule - 1.5, width: tw, height: 2), p.tint(th), radius: 1) }
+            hit(NSRect(x: x - Self.gap / 2, y: 0, width: tw + Self.gap, height: Self.rowH), id) { [weak self] in self?.onPick?(i) }
+            x += tw + Self.gap
         }
+        // All of them: how many names didn't fit, and an arrow.
+        let more = tabs.count - shown.count, lit = hover == "list" || dropdownOpen
+        symbol("chevron.down", NSRect(x: w - Self.pad - 11, y: 4, width: 11, height: 16), lit ? th.foreground : th.dimText, size: 9, weight: .semibold)
         if more > 0 {
-            text("+\(more)", .systemFont(ofSize: 11, weight: .medium), th.dimText, x: x, y: r.midY - 7, width: 22)
-            hit(NSRect(x: x - 2, y: r.minY, width: 26, height: r.height), "more") { [weak self] in self?.list() }
+            let s = "+\(more)", sw = PageCanvas.textWidth(s, Self.moreFont)
+            text(s, Self.moreFont, lit ? th.foreground : th.dimText, x: w - Self.pad - 15 - sw, y: 4, width: sw + 1)
         }
-        // Whose: its name, and under it its branch (after the folder, inside it).
-        // (Where there's little room its own mark goes: the picked square says it, and the name needs it more.)
-        let marked = left - r.minX > 138, tx = r.minX + (marked ? 29 : 10), room = left - (marked ? 8 : 5) - tx
-        if hover == "list" || dropdownOpen { fill(NSRect(x: r.minX + 3, y: r.minY + 3, width: left - r.minX - 7, height: r.height - 6), th.foreground.withAlphaComponent(0.06), radius: 7) }
-        if let now, marked { mark(now, in: NSRect(x: r.minX + 8, y: r.minY, width: 16, height: r.height), size: 11) }
-        let nw = text(now?.name ?? "Another folder", Self.nameFont, th.foreground, x: tx, y: r.minY + 4.5, width: room - 14)
-        symbol("chevron.down", NSRect(x: tx + min(nw, room - 14) + 3, y: r.minY + 5, width: 11, height: 16), th.dimText, size: 8, weight: .bold)
-        let sub = [inside, now?.branch ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-        text(sub, Self.subFont, th.foreground.withAlphaComponent(0.62), x: tx, y: r.minY + 21.5, width: room)
-        hit(NSRect(x: r.minX, y: r.minY, width: left - r.minX - 4, height: r.height), "list") { [weak self] in self?.list() }
+        hit(NSRect(x: w - Self.pad - (more > 0 ? 40 : 22), y: 0, width: Self.pad + (more > 0 ? 40 : 22), height: Self.rowH), "list") { [weak self] in self?.list() }
+        let sub = [inside, current.map { places[$0].about } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        text(sub, Self.subFont, th.dimText, x: Self.pad, y: Self.rowH + 4.5, width: w - Self.pad * 2)
+        hit(NSRect(x: Self.pad, y: Self.rowH + 2, width: min(w - Self.pad * 2, PageCanvas.textWidth(sub, Self.subFont)), height: 16), "about") { [weak self] in self?.list() }
         return Self.height
     }
 
-    /// All of them, with their branches and how much they've changed.
+    /// Every worker, those in someone else's folder too, then the repository's other worktrees.
     private func list() {
         func item(_ i: Int) -> DropdownItem {
-            let p = places[i]
-            return .item(p.name, checked: i == current, detail: [p.branch, p.changes].compactMap { $0 }.joined(separator: " · "), color: p.tint(th)) { [weak self] in self?.onPick?(i) }
+            let p = places[i], runs = p.tabs.isEmpty ? nil : (p.tabs.count == 1 ? "\(p.tabs[0]) runs here" : "\(p.tabs.count) tabs run here")
+            return .item(p.name, checked: i == current, detail: [p.branch, p.changes, runs].compactMap { $0 }.joined(separator: " · "), color: p.tint(th)) { [weak self] in self?.onPick?(i) }
         }
-        let spare = places.indices.filter { places[$0].spare }
-        let items = [.header("Whose files")] + places.indices.filter { !places[$0].spare }.map(item) + (spare.isEmpty ? [] : [.separator, .header("Other worktrees")] + spare.map(item))
-        ThemedDropdown.show(items, under: self, rect: NSRect(x: 8, y: 0, width: bounds.width - 16, height: Self.height), minWidth: bounds.width - 16, searchable: places.count > 8)
+        var items: [DropdownItem] = [.header("Whose files")], spare: [DropdownItem] = []
+        for i in places.indices {
+            if places[i].spare { spare.append(item(i)); continue }
+            items.append(item(i))
+            for s in places[i].shares {
+                items.append(.item(s.name, detail: places[i].isLead ? "in the Lead's folder" : "in \(places[i].name)'s folder", color: WorkerTint.color(s.color)) { [weak self] in self?.onPick?(i) })
+            }
+        }
+        if !spare.isEmpty { items += [.separator, .header("Other worktrees")] + spare }
+        ThemedDropdown.show(items, under: self, rect: NSRect(x: 8, y: 0, width: bounds.width - 16, height: Self.rowH), minWidth: bounds.width - 16, searchable: places.count > 8)
     }
 }

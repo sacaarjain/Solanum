@@ -149,7 +149,8 @@ final class ChatThreadText {
         take {
             // (Looked for in what's drawn, without its markup: that's where they're colored.)
             let cells = MarkdownLite.cells(rows)
-            let found = walk.next(.other, zip(cells.flatMap { $0 }, rows.flatMap { $0 }).map { WorkerNames.Piece(text: $0.string, strong: $1.contains("`") || $1.contains("**")) })
+            let found = walk.next(.other, zip(cells.flatMap { $0 }, rows.flatMap { $0 }).map { WorkerNames.Piece(text: $0.string, strong: $1.contains("`") || $1.contains("**")) },
+                                  rows: cells.enumerated().flatMap { i, r in Array(repeating: i, count: r.count) })
             guard !found.mentions.isEmpty else { return Block(worker: found.worker, about: found.about) }
             var n = 0
             let styled = cells.map { row in

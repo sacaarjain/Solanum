@@ -15,6 +15,20 @@ struct FilePlace: Equatable {
 
     /// A worktree of the repository's that no one in the project is in.
     var spare = false
+    /// Workers that work in this one's folder: the same files.
+    var shares: [Sharer] = []
+    /// Tabs whose shells are in it (a spare one's: the servers it's kept for, say).
+    var tabs: [String] = []
+
+    struct Sharer: Equatable {
+        var name: String
+        var color: Int
+    }
+
+    /// Under its name: its branch, and who else works there.
+    var about: String {
+        [branch, shares.isEmpty ? nil : "also " + ClaudeTranscript.joined(shares.map(\.name))].compactMap { $0 }.joined(separator: " · ")
+    }
 
     var isLead: Bool { color == nil && !spare }
 
@@ -34,23 +48,27 @@ enum FilePlaces {
 
     /// A project's places: the Lead's checkout, the workers' that are in another, then the repository's other worktrees.
     /// `trees`: `git worktree list` (nil: not read yet). `skip`: worktrees that aren't anyone's work (the updater's).
-    static func all(lead folder: String, branch: String?, workers: [Worker], trees: [(folder: String, branch: String?)]?, skip: [String] = []) -> [FilePlace] {
+    static func all(lead folder: String, branch: String?, workers: [Worker], trees: [(folder: String, branch: String?)]?, skip: [String] = [],
+                    tabs: [(title: String, cwd: String)] = []) -> [FilePlace] {
         let list = (trees ?? []).map { FilePlace(name: "", folder: $0.folder, branch: $0.branch) }
         let home = owner(of: folder, in: list)
         let lead = FilePlace(name: "Lead", folder: home.map { list[$0].folder } ?? folder, branch: home.flatMap { list[$0].branch } ?? branch)
         var out = [lead]
-        func new(_ f: String) -> Bool { !out.contains { trimmed($0.folder) == trimmed(f) } }
+        func at(_ f: String) -> Int? { out.firstIndex { trimmed($0.folder) == trimmed(f) } }
         for w in workers {
-            if let t = w.worktree {
-                if new(t.folder) { out.append(FilePlace(name: w.name, folder: t.folder, branch: t.branch, color: w.color, changed: w.changed)) }
-            } else if let cwd = w.cwd, let i = owner(of: cwd, in: list), new(list[i].folder) {
-                // One told to work in a checkout that was there already, or that went there itself.
-                out.append(FilePlace(name: w.name, folder: list[i].folder, branch: list[i].branch, color: w.color))
+            // Its own worktree; else the checkout its shell is in (one told to work in one that was there already, or that
+            // went there itself); else the Lead's folder.
+            let own = w.worktree.map { (folder: $0.folder, branch: Optional($0.branch)) } ?? w.cwd.flatMap { owner(of: $0, in: list) }.map { (folder: list[$0].folder, branch: list[$0].branch) }
+            if let i = own.map({ at($0.folder) }) ?? 0 {
+                out[i].shares.append(.init(name: w.name, color: w.color))
+            } else if let own {
+                out.append(FilePlace(name: w.name, folder: own.folder, branch: own.branch, color: w.color, changed: w.changed))
             }
         }
-        for t in list where new(t.folder) && !skip.contains(where: { trimmed($0) == trimmed(t.folder) }) {
+        for t in list where at(t.folder) == nil && !skip.contains(where: { trimmed($0) == trimmed(t.folder) }) {
             out.append(FilePlace(name: trimmed(t.folder).split(separator: "/").last.map(String.init) ?? t.folder, folder: t.folder, branch: t.branch, spare: true))
         }
+        for t in tabs { if let i = owner(of: t.cwd, in: out), out[i].spare { out[i].tabs.append(t.title) } }
         return out.count > 1 ? out : []
     }
 

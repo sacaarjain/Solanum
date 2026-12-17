@@ -210,12 +210,18 @@ struct WorkerBlocks {
         self.turn = turn
     }
 
-    mutating func next(_ kind: Kind, _ pieces: [WorkerNames.Piece]) -> Block {
+    /// `rows`: for a table, the row each piece is in, its header's 0. One that names a single worker in passing, in a cell or
+    /// two, isn't that one's: only with it in the header, or in most of the rows.
+    mutating func next(_ kind: Kind, _ pieces: [WorkerNames.Piece], rows: [Int]? = nil) -> Block {
         let found = kind == .code ? [] : names.mentions(in: pieces)
         let tag = names.tag(pieces, mentions: found)
         var distinct: [String] = []
         for m in found where !distinct.contains(m.name) { distinct.append(m.name) }
-        let own: Owner = tag.map { .worker($0.name) } ?? (distinct.count == 1 ? .worker(found[0].name) : distinct.isEmpty ? .unsaid : .several(distinct))
+        var own: Owner = tag.map { .worker($0.name) } ?? (distinct.count == 1 ? .worker(found[0].name) : distinct.isEmpty ? .unsaid : .several(distinct))
+        if let rows, let all = rows.max(), distinct.count == 1 {
+            let named = Set(found.map { rows.indices.contains($0.piece) ? rows[$0.piece] : 0 })
+            if !named.contains(0), named.count * 2 <= all { own = .unsaid }
+        }
         var owner = own
         switch kind {
         case .heading(let level):
@@ -254,7 +260,15 @@ struct WorkerBlocks {
         case .paragraph(let spans): return next(.paragraph, Self.pieces(spans))
         case .listItem(let depth, _, _, let spans): return next(.item(depth), Self.pieces(spans))
         case .quote(let spans): return next(.other, Self.pieces(spans))
-        case .table(let header, let rows): return next(.other, Self.pieces((header + rows.flatMap { $0 }).flatMap { $0 + [.init(text: " ", style: .plain)] }))
+        case .table(let header, let rows):
+            var spans: [MarkdownDoc.Span] = [], at: [Int] = []
+            for (i, row) in ([header] + rows).enumerated() {
+                for cell in row {
+                    spans += cell + [.init(text: " ", style: .plain)]
+                    at += Array(repeating: i, count: cell.count + 1)
+                }
+            }
+            return next(.other, Self.pieces(spans), rows: at)
         case .code: return next(.code, [])
         case .rule:
             items = []

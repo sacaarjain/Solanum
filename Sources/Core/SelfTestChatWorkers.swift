@@ -137,6 +137,16 @@ extension ChatWorkers {
         check("workers: one only planned hasn't gone", gone([start, planned], ["fix-login", "csv-export", "docs"]).isEmpty)
         check("workers: a chat without any", { $0.names.isEmpty && $0.turns.isEmpty && $0.colors.isEmpty && $0.asks.count == 1 }(reader.read([item("a", .assistant("Shall I?"))], given: [:], busy: false)))
 
+        // Tables.
+        func table(_ md: String) -> String {
+            var w = WorkerBlocks(names: names, turn: nil)
+            return MarkdownDoc.parse(md).map { w.next($0) }.last.map { ($0.worker ?? "-") + "|" + $0.about.joined(separator: ",") } ?? ""
+        }
+        let rows = "| Folder | For |\n|---|---|\n| a | the page |\n| b | the sign-in |\n| c | fix-login is open there |"
+        check("workers: a table that names one in passing isn't its", table(rows) == "-|fix-login", table(rows))
+        check("workers: one about it is", table("| fix-login | For |\n|---|---|\n| a | b |") == "fix-login|fix-login" && table("| A | B |\n|---|---|\n| fix-login | 1 |\n| x | fix-login 2 |\n| y | 3 |") == "fix-login|fix-login"
+              && table("| A | B |\n|---|---|\n| fix-login | 1 |\n| csv-export | 2 |") == "-|fix-login,csv-export")
+
         // Quoting.
         let box = ChatQuotes.adding("Do you want a setting?\n\nIt's easy.", worker: "csv-export", to: "Hi \n")
         check("quote: into the box", box == "Hi\n\n> csv-export: Do you want a setting?\n>\n> It's easy.\n", box)
