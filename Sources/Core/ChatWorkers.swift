@@ -494,6 +494,13 @@ enum ChatWorkers {
         }.map { asks[$0] }
     }
 
+    /// As "Needs you" lists them: the newest at the top, those asked in one message in the order they are in it.
+    static func newestFirst(_ asks: [Ask]) -> [Ask] {
+        var groups: [[Ask]] = []
+        for a in asks { if let i = a.item, groups.last?.last?.item == i { groups[groups.count - 1].append(a) } else { groups.append([a]) } }
+        return groups.reversed().flatMap { $0 }
+    }
+
     private static let smallWords: Set<String> = ["want", "me", "to", "do", "you", "should", "i", "the", "a", "an", "it", "its", "is", "in", "on", "of", "for", "and", "or", "so",
                                                   "can", "shall", "ok", "that", "this", "these", "those", "they", "them", "when", "now", "with", "at", "then", "be", "would", "like"]
 

@@ -96,6 +96,15 @@ extension CoreSelfTest {
         check("files: the folders open there too", FilePlaces.moved(["/r/shop/Sources", "/r/shop/Sources/Core", "/r/shop/.claude/worktrees/a/Docs", "/x"], in: places, from: 0, to: 1)
               == ["/r/shop/.claude/worktrees/a/Sources", "/r/shop/.claude/worktrees/a/Sources/Core"] && places[1].changes == "3 changed" && places[2].changes == nil)
 
+        let listed = FilePlaces.trees("worktree /d/Work\nHEAD 9ed08771aa\nbranch refs/heads/EZ-584\n\nworktree /d/signin-wt\nHEAD 642815f3aa\nbranch refs/heads/EZ-581-scan\n\nworktree /d/loose\nHEAD 393e5547aa\ndetached\n\nworktree /d/gone\nHEAD 1\nprunable gitdir file points to non-existent location\n\nworktree /s/update\nHEAD 22\ndetached\n")
+        func all(_ lead: String, _ t: [(folder: String, branch: String?)]?) -> [String] {
+            FilePlaces.all(lead: lead, branch: "x", workers: [.init(name: "ink", color: 0, cwd: "/d/Work/client"), .init(name: "scan", color: 1, cwd: "/d/signin-wt/client"), .init(name: "made", color: 2, worktree: ("/d/Work/.claude/worktrees/made", "solanum/made"), changed: 2)],
+                           trees: t, skip: ["/s/update/"]).map { "\($0.name)|\($0.folder)|\($0.branch ?? "-")|\($0.color ?? -1)\($0.spare ? "|spare" : "")" }
+        }
+        check("files: each where it is, a checkout that was there already too", all("/d/Work/client", listed) == ["Lead|/d/Work|EZ-584|-1", "scan|/d/signin-wt|EZ-581-scan|1", "made|/d/Work/.claude/worktrees/made|solanum/made|2", "loose|/d/loose|393e554|-1|spare"],
+              "\(all("/d/Work/client", listed))")
+        check("files: before they're read, those known", all("/d/Work", nil) == ["Lead|/d/Work|x|-1", "made|/d/Work/.claude/worktrees/made|solanum/made|2"] && FilePlaces.all(lead: "/d", branch: nil, workers: [], trees: [("/d", "main")]).isEmpty)
+
         // Usage and the budget.
         func line(_ id: String, _ out: Int, _ read: Int, side: Bool = false) -> String {
             #"{"type":"assistant","isSidechain":\#(side),"message":{"id":"\#(id)","usage":{"input_tokens":10,"cache_creation_input_tokens":\#(read),"cache_read_input_tokens":0,"output_tokens":\#(out)}}}"#

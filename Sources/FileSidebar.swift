@@ -747,7 +747,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         let project = fs.isRemote || side != .files ? nil : activeProject
         let places = project.map(Projects.places) ?? []
         // The one shown merged or discarded, its folder gone: back to the tab's own.
-        if isPinned, !fs.isRemote, let rootPath, rootPath.contains("/.claude/worktrees/"), !FileManager.default.fileExists(atPath: rootPath) {
+        if isPinned, !fs.isRemote, let rootPath, banner.current != nil || rootPath.contains("/.claude/worktrees/"), !FileManager.default.fileExists(atPath: rootPath) {
             DispatchQueue.main.async { [weak self] in self?.unpin() }
         }
         let at = rootPath.flatMap { FilePlaces.owner(of: $0, in: places) }

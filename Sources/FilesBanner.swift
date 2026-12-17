@@ -5,13 +5,31 @@ import AppKit
 // (it's the side's pin, which each tab keeps). The rules are Core's (FilePlaces), shared with Windows.
 
 extension Projects {
-    /// The project's checkouts: its Lead's, then each worker's that has one of its own. Fewer than two: nothing to go between.
-    static func places(_ p: ProjectInfo) -> [FilePlace] {
-        let workers = projectWorkers(p).compactMap { w -> FilePlace? in
-            guard let wt = w.info.worktree else { return nil }
-            return FilePlace(name: w.info.name, folder: wt.folder, branch: wt.branch, color: p.colors[w.info.name] ?? 0, changed: w.info.live.files)
+    /// Each repository's worktrees by the folder asked from, read again every fifteen seconds or so while asked for.
+    private static var trees: [String: (list: [(folder: String, branch: String?)]?, at: Date)] = [:]
+
+    private static func worktrees(of folder: String) -> [(folder: String, branch: String?)]? {
+        let had = trees[folder]
+        if let had, Date().timeIntervalSince(had.at) < 15 { return had.list }
+        trees[folder] = (had?.list, Date())
+        DispatchQueue.global(qos: .utility).async {
+            let list = FilePlaces.trees(sh("git worktree list --porcelain", in: folder, timeout: 5).out)
+            DispatchQueue.main.async {
+                trees[folder] = (list, Date())
+                let same = had?.list.map { $0.count == list.count && zip($0, list).allSatisfy { $0 == $1 } } ?? list.isEmpty
+                if !same { NotificationCenter.default.post(name: AgentWords.factsChanged, object: nil) }
+            }
         }
-        return workers.isEmpty ? [] : [FilePlace(name: "Lead", folder: p.folder, branch: AgentWords.branch(of: p.folder))] + workers
+        return had?.list
+    }
+
+    /// The project's checkouts (FilePlaces.all). Fewer than two: none, as there's nothing to go between.
+    static func places(_ p: ProjectInfo) -> [FilePlace] {
+        let workers = projectWorkers(p).map { w in
+            FilePlaces.Worker(name: w.info.name, color: p.colors[w.info.name] ?? 0, worktree: w.info.worktree.map { ($0.folder, $0.branch) },
+                              cwd: w.tab.focusedPane.remote == nil ? w.tab.focusedPane.currentDirectory : nil, changed: w.info.worktree == nil ? nil : w.info.live.files)
+        }
+        return FilePlaces.all(lead: p.folder, branch: AgentWords.branch(of: p.folder), workers: workers, trees: worktrees(of: p.folder), skip: [Updater.worktree])
     }
 
     /// Whose copy a file on this Mac is, of every project's.
@@ -26,7 +44,7 @@ extension Projects {
 
 extension FilePlace {
     /// Its color, as it's drawn: the theme's accent for the Lead.
-    func tint(_ th: Theme) -> NSColor { color.map(WorkerTint.color) ?? th.accent }
+    func tint(_ th: Theme) -> NSColor { spare ? th.dimText : color.map(WorkerTint.color) ?? th.accent }
 }
 
 final class FilesBanner: PageCanvas, DropdownAnchor {
@@ -52,12 +70,14 @@ final class FilesBanner: PageCanvas, DropdownAnchor {
     override func tip(for id: String) -> String? {
         if id == "list" { return current.map { places[$0].folder } ?? "Whose files to show" }
         guard id.hasPrefix("place."), let i = Int(id.dropFirst(6)), places.indices.contains(i) else { return nil }
-        return i == current ? "\(places[i].name)'s files" : "Show \(places[i].name)'s files"
+        let p = places[i], whose = p.spare ? "the files of the worktree \(p.name)" : "\(p.name)'s files"
+        return i == current ? whose.prefix(1).uppercased() + whose.dropFirst() : "Show " + whose
     }
 
-    /// The Lead's star or a worker's square, centered in `r`.
+    /// The Lead's star, a worker's square, or a worktree's outlined one, centered in `r`.
     private func mark(_ p: FilePlace, in r: NSRect, size: CGFloat) {
         if p.isLead { return symbol("star.fill", r, p.tint(th), size: size, weight: .semibold) }
+        if p.spare { return stroke(NSRect(x: r.midX - size / 2 + 0.75, y: r.midY - size / 2 + 0.75, width: size - 1.5, height: size - 1.5), p.tint(th), radius: size * 0.25, width: 1.5) }
         fill(NSRect(x: r.midX - size / 2, y: r.midY - size / 2, width: size, height: size), p.tint(th), radius: size * 0.3)
     }
 
@@ -102,9 +122,12 @@ final class FilesBanner: PageCanvas, DropdownAnchor {
 
     /// All of them, with their branches and how much they've changed.
     private func list() {
-        let items = places.enumerated().map { i, p in
-            DropdownItem.item(p.name, checked: i == current, detail: [p.branch, p.changes].compactMap { $0 }.joined(separator: " · "), color: p.tint(th)) { [weak self] in self?.onPick?(i) }
+        func item(_ i: Int) -> DropdownItem {
+            let p = places[i]
+            return .item(p.name, checked: i == current, detail: [p.branch, p.changes].compactMap { $0 }.joined(separator: " · "), color: p.tint(th)) { [weak self] in self?.onPick?(i) }
         }
-        ThemedDropdown.show([.header("Whose files")] + items, under: self, rect: NSRect(x: 8, y: 0, width: bounds.width - 16, height: Self.height), minWidth: bounds.width - 16, searchable: items.count > 8)
+        let spare = places.indices.filter { places[$0].spare }
+        let items = [.header("Whose files")] + places.indices.filter { !places[$0].spare }.map(item) + (spare.isEmpty ? [] : [.separator, .header("Other worktrees")] + spare.map(item))
+        ThemedDropdown.show(items, under: self, rect: NSRect(x: 8, y: 0, width: bounds.width - 16, height: Self.height), minWidth: bounds.width - 16, searchable: places.count > 8)
     }
 }

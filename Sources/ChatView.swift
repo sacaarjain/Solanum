@@ -1166,7 +1166,11 @@ final class ChatView: NSView, NSTextViewDelegate {
         let size = ChatDownButton.size
         downButton.frame = NSRect(x: scroll.frame.maxX - size - 22, y: scroll.frame.maxY - size - 12, width: size, height: size)
         let target = scroll.contentSize.width
-        if !TerminalView.holdingPTYSize || canvas.frame.width == 0 || abs(target - canvas.frame.width) >= 48 {
+        if needs.gliding, canvas.frame.width == target, canvas.frame.height > scroll.frame.height + 300 {
+            // "Needs you" sliding open or shut: only how much of the conversation shows changes, so a long one isn't laid out
+            // again for each frame; its end stays in view.
+            if atBottom { scroll.contentView.scroll(to: NSPoint(x: 0, y: canvas.frame.height - scroll.contentSize.height)) }
+        } else if !TerminalView.holdingPTYSize || canvas.frame.width == 0 || abs(target - canvas.frame.width) >= 48 {
             canvas.frame.size.width = target
             canvas.resize(stickToBottom: atBottom)
         }
@@ -3335,8 +3339,16 @@ final class ChatCanvas: PageCanvas {
     }
 
     static func copy(_ s: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(s, forType: .string)
+        AgentChats.clipboard.clearContents()
+        AgentChats.clipboard.setString(s, forType: .string)
+    }
+
+    /// With its bold, lists and links for apps that take them (mail, Teams, a document); the words alone for the rest.
+    static func copy(_ s: String, html: String) {
+        let pb = AgentChats.clipboard
+        pb.declareTypes([.html, .string], owner: nil)
+        pb.setString(html, forType: .html)
+        pb.setString(s, forType: .string)
     }
 
     /// The conversation as text: each message, the tool calls in a line.
@@ -4051,16 +4063,46 @@ enum MarkdownLite {
                 drewBlock(to: y)
                 inItem = true
             } else if t.hasPrefix(">") {
+                // A quote, all its lines together: one bar beside it, and what's in it (a list, code, paragraphs) drawn as
+                // it'd be anywhere. Often a draft to send on, so it has a Copy button.
                 flush()
                 begin(.quote)
-                let a = owned(.other, inline(String(t.dropFirst()).trimmingCharacters(in: .whitespaces), font: body, color: th.dimText))
-                if leftOut() { continue }
-                let h = canvas.attributedHeight(a, width: w - 14)
-                if !measuring {
-                    canvas.fill(NSRect(x: x, y: y, width: 3, height: h), th.foreground.withAlphaComponent(0.2), radius: 1.5)
-                    canvas.drawAttributed(a, x: x + 12, y: y, width: w - 14)
+                var quoted: [String] = []
+                var next: Substring? = line[...]
+                while let l = next {
+                    let lt = l.trimmingCharacters(in: .whitespaces)
+                    guard lt.hasPrefix(">") else { lines.insert(String(l), at: lines.startIndex); break }
+                    let inner = lt.dropFirst()
+                    quoted.append(String(inner.hasPrefix(" ") ? inner.dropFirst() : inner))
+                    next = lines.popFirst().map { $0[...] }
                 }
-                y += h
+                let soft = th.foreground.withAlphaComponent(0.88)
+                let a = owned(.other, inline(quoted.joined(separator: "\n"), font: body, color: soft))
+                if leftOut() { continue }
+                let top = y
+                // Only words: as they are, with the workers' names in their colors.
+                let plain = !quoted.contains { q in
+                    let q = q.trimmingCharacters(in: .whitespaces)
+                    return q.isEmpty || q.hasPrefix("#") || q.hasPrefix(">") || q.hasPrefix("|") || q.hasPrefix("```") || listMarker(q) != nil
+                }
+                if plain {
+                    y += measuring ? canvas.attributedHeight(a, width: w - 14) : canvas.drawAttributed(a, x: x + 14, y: y, width: w - 14)
+                } else {
+                    let tagged = canvas.drawsTag
+                    canvas.drawsTag = false
+                    y += draw(quoted.joined(separator: "\n"), in: canvas, x: x + 14, y: y, width: w - 14, measuring: measuring) - 4
+                    canvas.runWorker = worker ?? whole
+                    canvas.drawsTag = tagged
+                }
+                if !measuring {
+                    canvas.fill(NSRect(x: x, y: top, width: 3, height: y - top), th.foreground.withAlphaComponent(0.25), radius: 1.5)
+                    let words = quoted.map { q -> String in
+                        let head = q.prefix { $0 == "#" }.count
+                        return inline(head > 0 && q.dropFirst(head).hasPrefix(" ") ? String(q.dropFirst(head + 1)) : q, font: body, color: soft).string
+                    }
+                    canvas.copyable(NSRect(x: x, y: top, width: w, height: y - top), text: words.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), table: false, above: true,
+                                    html: MarkdownHTML.render(quoted.joined(separator: "\n")))
+                }
                 drewBlock(to: y)
             } else if t.hasPrefix("|") {
                 // A table: its rows in columns, the first row bold; a cell too wide for its column ends in "…".

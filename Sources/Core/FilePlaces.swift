@@ -8,18 +8,62 @@ struct FilePlace: Equatable {
     var name: String
     var folder: String
     var branch: String?
-    /// The worker's color (WorkerColors); nil for the Lead.
+    /// The worker's color (WorkerColors); nil for the Lead, and for a worktree no worker's in.
     var color: Int?
     /// How many files it's changed, when that's known.
     var changed: Int?
 
-    var isLead: Bool { color == nil }
+    /// A worktree of the repository's that no one in the project is in.
+    var spare = false
+
+    var isLead: Bool { color == nil && !spare }
 
     /// "3 changed", for the list of them.
     var changes: String? { changed.flatMap { $0 > 0 ? "\($0) changed" : nil } }
 }
 
 enum FilePlaces {
+    /// A worker, for `all`: where its own worktree is (one Solanum made, or was given), else the folder its shell is in.
+    struct Worker {
+        var name: String
+        var color: Int
+        var worktree: (folder: String, branch: String)?
+        var cwd: String?
+        var changed: Int?
+    }
+
+    /// A project's places: the Lead's checkout, the workers' that are in another, then the repository's other worktrees.
+    /// `trees`: `git worktree list` (nil: not read yet). `skip`: worktrees that aren't anyone's work (the updater's).
+    static func all(lead folder: String, branch: String?, workers: [Worker], trees: [(folder: String, branch: String?)]?, skip: [String] = []) -> [FilePlace] {
+        let list = (trees ?? []).map { FilePlace(name: "", folder: $0.folder, branch: $0.branch) }
+        let home = owner(of: folder, in: list)
+        let lead = FilePlace(name: "Lead", folder: home.map { list[$0].folder } ?? folder, branch: home.flatMap { list[$0].branch } ?? branch)
+        var out = [lead]
+        func new(_ f: String) -> Bool { !out.contains { trimmed($0.folder) == trimmed(f) } }
+        for w in workers {
+            if let t = w.worktree {
+                if new(t.folder) { out.append(FilePlace(name: w.name, folder: t.folder, branch: t.branch, color: w.color, changed: w.changed)) }
+            } else if let cwd = w.cwd, let i = owner(of: cwd, in: list), new(list[i].folder) {
+                // One told to work in a checkout that was there already, or that went there itself.
+                out.append(FilePlace(name: w.name, folder: list[i].folder, branch: list[i].branch, color: w.color))
+            }
+        }
+        for t in list where new(t.folder) && !skip.contains(where: { trimmed($0) == trimmed(t.folder) }) {
+            out.append(FilePlace(name: trimmed(t.folder).split(separator: "/").last.map(String.init) ?? t.folder, folder: t.folder, branch: t.branch, spare: true))
+        }
+        return out.count > 1 ? out : []
+    }
+
+    /// `git worktree list --porcelain`, as folders and branches; those whose folder is gone, or with no files (bare), left out.
+    static func trees(_ porcelain: String) -> [(folder: String, branch: String?)] {
+        porcelain.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n\n").compactMap { block in
+            let lines = block.split(separator: "\n").map(String.init)
+            guard let first = lines.first(where: { $0.hasPrefix("worktree ") }), !lines.contains("bare"), !lines.contains(where: { $0.hasPrefix("prunable") }) else { return nil }
+            let branch = lines.first { $0.hasPrefix("branch ") }.map { $0.dropFirst(7).replacingOccurrences(of: "refs/heads/", with: "") }
+            return (String(first.dropFirst(9)), branch ?? lines.first { $0.hasPrefix("HEAD ") }.map { String($0.dropFirst(5).prefix(7)) })
+        }
+    }
+
     private static func trimmed(_ p: String) -> String {
         var p = p.replacingOccurrences(of: "\\", with: "/")
         while p.count > 1, p.hasSuffix("/") { p.removeLast() }

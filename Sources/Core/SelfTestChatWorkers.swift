@@ -78,6 +78,7 @@ extension ChatWorkers {
         func old(_ stay: Int) -> Int { waiting(chat + [item("u2", .user("something else"))], names: names, turns: Self.turns(chat, names: names), busy: false, stay: stay).count }
         check("questions: before they stayed, your next message was the end of them", old(chat.count + 1) == 0 && old(chat.count) == 3)
         let open = waiting(chat, names: names, turns: Self.turns(chat, names: names), busy: false)
+        check("questions: the newest at the top, one message's in their order", newestFirst(open).map(\.text) == ["Which of the two?", "OK to delete the old screen?", "Good. Want me to merge it?"] && newestFirst([]).isEmpty, "\(newestFirst(open).map(\.text))")
         check("questions: what the tool answers", ChatQuestions.reply(["merge it", "the weather"], open) == "Checked off 1 question. None of the open ones is: \"the weather\".\nStill open for the user:\n- Which of the two?\n- OK to delete the old screen?"
               && ChatQuestions.reply(nil, open) == "Checked off 3 questions. None are open now." && ChatQuestions.reply([], nil) == "Noted.", ChatQuestions.reply(["merge it", "the weather"], open))
         check("questions: what it's called with", ChatQuestions.settles(["all": true]) == nil && ChatQuestions.settles(["questions": ["a", " "]]) == ["a"] && ChatQuestions.settles(["questions": "a"]) == ["a"] && ChatQuestions.settles([:]) == [])

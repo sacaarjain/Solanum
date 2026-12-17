@@ -168,15 +168,28 @@ extension ChatCanvas {
         return r.maxY
     }
 
+    /// Dev aid (chat-copy).
+    func devCopy(_ n: Int) {
+        display()
+        guard copyRects.indices.contains(n) else { return FileHandle.standardError.write("chat-copy: \(copyRects.count) with a button\n".data(using: .utf8)!) }
+        pointerPoint = NSPoint(x: copyRects[n].midX, y: copyRects[n].midY)
+        redrawAll()
+        display()
+        hits.last { $0.id.hasPrefix("copy.") }?.action()
+        let pb = AgentChats.clipboard
+        FileHandle.standardError.write("chat-copy: text=\((pb.string(forType: .string) ?? "-").debugDescription)\nchat-copy: html=\((pb.string(forType: .html) ?? "-").debugDescription)\n".data(using: .utf8)!)
+    }
+
     /// A code block or table drawn at `r`: with the pointer over it (or just copied), a Copy button at its top right.
-    func copyable(_ r: NSRect, text: String, table: Bool) {
+    /// `above`: just over it instead, as for one with no box of its own. `html`: what apps that take it paste instead.
+    func copyable(_ r: NSRect, text: String, table: Bool, above: Bool = false, html: String? = nil) {
         let key = "copy.\(Int(r.minY)).\(text.hashValue)"
         let justCopied = copied.map { $0.key == key && Date().timeIntervalSince($0.at) < 1.2 } ?? false
         let label = justCopied ? "Copied" : table ? "Copy table" : "Copy"
         let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         let pw = PageCanvas.textWidth(label, font) + (justCopied ? 34 : 20)
         // Inside a code block's top right; a table's, just above it (it has no box of its own).
-        let pill = table ? NSRect(x: r.maxX - pw, y: r.minY - 24, width: pw, height: 20)
+        let pill = table || above ? NSRect(x: r.maxX - pw, y: r.minY - 24, width: pw, height: 20)
                          : NSRect(x: r.maxX - pw - 6, y: r.minY + 6, width: pw, height: 20)
         let area = r.union(pill)
         copyRects.append(area)
@@ -188,7 +201,7 @@ extension ChatCanvas {
         }
         self.text(label, font, justCopied ? th.ansi[2] : th.foreground, x: pill.minX + (justCopied ? 24 : 10), y: pill.minY + 2.5, width: pw)
         hit(pill, key) { [weak self] in
-            Self.copy(text)
+            if let html { Self.copy(text, html: html) } else { Self.copy(text) }
             self?.copied = (key, Date())
             self?.needsDisplay = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { [weak self] in self?.needsDisplay = true }

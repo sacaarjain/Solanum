@@ -25,14 +25,19 @@ final class ChatNeedsYou: PageCanvas {
         asks = list
         own = n
         waits = who
-        if asks.isEmpty { open = false }
+        if asks.isEmpty {
+            open = false
+            stopGlide()
+            shownPart = 0
+        }
         needsDisplay = true
         return true
     }
 
     /// How tall it is in a chat `room` tall: its rows are no more than about half of that.
     func height(in room: CGFloat) -> CGFloat {
-        Self.headH + (open ? CGFloat(min(asks.count, Self.maxRows, max(2, Int(room * 0.45 / Self.rowH)))) * Self.rowH : 0)
+        let rows = CGFloat(min(asks.count, Self.maxRows, max(2, Int(room * 0.45 / Self.rowH)))) * Self.rowH
+        return Self.headH + (shownPart == 1 ? rows : (rows * shownPart).rounded())
     }
 
     private var most: CGFloat { max(0, CGFloat(asks.count) * Self.rowH - (bounds.height - Self.headH)) }
@@ -51,10 +56,66 @@ final class ChatNeedsYou: PageCanvas {
 
     private func toggle() {
         open.toggle()
-        scrolled = 0
+        if open { scrolled = 0 }
+        guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            stopGlide()
+            return reach(open ? 1 : 0)
+        }
+        glideFrom = (shownPart, CACurrentMediaTime())
+        if glide == nil {
+            // (A timer, not the display's link: that stops while the window's covered, and left it open with no height.)
+            let t = Timer(timeInterval: 1 / 120, repeats: true) { [weak self] _ in self?.glideStep() }
+            RunLoop.main.add(t, forMode: .common)
+            glide = t
+        }
+    }
+
+    // Opening, it slides up from its line, quickly, its rows coming in as it goes; closing, back down into it.
+
+    /// How much of its rows shows: 0 folded, 1 open.
+    private var shownPart: CGFloat = 0
+    private var glide: Timer?
+    private var glideFrom: (part: CGFloat, at: CFTimeInterval) = (0, 0)
+    private static let glideTime: CFTimeInterval = 0.19
+    var gliding: Bool { glide != nil }
+
+    /// Dev aid (headless): when each frame of it was drawn and how tall it was.
+    private var devFrames: [(CFTimeInterval, CGFloat)] = []
+
+    private func glideStep() {
+        defer {
+            if Headless.active {
+                let before = CACurrentMediaTime()
+                chat?.layoutSubtreeIfNeeded()
+                devFrames.append((CACurrentMediaTime() - before, frame.height))
+                if !gliding {
+                    FileHandle.standardError.write("needs-glide: \(devFrames.count) frames, layout ms \(devFrames.map { String(format: "%.1f", $0.0 * 1000) }) heights \(devFrames.map { Int($0.1) }) bottom=\(chat?.canvas.isNearBottom ?? false)\n".data(using: .utf8)!)
+                    devFrames = []
+                }
+            }
+        }
+        let t = min(1, max(0, (CACurrentMediaTime() - glideFrom.at) / Self.glideTime)), to: CGFloat = open ? 1 : 0
+        if t >= 1 { stopGlide() }
+        reach(t >= 1 ? to : glideFrom.part + (to - glideFrom.part) * CGFloat(1 - pow(1 - t, 3)))
+    }
+
+    private func reach(_ part: CGFloat) {
+        shownPart = part
         needsDisplay = true
         chat?.needsLayout = true
         chat?.needsDisplay = true
+    }
+
+    private func stopGlide() {
+        glide?.invalidate()
+        glide = nil
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window == nil, gliding else { return }
+        stopGlide()
+        shownPart = open ? 1 : 0
     }
 
     override func tip(for id: String) -> String? {
@@ -85,7 +146,7 @@ final class ChatNeedsYou: PageCanvas {
             text("Clear all", Self.font, hover == "need.clear" ? th.foreground : th.accent, x: r.maxX - 40 - w, y: r.minY + 9, width: w)
             hit(NSRect(x: r.maxX - 46 - w, y: r.minY, width: w + 12, height: Self.headH), "need.clear") { [weak self] in self?.chat?.controller?.dismiss(own) }
         }
-        if open { rows(NSRect(x: r.minX, y: r.minY + Self.headH, width: r.width, height: r.height - Self.headH)) }
+        if shownPart > 0 { rows(NSRect(x: r.minX, y: r.minY + Self.headH, width: r.width, height: r.height - Self.headH)) }
         stroke(r, th.foreground.withAlphaComponent(0.14), radius: 12)
         return bounds.height
     }
@@ -95,6 +156,7 @@ final class ChatNeedsYou: PageCanvas {
         ctx.saveGState()
         NSBezierPath(roundedRect: bounds, xRadius: 12, yRadius: 12).addClip()
         ctx.clip(to: part)
+        ctx.setAlpha(min(1, shownPart * 1.4))
         for (i, a) in asks.enumerated() {
             let r = NSRect(x: part.minX, y: part.minY + CGFloat(i) * Self.rowH - scrolled, width: part.width, height: Self.rowH)
             let seen = r.intersection(part)
@@ -120,7 +182,7 @@ final class ChatNeedsYou: PageCanvas {
             }
             text(Self.line(a.text), Self.textFont, th.foreground, x: x, y: r.minY + 8.5, width: right - x)
         }
-        if most > 0 {
+        if most > 0, !gliding {
             // More than show: where its rows are.
             let knob = max(20, part.height * part.height / (part.height + most))
             fill(NSRect(x: part.maxX - 5, y: part.minY + 2 + (part.height - 4 - knob) * scrolled / most, width: 3, height: knob), th.foreground.withAlphaComponent(0.25), radius: 1.5)
@@ -184,7 +246,7 @@ extension ChatController {
             }
         }
         asks.removeAll { dismissed.contains($0.id) }
-        view.setNeeds(asks)
+        view.setNeeds(ChatWorkers.newestFirst(asks))
     }
 }
 
