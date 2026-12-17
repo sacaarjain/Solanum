@@ -3513,45 +3513,42 @@ final class ChatCanvas: PageCanvas {
                         y += 24
                     }
                 }
-                // Only what's about it, here: after its other buttons, whether or not it's still around. Where there's no room for
-                // its name, it's without it.
+                // Its buttons, the last but Discard showing only what's about it, here, whether or not it's still around.
                 let filters = look.colors[wk.name] != nil, name = wk.name
-                func filterButton(_ x0: CGFloat, before rest: CGFloat = 0) -> CGFloat {
-                    guard filters else { return 0 }
-                    let long = ChatFocus.filterTo(name, shown: focus == name, short: false)
-                    let short = PageCanvas.textWidth(long, .systemFont(ofSize: 12, weight: .semibold)) + 24 > tx0 + room - x0 - rest
-                    return button(ChatFocus.filterTo(name, shown: focus == name, short: short), id: "filter." + name, x: x0, y: y, height: 28, style: .secondary) { [weak self] in
-                        self?.chat?.focus(on: self?.focus == name ? nil : name)
-                    } + 8
-                }
-                if let c {
-                    if let state {
-                        if draw {
-                            let sw = text(state, Self.smallFont, th.foreground, x: tx0, y: y + 5, width: room)
-                            _ = filterButton(tx0 + sw + 14)
-                        }
-                        y += filters ? 36 : 28
-                    } else if c.liveWorkers.contains(wk.name) {
-                        if draw {
-                            var bx = tx0
-                            if wk.branch != nil, wk.commits > 0, wk.mergeable {
-                                bx += button("Merge into " + (wk.into ?? "your branch"), id: "merge." + name, x: bx, y: y, height: 28, style: .primary) { [weak c] in c?.act(.merge, on: name) } + 8
-                            }
-                            bx += button("Diff", id: "diff." + name, x: bx, y: y, height: 28, style: .secondary) { [weak c] in c?.act(.diff, on: name) } + 8
-                            bx += button(ChatFocus.openWorker, id: "thread." + name, x: bx, y: y, height: 28, style: .secondary) { [weak c] in c?.openThread(name) } + 8
-                            let discard = wk.branch == nil ? 0 : PageCanvas.textWidth("Discard", .systemFont(ofSize: 12, weight: .semibold)) + 32
-                            bx += filterButton(bx, before: discard)
-                            if wk.branch != nil {
-                                let armed = c.arming == name
-                                button(armed ? "Discard its work?" : "Discard", id: "discard." + name, x: bx, y: y, height: 28, style: armed ? .danger : .plain) { [weak c] in c?.act(.discard, on: name) }
-                            }
-                        }
-                        y += 36
-                    } else if filters {
-                        if draw { _ = filterButton(tx0) }
-                        y += 36
+                var buttons: [(title: String, id: String, style: ButtonStyle, action: () -> Void)] = []
+                if let c, state == nil, c.liveWorkers.contains(name) {
+                    if wk.branch != nil, wk.commits > 0, wk.mergeable {
+                        buttons.append(("Merge into " + (wk.into ?? "your branch"), "merge." + name, .primary, { [weak c] in c?.act(.merge, on: name) }))
+                    }
+                    buttons.append(("Diff", "diff." + name, .secondary, { [weak c] in c?.act(.diff, on: name) }))
+                    buttons.append((ChatFocus.openWorker, "thread." + name, .secondary, { [weak c] in c?.openThread(name) }))
+                    if wk.branch != nil {
+                        let armed = c.arming == name
+                        buttons.append((armed ? "Discard its work?" : "Discard", "discard." + name, armed ? .danger : .plain, { [weak c] in c?.act(.discard, on: name) }))
                     }
                 }
+                func width(_ title: String) -> CGFloat { PageCanvas.textWidth(title, .systemFont(ofSize: 12, weight: .semibold)) + 24 }
+                var bx = tx0
+                if let state, c != nil {
+                    let sw = PageCanvas.textWidth(state, Self.smallFont)
+                    if draw { text(state, Self.smallFont, th.foreground, x: tx0, y: y + (filters ? 5 : 4), width: room) }
+                    bx += filters ? min(sw, room) + 14 : 0
+                }
+                if c != nil, filters {
+                    // Without its name where there's no room for that.
+                    let long = ChatFocus.filterTo(name, shown: focus == name, short: false)
+                    let short = buttons.reduce(bx - tx0 + width(long)) { $0 + width($1.title) + 8 } > room
+                    buttons.insert((ChatFocus.filterTo(name, shown: focus == name, short: short), "filter." + name, .secondary, { [weak self] in
+                        self?.chat?.focus(on: self?.focus == name ? nil : name)
+                    }), at: wk.branch != nil && !buttons.isEmpty ? buttons.count - 1 : buttons.count)
+                }
+                for b in buttons {
+                    // On another line when that's still too much.
+                    if bx > tx0, bx + width(b.title) > tx0 + room { bx = tx0; y += 34 }
+                    if draw { button(b.title, id: b.id, x: bx, y: y, height: 28, style: b.style, action: b.action) }
+                    bx += width(b.title) + 8
+                }
+                if !buttons.isEmpty { y += 36 } else if state != nil, c != nil { y += 28 }
                 y += 4
                 if draw, !alone { threadBar(wk.name, sectionTop + 10, y) }
                 if draw, !wk.summary.isEmpty {

@@ -42,10 +42,33 @@ struct WorkerNames: Equatable {
     private(set) var names: [String]
     /// The characters a name can start with: most text has none to look at further.
     private let starts: Set<Character>
+    /// Each as bytes, and the bytes one can start with.
+    private let bytes: [[UInt8]]
+    private let firstBytes: [Bool]
 
     init(_ list: [String]) {
         names = Set(list.filter { !$0.isEmpty }).sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
         starts = Set(names.compactMap(\.first))
+        bytes = names.map { Array($0.utf8) }
+        var firsts = [Bool](repeating: false, count: 256)
+        for b in bytes { firsts[Int(b[0])] = true }
+        firstBytes = firsts
+    }
+
+    /// Whether any of them may be in a text: its letters are there, whole name or not.
+    func maybe(in text: String) -> Bool {
+        guard !names.isEmpty else { return false }
+        var t = text
+        return t.withUTF8 { u in
+            for i in 0..<u.count where firstBytes[Int(u[i])] {
+                for b in bytes where b.count <= u.count - i {
+                    var k = 1
+                    while k < b.count, u[i + k] == b[k] { k += 1 }
+                    if k == b.count { return true }
+                }
+            }
+            return false
+        }
     }
 
     var isEmpty: Bool { names.isEmpty }
@@ -67,7 +90,8 @@ struct WorkerNames: Equatable {
     /// file ("docs.md"), but in its branch ("solanum/fix-login"). One with no hyphen is likely an everyday word, so it
     /// counts only at the block's start, in bold or code, or in quotes.
     func mentions(in pieces: [Piece]) -> [Mention] {
-        guard !names.isEmpty else { return [] }
+        // Most text has none of them, which is quicker to see than to go through it a character at a time.
+        guard !names.isEmpty, pieces.contains(where: { maybe(in: $0.text) }) else { return [] }
         var out: [Mention] = []
         var atStart = true
         for (p, piece) in pieces.enumerated() {

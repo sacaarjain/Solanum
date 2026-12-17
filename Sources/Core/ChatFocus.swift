@@ -317,8 +317,3 @@ struct ChatFilterRow: Equatable {
         return scroll
     }
 }
-
-extension WorkerNames {
-    /// Whether any of them may be in a text: most have none, and needn't be gone through.
-    func maybe(in text: String) -> Bool { names.contains { text.contains($0) } }
-}

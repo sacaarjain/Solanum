@@ -32,7 +32,7 @@ extension ChatCanvas {
     /// of the last words before it.
     private func replyRect(_ s: ReplySpot) -> NSRect {
         let w = PageCanvas.textWidth("Reply", Self.smallReplyFont) + 32
-        return NSRect(x: s.rect.maxX - w, y: s.rect.minY - 17.5, width: w, height: 17)
+        return NSRect(x: s.rect.maxX - w, y: s.rect.minY - 16.5, width: w, height: 16)
     }
 
     /// The pointer moved: whose message it's over, with only the button's place drawn again when that changes.
