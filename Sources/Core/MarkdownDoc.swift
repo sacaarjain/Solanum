@@ -28,6 +28,13 @@ enum MarkdownDoc {
     }
 
     static func parse(_ text: String) -> [Block] {
+        var quotes: [[String]] = []
+        return parse(text, quotes: &quotes)
+    }
+
+    /// The same, with each quote's own lines (without their ">") in `quotes`, in order: the chat keeps them as they're broken,
+    /// and draws a list or code in one as such.
+    static func parse(_ text: String, quotes: inout [[String]]) -> [Block] {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\t", with: "    ")
             .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var blocks: [Block] = []
@@ -104,10 +111,12 @@ enum MarkdownDoc {
                 flush()
                 var quoted: [String] = []
                 while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(">") {
-                    quoted.append(String(lines[i].trimmingCharacters(in: .whitespaces).dropFirst()).trimmingCharacters(in: .whitespaces))
+                    let inner = lines[i].trimmingCharacters(in: .whitespaces).dropFirst()
+                    quoted.append(String(inner.hasPrefix(" ") ? inner.dropFirst() : inner))
                     i += 1
                 }
-                blocks.append(.quote(inline(quoted.joined(separator: " "))))
+                quotes.append(quoted)
+                blocks.append(.quote(inline(quoted.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " "))))
                 continue
             }
             // Tables: a header row, then a row of dashes.
@@ -147,6 +156,37 @@ enum MarkdownDoc {
         }
         flush()
         return blocks
+    }
+
+    /// Whether a quote's lines are only words: no list, heading, code, table or paragraphs apart.
+    static func isPlain(_ quoted: [String]) -> Bool {
+        !quoted.contains { q in
+            let t = q.trimmingCharacters(in: .whitespaces)
+            return t.isEmpty || t.hasPrefix("#") || t.hasPrefix(">") || t.hasPrefix("|") || t.hasPrefix("```") || listMarker(t) != nil
+        }
+    }
+
+    /// A quote's lines as plain text, to copy: without their marks, and a heading without its #s.
+    static func plainText(_ quoted: [String]) -> String {
+        quoted.map { q in
+            let head = q.prefix { $0 == "#" }.count
+            return inline(head > 0 && q.dropFirst(head).hasPrefix(" ") ? String(q.dropFirst(head + 1)) : q).map(\.text).joined()
+        }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Spans as the Markdown they came from, near enough: a table's cells, to copy it.
+    static func source(_ spans: [Span]) -> String {
+        spans.map { s in
+            switch s.style {
+            case .plain: return s.text
+            case .bold: return "**\(s.text)**"
+            case .italic: return "*\(s.text)*"
+            case .boldItalic: return "***\(s.text)***"
+            case .code: return "`\(s.text)`"
+            case .strike: return "~~\(s.text)~~"
+            case .link(let to): return to == s.text ? s.text : "[\(s.text)](\(to))"
+            }
+        }.joined()
     }
 
     private static func isBlockStart(_ line: String) -> Bool {

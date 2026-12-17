@@ -13,9 +13,11 @@ final class PretendClaude {
     var answered = false
     var queue: [String] = []
     var box = ""
-    /// Its side question's panel: what's been asked and answered, and how many of the last answer's lines are above it.
+    /// Its side question's panel: what's been asked and answered, and how many of its lines are above what it shows.
     var side: [(question: String, answer: String?)]?
     var sideAbove = 0
+    /// The panel doesn't move when it's paged.
+    var sideStuck = false
     /// What it answers the next side question with; nil, it's still answering.
     var sideAnswer: String?
     private(set) var escs = 0
@@ -23,7 +25,7 @@ final class PretendClaude {
     private(set) var rewinds = 0
     private(set) var sent: [String] = []
     private var seen = 0, ids = 0, pictures = 0, last: (id: String, text: String)?
-    static let panelLines = 6
+    static let panelLines = 8
 
     init(_ chat: ChatController, file: String) {
         self.chat = chat
@@ -73,11 +75,13 @@ final class PretendClaude {
         if side != nil {
             switch k {
             case "\u{1b}", "\u{18}x": side = nil
-            case "\u{1b}[5~": sideAbove = max(0, sideAbove - Self.panelLines)
-            case "\u{1b}[6~": sideAbove += Self.panelLines
+            case "\u{1b}[5~": if !sideStuck { sideAbove = max(0, sideAbove - Self.panelLines) }
+            case "\u{1b}[6~": if !sideStuck { sideAbove = min(sideAbove + Self.panelLines, max(0, sideLines.count - Self.panelLines)) }
             case "\r":
+                let before = sideLines.count
                 side?.append((box, sideAnswer))
-                (box, sideAbove) = ("", 0)
+                // It shows the new one from its question.
+                (box, sideAbove) = ("", min(before + 1, max(0, sideLines.count - Self.panelLines)))
             default: box += k
             }
             return
@@ -127,25 +131,25 @@ final class PretendClaude {
         }
     }
 
+    /// All the panel has, its questions and answers.
+    private var sideLines: [String] {
+        (side ?? []).enumerated().flatMap { i, e -> [String] in
+            (i > 0 ? [""] : []) + [" \u{276F} " + e.question, ""]
+                + (e.answer.map { $0.components(separatedBy: "\n").enumerated().map { ($0.offset == 0 ? " \u{23FA} " : "   ") + $0.element } } ?? [" \u{2736} Answering\u{2026}"])
+        }
+    }
+
     private func show() {
         let rule = String(repeating: "\u{2500}", count: 60)
         var rows = ["\u{25CF} Looking at it.", ""]
         // (No busy line while it writes its answer, as the real one's: only its title still turns.)
         if working, !answered { rows += ["\u{273B} Sketching\u{2026} (9s \u{00B7} esc to interrupt)", ""] }
         if let side {
-            var lines: [String] = []
-            for (i, e) in side.enumerated() {
-                lines += [" \u{276F} " + e.question, ""]
-                let answer = (e.answer ?? "").components(separatedBy: "\n")
-                if e.answer == nil { lines.append(" \u{2736} Answering\u{2026}") }
-                else if i < side.count - 1 || answer.count <= Self.panelLines { lines += answer.enumerated().map { ($0.offset == 0 ? " \u{23FA} " : "   ") + $0.element } }
-                else {
-                    let above = min(sideAbove, answer.count - Self.panelLines), below = answer.count - above - Self.panelLines
-                    if above > 0 { lines = [] }
-                    lines += answer[above..<(above + Self.panelLines)].enumerated().map { ($0.offset + above == 0 ? " \u{23FA} " : "   ") + $0.element }
-                    lines.append(" " + (above > 0 && below > 0 ? "\u{2191} \(above) \u{00B7} \u{2193} \(below) more" : above > 0 ? "\u{2191} \(above) more" : "\u{2193} \(below) more"))
-                }
-                if i < side.count - 1 { lines.append("") }
+            var lines = sideLines
+            if lines.count > Self.panelLines {
+                let above = min(sideAbove, lines.count - Self.panelLines), below = lines.count - above - Self.panelLines
+                lines = Array(lines[above..<(above + Self.panelLines)])
+                lines.append(" " + (above > 0 && below > 0 ? "\u{2191} \(above) \u{00B7} \u{2193} \(below) more" : above > 0 ? "\u{2191} \(above) more" : "\u{2193} \(below) more"))
             }
             lines += [" " + rule, " \u{276F} " + box, "   " + (side.last?.answer == nil ? "esc to stop" : "esc to go back \u{00B7} ctrl+x c/f/s to copy/fork/send") + " \u{00B7} ctrl+x x to close"]
             rows += ["\u{256D}" + rule + "\u{2715}\u{2500}\u{256E}"] + lines.map { "\u{2502}" + $0 + "  \u{2502}" }
@@ -172,7 +176,7 @@ func chatStopWindowTest(window: TerminalWindow, pane chatPane: @escaping () -> T
     let file = NSTemporaryDirectory() + "solanum-chat-stop-\(ProcessInfo.processInfo.processIdentifier).jsonl"
     let checkout = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let picture = checkout.appendingPathComponent("Support").appendingPathComponent("QuantumMoon.png").path
-    var before: String?, stoppingShown = false, mark = 0, since = Date(), said = ""
+    var before: String?, stoppingShown = false, mark = 0, mark2 = 0, since = Date(), said = ""
     func step(_ name: String, _ action: @escaping () -> Void = {}, done: @escaping () -> Bool) {
         steps.append(("chat stop: " + name, {
             since = Date()
@@ -357,27 +361,43 @@ func chatStopWindowTest(window: TerminalWindow, pane chatPane: @escaping () -> T
             claude.sideAnswer = nil
             send("/btw what does `AgentStop` do?")
         }
-        return chat.side?.exchanges == [ChatSide.Exchange(question: "what does `AgentStop` do?", asking: true)] && words("side").contains("Answering\u{2026}")
+        return chat.side?.exchanges == [ChatSide.Exchange(question: "what does `AgentStop` do?", asking: true)] && hit("side.prev") == nil && hit("side.next") == nil && words("side").contains("Answering\u{2026}")
             && chat.opening == nil && chat.question == nil && chat.page == nil && chat.screenMenu == nil && hit("side.close") != nil && chat.pending.isEmpty
     })
     step("its answer", { claude.side?[0].answer = "It says when to press Esc, and when Claude has stopped." }, done: {
         chat.side?.exchanges.first?.answer == "It says when to press Esc, and when Claude has stopped." && hit("side.up") == nil && hit("side.down") == nil && snapshot("chat-btw")
     })
-    step("what's typed asks it another, longer than its panel", {
+    step("what's typed asks it another, longer than its panel: it's read whole, without a button", {
         claude.sideAnswer = (1...20).map { "- step \($0) of it" }.joined(separator: "\n")
         send("and each step?")
     }, done: {
-        chat.side?.exchanges.last?.question == "and each step?" && chat.side?.below == 14 && chat.input.isEmpty && chat.pending.isEmpty && !has("and each step?")
-            && words("side").contains("14 more lines") && hit("side.down") != nil && hit("side.up") == nil && snapshot("chat-btw-long")
+        chat.side?.exchanges.last?.question == "and each step?" && chat.side?.loading == false && chat.side?.above == 0 && chat.side?.below == 0 && chat.input.isEmpty && chat.pending.isEmpty
+            && !has("and each step?") && words("side").contains { $0.contains("20") } && !words("side").contains { $0.contains("more line") || $0 == "Earlier" } && words("side").contains("2 of 2")
+            && hit("side.down") == nil && hit("side.up") == nil && hit("side.prev") != nil && hit("side.next") == nil && snapshot("chat-btw-long")
     })
-    step("its buttons go through it", { click("side.down") }, done: { chat.side?.above == 6 && chat.side?.below == 8 && hit("side.up") != nil && hit("side.down") != nil && snapshot("chat-btw-scrolled") })
-    step("and back", { click("side.up") }, done: { chat.side?.above == 0 && chat.side?.below == 14 })
+    step("its arrow goes to the question before", { click("side.prev") }, done: {
+        chat.sideShown == 0 && words("side").contains("1 of 2") && words("side").contains { $0.hasPrefix("when ") } && hit("side.prev") == nil && hit("side.next") != nil && snapshot("chat-btw-before")
+    })
+    step("and \u{2192} in the empty box to the one after", { press(0x27) }, done: { chat.sideShown == 1 && words("side").contains("2 of 2") && chat.input.isEmpty })
     step("all of it once the transcript has it", {
         claude.side?[1].answer = (1...20).map { "- step \($0) of it" }.joined(separator: "\n")
         claude.keepSide()
     }, done: {
         chat.side?.exchanges.last?.whole == true && chat.side?.below == 0 && chat.side?.exchanges.count == 2 && words("side").contains { $0.contains("20") } && hit("side.down") == nil
     })
+    step("one that can't be read through has arrows, not words", {
+        claude.sideStuck = true
+        claude.sideAnswer = (1...30).map { "- part \($0) of it" }.joined(separator: "\n")
+        send("and in parts?")
+    }, done: {
+        chat.side?.loading == false && (chat.side?.above ?? 0) > 0 && (chat.side?.below ?? 0) > 0 && hit("side.up") != nil && hit("side.down") != nil
+            && !words("side").contains { $0.contains("more line") || $0 == "Earlier" } && snapshot("chat-btw-stuck")
+    })
+    step("which go through it", {
+        claude.sideStuck = false
+        mark2 = chat.side?.above ?? 0
+        click("side.down")
+    }, done: { (chat.side?.above ?? 0) > mark2 || chat.side?.loading == true || chat.side?.above == 0 })
     step("Esc closes it, and Claude goes on", { press(Win.VK_ESCAPE) }, done: {
         chat.side == nil && claude.side == nil && claude.escs == mark && claude.working && chat.stopping == nil && Date().timeIntervalSince(since) > 0.6 && chat.busy != nil
     })

@@ -214,11 +214,12 @@ func chatWorkersWindowTest(window: TerminalWindow, pane chatPane: @escaping () -
         chat.refreshNeeds()
     }, done: {
         window.redrawNowForTest()
-        let last = chat.needs.asks.last
-        return tell("\(chat.needs.asks.count) waiting, the last \(last.map { "\($0.kind) \($0.worker ?? "-"): \($0.text)" } ?? "-")")
+        // (The newest at the top.)
+        let last = chat.needs.asks.first
+        return tell("\(chat.needs.asks.count) waiting, the first \(last.map { "\($0.kind) \($0.worker ?? "-"): \($0.text)" } ?? "-")")
             && chat.needs.asks.count == 4 && last?.kind == .worker && last?.worker == "bump-deps" && last?.text == "Which registry should the packages come from?"
     })
-    step("a click on its row goes to its tab", { if let r = hit("need.3") { window.click(UIRect(x: r.x, y: r.y, width: r.width / 2, height: r.height)) } },
+    step("a click on its row goes to its tab", { if let r = hit("need.0") { window.click(UIRect(x: r.x, y: r.y, width: r.width / 2, height: r.height)) } },
          done: { stopped != nil && window.activePane === stopped })
     step("(back to the Lead's, the worker's closed)", {
         project?.workers.first { $0.name == "bump-deps" }?.pane = nil

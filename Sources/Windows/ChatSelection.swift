@@ -19,6 +19,10 @@ struct ChatPlaced {
     var user = false
     /// Whose each stretch of it is, from its top (the line at the chat's left edge).
     var threads: [ChatThread] = []
+    /// Where each block of the Lead's words that shows is.
+    var parts: [ChatPart] = []
+    /// Only some of it shows (the chat's on one worker).
+    var partial = false
     /// Coming in: how much lower than its place it's drawn, and how faded.
     var shift: Float = 0
     var opacity: Float = 1
@@ -145,11 +149,23 @@ extension ChatController {
 
     /// What's selected in the conversation, as text: its lines as drawn, a blank line between messages.
     var selectedConversationText: String? {
-        guard let sel = selectionRange, let paint = paintForInput else { return nil }
+        guard let sel = selectionRange else { return nil }
+        return said(in: placedPieces) { covered($0, in: $1.id, sel) }
+    }
+
+    /// What a reply to one of the Lead's messages quotes: all of it, or with some of it left out, what shows.
+    func saidInReply(_ p: ChatPlaced) -> String? {
+        guard case .assistant(let t)? = items.first(where: { $0.id == p.id })?.kind else { return nil }
+        // (Not Claude's mark.)
+        return p.partial ? said(in: [p]) { r, _ in r.op == 0 ? nil : 0..<r.text.count } ?? t : t
+    }
+
+    private func said(in pieces: [ChatPlaced], _ part: (Run, ChatPlaced) -> Range<Int>?) -> String? {
+        guard let paint = paintForInput else { return nil }
         var out = "", lastPiece: String?, lastY: Float?, lastEnd: Float?
-        for p in placedPieces {
+        for p in pieces {
             for r in runs(p, paint) {
-                guard let c = covered(r, in: p.id, sel) else { continue }
+                guard let c = part(r, p) else { continue }
                 if let lp = lastPiece, lp != p.id { out = out.trimmingTrailingSpaces + "\n\n" }
                 else if let ly = lastY, r.y > ly + r.h / 2 { out = out.trimmingTrailingSpaces + "\n" }
                 // Apart on one line (a list's number and its text, a table's cells), so apart in words.
@@ -238,7 +254,7 @@ extension ChatController {
 
     /// Ctrl+↑ (-1) and Ctrl+↓ (1).
     func stepTurn(_ d: Int) {
-        if let next = ChatText.step(turnIDs, from: selectedTurn, by: d) { return reveal(next) }
+        if let next = ChatText.step(focus == nil ? turnIDs : turnIDs.filter(shows), from: selectedTurn, by: d) { return reveal(next) }
         if d > 0, selectedTurn != nil {
             selectedTurn = nil
             scroll(by: -scrollTarget)
@@ -250,7 +266,7 @@ extension ChatController {
     func reveal(_ id: String, unfold: Bool = true) {
         if unfold { collapsedTurns.remove(id) }
         selectedTurn = id
-        if let i = items.firstIndex(where: { $0.id == id }), i < items.count - shownCount { shownCount = items.count - i + 20 }
+        bring(id)
         pendingReveal = id
         invalidate()
     }

@@ -268,7 +268,17 @@ extension Projects {
             text += " Carry on with your own part; their reports come to you (wait_for waits for one)."
             if project.handoff.isEmpty, warm.count + borrowed.count < started.count { text += " (No handoff given: a worker started cold begins from its task alone, and explores what it needs.)" }
             if checkout != nil { text += " When one is done, look at its branch and merge it." }
+            text += "\n" + ProjectTools.namedMessages
             return ProjectTools.reply(text)
+        }
+    }
+
+    /// settle_questions: the call itself, in the transcript, is what takes them off "Needs you" (ChatWorkers.waiting); this
+    /// says what's left.
+    static func settleQuestions(_ req: ProjectTools.Request) -> Data {
+        onMain {
+            guard let pane = caller(req) else { return notInSolanum }
+            return ProjectTools.reply(ChatQuestions.reply(ChatQuestions.settles(req.args), pane.chat.shown ? pane.chat.workers.asks : nil))
         }
     }
 

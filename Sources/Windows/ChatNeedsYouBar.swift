@@ -1,28 +1,43 @@
 import CCanvas
 import Foundation
 
-// "Needs you", over the chat's box, as on the Mac (ChatNeedsYou.swift there): every question still waiting for you, the
-// Lead's (Core's ChatWorkers.waiting) and those of workers stopped on one on their own screens. One line until
-// it's clicked, then a row for each: a click goes to it, and under the pointer a row has Reply and ✕ (not shown again
-// this session). It gives way to the lists and menus that open over the box.
+// "Needs you", over the chat's box, as on the Mac (ChatNeedsYou.swift there): every question still waiting for you, Claude's
+// (Core's ChatWorkers.waiting: each stays until it's settled) and those of workers stopped on one on their own screens, the
+// newest at the top. One line until it's clicked, then it slides open on a row for each: a click goes to it, and under the
+// pointer a row has Reply and ✕ (not shown again); Clear all takes Claude's own off at once. With the chat filtered to a
+// worker, its own come first. It gives way to the lists and menus that open over the box.
 
 /// The bar: what waits (none: it isn't shown), whether it's open, and how far its rows are scrolled.
 struct ChatNeeds {
     var asks: [ChatWorkers.Ask] = []
     /// Each one's text on a line.
     var lines: [String] = []
+    /// How many of them, the first, are the one worker's the chat shows (nil: everyone shows).
+    var own: Int?
+    /// The workers a question waits from or about, for their dots in the header.
+    var waits = Set<String>()
     var open = false
+    /// It's sliding open or shut: how much of its rows showed when that began, and when.
+    var slide: (part: Float, at: Date)?
     var scrolled: Float = 0
     /// Where it was drawn last.
     var rect: UIRect?
 
-    static let headH: Float = 34, rowH: Float = 34, maxRows = 6
+    static let headH: Float = 34, rowH: Float = 34, maxRows = 6, slideTime: TimeInterval = 0.19
+
+    /// How much of its rows shows: 0 folded, 1 open, and between as it slides.
+    var part: Float {
+        let to: Float = open ? 1 : 0
+        guard let slide else { return to }
+        let t = min(1, max(0, Date().timeIntervalSince(slide.at) / Self.slideTime))
+        return slide.part + (to - slide.part) * Float(1 - pow(1 - t, 3))
+    }
 
     /// How tall it is in a chat `room` tall, at a scale: its rows are no more than about half of that.
     func height(in room: Float, _ s: Float) -> Float {
         guard !asks.isEmpty else { return 0 }
-        let fit = max(2, Int(room * 0.45 / (Self.rowH * s))), rows = open ? min(asks.count, Self.maxRows, fit) : 0
-        return ((Self.headH + Float(rows) * Self.rowH) * s).rounded()
+        let fit = max(2, Int(room * 0.45 / (Self.rowH * s))), rows = Float(min(asks.count, Self.maxRows, fit))
+        return ((Self.headH + rows * Self.rowH * part) * s).rounded()
     }
 
     static func line(_ t: String) -> String { t.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ") }
@@ -61,6 +76,7 @@ struct ChatNeeds {
         var asks: [ChatWorkers.Ask]
         var stopped: [Stopped]
         var dismissed: Set<String>
+        var focus: String?
     }
 }
 
@@ -73,15 +89,29 @@ extension ChatController {
         let stopped = stoppedWorkers()
         // One that's gone on: its next question shows, even in the same words.
         for id in dismissed where id.hasPrefix("worker:") && !stopped.contains(where: { id.hasPrefix(ChatNeeds.askID($0.name)) }) { dismissed.remove(id) }
-        let from = ChatNeeds.From(version: itemsVersion, asks: workers.asks, stopped: stopped, dismissed: dismissed)
+        let from = ChatNeeds.From(version: itemsVersion, asks: workers.asks, stopped: stopped, dismissed: dismissed, focus: focus)
         guard from != needsFrom else { return }
         needsFrom = from
         var asks = stopped.isEmpty ? workers.asks : ChatNeeds.adding(stopped, to: workers.asks, items: items)
         asks.removeAll { dismissed.contains($0.id) }
-        guard asks != needs.asks else { return }
+        asks = ChatWorkers.newestFirst(asks)
+        // One worker's first, and whose each is, for the dots in the header.
+        let waits = Set(asks.flatMap { ChatFocus.who($0, items: items, workers) })
+        var own: Int?
+        if let f = focus {
+            let split = ChatFocus.asks(asks, on: f, items: items, workers)
+            asks = split.own + split.others
+            own = split.own.count
+        }
+        guard asks != needs.asks || own != needs.own || waits != needs.waits else { return }
         needs.asks = asks
         needs.lines = asks.map { ChatNeeds.line($0.text) }
-        if asks.isEmpty { needs.open = false }
+        needs.own = own
+        needs.waits = waits
+        if asks.isEmpty {
+            needs.open = false
+            needs.slide = nil
+        }
         invalidate()
     }
 
@@ -104,11 +134,26 @@ extension ChatController {
     }
 
     func dismissNeed(_ i: Int) {
-        guard needs.asks.indices.contains(i) else { return }
-        dismissed.insert(needs.asks[i].id)
-        hover = nil
-        refreshNeeds()
+        if needs.asks.indices.contains(i) { dismiss([needs.asks[i]]) }
+    }
+
+    /// Claude's own questions, which Clear all takes off. (A worker stopped on one waits whatever's closed here.)
+    private var clearable: [ChatWorkers.Ask] { needs.asks.filter { $0.kind == .question } }
+
+    /// Opens it or folds it, sliding: frames are asked for only while it does.
+    private func toggleNeeds() {
+        let part = needs.part, sliding = needs.slide != nil
+        needs.open.toggle()
+        if needs.open { needs.scrolled = 0 }
+        needs.slide = (part, Date())
+        if !sliding { stepNeeds() }
+    }
+
+    private func stepNeeds() {
+        guard let slide = needs.slide else { return }
+        if Date().timeIntervalSince(slide.at) >= ChatNeeds.slideTime { needs.slide = nil }
         invalidate()
+        if needs.slide != nil { later(1.0 / 120) { [weak self] in self?.stepNeeds() } }
     }
 
     // MARK: Drawing
@@ -127,19 +172,24 @@ extension ChatController {
         needs.rect = nil
         guard !needsCovered, let first = needs.lines.first else { return }
         needs.rect = r
-        let s = paint.s, fg = ChatLook.fg, headH = ChatNeeds.headH * s, font = 12.5 * s
+        let s = paint.s, fg = ChatLook.fg, headH = ChatNeeds.headH * s, font = 12.5 * s, none = needs.own == 0
         paint.fill(r, TerminalPalette.isDark ? 0x000000 : fg, TerminalPalette.isDark ? 0.28 : 0.04, radius: 12 * s)
         // Its line: how many, the first one's text while it's folded, and which way it opens.
         if hover == "need.toggle", !needs.open { paint.fill(r, fg, 0.05, radius: 12 * s) }
-        paint.fill(UIRect(x: r.x + 13 * s, y: r.y + headH / 2 - 4 * s, width: 8 * s, height: 8 * s), AgentStatus.waiting.rgb, 1, radius: 4 * s)
-        let n = needs.asks.count, title = n == 1 ? "1 needs you" : "\(n) need you", tw = paint.width(title, pixels: font, flags: 1)
+        paint.fill(UIRect(x: r.x + 13 * s, y: r.y + headH / 2 - 4 * s, width: 8 * s, height: 8 * s), none ? ChatLook.dim : AgentStatus.waiting.rgb, none ? 0.5 : 1, radius: 4 * s)
+        let said = ChatFocus.needs(needs.asks.count, own: needs.own), title = said.said, tw = paint.width(title, pixels: font, flags: 1)
         var x = r.x + 31 * s
-        paint.label(title, UIRect(x: x, y: r.y, width: min(tw + 2, r.width - 60 * s), height: headH), pixels: font, flags: 1, color: fg, alpha: 0.92)
+        paint.label(title, UIRect(x: x, y: r.y, width: min(tw + 2, r.width - 60 * s), height: headH), pixels: font, flags: 1, color: fg, alpha: none ? 0.6 : 0.92)
         x += tw + 9 * s
-        if !needs.open { paint.label(first, UIRect(x: x, y: r.y, width: max(0, r.maxX - 36 * s - x), height: headH), pixels: font, color: ChatLook.dim) }
+        if let t = said.more ?? (needs.open ? nil : first) { paint.label(t, UIRect(x: x, y: r.y, width: max(0, r.maxX - 36 * s - x), height: headH), pixels: font, color: ChatLook.dim) }
         paint.icon(needs.open ? 0xE70D : 0xE70E, UIRect(x: r.maxX - 28 * s, y: r.y, width: 16 * s, height: headH), pixels: 9 * s, color: ChatLook.dim)
         hits.append(("need.toggle", UIRect(x: r.x, y: r.y, width: r.width, height: headH)))
-        if needs.open { drawNeedRows(paint, in: UIRect(x: r.x, y: r.y + headH, width: r.width, height: r.height - headH), of: r) }
+        if needs.open, clearable.count > 1 {
+            let w = paint.width("Clear all", pixels: font)
+            paint.label("Clear all", UIRect(x: r.maxX - 40 * s - w, y: r.y, width: w + 2, height: headH), pixels: font, color: hover == "need.clear" ? fg : TerminalPalette.accent)
+            hits.append(("need.clear", UIRect(x: r.maxX - 46 * s - w, y: r.y, width: w + 12 * s, height: headH)))
+        }
+        if r.height > headH { drawNeedRows(paint, in: UIRect(x: r.x, y: r.y + headH, width: r.width, height: r.height - headH), of: r) }
         paint.stroke(r, fg, 0.14, radius: 12 * s)
     }
 
@@ -150,6 +200,9 @@ extension ChatController {
         needs.scrolled = min(max(0, needs.scrolled), most)
         let look = workerLook()
         sol_canvas_push_clip(paint.canvas.raw, part.x, part.y, part.width, part.height)
+        // They come in as it opens.
+        let sliding = needs.slide != nil
+        if sliding { sol_canvas_push_opacity(paint.canvas.raw, min(1, needs.part * 1.4)) }
         for (i, a) in needs.asks.enumerated() {
             let r = UIRect(x: part.x, y: part.y + Float(i) * rowH - needs.scrolled, width: part.width, height: rowH)
             let top = max(r.y, part.y), foot = min(r.maxY, part.maxY)
@@ -184,19 +237,20 @@ extension ChatController {
                 let high = ChatPaint.chipHeight(tag: true) * s, w = min(paint.chipWidth(name, tag: true), r.width * 0.45)
                 paint.chip(name, rgb, UIRect(x: x, y: r.y + (rowH - high) / 2, width: w, height: high), tag: true, gone: look.gone[name] != nil)
                 x += w + 9 * s
-            } else {
+            } else if a.worker != nil || !workers.names.isEmpty {
                 let who = a.worker ?? "Lead", w = min(paint.width(who, pixels: font), r.width * 0.4)
                 paint.label(who, UIRect(x: x, y: r.y, width: w + 2, height: rowH), pixels: font, color: fg, alpha: 0.85)
                 x += w + 9 * s
             }
             paint.label(needs.lines[i], UIRect(x: x, y: r.y, width: max(0, right - x), height: rowH), pixels: 13 * s, color: fg)
         }
-        if most > 0 {
+        if most > 0, !sliding {
             // More than show: where its rows are.
             let knob = max(20 * s, part.height * part.height / (part.height + most))
             let y = part.y + 2 * s + (part.height - 4 * s - knob) * needs.scrolled / most
             paint.fill(UIRect(x: part.maxX - 5 * s, y: y, width: 3 * s, height: knob), fg, 0.25, radius: 1.5 * s)
         }
+        if sliding { sol_canvas_pop_opacity(paint.canvas.raw) }
         sol_canvas_pop_clip(paint.canvas.raw)
     }
 
@@ -207,8 +261,9 @@ extension ChatController {
         guard id.hasPrefix("need.") else { return false }
         func row(_ prefix: String) -> Int? { id.hasPrefix(prefix) ? Int(id.dropFirst(prefix.count)) : nil }
         if id == "need.toggle" {
-            needs.open.toggle()
-            needs.scrolled = 0
+            toggleNeeds()
+        } else if id == "need.clear" {
+            dismiss(clearable)
         } else if let i = row("need.close.") {
             dismissNeed(i)
         } else if let i = row("need.reply."), needs.asks.indices.contains(i) {
@@ -236,9 +291,11 @@ extension ChatController {
             return
         }
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        // Another worker's shows with everyone's.
+        if let f = focus, !ChatFocus.who(a, items: items, workers).contains(f) { focus(on: nil) }
         // Under a folded message of yours, or among earlier ones: shown first.
         if let of = items[..<i].last(where: { if case .user = $0.kind { return true } else { return false } }) { collapsedTurns.remove(of.id) }
-        if i < items.count - shownCount { shownCount = items.count - i + 20 }
+        bring(id)
         pendingShow = (id, a.text)
         let at = Date()
         flashedItem = (id, at)

@@ -63,6 +63,16 @@ extension CoreSelfTest {
         check("markdown: quotes",
               parse("> a\n>b\ncontinued") == [.quote(plain("a b")), .paragraph(plain("continued"))]
               && parse("> # not a heading") == [.quote(plain("# not a heading"))])
+        var quoted: [[String]] = []
+        _ = MarkdownDoc.parse("> Hi **all**,\n>\n> - one\n>   more\n\ntext\n\n> # Last `x`", quotes: &quoted)
+        check("markdown: a quote's own lines", quoted == [["Hi **all**,", "", "- one", "  more"], ["# Last `x`"]] && !MarkdownDoc.isPlain(quoted[0]) && !MarkdownDoc.isPlain(quoted[1]) && MarkdownDoc.isPlain(["a", "b *c*"]), "\(quoted)")
+        check("markdown: a quote as plain text", MarkdownDoc.plainText(quoted[0]) == "Hi all,\n\n- one\n  more" && MarkdownDoc.plainText(quoted[1]) == "Last x", MarkdownDoc.plainText(quoted[0]).debugDescription)
+        let html = MarkdownHTML.render(quoted[0].joined(separator: "\n"))
+        check("markdown: and as HTML", html.contains("<strong>all</strong>") && html.contains("<li>one") && MarkdownHTML.isMarkdown(path: "/a/b.MD") && !MarkdownHTML.isMarkdown(path: "/a.md/b") && !MarkdownHTML.isMarkdown(path: ".md"), html)
+        // Text that starts past something on its first line (the chip in the chat's box).
+        func lines(_ t: String, _ first: Float) -> [String] { ChatText.wrap(t, width: 10, first: first) { Float($0.count) }.map { String(Array(t)[$0.start..<$0.end]) } }
+        check("wrap: a first line partly taken", lines("ab cd efgh ij", 6) == ["ab ", "cd efgh ij"] && lines("ab cd efgh ij", 0) == ["ab cd efgh ", "ij"] && lines("", 6) == [""]
+              && lines("abcdefghijklmn", 6) == ["abcd", "efghijklmn"] && lines("ab\nabcdefghij", 6) == ["ab", "abcdefghij"], "\(lines("ab cd efgh ij", 6)) \(lines("abcdefghijklmn", 6))")
 
         // Tables: outer pipes are optional, the alignment row is dropped, rows keep the cells they have (ragged rows
         // aren't padded), cells are styled, an escaped \| stays in its cell, and a line with no pipe ends the table.

@@ -44,20 +44,22 @@ extension ChatController {
     }
 
     /// The item laid out at `width`, from the kept copy when nothing it shows has changed. `turn`: the worker it's about
-    /// while it names nobody.
-    private func laidOut(_ item: ChatItem, turn: String?, previous: ChatItem.Kind?, width: Float, paint: ChatPaint) -> ChatLaidOut {
+    /// while it names nobody; `only`: the worker it's drawn only for; `frame`: what's the same for all of this frame's items.
+    private func laidOut(_ item: ChatItem, turn: String?, only: String?, previous: ChatItem.Kind?, width: Float, frame: String, paint: ChatPaint) -> ChatLaidOut {
         let prevAssistant: Bool = { if case .assistant? = previous { return true } else { return false } }()
-        let key = "\(width)|\(paint.s)|\(paint.cellWidth)|\(prevAssistant)|" + stateKey(item)
-        if let c = layouts[item.id], c.key == key, c.turn == turn, c.kind == item.kind {
+        let key = frame + (prevAssistant ? "a" : "-") + (only == nil ? "|" : "o|") + stateKey(item), kept = layoutID(item.id)
+        if let c = layouts[kept], c.key == key, c.turn == turn, c.kind == item.kind {
             if c.look == workersLook { return c }
             // A worker came or went: only what says its name is laid out again.
             if c.look == workersLook - 1, !says(item, workersChanged) {
-                layouts[item.id]?.look = workersLook
-                if readBlocks[item.id]?.look == c.look { readBlocks[item.id]?.look = workersLook }
+                layouts[kept]?.look = workersLook
+                if readBlocks[kept]?.look == c.look { readBlocks[kept]?.look = workersLook }
                 return c
             }
         }
-        let b = ChatBuilder(paint), look = workerLook(turn: turn)
+        let b = ChatBuilder(paint)
+        var look = workerLook(turn: turn)
+        look.only = only
         let h = layout(item, previousAssistant: prevAssistant, look: look, b: b, width: width)
         // A card or a pill about one worker has its line all down it.
         if let turn, b.threads.isEmpty {
@@ -71,8 +73,8 @@ extension ChatController {
             }
         }
         let laid = ChatLaidOut(kind: item.kind, key: key, look: workersLook, turn: turn, ops: b.ops, height: h,
-                               threads: b.threads.contains { $0.worker != nil } ? b.threads : [])
-        layouts[item.id] = laid
+                               threads: b.threads.contains { $0.worker != nil } ? b.threads : [], parts: b.parts, partial: only != nil && (readBlocks[kept]?.read.left ?? 0) > 0)
+        layouts[kept] = laid
         return laid
     }
 
@@ -105,6 +107,7 @@ extension ChatController {
         let s = paint.s
         let w = layoutWidth(view.width) - 32 * s, x0 = view.x + 16 * s
         strips = []
+        copies = []
         // Laid out in the theme's colors: again once a new theme has eased in.
         if !TerminalPalette.isFading, laidColors != TerminalPalette.current {
             laidColors = TerminalPalette.current
@@ -112,15 +115,16 @@ extension ChatController {
             sideLaid = nil
         }
         // Kept layouts for items that have gone (a /clear) go too.
-        if layouts.count > items.count + 50 {
-            let ids = Set(items.map(\.id))
+        if layouts.count > items.count * (focus == nil ? 1 : 2) + 50 {
+            let ids = Set(items.flatMap { [$0.id, Self.focusedKey + $0.id] })
             layouts = layouts.filter { ids.contains($0.key) }
             readBlocks = readBlocks.filter { ids.contains($0.key) }
         }
         // Each item and where it sits from the top of the conversation.
         var placed: [ChatPlaced] = []
         var y: Float = 14 * s
-        let from = max(0, items.count - shownCount)
+        let only = rows, count = only?.count ?? items.count
+        let from = max(0, count - shownCount)
         if items.isEmpty && question == nil && busy == nil && side == nil {
             let b = ChatBuilder(paint)
             let h = b.wrapped("Claude Code is running in this tab. Type below to talk to it; Terminal, at the top right, shows its screen.",
@@ -146,8 +150,28 @@ extension ChatController {
             if let t = turn { frames.append((t.id, t.top, max(0, bottom - t.top))) }
             turn = nil
         }
-        let turns = workers.turns.count == items.count ? workers.turns : []
-        for (n, item) in zip(from..., items[from...]) where !isReplaced(item.id) {
+        let frame = "\(w)|\(s)|\(paint.cellWidth)|\(focus ?? "")|"
+        let whose = only == nil ? workers.turns : workers.spoken, turns = whose.count == items.count ? whose : []
+        for row in from..<count {
+            var n = row, part: String?
+            if let only {
+                switch only[row] {
+                case .item(let at, let whole):
+                    n = at
+                    part = whole ? nil : focus
+                case .others(let o):
+                    // Those left out: one line in their place. (Over the end of a turn, unless what's folded is all of them.)
+                    if items[o.items].contains(where: { if case .user = $0.kind { return true } else { return false } }) { endTurn() }
+                    if let t = turn, collapsedTurns.contains(t.id) { continue }
+                    let b = ChatBuilder(paint), h = b.othersLine(o.text, id: o.id, x: 0, y: 0, width: w)
+                    placed.append(ChatPlaced(id: Self.othersID + o.id, ops: b.ops, y: y, h: h))
+                    y += h + 14 * s
+                    previous = nil
+                    continue
+                }
+            }
+            let item = items[n]
+            if isReplaced(item.id) { continue }
             let isUser: Bool = { if case .user = item.kind { return true } else { return false } }()
             if isUser {
                 endTurn()
@@ -155,8 +179,8 @@ extension ChatController {
             } else if let t = turn, collapsedTurns.contains(t.id) {
                 continue
             }
-            let l = laidOut(item, turn: turns.isEmpty ? nil : turns[n], previous: previous, width: w, paint: paint)
-            placed.append(ChatPlaced(id: item.id, ops: l.ops, y: y, h: l.height, user: isUser, threads: l.threads))
+            let l = laidOut(item, turn: turns.isEmpty ? nil : turns[n], only: part, previous: previous, width: w, frame: frame, paint: paint)
+            placed.append(ChatPlaced(id: item.id, ops: l.ops, y: y, h: l.height, user: isUser, threads: l.threads, parts: l.parts, partial: l.partial))
             y += l.height
             if isUser, collapsedTurns.contains(item.id) {
                 // What it hides, in a chip under it; a click shows it again.
@@ -214,7 +238,9 @@ extension ChatController {
             placed.append(ChatPlaced(id: "queue", ops: b.ops, y: y, h: h + 2 * s))
             y += h + 14 * s
         }
+        var sideTop: Float?
         if let side {
+            sideTop = y
             let l = sideCard(side, paint: paint, width: w)
             placed.append(ChatPlaced(id: "side", ops: l.ops, y: y, h: l.height))
             y += l.height + 14 * s
@@ -222,13 +248,29 @@ extension ChatController {
         let content = y + 8 * s
 
         // Bottom-aligned, scrolled up `fromBottom`. Grown while scrolled up, it stays where it was.
-        if lastContent > 0, content > lastContent, fromBottom > 0, view.height == lastView {
-            fromBottom += content - lastContent
-            scrollTarget += content - lastContent
+        // (And so it does while what's under it opens out or folds: "Needs you", a longer box.)
+        let grew = max(0, content - lastContent) + (lastView - view.height)
+        if lastContent > 0, fromBottom > 0, grew != 0 {
+            fromBottom += grew
+            scrollTarget += grew
         }
         lastContent = content
         lastView = view.height
         let most = ChatText.maxScroll(content: content, view: view.height)
+        // Filtered to a worker, or to everyone again: what was in view stays where it was.
+        if pendingPlace != nil {
+            let was = fromBottom
+            fromBottom = scrollForFocus(placed, content: content, view: view, paint: paint) ?? min(was, most)
+            scrollTarget = fromBottom
+        }
+        // A side question's answer longer than the view: from its top, the question first.
+        if pendingSideTop {
+            pendingSideTop = false
+            if let at = sideTop, content - at > view.height {
+                fromBottom = content - view.height - at + 12 * s
+                scrollTarget = fromBottom
+            }
+        }
         // A turn picked from the keyboard: its message near the top.
         if let id = pendingReveal, let f = frames.first(where: { $0.id == id }) {
             pendingReveal = nil
@@ -259,6 +301,7 @@ extension ChatController {
             paint.draw(piece.ops, dx: x0, dy: py, hover: hover, clip: view)
             if piece.opacity < 1 { sol_canvas_pop_opacity(paint.canvas.raw) }
             drawSelection(in: piece, paint: paint, dx: x0, dy: py)
+            noteCopies(piece.ops, id: piece.id, dx: x0, dy: py, in: view, paint)
             for op in piece.ops {
                 guard case let .hit(id, r) = op else { continue }
                 // What's in view of it: the rest is under the header, the box or what's over it, and isn't there to click.
@@ -278,6 +321,7 @@ extension ChatController {
                 if r.y >= view.y, r.maxY <= view.maxY { spinnerRect = r }
             }
         }
+        drawCopies(paint, in: view)
         drawReplies(paint, x0: x0, top: top, width: w, in: view)
         // Scrolled up: a hint that there's more below.
         if fromBottom > 1 {
@@ -324,12 +368,13 @@ extension ChatController {
             return userBubble(t, pictures: sentPictures[item.id] ?? [], id: item.id, b: b, y: 0, width: w, solid: solidness(item.id))
         case .assistant(let t):
             // Read once and kept: another width only lays it out again.
-            let read: ChatBlocks
-            if let r = readBlocks[item.id], r.look == workersLook, r.turn == look.turn, r.text == t { read = r.read } else {
+            let read: ChatBlocks, kept = layoutID(item.id)
+            if let r = readBlocks[kept], r.look == workersLook, r.turn == look.turn, r.text == t, r.read.shows.isEmpty == (look.only == nil) { read = r.read } else {
                 read = ChatBlocks(t, look)
-                readBlocks[item.id] = (t, workersLook, look.turn, read)
+                readBlocks[kept] = (t, workersLook, look.turn, read)
             }
-            return assistant(read, look: look, b: b, y: 0, width: w)
+            let h = assistant(read, look: look, b: b, y: 0, width: w)
+            return read.left == 0 ? h : b.othersLine(ChatFocus.lines(read.left), id: item.id, x: 0, y: h + 6 * s, width: w)
         case .tools(let calls):
             return tools(item.id, calls, look: look, b: b, x: indent, y: 0, width: w - indent)
         case .brief(let t):
@@ -341,17 +386,23 @@ extension ChatController {
             if fromLead { return note(title: "From the Lead", subtitle: nil, star: true, body: body, b: b, x: 0, width: w) }
             let notices = ChatCards.tabNotices(body)
             if !notices.isEmpty { return tabNotices(notices, id: item.id, b: b, x: indent, width: w - indent) }
-            let report = ChatCards.report(body)
+            var report = ChatCards.report(body)
             if report.workers.isEmpty {
                 if let n = ChatWorkers.note(body), let rgb = look.rgb(n.name) { return workerNote(n, rgb: rgb, look: look, b: b, x: indent, width: w - indent) }
                 return note(title: nil, subtitle: nil, star: false, body: body, look: look, b: b, x: indent, width: w - indent)
             }
-            return self.report(report, id: item.id, look: look, b: b, x: indent, width: w - indent)
+            // Several workers' reports: only the one's shown, and a line for the rest.
+            let all = report.workers.count
+            if let only = look.only, all > 1 { report.workers.removeAll { $0.name != only } }
+            let h = self.report(report, id: item.id, look: look, b: b, x: indent, width: w - indent), left = all - report.workers.count
+            return left == 0 ? h : b.othersLine(ChatFocus.reports(left), id: item.id, x: 0, y: h + 12 * s, width: w)
         case .plan(let plan):
             var y: Float = 0
             // What it's for, as Claude's message when it didn't say it first.
             if !plan.summary.isEmpty, !previousAssistant {
-                y = assistant(ChatBlocks(plan.summary, look), look: look, b: b, y: 0, width: w) + 12 * s
+                var whole = look
+                whole.only = nil
+                y = assistant(ChatBlocks(plan.summary, whole), look: whole, b: b, y: 0, width: w) + 12 * s
                 if !b.threads.isEmpty { b.thread(nil, from: y, to: y) }
             }
             return self.plan(plan, look: look, b: b, x: indent, y: y, width: w - indent)
@@ -420,15 +471,7 @@ extension ChatController {
             let bubble: [ChatOp] = [.bubble(r, color: ink, fill: between(0.05, TerminalPalette.isDark ? 0.2 : 0.13), line: between(0.4, 0.35), radius: 14 * s,
                                             corner: between(14, 4) * s, dash: (4 + 18 * solid) * s, gap: 3 * (1 - solid) * s)]
             let dx = r.x + 14 * s, dy = r.y + 10 * s
-            let moved = textOps.map { op -> ChatOp in
-                switch op {
-                case let .text(t, q, px, f, c, a): return .text(t, UIRect(x: q.x + dx, y: q.y + dy, width: q.width, height: q.height), pixels: px, flags: f, color: c, alpha: a)
-                case let .mono(t, x, y, c, a, bold): return .mono(t, x: x + dx, y: y + dy, color: c, alpha: a, bold: bold)
-                case let .fill(q, c, a, rad, hv, ha): return .fill(UIRect(x: q.x + dx, y: q.y + dy, width: q.width, height: q.height), color: c, alpha: a, radius: rad, hover: hv, hoverAlpha: ha)
-                default: return op
-                }
-            }
-            b.replace(from: mark, with: bubble + moved)
+            b.replace(from: mark, with: bubble + textOps.map { $0.moved(dx, dy) })
             whole = r
         }
         if !pictures.isEmpty {
@@ -600,6 +643,8 @@ extension ChatController {
         b.stroke(r, ChatLook.fg, 0.08, radius: 7 * s)
         b.dot(failed > 0 ? ChatLook.red : pendingCall ? ChatLook.dim : ChatLook.green, x: r.x + 11 * s, midY: r.midY)
         let ty = r.y + (r.height - ch) / 2
+        // (Under its names, which go to their workers.)
+        b.hit(id, r)
         b.mono(shown, naming: look.names.isEmpty ? [] : calls.flatMap(\.workers), look, x: r.x + 26 * s, y: ty, alpha: 0.8)
         if let (a, d) = stats {
             let sx = r.x + 26 * s + Float(shown.count) * cw
@@ -607,7 +652,6 @@ extension ChatController {
             b.add(.mono(d, x: sx + Float(a.count) * cw, y: ty, color: ChatLook.red, alpha: 1, bold: false))
         }
         b.icon(open ? 0xE70D : 0xE76C, UIRect(x: r.maxX - 20 * s, y: r.y, width: 12 * s, height: r.height), pixels: 8.5 * s, color: ChatLook.dim)
-        b.hit(id, r)
         var y = r.maxY + 4 * s
         if let c = single {
             if open { y = result(c, b: b, x: x + 14 * s, y: y, width: w - 14 * s) }
@@ -628,9 +672,9 @@ extension ChatController {
                 b.add(.mono(d, x: cr.maxX - right + Float(a.count) * cw, y: cy, color: ChatLook.red, alpha: 1, bold: false))
             }
             let fit = max(Int((cr.width - 26 * s - right) / max(cw, 1)), 4)
+            b.hit(cid, cr)
             b.mono(c.summary.count > fit ? String(c.summary.prefix(fit - 1)) + "…" : c.summary, naming: look.names.isEmpty ? [] : c.workers, look,
                    x: cr.x + 20 * s, y: cy, alpha: 0.85)
-            b.hit(cid, cr)
             y = cr.maxY + 1 * s
             if openCalls.contains(c.id) { y = result(c, b: b, x: x + 34 * s, y: y, width: w - 34 * s) }
         }
@@ -705,6 +749,7 @@ extension ChatController {
         y += 32 * s
         func row(_ name: String, ink: UInt32 = ChatLook.fg, badge: () -> Float, reason: String) {
             b.add(.mono(name, x: x + 20 * s, y: y + (20 * s - b.p.cellHeight) / 2, color: ink, alpha: 1, bold: true))
+            b.nameHit(name, look, UIRect(x: x + 20 * s, y: y, width: Float(name.count) * b.p.cellWidth, height: 20 * s))
             let bw = badge()
             b.text(reason, x: x + 20 * s + nameW + bw + 12 * s, y: y, width: max(0, inner - nameW - bw - 12 * s), pixels: ChatLook.small * s, color: ChatLook.dim)
         }
@@ -765,13 +810,14 @@ extension ChatController {
         for name in names {
             let cw = b.p.width(name, pixels: ChatLook.small * s, flags: look.rgb(name) == nil ? 0 : 1) + 34 * s
             if cx + cw > x + w - 16 * s, cx > x + 18 * s { cx = x + 18 * s; y += 34 * s }
-            let r = UIRect(x: cx, y: y, width: cw, height: 26 * s), id = "thread." + name
-            b.fill(r, ChatLook.fg, 0.05, radius: 13 * s, hover: live.contains(name) ? id : nil, hoverAlpha: 0.1)
+            // (A click shows only what's about it, as on its name anywhere; one without a color goes to its tab.)
+            let r = UIRect(x: cx, y: y, width: cw, height: 26 * s), named = look.rgb(name) != nil, id = (named ? Self.nameID : "thread.") + name
+            b.fill(r, ChatLook.fg, 0.05, radius: 13 * s, hover: named || live.contains(name) ? id : nil, hoverAlpha: 0.1)
             b.stroke(r, ChatLook.fg, 0.12, radius: 13 * s)
             b.dot(workerPane(name)?.agent?.status.rgb ?? ChatLook.dim, x: r.x + 11 * s, midY: r.midY)
             b.text(name, x: r.x + 24 * s, y: r.y + (r.height - b.lineHeight(ChatLook.small * s)) / 2, width: cw - 26 * s, pixels: ChatLook.small * s,
                    flags: look.rgb(name) == nil ? 0 : 1, color: look.ink(name))
-            if live.contains(name) { b.hit(id, r) }
+            if named { b.nameHit(name, look, r) } else if live.contains(name) { b.hit(id, r) }
             cx += cw + 8 * s
         }
         let r = UIRect(x: x, y: 0, width: w, height: y + 26 * s + 16 * s)
@@ -781,7 +827,7 @@ extension ChatController {
 
     /// Workers' reports. One worker's is a card in its color, headed by its chip; several share a plain one, each with its
     /// chip over its part and its line beside it. For each, its branch and lines, the facts, its last message, and Merge,
-    /// Diff, Open worker and Discard (or what became of it).
+    /// Diff, Open worker and Discard (or what became of it), and Filter to it.
     private func report(_ report: ChatCards.Report, id: String, look: ChatWorkerLook, b: ChatBuilder, x: Float, width w: Float) -> Float {
         let s = b.s, inner = w - 40 * s, mark = b.mark, left = x + 20 * s
         let names = report.workers.map(\.name)
@@ -888,23 +934,34 @@ extension ChatController {
                 y += 24 * s
             }
         }
-        if let state = workerState[name] {
-            b.text(state, x: x, y: y + 4 * s, width: w, pixels: ChatLook.small * s)
-            y += 28 * s
-        } else if liveWorkers.contains(name) {
-            var bx = x
-            if wk.branch != nil, wk.commits > 0, wk.mergeable {
-                bx += b.button("Merge into " + (wk.into ?? "your branch"), id: "merge." + name, x: bx, y: y, height: 28 * s, style: .primary) + 8 * s
-            }
-            bx += b.button("Diff", id: "diff." + name, x: bx, y: y, height: 28 * s, style: .secondary) + 8 * s
-            bx += b.button("Open worker", id: "thread." + name, x: bx, y: y, height: 28 * s, style: .secondary) + 8 * s
-            if wk.branch != nil {
-                let armed = arming == name
-                b.button(armed ? "Discard its work?" : "Discard", id: "discard." + name, x: bx, y: y, height: 28 * s, style: armed ? .danger : .plain)
-            }
-            y += 34 * s
+        // Its buttons, the last but Discard showing only what's about it, here, whether or not it's still around.
+        let filters = look.rgb(name) != nil, state = workerState[name]
+        var buttons: [(title: String, id: String, style: ChatButtonStyle)] = []
+        if state == nil, liveWorkers.contains(name) {
+            if wk.branch != nil, wk.commits > 0, wk.mergeable { buttons.append(("Merge into " + (wk.into ?? "your branch"), "merge." + name, .primary)) }
+            buttons.append(("Diff", "diff." + name, .secondary))
+            buttons.append((ChatFocus.openWorker, "thread." + name, .secondary))
+            if wk.branch != nil { buttons.append((arming == name ? "Discard its work?" : "Discard", "discard." + name, arming == name ? .danger : .plain)) }
         }
-        return y
+        func width(_ title: String) -> Float { b.p.width(title, pixels: 12.5 * s, flags: 1).rounded(.up) + 28 * s }
+        var bx = x
+        if let state {
+            let sw = b.p.width(state, pixels: ChatLook.small * s)
+            b.text(state, x: x, y: y + (filters ? 5 : 4) * s, width: w, pixels: ChatLook.small * s)
+            if filters { bx += min(sw, w) + 14 * s }
+        }
+        if filters {
+            // Without its name where there's no room for that.
+            let shown = focus == name, long = ChatFocus.filterTo(name, shown: shown, short: false)
+            let short = buttons.reduce(bx - x + width(long)) { $0 + width($1.title) + 8 * s } > w
+            buttons.insert((ChatFocus.filterTo(name, shown: shown, short: short), "filter." + name, .secondary), at: wk.branch != nil && !buttons.isEmpty ? buttons.count - 1 : buttons.count)
+        }
+        for button in buttons {
+            // On another line when that's still too much.
+            if bx > x, bx + width(button.title) > x + w { bx = x; y += 34 * s }
+            bx += b.button(button.title, id: button.id, x: bx, y: y, height: 28 * s, style: button.style) + 8 * s
+        }
+        return y + (!buttons.isEmpty ? 34 : state != nil ? 28 : 0) * s
     }
 
     /// A question Claude Code is asking on its screen, as the Mac's card (Core's ChatAsk reads it). A permission is what
@@ -1080,4 +1137,7 @@ struct ChatLaidOut {
     let height: Float
     /// Whose each stretch of it is; empty when it's nobody's.
     let threads: [ChatThread]
+    /// Where each block of the Lead's words that shows is, and whether some are left out (the chat's on one worker).
+    var parts: [ChatPart] = []
+    var partial = false
 }

@@ -1779,6 +1779,8 @@ final class TerminalPane: TerminalDelegate, Groupable {
     /// Pictures' row scrolled along by `notches` of a wheel (or a swipe's share of one), at a point in the window. True if
     /// a row was there.
     func scrollThumbnails(by notches: Float, atX x: Float, y: Float) -> Bool {
+        // (And the workers in the chat's header, when they don't all fit.)
+        if chat.shown { return chat.wheelFilter(notches: notches, x: x, y: y, sideways: true) }
         let s = Float(GetDpiForWindow(hwnd)) / 96
         guard imageChips.scrollSideways(by: notches * 120 * s, atX: x, y: y) else { return false }
         invalidate()

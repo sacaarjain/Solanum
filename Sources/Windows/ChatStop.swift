@@ -26,9 +26,18 @@ struct ChatHeld {
     var box: String { parts.joined(separator: "\n\n") }
 }
 
-/// A side question's card as laid out, kept until what it says, its width or the theme changes.
+/// A side question's panel being read whole: what's been read, and the last page asked for (from where, and when).
+struct ChatSideReading {
+    var panel = ChatSidePanel()
+    var asked: Int?
+    var at = Date.distantPast
+    var still = 0
+}
+
+/// A side question's card as laid out, kept until what it says, which of its questions shows, its width or the theme changes.
 struct ChatSideLaid {
     let side: ChatSide
+    let at: Int
     let width: Float
     let scale: Float
     let ops: [ChatOp]
@@ -194,11 +203,11 @@ extension ChatController {
         guard !gone.isEmpty, input.text == held.box else { return }
         var parts = held.parts
         for g in gone { if let i = parts.firstIndex(of: g) { parts.remove(at: i) } }
-        fill(parts, pictures: pictures)
+        fill(parts, pictures: pictures, keepsPill: true)
     }
 
-    private func fill(_ parts: [String], pictures list: Pictures) {
-        let text = parts.joined(separator: "\n\n")
+    private func fill(_ parts: [String], pictures list: Pictures, keepsPill: Bool = false) {
+        let text = boxed(parts.joined(separator: "\n\n"), keepsPill: keepsPill)
         input.set(text)
         pictures = ChatPictures.kept(list, in: text)
         historyIndex = nil
@@ -246,12 +255,50 @@ extension ChatController {
     /// A side question's panel on Claude Code's screen, if it's up: looked for by its line of keys, near the cursor.
     func sideQuestion(_ rows: [String], cursor: Int) -> ChatSide? {
         let from = min(max(0, cursor - 8), rows.count), near = from..<max(from, min(rows.count, cursor + 9))
-        guard near.contains(where: { ChatSide.isFoot(rows[$0]) }) else { return nil }
-        return ChatSide.read(rows)?.filled(from: sideAnswers)
+        guard near.contains(where: { ChatSide.isFoot(rows[$0]) }), let shown = ChatSide.shown(rows) else {
+            sideReading = nil
+            return nil
+        }
+        var r = sideReading ?? ChatSideReading()
+        r.panel.add(shown)
+        var side = r.panel.side
+        // Only part of it fits on Claude Code's screen: scrolled through once, for the rest. (A page that hasn't moved it
+        // yet is waited for; one that never does leaves what there is, with arrows to go through it.)
+        if let way = r.panel.next, r.still < 4 {
+            let moved = r.asked != shown.above
+            if moved || Date().timeIntervalSince(r.at) > 0.4 {
+                r.still = moved ? 0 : r.still + 1
+                (r.asked, r.at) = (shown.above, Date())
+                menuKey(way == .up ? "\u{1b}[5~" : "\u{1b}[6~")
+            }
+            side.loading = true
+        } else if r.panel.next == nil {
+            (r.asked, r.still) = (nil, 0)
+        }
+        sideReading = r
+        return side.filled(from: sideAnswers)
+    }
+
+    /// Which of the side questions shows: the last, until the arrows go to another.
+    var sideShown: Int { min(sideAt ?? .max, max(0, (side?.exchanges.count ?? 1) - 1)) }
+
+    /// Another of the side questions, with its answer: -1 the one before, 1 the one after. Whether there was one.
+    @discardableResult
+    func pageSide(_ by: Int) -> Bool {
+        guard let n = side?.exchanges.count, n > 1 else { return false }
+        let at = min(max(0, sideShown + by), n - 1)
+        guard at != sideShown else { return false }
+        sideAt = at == n - 1 ? nil : at
+        (fromBottom, scrollTarget) = (0, 0)
+        pendingSideTop = true
+        invalidate()
+        return true
     }
 
     /// Another side question, for the panel that's up.
     func askAside(_ text: String) {
+        // To the card's end, as for a message: the view may be at the top of a long answer before it.
+        (fromBottom, scrollTarget, sideAt) = (0, 0, nil)
         paste(text.hasPrefix("/btw ") ? String(text.dropFirst(5)) : text)
         later(0.2) { [weak self] in self?.menuKey("\r") }
     }
@@ -302,26 +349,42 @@ extension ChatController {
 
     /// The side question's card, laid out again only when something in it changed.
     func sideCard(_ side: ChatSide, paint: ChatPaint, width: Float) -> ChatSideLaid {
-        if let l = sideLaid, l.side == side, l.width == width, l.scale == paint.s { return l }
+        if let l = sideLaid, l.side == side, l.at == sideShown, l.width == width, l.scale == paint.s { return l }
         let b = ChatBuilder(paint), x = ChatLook.indent * paint.s
         let h = drawSide(side, b: b, x: x, width: width - x)
-        let laid = ChatSideLaid(side: side, width: width, scale: paint.s, ops: b.ops, height: h)
+        let laid = ChatSideLaid(side: side, at: sideShown, width: width, scale: paint.s, ops: b.ops, height: h)
         sideLaid = laid
         return laid
     }
 
-    /// A side question and its answer (and those before it in the same thread), apart from the conversation.
+    /// A side question and its answer, apart from the conversation; with others before it in the same thread, arrows go
+    /// between them.
     private func drawSide(_ side: ChatSide, b: ChatBuilder, x: Float, width w: Float) -> Float {
+        let n = side.exchanges.count, at = sideShown
         let s = b.s, inner = w - 40 * s, small = ChatLook.small * s, mark = b.mark
         var y = 14 * s
         b.icon(0xE8F2, UIRect(x: x + 20 * s, y: y, width: 18 * s, height: 21 * s), pixels: 13 * s, color: ChatLook.dim)
         let tw = b.text("Side question", x: x + 46 * s, y: y, width: inner - 90 * s, pixels: ChatLook.body * s, flags: 1)
-        if w > 440 * s { b.text("not part of the conversation", x: x + 56 * s + tw, y: y + 1.5 * s, width: inner - 110 * s - tw, pixels: small, color: ChatLook.dim) }
+        if w > (n > 1 ? 560 : 440) * s { b.text("not part of the conversation", x: x + 56 * s + tw, y: y + 1.5 * s, width: inner - 110 * s - tw, pixels: small, color: ChatLook.dim) }
         let cw = b.p.width("Close", pixels: small)
         b.add(.link("Close", id: "side.close", UIRect(x: x + w - 20 * s - cw, y: y + 1.5 * s, width: cw + 2, height: b.lineHeight(small)), pixels: small))
         b.hit("side.close", UIRect(x: x + w - 26 * s - cw, y: y - 3 * s, width: cw + 12 * s, height: 24 * s))
+        func arrow(_ id: String, _ glyph: UInt16, x: Float, y: Float, can: Bool = true) {
+            let r = UIRect(x: x, y: y, width: 22 * s, height: 22 * s)
+            if can { b.fill(r, ChatLook.fg, 0, radius: 6 * s, hover: id, hoverAlpha: 0.1) }
+            b.icon(glyph, r, pixels: 10 * s, color: can ? ChatLook.fg : ChatLook.dim, alpha: can ? 0.85 : 0.4)
+            if can { b.hit(id, r) }
+        }
+        if n > 1 {
+            let of = "\(at + 1) of \(n)", ow = b.p.width(of, pixels: small)
+            var bx = x + w - 38 * s - cw - 22 * s
+            arrow("side.next", 0xE76C, x: bx, y: y - 0.5 * s, can: at < n - 1)
+            bx -= ow + 4 * s
+            b.text(of, x: bx, y: y + 1.5 * s, width: ow + 2, pixels: small, color: ChatLook.dim)
+            arrow("side.prev", 0xE76B, x: bx - 26 * s, y: y - 0.5 * s, can: at > 0)
+        }
         y += 30 * s
-        for e in side.exchanges {
+        if side.exchanges.indices.contains(at), case let e = side.exchanges[at] {
             if let q = e.question {
                 y = b.flow(MarkdownDoc.inline(q), x0: x + 20 * s, width: inner, y: y, pixels: ChatLook.body * s, bold: true, color: ChatLook.fg) + 6 * s
             }
@@ -332,12 +395,14 @@ extension ChatController {
             }
             y += 8 * s
         }
-        // Only part of it's on Claude Code's screen, and the rest isn't in the transcript until Claude's turn ends.
-        if side.above + side.below > 0 {
-            var bx = x + 20 * s
-            if side.above > 0 { bx += b.button("Earlier", id: "side.up", x: bx, y: y, height: 26 * s, style: .secondary) + 8 * s }
-            if side.below > 0 { b.button("\(side.below) more line\(side.below == 1 ? "" : "s")", id: "side.down", x: bx, y: y, height: 26 * s, style: .secondary) }
-            y += 34 * s
+        // Only part of it's on Claude Code's screen: the rest is being read there, or couldn't be.
+        if side.loading {
+            b.text("Reading the rest…", x: x + 20 * s, y: y, width: inner, pixels: small, color: ChatLook.dim)
+            y += 24 * s
+        } else if side.above + side.below > 0 {
+            arrow("side.up", 0xE70E, x: x + 14 * s, y: y, can: side.above > 0)
+            arrow("side.down", 0xE70D, x: x + 38 * s, y: y, can: side.below > 0)
+            y += 28 * s
         }
         let h = y + 6 * s
         b.insert(b.plainCard(UIRect(x: x, y: 0, width: w, height: h)), at: mark)

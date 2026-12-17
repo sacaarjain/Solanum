@@ -108,6 +108,7 @@ enum Projects {
         case "discard_worker": return discardWorker(req)
         case "tell_worker": return tellWorker(req)
         case "answer_worker": return answerWorker(req)
+        case "settle_questions": return settleQuestions(req)
         case "check_claim": return checkClaim(req)
         case "claim_files": return claimFiles(req)
         case "debug_pane": return debugPane(req)

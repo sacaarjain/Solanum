@@ -169,7 +169,8 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   pictures numbered apart (`ChatPictures.numbered`). Under what's queued are Send now (one Esc: Claude Code goes on with its queue) and Edit,
   which is ↑ in an empty box too: the queue comes back to the box and Claude goes on (`pullQueued`). A side question (/btw) is
   a card at the end (`sideCard`), read from Claude Code's panel by Core's `ChatSide` and in full from the transcript
-  (`sideAnswers`); what's typed asks it another, and Esc closes it before it stops Claude. The window test's `chat stop:` steps
+  (`sideAnswers`); one longer than the panel is read whole by paging it once (`ChatSidePanel`, `sideReading`), and arrows (or
+  ← and → in an empty box) go between its questions. What's typed asks it another, and Esc closes it before it stops Claude. The window test's `chat stop:` steps
   (`ChatStopWindowTest.swift`) have a stand-in for Claude Code that answers keys as it does (`PretendClaude`). A command's menu (/mcp, /agents) is read off Claude Code's screen
   (`ChatLog.screenMenu`) and drawn over the box, with "Opening /mcp…" until it's there (`watchForMenu`).
   Anything else a command puts in the prompt's place (`ChatLog.hasPrompt`, `pageRows`) is drawn over the box as it is on that
@@ -182,9 +183,15 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   is laid out again only when its worker changes or it names one whose color or place changed (`workersLook`), and each of Claude's
   messages is read once (`ChatBlocks`), so another width only lays it out. Reply (`ChatReplies.swift`) puts what's
   picked, or a whole message, in the box as "> " lines, which stay plain text and are drawn as quotes there and in what
-  you sent. "Needs you" (`ChatNeedsYouBar.swift`), over the box, lists the questions still waiting, and workers stopped on
-  one in their own tabs; it gives way to the lists that open over the box. The window test's `chat workers:` steps
-  (`ChatWorkersWindowTest.swift`) and four of the parity scenes show `scripts/parity/chat-workers.jsonl`.
+  you sent; Ctrl+R does it for what's picked. "Needs you" (`ChatNeedsYouBar.swift`), over the box, lists the questions still
+  waiting in any Claude chat but a worker's, the newest at the top, and workers stopped on one in their own tabs; it gives way
+  to the lists that open over the box. A question stays until it's answered or Claude checks it off (settle_questions; Core's
+  `ChatQuestions`); those closed by hand are kept in `chat-questions.json` by the config. A Lead's chat can show only one
+  worker (`ChatController.focus`, set with `focus(on:)` in `ChatFocusing.swift`; Core's `ChatFocus` says what shows): from the
+  header's filter (`ChatFilterBar.swift`), a click on its name, or its card. Those layouts are kept apart from everyone's
+  (`layoutID`), and the next frame puts what was in view back in place (`pendingPlace`). Code, tables and quotes have a Copy
+  button (`ChatCopies.swift`), a quote copied as HTML too (Core's `MarkdownHTML`). The window test's `chat workers:` and `chat filter:` steps
+  (`ChatWorkersWindowTest.swift`, `ChatFilterWindowTest.swift`) and nine of the parity scenes show `scripts/parity/chat-workers.jsonl`.
 - **The Agents side and rings**, as on the Mac: the left sidebar's title row has a Files | Agents switch whose thumb glides
   to the word picked (Show Agents in Sidebar in the palette), the two sides going by under it as if on one strip (`FileSidebar.side`). Each tab keeps its own, kept in the session (`sidebar`),
   and a project starting in a window whose sidebar is out shows Agents, on its Lead's and workers' tabs too. The Agents side (`AgentRail.swift`) follows the

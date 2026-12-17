@@ -29,35 +29,38 @@ enum ChatText {
 
     /// Where `text` breaks into lines `width` wide: at each newline, and between words where the next won't fit (the
     /// spaces after a word may hang past the edge). A word wider than the line on its own is broken between characters.
-    /// Each line is a range of characters; an empty text is one empty line.
-    static func wrap(_ text: String, width: Float, measure: (String) -> Float) -> [Line] {
+    /// Each line is a range of characters; an empty text is one empty line. `first`: how much of the first line's taken by
+    /// something before its words.
+    static func wrap(_ text: String, width: Float, first: Float = 0, measure: (String) -> Float) -> [Line] {
         var lines: [Line] = []
-        var at = 0
+        var at = 0, taken = first
         for paragraph in text.split(separator: "\n", omittingEmptySubsequences: false) {
             let chars = Array(paragraph)
-            var lineStart = at, x: Float = 0, i = 0
+            var lineStart = at, x = taken, i = 0
             for word in words(String(paragraph)) {
                 let n = word.count
                 let trimmed = word.hasSuffix(" ") ? String(word.reversed().drop { $0 == " " }.reversed()) : word
                 let w = measure(trimmed)
-                if x > 0, x + w > width {
+                if x > taken, x + w > width {
                     lines.append(Line(start: lineStart, end: at + i))
                     lineStart = at + i
                     x = 0
+                    taken = 0
                 }
-                if x == 0, w > width, trimmed.count > 1 {
+                if x == taken, w > width - taken, trimmed.count > 1 {
                     // Too wide for a line of its own: as many characters as fit on each.
                     var piece = "", pieceStart = i
                     for (k, ch) in trimmed.enumerated() {
-                        if !piece.isEmpty, measure(piece + String(ch)) > width {
+                        if !piece.isEmpty, measure(piece + String(ch)) > width - taken {
                             lines.append(Line(start: at + pieceStart, end: at + i + k))
                             piece = ""
                             pieceStart = i + k
+                            taken = 0
                         }
                         piece.append(ch)
                     }
                     lineStart = at + pieceStart
-                    x = measure(piece) + (n > trimmed.count ? measure(String(chars[(i + trimmed.count)..<(i + n)])) : 0)
+                    x = taken + measure(piece) + (n > trimmed.count ? measure(String(chars[(i + trimmed.count)..<(i + n)])) : 0)
                 } else {
                     x += n > trimmed.count ? measure(word) : w
                 }
@@ -65,6 +68,7 @@ enum ChatText {
             }
             lines.append(Line(start: lineStart, end: at + chars.count))
             at += chars.count + 1
+            taken = 0
         }
         return lines
     }
@@ -146,14 +150,15 @@ enum ChatText {
             + (p.handoff.isEmpty ? "" : " · with a handoff of \(p.handoff.split(separator: "\n").count) lines")
     }
 
-    /// The box's hint, for what's going on, as the Mac's: a worker's pane, Claude busy, a plan to answer.
-    static func placeholder(worker: String?, menu: Bool, page: Bool = false, busy: Bool, waiting: Bool, awaitingPlan: Bool) -> String {
+    /// The box's hint, for what's going on, as the Mac's: a worker's pane, Claude busy, a plan to answer. `about`: a worker's
+    /// pill is in the box.
+    static func placeholder(worker: String?, menu: Bool, page: Bool = false, busy: Bool, waiting: Bool, awaitingPlan: Bool, about: Bool = false) -> String {
         if page { return "Keys go to Claude Code's page above. Esc closes it" }
         if let w = worker { return "Message \(w) directly (usually you'd ask the Lead)…" }
         if menu { return "↑ ↓ to move, Return to pick, Esc to close Claude Code's menu" }
         if busy { return waiting ? "Press ↑ to edit queued messages" : "Queue a message for when Claude stops…" }
         if awaitingPlan { return "Or reply: \"go\", \"keep it all here\"…" }
-        return "Message Claude…"
+        return about ? ChatFocus.placeholder : "Message Claude…"
     }
 
     // MARK: Turns: each of your messages and what came after it, until your next

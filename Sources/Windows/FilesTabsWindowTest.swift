@@ -150,6 +150,45 @@ func filesTabsWindowTest(window: TerminalWindow, pane main: TerminalPane, snapsh
         if let lead { window.followChat(lead) }
     }, done: { shows(repo, branch: "main") && window.leftPicked == nil })
 
+    // The same from the filter itself, in the chat's header (ChatFilterBar).
+    let chatFile = WindowsPath.join(scratch, "chat.jsonl")
+    func filter(_ id: String) {
+        window.redrawNowForTest()
+        if let r = lead?.chat.headerHits.last(where: { $0.id == id })?.rect { window.click(r) }
+    }
+    step("(its chat, with its workers in the header)", {
+        let said = ["{\"type\":\"user\",\"uuid\":\"fc-1\",\"message\":{\"content\":\"Where are we?\"}}",
+                    "{\"type\":\"assistant\",\"uuid\":\"fc-2\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"- fix: it's in.\\n- csv: still at it.\"}]}}"]
+        try? (said.joined(separator: "\n") + "\n").write(toFile: chatFile, atomically: true, encoding: .utf8)
+        guard let chat = lead?.chat else { return }
+        let rule = String(repeating: "\u{2500}", count: 40)
+        (chat.devPath, chat.devStatus, chat.devRows, chat.devCursor, chat.chosen) = (chatFile, .done, ["\u{25CF} Done.", "", rule, "\u{276F} ", rule], 3, true)
+        chat.update()
+        chat.readNow()
+    }, done: {
+        window.redrawNowForTest()
+        return lead?.chat.shown == true && lead?.chat.headerHits.contains { $0.id == "worker.fix" } == true && shows(repo, branch: "main")
+    })
+    step("a worker picked in the chat's header: the files, the folder path and the branch go to its worktree", { filter("worker.fix") }, done: {
+        shows(fix, branch: "solanum/fix") && lead?.chat.focus == "fix" && lead?.chat.pillWorker == "fix" && files.current == 1 && snapshot("chat-filter")
+    })
+    step("(another tab, its own files)", { select(tabs[2]) }, done: { window.activePane === tabs[2] && shows(repo, branch: "main") })
+    step("back on the Lead's, it's still that worker's", { select(lead) }, done: { window.activePane === lead && shows(fix, branch: "solanum/fix") && lead?.chat.focus == "fix" })
+    step("Everyone brings them back", { filter("filter.everyone") }, done: { shows(repo, branch: "main") && lead?.chat.focus == nil && window.leftPicked == nil })
+    step("so does another session, with one picked", {
+        filter("worker.fix")
+        try? FileManager.default.copyItem(atPath: chatFile, toPath: chatFile + "2")
+        lead?.chat.devPath = chatFile + "2"
+        lead?.chat.readNow()
+    }, done: { lead?.chat.focus == nil && shows(repo, branch: "main") })
+    step("(its chat goes)", {
+        guard let chat = lead?.chat else { return }
+        (chat.devPath, chat.devStatus, chat.devRows, chat.chosen) = (nil, nil, nil, nil)
+    }, done: {
+        lead?.chat.update()
+        return lead?.chat.running == false && lead?.chat.shown == false
+    })
+
     // The list.
     step("the list has everyone, and the worktree no one's in", { window.redrawNowForTest(); if let r = files.testRect("list") { window.click(r) } }, done: {
         _ = tell("list \(window.menuTitles)")

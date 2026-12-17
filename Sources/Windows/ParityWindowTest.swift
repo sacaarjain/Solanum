@@ -399,6 +399,108 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         window.redrawNowForTest()
         return chat?.quotesInBox.bars.count == 2 && chat?.input.text.contains("\nyes delete it\n\n>") == true && chat?.input.text.hasSuffix("\nno") == true && snapshot("chat-reply")
     })
+    // The filter in a Lead's chat header: everyone, one worker (by a click on its name in the chat) with what's being written
+    // to it, "Needs you" open on one, eight of them scrolled to the middle, and a narrow window. Its workers are tabs in its folder.
+    var helpers: [TerminalPane] = [], crew: ProjectInfo?, sizeBefore: (cols: Int, rows: Int)?
+    let names = ["fix-login", "csv-export", "bump-deps", "emails", "receipts", "stock-sync", "docs", "fast-search"]
+    func openHelpers(_ n: Int) {
+        while helpers.count < n, let t = window.openProjectTab(cwd: repo, at: nil, column: 0, group: nil, select: false) { helpers.append(t) }
+    }
+    /// The first `n` of them in the Lead's project, in its group.
+    func crewed(_ n: Int) {
+        guard let lead, let g = lead.group else { return }
+        for (t, name) in zip(helpers, names) {
+            t.group = g
+            t.customTitle = name
+        }
+        crew?.workers = zip(helpers, names).prefix(n).map { WorkerInfo(name: $1, task: "Work on it", pane: $0) }
+        lead.chat.readWorkers()
+        select(lead)
+        window.setSidebarMode(.files)
+        window.agentsChanged()
+    }
+    /// The window as wide and tall as puts the Lead's chat in so much room, in points.
+    func room(_ w: Float, _ h: Float) {
+        guard let lead, let m = window.canvas?.metrics else { return }
+        let s = lead.chat.scale
+        window.resizeWindow(toCols: Int(w * s / m.cellWidth), rows: Int(h * s / m.cellHeight))
+    }
+    step("(three workers' tabs)", {
+        chat?.input = ChatInputText()
+        // (Claude Code's empty prompt stood in for: the shell's own would show over the box, as a command's page does.)
+        chat?.devRows = ["\u{25CF} Done.", "", rule40, "\u{276F} ", rule40]
+        chat?.devCursor = 3
+        openHelpers(3)
+    }, done: { helpers.count == 3 && helpers.allSatisfy(\.atPrompt) })
+    step("chat-filter: the workers in the chat's header, everyone shown", {
+        guard let lead, let chat else { return }
+        let g = TabGroup(color: .blue)
+        g.name = "Solanum"
+        lead.group = g
+        lead.customTitle = "Lead"
+        let p = ProjectInfo(lead: lead, name: "Solanum", folder: repo, group: g, ownsGroup: true)
+        crew = p
+        ProjectBook.add(p)
+        crewed(3)
+        chat.readNow()
+        chat.refreshNeeds()
+    }, done: {
+        window.redrawNowForTest()
+        guard let chat else { return false }
+        return tell("filter=\(chat.headerHits.map(\.id)) waits=\(chat.needs.waits.sorted())") && chat.headerHits.contains { $0.id == "worker.fix-login" } && chat.workers.colors.count == 3
+            && chat.needs.waits.count == 2 && snapshot("chat-filter")
+    })
+    step("chat-filter-one: only what's about one, and a message to it", {
+        if let r = chat?.hits.last(where: { $0.id == "focus.fix-login" })?.rect { window.click(r) }
+        window.redrawNowForTest()
+        chat?.input.insert("yes show one")
+        chat?.hover = nil
+        chat?.invalidate()
+    }, done: {
+        window.redrawNowForTest()
+        return chat?.page == nil && chat?.focus == "fix-login" && chat?.pillWorker == "fix-login" && chat?.needs.own == 2 && chat?.filter.sliding == false && snapshot("chat-filter-one")
+    })
+    step("chat-filter-needs: Needs you open on one, its own first", {
+        chat?.input = ChatInputText()
+        chat?.needs.open = true
+        chat?.invalidate()
+    }, done: {
+        window.redrawNowForTest()
+        return chat?.hits.contains { $0.id == "need.2" } == true && chat?.needs.asks.map(\.worker) == ["fix-login", "fix-login", "csv-export"] && snapshot("chat-filter-needs")
+    })
+    step("(eight workers' tabs)", {
+        chat?.needs.open = false
+        chat?.focus(on: nil)
+        openHelpers(8)
+    }, done: { helpers.count == 8 && helpers.allSatisfy(\.atPrompt) })
+    step("chat-filter-many: eight of them, scrolled to the middle", { crewed(8) }, done: {
+        window.redrawNowForTest()
+        guard let chat, chat.workers.colors.count == 8, let r = chat.filter.rect else { return false }
+        chat.filter.scroll = chat.filter.row.most(Double(r.width / chat.scale)) / 2
+        return tell("row \(Int(r.width)) of \(Int(chat.filter.row.width)) at \(Int(chat.filter.scroll))") && chat.filter.row.pills.count == 8 && snapshot("chat-filter-many")
+    })
+    step("chat-filter-narrow: a narrow window, who's shown in a menu", {
+        if let lead, let m = window.canvas?.metrics {
+            let a = window.area(for: lead)
+            sizeBefore = (Int(a.width / m.cellWidth), Int(a.height / m.cellHeight))
+            room(305, a.height / lead.chat.scale)
+        }
+        chat?.focus(on: "csv-export")
+    }, done: {
+        window.redrawNowForTest()
+        guard let chat, let lead else { return false }
+        return tell("chat \(Int(window.area(for: lead).width)) wide, header \(chat.headerHits.map(\.id))") && chat.focus == "csv-export" && chat.headerHits.contains { $0.id == "filter.menu" }
+            && snapshot("chat-filter-narrow")
+    })
+    step("(the size it was, and their tabs go)", {
+        if let b = sizeBefore { window.resizeWindow(toCols: b.cols, rows: b.rows) }
+        chat?.focus(on: nil)
+        if let p = crew { ProjectBook.remove(p) }
+        for t in helpers { if let i = index(t) { window.closeTab(i) } }
+        lead?.group = nil
+        lead?.customTitle = nil
+        select(lead)
+    }, done: { helpers.allSatisfy { index($0) == nil } && chat?.focus == nil && ProjectBook.projects.isEmpty })
     step("(the theme, the chat and the scene's things go)", {
         chat?.input = ChatInputText()
         AppSettings.shared.setThemeDraft(nil)

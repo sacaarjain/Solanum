@@ -32,8 +32,33 @@ enum ChatOp {
     case chip(String, UInt32, UIRect, tag: Bool, gone: Bool)
     /// "Image #N" on a picture's foot (`UIRect` is the picture's tile), to match it with the "[Image #N]" in the text.
     case imageTag(Int, UIRect)
+    /// Something that can be copied, with a Copy button under the pointer (ChatCopies.swift).
+    case copyable(ChatCopyable, UIRect)
     /// What follows drawn only within `UIRect` (a row of pictures scrolled sideways), until a `clip(nil)`.
     case clip(UIRect?)
+}
+
+extension ChatOp {
+    /// The same, over by (dx, dy).
+    func moved(_ dx: Float, _ dy: Float) -> ChatOp {
+        func m(_ r: UIRect) -> UIRect { UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height) }
+        switch self {
+        case let .text(t, r, px, f, c, a): return .text(t, m(r), pixels: px, flags: f, color: c, alpha: a)
+        case let .mono(t, x, y, c, a, bold): return .mono(t, x: x + dx, y: y + dy, color: c, alpha: a, bold: bold)
+        case let .fill(r, c, a, rad, id, ha): return .fill(m(r), color: c, alpha: a, radius: rad, hover: id, hoverAlpha: ha)
+        case let .stroke(r, c, a, rad): return .stroke(m(r), color: c, alpha: a, radius: rad)
+        case let .bubble(r, c, fill, line, rad, corner, dash, gap): return .bubble(m(r), color: c, fill: fill, line: line, radius: rad, corner: corner, dash: dash, gap: gap)
+        case let .picture(p, r, a, id): return .picture(p, m(r), alpha: a, hover: id)
+        case let .icon(g, r, px, c, a): return .icon(g, m(r), pixels: px, color: c, alpha: a)
+        case let .button(t, id, r, style): return .button(t, id: id, m(r), style: style)
+        case let .link(t, id, r, px): return .link(t, id: id, m(r), pixels: px)
+        case let .hit(id, r): return .hit(id, m(r))
+        case let .chip(n, rgb, r, tag, gone): return .chip(n, rgb, m(r), tag: tag, gone: gone)
+        case let .imageTag(n, r): return .imageTag(n, m(r))
+        case let .copyable(what, r): return .copyable(what, m(r))
+        case let .clip(r): return .clip(r.map(m))
+        }
+    }
 }
 
 enum ChatButtonStyle { case primary, secondary, plain, danger }
@@ -203,8 +228,9 @@ struct ChatPaint {
             case let .link(t, id, r, pixels):
                 guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
                 label(t, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), pixels: pixels,
-                      // The question card's "answer in the terminal" is dim, as the Mac's; the others in the accent.
-                      color: hover == id ? ChatLook.fg : id == "terminal" ? ChatLook.dim : TerminalPalette.accent)
+                      // The question card's "answer in the terminal" is dim, as the Mac's, and so is a line for what's left
+                      // out of a filtered chat; the others in the accent.
+                      color: hover == id ? ChatLook.fg : id == "terminal" || id.hasPrefix(ChatController.othersID) ? ChatLook.dim : TerminalPalette.accent)
             case let .chip(name, rgb, r, tag, gone):
                 guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
                 chip(name, rgb, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), tag: tag, gone: gone)
@@ -213,7 +239,7 @@ struct ChatPaint {
                 imageTag(n, in: UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height))
             case let .clip(r):
                 if let r { sol_canvas_push_clip(canvas.raw, r.x + dx, r.y + dy, r.width, r.height) } else { sol_canvas_pop_clip(canvas.raw) }
-            case .hit:
+            case .hit, .copyable:
                 continue
             }
         }
