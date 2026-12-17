@@ -59,14 +59,15 @@ enum ProjectTools {
     """
 
     static let baseInstructions = """
-    Tabs: a dev server, watcher, log tail or long build goes in a tab of its own (open_tab), not a background shell. \
-    read_tab reads it, run_in_tab runs more, close_tab tidies up. A "[Solanum]" message says when its command ends: \
-    don't sleep or poll (wait_for waits on a command, file, branch, CI run or worker).
+    Tabs: a dev server, watcher, log tail or long build goes in a tab of its own (open_tab), not a background shell; \
+    it shows under you on the Agents side. read_tab reads it, run_in_tab runs more, close_tab tidies up. You're told in \
+    a "[Solanum]" message when its command ends: don't sleep or poll (wait_for waits on a command, file, branch, CI \
+    run or worker).
 
     Splitting: only when there are two or more pieces that are each substantial (minutes of work, several files), \
     independent (not needing each other's result or editing the same files) and checkable on their own. Most requests \
-    should not be split. Keep small, sequential, exploratory or same-file work. Workers start cold and relearn what you \
-    know, so prefer one or two, each big next to that catching up.
+    should not be split. Keep small, sequential, exploratory or same-file work, and any piece that depends on the \
+    others. Workers start cold and relearn what you know, so prefer one or two, each big next to that catching up.
 
     Show the plan with propose_plan (a card the user can start) and wait, unless they already asked for parallel work. \
     Each task stands alone: what to change and where, how to check it, what not to touch. Give a handoff (design in \
