@@ -9,8 +9,12 @@ import AppKit
 
 /// One pane's chat: its view, and the transcript it follows.
 final class ChatController {
-    private weak var pane: TerminalView?
+    private(set) weak var pane: TerminalView?
     let view = ChatView()
+    /// Claude Code being stopped (ChatStop.swift): how many Escs so far, when the last was, and what was brought back.
+    var stopping: ChatStopping?
+    /// The side questions of the transcript's latest thread, answered in full.
+    private(set) var sideAnswers: [(question: String, answer: String)] = []
     let toggle = ChatModeSwitch()
     /// The chat's header, over the terminal while that's the view: who this is, and the switch in it.
     let termHeader = ChatHeader()
@@ -187,6 +191,7 @@ final class ChatController {
                     }) {}
                 }
             }
+            let side = log.sideAnswers
             let items = log.items, version = log.version, queued = log.queued, sent = log.images, withdrawn = log.withdrawn, summaries = log.summaries
             want.version = version
             let threads = isWorker || want == last ? nil : reader.read(items, given: want.given, live: want.live, busy: want.busy, dismissed: want.dismissed)
@@ -203,6 +208,7 @@ final class ChatController {
                 }
                 if Set(sent.keys) != Set(self.view.canvas.sentImages.keys) { self.view.canvas.sentImages = sent }
                 self.view.canvas.logWithdrawn = withdrawn
+                self.sideAnswers = side
                 if summaries != self.view.canvas.summaries { self.view.canvas.summaries = summaries }
                 if threads != nil { self.workersRead = want }
                 self.view.setItems(items, version: version, threads: threads)
@@ -266,6 +272,18 @@ final class ChatController {
     private var sending: [DispatchWorkItem] = []
     private(set) var returnPending = false
 
+    /// A message still on its way (its Return not pressed yet) stops there, and comes back to edit. Whether one was.
+    func takeBackUnsent() -> Bool {
+        guard returnPending, let d = lastSent, let pane else { return false }
+        sending.forEach { $0.cancel() }
+        sending = []
+        returnPending = false
+        let lines = d.text.split(separator: "\n", omittingEmptySubsequences: false).count
+        pane.send(String(repeating: "\u{15}", count: lines * 2 + 2))
+        giveBack(d)
+        return true
+    }
+
     private func later(_ delay: TimeInterval, _ work: @escaping () -> Void) {
         let item = DispatchWorkItem(block: work)
         sending.append(item)
@@ -285,7 +303,7 @@ final class ChatController {
     var lastSent: (text: String, pictures: [(path: String, n: Int)], at: Date)?
 
     /// Back into the box to edit: the message just sent, with its pictures, its greyed copy gone.
-    private func giveBack(_ d: (text: String, pictures: [(path: String, n: Int)], at: Date)) {
+    func giveBack(_ d: (text: String, pictures: [(path: String, n: Int)], at: Date)) {
         view.canvas.pending.removeAll { ChatLog.sameMessage($0.text, d.text) }
         view.canvas.resending = nil
         restoreImages(d.pictures)
@@ -372,41 +390,6 @@ final class ChatController {
         }
     }
 
-    /// Esc: stops what Claude is doing.
-    func interrupt() {
-        // A message still on its way (its Return not pressed yet): it stops there and comes back to edit.
-        if returnPending, let d = lastSent, let pane {
-            sending.forEach { $0.cancel() }
-            sending = []
-            returnPending = false
-            let lines = d.text.split(separator: "\n", omittingEmptySubsequences: false).count
-            pane.send(String(repeating: "\u{15}", count: lines * 2 + 2))
-            giveBack(d)
-            return
-        }
-        // Nothing to stop (Claude isn't working): Esc goes no further, since a second one in Claude Code opens its
-        // rewind menu.
-        // (Just after a message is sent counts as working: Claude Code has it, and may not show so yet.)
-        pane?.updateAgent()
-        let justSent = lastSent.map { Date().timeIntervalSince($0.at) < 3 } ?? false
-        guard pane?.agent?.status == .working || justSent else { return }
-        pane?.send("\u{1b}")
-        // Stopped: no busy line kept on waiting for a reply that isn't coming.
-        view.stopped()
-        // Stopped before it began, Claude Code puts the message back in its box: it comes back to this one instead.
-        takeBackPromptBox(after: 0.8)
-    }
-
-    /// ↑ in an empty box while messages wait in Claude Code's queue: they come back to edit, as ↑ in its own box does.
-    func pullQueued() {
-        guard let pane else { return }
-        view.canvas.pulled = true
-        view.canvas.pending = []
-        pane.send("\u{1b}[A")
-        takeBackPromptBox(after: 0.4)
-    }
-
-    /// What's in Claude Code's box (a message put back there), moved to this one.
     /// A key for the menu Claude Code shows, sent to it; the box shows what it does a moment later.
     func menuKey(_ k: String) {
         guard let pane else { return }
@@ -426,7 +409,7 @@ final class ChatController {
         view.refreshQuestion(pane)
         // Opened, or it printed something and nothing opened, or long enough: the box goes over to it, or away.
         let printed = view.canvas.items.last.map { if case .output = $0.kind { return true } else { return false } } ?? false
-        if s.screenMenu != nil || tries >= 40 || (printed && tries > 3) {
+        if s.screenMenu != nil || view.canvas.side != nil || tries >= 40 || (printed && tries > 3) {
             if s.loading != nil {
                 s.loading = nil
                 s.isHidden = s.screenMenu == nil && s.items.isEmpty
@@ -503,28 +486,6 @@ final class ChatController {
         }
     }
 
-    private func takeBackPromptBox(after delay: TimeInterval) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, let pane = self.pane, self.view.input.string.isEmpty else { return }
-            let t = pane.terminal
-            let rows = (0..<t.rows).map { t.screen[$0].text() }
-            guard let text = ChatLog.promptBox(rows, cursorRow: t.cursorY), !text.hasPrefix("Try \""), !text.hasPrefix("Press up to edit") else {
-                // Nothing back in Claude Code's box, but a message sent a moment ago: it comes back from here.
-                if let d = self.lastSent, Date().timeIntervalSince(d.at) < 8 { self.giveBack(d) }
-                return
-            }
-            self.view.canvas.takenBack(text)
-            self.view.canvas.pending = []
-            // Its pictures come back with it, to go again when it's sent again.
-            self.restoreImages(self.claudePictures(in: text))
-            self.view.input.string = text
-            self.view.textDidChange(Notification(name: NSText.didChangeNotification))
-            self.focusInput()
-            // Cleared there (⌃U clears a line before the cursor), so sending it doesn't add it twice.
-            pane.send(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
-        }
-    }
-
     func showTerminal() {
         chosen = false
         show(false)
@@ -592,7 +553,8 @@ final class ChatController {
         }
 
         let m = ChatLog.permissionMode(rows)
-        if m != mode {
+        // (Its line is further down the screen while a side question's panel is up.)
+        if m != mode, view.canvas.side == nil {
             mode = m
             view.bar.needsDisplay = true
         }
@@ -1232,6 +1194,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     /// The box's hint, for what's going on: a worker's pane, Claude busy, a plan to answer.
     var placeholder: String {
         if let w = controller?.paneIsWorker { return "Message \(w) directly (usually you'd ask the Lead)…" }
+        if canvas.side != nil { return "Ask another side question, or Esc to go back to the conversation" }
         if suggestions.screenMenu != nil { return "↑ ↓ to move, Return to pick, Esc to close Claude Code's menu" }
         if canvas.busy != nil { return canvas.waiting.isEmpty ? "Queue a message for when Claude stops…" : "Press ↑ to edit queued messages" }
         if canvas.awaitingPlan { return "Or reply: \"go\", \"keep it all here\"…" }
@@ -1413,9 +1376,10 @@ final class ChatView: NSView, NSTextViewDelegate {
     func refreshQuestion(_ pane: TerminalView) {
         let status = pane.agent?.status
         var question: ChatAsk.Question?
+        let side = sideQuestion(pane)
         // A menu Claude Code shows (/model, /mcp, /agents…) opened from the box: over the box, to pick from.
         var onScreen: ChatLog.ScreenMenu?
-        if status != .working {
+        if status != .working, side == nil {
             // The whole screen: on a fresh one Claude Code draws near the top, not the foot.
             let rows = (0..<pane.terminal.rows).map { pane.terminal.screen[$0].text() }
             // A "/" command sent from here opens what follows it, until Claude Code's prompt is back.
@@ -1439,10 +1403,11 @@ final class ChatView: NSView, NSTextViewDelegate {
             let t = pane.terminal
             let rows = (max(0, t.cursorY - 10)..<min(t.rows, t.cursorY + 2)).map { t.screen[$0].text().trimmingCharacters(in: .whitespaces) }
             busy = rows.last { $0.contains("esc to interrupt") || ($0.contains("…") && $0.contains("(")) }.map(ChatCards.busy) ?? "Working…"
+            if controller?.stopping != nil { busy = "Stopping…" }
         }
         // Done working before its reply is in the transcript (written a moment later): the busy line stays until
         // the reply comes (setItems), so there's no gap with nothing going on.
-        if status == .working { stoppedByUser = false }
+        if status == .working, controller?.stopping == nil { stoppedByUser = false }
         if busy == nil, question == nil, let was = canvas.busy, awaitingReply, !stoppedByUser {
             if lingering == nil { lingering = Date() }
             if let l = lingering, Date().timeIntervalSince(l) < 20 { busy = was } else { lingering = nil }
@@ -1456,9 +1421,10 @@ final class ChatView: NSView, NSTextViewDelegate {
             needsLayout = true
             needsDisplay = true
         }
-        if question != canvas.question || busy != canvas.busy {
-            // A new question comes into view.
-            let atBottom = canvas.isNearBottom || (question != nil && canvas.question == nil)
+        if question != canvas.question || busy != canvas.busy || side != canvas.side {
+            // A new question comes into view, and so does a side question's answer.
+            let atBottom = canvas.isNearBottom || (question != nil && canvas.question == nil) || (side != nil && canvas.side == nil)
+            canvas.side = side
             canvas.question = question
             canvas.busy = busy
             canvas.resize(stickToBottom: atBottom)
@@ -1500,6 +1466,13 @@ final class ChatView: NSView, NSTextViewDelegate {
         var text = typed
         let images = (controller?.images ?? []).filter { ChatInputBar.thumbnail($0) != nil }
         guard !text.isEmpty || !images.isEmpty else { return }
+        // A side question's panel is up, and what's typed goes to it: another for it, not a message.
+        if canvas.side != nil {
+            guard !typed.isEmpty, controller?.askAside(typed) == true else { return NSSound.beep() }
+            input.string = ""
+            needsLayout = true
+            return
+        }
         // The pictures, each pasted on its own where its "[Image #N]" is (those without one first), the text around them.
         var parts: [ChatController.Part] = []
         if !images.isEmpty {
@@ -1821,6 +1794,8 @@ final class ChatCanvas: PageCanvas {
         resize(stickToBottom: isNearBottom)
     }
     var busy: String? { didSet { if busy == nil { spinnerView.isHidden = true } } }
+    /// A side question's panel on Claude Code's screen, as a card at the end (ChatStop.swift).
+    var side: ChatSide?
     /// Turning by the busy line while there is one.
     private let spinnerView = ChatSpinner()
     /// Where the conversation starts: under what's over the pane's top right (the pills).
@@ -2326,6 +2301,8 @@ final class ChatCanvas: PageCanvas {
     override func keyDown(with e: NSEvent) {
         if e.keyCode == 53 {
             if let p = chat?.preview, !p.isHidden { return p.close() }
+            // With nothing picked, as in the box: it stops Claude.
+            if anchor == nil, selectedTurnID == nil { chat?.controller?.interrupt() }
             if anchor == nil { selectTurn(nil) }
             return clearSelection()
         }
@@ -2581,9 +2558,13 @@ final class ChatCanvas: PageCanvas {
         // What's queued behind Claude's work, under its busy line.
         runKind = .prompt
         defer { runKind = .other }
-        for m in queuedNow {
-            y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w, label: "Queued · sends when Claude finishes") } + 14
+        let waits = queuedNow
+        for (i, m) in waits.enumerated() {
+            y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w, label: i < waits.count - 1 ? "Queued" : nil) } + (i < waits.count - 1 ? 14 : 0)
         }
+        // What can be done with them, once, under the last: Claude Code takes them all together.
+        if !waits.isEmpty { y = queueActions(x: x0, y: y, width: w) + 14 }
+        if let s = side { y = drawSide(s, x: x0 + Self.indent, y: y, width: cardWidth(w)) + 14 }
         drawItemFlash()
         drawReplies()
         let h = y + 8
@@ -2764,7 +2745,7 @@ final class ChatCanvas: PageCanvas {
     }
 
     /// A card that isn't tinted: a dark well (a light one on a light theme), with a faint edge.
-    private func plainCard(_ r: NSRect) {
+    func plainCard(_ r: NSRect) {
         fill(r, th.isDark ? NSColor.black.withAlphaComponent(0.24) : th.foreground.withAlphaComponent(0.035), radius: 12)
         stroke(r, th.foreground.withAlphaComponent(0.11), radius: 12)
     }
@@ -3222,7 +3203,7 @@ final class ChatCanvas: PageCanvas {
     // MARK: Cards
 
     /// Lays out a card's contents twice: measured (for the card behind them), then drawn.
-    private func twice(_ top: CGFloat, _ body: (Bool, CGFloat) -> CGFloat, card: (NSRect) -> Void, x: CGFloat, width: CGFloat) -> CGFloat {
+    func twice(_ top: CGFloat, _ body: (Bool, CGFloat) -> CGFloat, card: (NSRect) -> Void, x: CGFloat, width: CGFloat) -> CGFloat {
         let h = body(false, top)
         let r = NSRect(x: x, y: top, width: width, height: h)
         card(r)
@@ -4550,7 +4531,7 @@ final class ChatInputBar: PageCanvas {
         symbol(stop ? "stop.fill" : "arrow.up", send, on ? ink : ink.withAlphaComponent(0.6), size: stop ? 10 : 12, weight: .bold)
         hit(send, id) { [weak self] in
             // Through the view: holding the controller here kept a closed tab's whole chat in memory.
-            if stop { self?.chat?.controller?.interrupt() } else { self?.chat?.submit() }
+            if stop { self?.chat?.controller?.stopClaude() } else { self?.chat?.submit() }
         }
         let hint = "@ files · / commands"
         let mono = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)

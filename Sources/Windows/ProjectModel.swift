@@ -75,6 +75,8 @@ final class WorkerInfo {
     var session: String?
     /// The question it's stopped on that the Lead was last told of (so it's told once).
     var askedAbout: [String]?
+    /// When the Lead stopped it (tell_worker's interrupt, with no message).
+    var stoppedByLead: Date?
     /// Its place in the project (1, 2…), which sets its ports (ProjectTools.port).
     var index = 0
     /// Sharing the Lead's folder: the files it may change, relative to the project's folder (empty: no claims).

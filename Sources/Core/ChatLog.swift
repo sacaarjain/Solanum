@@ -19,6 +19,8 @@ struct ChatTool: Equatable {
     var failed = false
     /// The workers it was on, for Solanum's tools about one (tell_worker…), and start_workers.
     var workers: [String] = []
+    /// What it did to them ("Told"), before their names.
+    var verb = ""
 
     static func workers(_ name: String, _ input: [String: Any]) -> [String] {
         guard let tool = ClaudeTranscript.solanumTool(name), ClaudeTranscript.workerVerbs[tool] != nil else { return [] }
@@ -164,6 +166,8 @@ final class ChatLog {
     private(set) var summaries: [String: String] = [:]
     /// Messages you've sent while Claude works that it hasn't taken yet (Claude Code's queue, oldest first).
     private(set) var queued: [String] = []
+    /// The side questions (/btw) of the thread last written, and their answers (they're no part of the conversation).
+    private(set) var sideAnswers: [(question: String, answer: String)] = []
 
     init(isWorker: Bool = false) { self.isWorker = isWorker }
 
@@ -253,6 +257,7 @@ final class ChatLog {
                     var call = ChatTool(id: p["id"] as? String ?? id, name: name, summary: ClaudeTranscript.toolSummary(name, input))
                     (call.added, call.removed) = Self.editLines(name, input)
                     call.workers = ChatTool.workers(name, input)
+                    call.verb = ClaudeTranscript.workerVerb(name, input) ?? ""
                     if case .tools(var calls)? = items.last?.kind {
                         calls.append(call)
                         items[items.count - 1].kind = .tools(calls)
@@ -279,6 +284,11 @@ final class ChatLog {
         case "system":
             if r["subtype"] as? String == "compact_boundary" {
                 items.append(ChatItem(id: id, kind: .notice("Conversation compacted")))
+                return true
+            }
+            if let row = r["pluginRow"] as? [String: Any], row["plugin"] as? String == "cc-plugin-btw", let data = row["data"] as? [String: Any],
+               let list = data["value"] as? [[String: Any]] {
+                sideAnswers = list.compactMap { q in (q["question"] as? String).map { ($0, q["answer"] as? String ?? "") } }
                 return true
             }
             return false
@@ -316,7 +326,8 @@ final class ChatLog {
     /// done to it (all taken back to edit): only what you typed (not its own notes, which start with a tag) is kept.
     private func queueOperation(_ r: [String: Any]) -> Bool {
         let before = queued
-        let text = Self.promptText(r["content"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // (A paste in the wrapping Claude Code gives it was taken for a note of its own, and its message never left the queue.)
+        let text = Self.promptText(r["content"]).map { Self.unwrapPastes($0).trimmingCharacters(in: .whitespacesAndNewlines) }
         switch r["operation"] as? String {
         case "enqueue":
             if let text, !text.isEmpty, !Self.ownNote(text) { queued.append(text) }
@@ -488,7 +499,7 @@ final class ChatLog {
             case "TodoWrite": add("todo")
             default:
                 // Solanum's tools about workers say which: "told fix-login and docs".
-                let verb = c.workers.isEmpty ? nil : ClaudeTranscript.solanumTool(c.name).flatMap { ClaudeTranscript.workerVerbs[$0] }
+                let verb = c.workers.isEmpty ? nil : c.verb.isEmpty ? ClaudeTranscript.workerVerb(c.name, [:]) : c.verb
                 guard let verb else { add("other:" + c.name); continue }
                 add("worker:" + verb)
                 for w in c.workers where !(about[verb] ?? []).contains(w) { about[verb, default: []].append(w) }

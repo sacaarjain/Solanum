@@ -80,6 +80,8 @@ final class WorkerInfo {
     var session: String?
     /// The question it's stopped on that the Lead was last told of (so it's told once).
     var askedAbout: [String]?
+    /// When the Lead stopped it (tell_worker's interrupt, with no message).
+    var stoppedByLead: Date?
     /// Its place in the project (1, 2…), which sets its ports (ProjectTools.port).
     var index = 0
     /// Sharing the Lead's folder: the files it may change, relative to the project's folder (empty: no claims).
@@ -959,6 +961,11 @@ enum Projects {
             deliverSoon()
         } else if let w = tab.worker, status == .done {
             w.askedAbout = nil
+            // Stopped by the Lead, which knows: no report of that.
+            if let s = w.stoppedByLead {
+                w.stoppedByLead = nil
+                if Date().timeIntervalSince(s) < 20 { return }
+            }
             report(w, pane: pane, project: p, worked: worked)
         } else if let w = tab.worker, status == .waiting {
             // Stopped on a question: the Lead's told what it asks, to answer (answer_worker) or take to the user.
@@ -1514,7 +1521,20 @@ enum Projects {
         if let fromWorker { return fromWorker }
         let found: Found
         switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
-        guard !message.isEmpty else { return ProjectTools.reply("Say what to tell it.", error: true) }
+        let interrupt = req.args["interrupt"] as? Bool ?? false
+        guard !message.isEmpty || interrupt else { return ProjectTools.reply("Say what to tell it.", error: true) }
+        // Stopped first, when asked: Esc until it's stayed stopped (AgentStop), then the message.
+        var stopped = false
+        if interrupt {
+            switch stop(found.worker, found.tab.focusedPane, silently: message.isEmpty) {
+            case .failure(let e): return ProjectTools.reply(e.message, error: true)
+            case .success(let was): stopped = was
+            }
+            if message.isEmpty {
+                return ProjectTools.reply(stopped ? "Interrupted \(found.worker.name): it's stopped and waits for you (tell_worker). Anything it runs in the background goes on."
+                                          : "\(found.worker.name) wasn't working; it waits for you.")
+            }
+        }
         return onMain {
             let p = found.tab.focusedPane
             let name = found.worker.name
@@ -1533,7 +1553,35 @@ enum Projects {
             guard p.terminal.bracketedPaste else { return ProjectTools.reply("\(name)'s Claude Code isn't ready for a message yet.", error: true) }
             p.sendPaste(withNotes("[From the Lead] " + message, for: found.worker))
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak p] in p?.send("\r") }
-            return ProjectTools.reply(a.status == .working ? "Sent; \(name) is working and will read it when it can." : "Sent to \(name).")
+            return ProjectTools.reply(stopped ? "Interrupted \(name), and gave it your message." : a.status == .working ? "Sent; \(name) is working and will read it when it can." : "Sent to \(name).")
+        }
+    }
+
+    /// Stops what a worker's doing, keeping all it has: Esc, pressed again while it goes on with what was in its queue. Off
+    /// the main thread. Whether it was working; `silently`: no report of the turn it's cut short (the Lead did it).
+    private static func stop(_ w: WorkerInfo, _ pane: TerminalView, silently: Bool) -> Result<Bool, ProjectTools.ProjectError> {
+        var pressed = 0, at = Date.distantPast
+        while true {
+            let step: AgentStop.Step? = onMain {
+                pane.updateAgent()
+                guard !pane.exited, pane.pty?.hasForegroundJob == true, let a = pane.agent else { return nil }
+                let s = AgentStop.step(working: a.status == .working || a.status == .waiting, pressed: pressed, sincePress: Date().timeIntervalSince(at))
+                if s == .press {
+                    if pressed == 0, silently { w.stoppedByLead = Date() }
+                    pane.send("\u{1b}")
+                }
+                return s
+            }
+            switch step {
+            case nil: return .failure(.init("Claude Code isn't running in \(w.name)'s tab any more."))
+            case .stopped?: return .success(pressed > 0)
+            case .gaveUp?: return .failure(.init("\(w.name) is still working after \(pressed) tries to stop it; nothing was sent. Look at its tab (read_tab), or ask the user to."))
+            case .press?:
+                pressed += 1
+                at = Date()
+            case .wait?: break
+            }
+            usleep(100_000)
         }
     }
 

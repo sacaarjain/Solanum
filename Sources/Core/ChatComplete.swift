@@ -37,7 +37,7 @@ enum ChatComplete {
 
     /// Claude Code's own commands.
     static let builtins: [(String, String)] = [
-        ("add-dir", "Add a working directory"), ("agents", "Manage agents"), ("bug", "Report a bug"),
+        ("add-dir", "Add a working directory"), ("agents", "Manage agents"), ("btw", "Ask a side question, apart from the conversation"), ("bug", "Report a bug"),
         ("clear", "Clear the conversation and start fresh"), ("compact", "Summarize the conversation to free up context"),
         ("config", "Open the settings"), ("context", "Show what's using the context"), ("cost", "Show this session's cost and time"),
         ("doctor", "Check the installation"), ("exit", "Quit Claude Code"), ("export", "Export the conversation"),

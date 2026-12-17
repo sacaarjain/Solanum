@@ -2849,6 +2849,21 @@ enum SnapshotHelper {
                         FileHandle.standardError.write("chat: plans=\(ctl.planState) workers=\(ctl.workerState) arming=\(ctl.arming ?? "-") input=\(ctl.view.input.string) model=\(ctl.modelLabel) mode=\(ctl.mode)\n".data(using: .utf8)!)
                     }
                     if action == "chat-send", let v = c.activeTab?.focusedPane.chat?.view { v.submit() }
+                    // The pane's last rows with anything on them, as the status is read from them.
+                    if action.hasPrefix("print-foot:"), let t = c.activeTab?.focusedPane.terminal {
+                        let rows = (0..<t.rows).map { t.screen[$0].text() }.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                        FileHandle.standardError.write((rows.suffix(Int(action.dropFirst(11)) ?? 8).map { "foot: " + $0.prefix(110) }.joined(separator: "\n") + "\n").data(using: .utf8)!)
+                    }
+                    if action == "chat-esc" { c.activeTab?.focusedPane.chat?.interrupt() }
+                    // What the chat thinks Claude's doing, what waits, what's in its box and Claude Code's, and its last messages.
+                    if action == "print-stop", let pane = c.activeTab?.focusedPane, let ctl = pane.chat {
+                        let v = ctl.view, t = pane.terminal
+                        let last = v.canvas.items.suffix(4).map { item -> String in
+                            switch item.kind { case .user(let t): return "you:" + t.prefix(40); case .assistant(let t): return "claude:" + t.prefix(30); case .notice(let t): return "notice:" + t; default: return "other" }
+                        }
+                        FileHandle.standardError.write(("stop: busy=\(v.canvas.busy ?? "-") status=\(pane.agent.map { "\($0.status)" } ?? "-") waiting=\(v.canvas.waiting.map(\.text)) box=\(v.input.string.debugDescription)"
+                            + " claudes=\((ChatLog.promptBox((0..<t.rows).map { t.screen[$0].text() }, cursorRow: t.cursorY) ?? "").debugDescription) side=\(v.canvas.side.map { s in "\(s.exchanges.map { ($0.question ?? "?") + "=" + $0.answer.prefix(30) + ($0.asking ? "…" : "") }) ↑\(s.above) ↓\(s.below)" } ?? "-") last=\(last) title=\((t.title ?? "").debugDescription)\n").data(using: .utf8)!)
+                    }
                     if action == "print-chat-fade", let v = c.activeTab?.focusedPane.chat?.view { FileHandle.standardError.write((v.devFade + "\n").data(using: .utf8)!) }
                     // chat-scroll:<points|bottom|top>: the conversation scrolled by that much, or to an end (as a scroll would).
                     if action.hasPrefix("chat-scroll:"), let v = c.activeTab?.focusedPane.chat?.view, let sv = v.canvas.enclosingScrollView {
