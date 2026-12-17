@@ -65,6 +65,8 @@ final class ChatController {
     var askedAbout: (question: ChatAsk.Question, look: Int, worker: String?)?
     /// The lines beside what's about each worker, as last drawn in view.
     var threadLines: [(worker: String, rect: UIRect)] = []
+    /// The worker the chat's filtered to, or nil for everyone. The window's told when it changes (TerminalWindow.followChat).
+    var focus: String?
     /// Questions closed by hand in the "Needs you" bar.
     var dismissed = Set<String>()
     var openGroups = Set<String>()

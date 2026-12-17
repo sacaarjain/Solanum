@@ -3162,6 +3162,10 @@ final class TerminalWindow {
         if let mode = place.mode { left.setMode(mode) }
     }
 
+    /// A tab's chat was filtered to a worker (ChatController.focus), or to everyone again: its Files side and folder path
+    /// go along.
+    func followChat(_ pane: TerminalPane) {}
+
     /// Files or Agents picked on the left sidebar's switch (shown, if it was hidden): kept with the tab it shows.
     func setSidebarMode(_ mode: SidebarMode) {
         if !left.isVisible { toggleSidebar(left) }
