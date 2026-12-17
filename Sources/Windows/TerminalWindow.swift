@@ -278,7 +278,7 @@ final class TerminalWindow {
         return panes.first { $0.id == otherActiveID && $0.column == column } ?? panes.first { $0.column == column }
     }
     /// What's on screen: the active tab, and while split the other column's.
-    private var visiblePanes: [TerminalPane] { panes.isEmpty ? [] : [activePane] + (otherActivePane.map { [$0] } ?? []) }
+    var visiblePanes: [TerminalPane] { panes.isEmpty ? [] : [activePane] + (otherActivePane.map { [$0] } ?? []) }
     private var leftActivePane: TerminalPane { activePane.column == 0 ? activePane : otherActivePane ?? activePane }
     private var rightActivePane: TerminalPane? { !isSplit ? nil : activePane.column == 1 ? activePane : otherActivePane }
     /// The tab a sidebar follows: the right one's is the right column's.
