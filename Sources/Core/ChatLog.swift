@@ -150,6 +150,10 @@ final class ChatLog {
     /// go through every item (which, for each prompt, adds up in a long session).
     private var parentsSeen = Set<String>()
     private var planWaiting = false
+    /// The records read, by a hash of their id: compacting, Claude Code can write the latest of them again after its summary.
+    private var seen = Set<Int>()
+    /// The notice of a compaction you asked for, until the /compact that did, which is written after it.
+    private var askedCompact: String?
 
     /// Everything from item `i` on taken out (a branch of the conversation left behind).
     private func truncate(at i: Int) {
@@ -204,6 +208,7 @@ final class ChatLog {
 
     private func take(_ r: [String: Any]) -> Bool {
         guard r["isSidechain"] as? Bool != true else { return false }
+        if let u = r["uuid"] as? String, !seen.insert(u.hashValue).inserted { return false }
         let id = r["uuid"] as? String ?? UUID().uuidString
         recordParent = r["parentUuid"] as? String
         if questionsFrom == nil, (r["timestamp"] as? String).map({ $0 >= questionsSince ?? "" }) ?? true { questionsFrom = items.count }
@@ -297,6 +302,7 @@ final class ChatLog {
         case "system":
             if r["subtype"] as? String == "compact_boundary" {
                 items.append(ChatItem(id: id, kind: .notice("Conversation compacted")))
+                askedCompact = (r["compactMetadata"] as? [String: Any])?["trigger"] as? String == "manual" ? id : nil
                 return true
             }
             if let row = r["pluginRow"] as? [String: Any], row["plugin"] as? String == "cc-plugin-btw", let data = row["data"] as? [String: Any],
@@ -424,6 +430,8 @@ final class ChatLog {
             // What a command printed, under it (its escape codes left out).
             let clean = out.replacingOccurrences(of: "\u{1b}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !clean.isEmpty, clean != "(no content)" else { return false }
+            // (The notice says it, and opens the summary; ctrl+o is the terminal's.)
+            if clean.hasPrefix("Compacted"), !clean.contains("\n"), case .notice("Conversation compacted")? = items.last?.kind { return false }
             items.append(ChatItem(id: id, kind: .output(clean)))
             return true
         }
@@ -452,7 +460,10 @@ final class ChatLog {
         } else {
             // Sent in place of an earlier message (the same parent): that one, and what followed it, go.
             if let p = recordParent, parentsSeen.contains(p), let i = items.lastIndex(where: { userParent[$0.id] == p }) { truncate(at: i) }
-            items.append(ChatItem(id: id, kind: .user(t)))
+            // What you asked goes over what came of it.
+            let compacts = (t == "/compact" || t.hasPrefix("/compact ")) && items.last.map { $0.id == askedCompact } ?? false
+            items.insert(ChatItem(id: id, kind: .user(t)), at: compacts ? items.count - 1 : items.count)
+            askedCompact = nil
             if let p = recordParent { userParent[id] = p; parentsSeen.insert(p) }
         }
         return true

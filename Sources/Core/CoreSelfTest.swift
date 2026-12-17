@@ -1211,6 +1211,17 @@ enum CoreSelfTest {
             let compactKept = compactLog.summaries["cb"] == "1. Primary Request: fix the chat."
             check("chat: a compaction's summary opens from its notice, not a message of yours", compactLog.items.map(\.kind) == compactKinds && compactKept,
                   "\(compactLog.items.map(\.kind)) \(compactLog.summaries)")
+            // One you asked for: Claude Code writes its last reply again after the summary, and your /compact only then.
+            let askedLog = ChatLog()
+            let askedReply: String = #"{"type":"assistant","uuid":"a0","parentUuid":"u0","message":{"content":[{"type":"text","text":"hi"}]}}"# + "\n"
+            let askedBoundary: String = #"{"type":"system","subtype":"compact_boundary","uuid":"cb","compactMetadata":{"trigger":"manual"}}"# + "\n"
+            let askedCommand: String = #"{"type":"user","uuid":"c0","parentUuid":"a0","message":{"content":"<command-name>/compact</command-name>\n<command-args></command-args>"}}"# + "\n"
+            let askedOutput: String = #"{"type":"user","uuid":"c1","parentUuid":"c0","message":{"content":"<local-command-stdout>\u001b[2mCompacted (ctrl+o to see full summary)\u001b[22m</local-command-stdout>"}}"# + "\n"
+            askedLog.feed(Data((compactStart + askedReply + askedBoundary + compactSummary + askedReply).utf8))
+            askedLog.feed(Data((askedCommand + askedOutput + #"{"type":"user","uuid":"u1","message":{"content":"next"}}"# + "\n").utf8))
+            let askedKinds: [ChatItem.Kind] = [.user("hello"), .assistant("hi"), .user("/compact"), .notice("Conversation compacted"), .user("next")]
+            check("chat: /compact is over what came of it, and the reply before it shows once", askedLog.items.map(\.kind) == askedKinds && askedLog.summaries["cb"] != nil,
+                  "\(askedLog.items.map(\.kind))")
             // Reports picked up by project_status: on their own, as ones pasted in are.
             let statusLog = ChatLog()
             let picked = ProjectReports.message(["docs finished its turn (6 min).\nAll done."])
