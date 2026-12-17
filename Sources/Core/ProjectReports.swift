@@ -205,11 +205,34 @@ enum ProjectReports {
     /// So the chat can show whose each part of a reply is (WorkerNames.tag).
     static let nameEachPoint = "If your reply or your questions cover more than one worker, start each point about one with its name and a colon."
 
+    /// Reports with those of a worker that finished more than once (the Lead was busy) as one: how things are now, from its
+    /// last, with what it said each time, oldest first.
+    static func onePerWorker(_ reports: [String]) -> [String] {
+        let said = "\nIts last message:\n", ended = " finished its turn ("
+        func name(_ r: String) -> String? { r.range(of: ended).map { String(r[..<$0.lowerBound]) }.flatMap { $0.contains(where: \.isWhitespace) ? nil : $0 } }
+        let names = reports.map(name)
+        return reports.indices.compactMap { i in
+            guard let n = names[i] else { return reports[i] }
+            let all = reports.indices.filter { names[$0] == n }
+            guard all.count > 1 else { return reports[i] }
+            guard i == all.last else { return nil }
+            let messages = all.compactMap { k in reports[k].range(of: said).map { String(reports[k][$0.upperBound...]) } }
+            var facts = reports[i].range(of: said).map { String(reports[i][..<$0.lowerBound]) } ?? reports[i]
+            // The time of the turn that took any, not of a few words after it.
+            let short = ended + duration(0) + ")."
+            if facts.hasPrefix(n + short), let k = all.last(where: { !reports[$0].hasPrefix(n + short) }), let line = reports[k].split(separator: "\n").first {
+                facts = String(line) + String(facts.dropFirst((n + short).count))
+            }
+            if messages.isEmpty { return facts }
+            return facts + (messages.count == 1 ? said : "\nIts last \(messages.count) messages, oldest first:\n") + messages.joined(separator: "\n>\n> ---\n>\n")
+        }
+    }
+
     /// What's waiting for the Lead, as the one message pasted into its session: notes of what the user did ("[Solanum]
     /// The user merged …"), then workers' reports.
     static func message(_ pending: [String]) -> String {
         let notes = pending.filter { $0.hasPrefix("[Solanum]") }.map { $0.dropFirst(9).trimmingCharacters(in: .whitespacesAndNewlines) }
-        let reports = pending.filter { !$0.hasPrefix("[Solanum]") }
+        let reports = onePerWorker(pending.filter { !$0.hasPrefix("[Solanum]") })
         var parts: [String] = []
         if !notes.isEmpty { parts.append("[Solanum] " + ProjectCollisions.joined(notes).joined(separator: "\n\n")) }
         if !reports.isEmpty {

@@ -140,10 +140,17 @@ enum ChatCards {
                 w.catchUp = between(line, "(", "%)").map { $0 + "%" }
             } else if line.hasPrefix("Tokens: ") {
                 w.tokens = between(line, "Tokens: ", " in all") ?? between(line, "Tokens: ", " written")
-            } else if line == "Its last message:" {
+            } else if line == "Its last message:" || (line.hasPrefix("Its last ") && line.hasSuffix(" messages, oldest first:")) {
                 inSummary = true
             }
             workers[workers.count - 1] = w
+        }
+        // One that finished more than once, reported so (as they were before ProjectReports.onePerWorker): once.
+        for (i, w) in workers.enumerated().reversed() where workers[(i + 1)...].contains(where: { $0.name == w.name }) {
+            guard let k = workers.lastIndex(where: { $0.name == w.name }) else { continue }
+            workers[k].summary = [w.summary, workers[k].summary].filter { !$0.isEmpty }.joined(separator: "\n\n---\n\n")
+            if workers[k].worked == ProjectReports.duration(0) { workers[k].worked = w.worked }
+            workers.remove(at: i)
         }
         while notes.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { notes.removeLast() }
         return Report(notes: notes.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), workers: workers)
