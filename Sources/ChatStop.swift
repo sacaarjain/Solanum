@@ -1,0 +1,277 @@
+import AppKit
+
+// Stopping Claude from its chat (Esc, or the box's Stop), for good: what it's doing stops, and what you'd queued comes back
+// to the box rather than being sent on (Claude Code, after an Esc, goes straight on with its queue). What waits in the
+// queue can also be sent now, or taken back to edit (↑). And side questions (/btw): Claude Code answers one in a panel on
+// its screen, shown here as a card at the end of the conversation; what's typed goes to it while it's up.
+
+/// Claude Code being stopped.
+struct ChatStopping {
+    var pressed = 0
+    var lastPress = Date.distantPast
+    let since = Date()
+    /// What was queued, back in the box, and what the box then held: gone from it if Claude Code had taken it after all.
+    var held: [String] = []
+    var box = ""
+}
+
+extension ChatController {
+    /// Esc: stops what Claude is doing; a side question's panel closes first.
+    func interrupt() {
+        guard let pane else { return }
+        if view.canvas.side != nil { return menuKey("\u{1b}") }
+        if takeBackUnsent() || stopping != nil { return }
+        pane.updateAgent()
+        let status = pane.agent?.status
+        // Nothing to stop: Esc goes no further, since a second one in Claude Code opens its rewind menu.
+        // (Just after a message is sent counts as working: Claude Code has it, and may not show so yet.)
+        let justSent = lastSent.map { Date().timeIntervalSince($0.at) < 3 } ?? false
+        guard status == .working || status == .waiting || justSent else { return }
+        var s = ChatStopping()
+        // (While it asks something, ↑ would move in its menu: what's queued then goes when the question does, and is stopped too.)
+        if status == .working, let back = bringBackQueue() { (s.held, s.box) = back }
+        stopping = s
+        view.stopped()
+        // Once what was queued has left Claude Code's box (see bringBackQueue).
+        DispatchQueue.main.asyncAfter(deadline: .now() + (s.held.isEmpty ? 0 : 0.4)) { [weak self] in self?.stopStep(force: justSent) }
+    }
+
+    /// The box's Stop: Claude itself, with a side question's panel up too (it's put away first).
+    func stopClaude() {
+        guard view.canvas.side != nil else { return interrupt() }
+        closeSide()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, let pane = self.pane else { return }
+            self.view.refreshQuestion(pane)
+            if self.view.canvas.side == nil { self.interrupt() }
+        }
+    }
+
+    /// Esc, again while Claude goes on with something else that was waiting, until it's stayed stopped (AgentStop).
+    private func stopStep(force: Bool = false) {
+        guard var s = stopping, let pane else { return }
+        guard !pane.exited, pane.pty?.hasForegroundJob == true else { return stopping = nil }
+        pane.updateAgent()
+        let working = pane.agent?.status == .working || pane.agent?.status == .waiting
+        switch AgentStop.step(working: working || (force && s.pressed == 0), pressed: s.pressed, sincePress: Date().timeIntervalSince(s.lastPress)) {
+        case .press:
+            pane.send("\u{1b}")
+            s.pressed += 1
+            s.lastPress = Date()
+            stopping = s
+        case .wait: break
+        case .stopped: return stopped(s)
+        case .gaveUp:
+            stopping = nil
+            return NSSound.beep()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.stopStep() }
+    }
+
+    private func stopped(_ s: ChatStopping) {
+        stopping = nil
+        view.stopped()
+        if s.held.isEmpty { return takeBackPromptBox() }
+        var s = s
+        // Stopped before it answered, the message it was on comes back as well (Claude Code puts it in its box, and takes it
+        // out of the conversation): over what was queued after it.
+        if let on = unanswered(), view.input.string == s.box {
+            view.canvas.takenBack(on)
+            let own = images.compactMap { p in imageNumbers[p].map { (path: p, n: $0) } }
+            fill(on + "\n\n" + s.box, pictures: claudePictures(in: on) + own)
+            s.box = view.input.string
+        }
+        clearClaudesBox()
+        // Taken into the conversation just as it was brought back: it was sent, so it isn't in the box too.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, self.view.input.string == s.box else { return }
+            let sent = self.view.canvas.items.suffix(12).compactMap { item -> String? in if case .user(let t) = item.kind { return t } else { return nil } }
+            let left = s.held.filter { h in !sent.contains { ChatLog.sameMessage($0, h) } }
+            guard left.count < s.held.count else { return }
+            let gone = s.held.filter { !left.contains($0) }
+            let kept = gone.reduce(s.box) { b, g in b.replacingOccurrences(of: g, with: "") }.components(separatedBy: "\n\n").filter { !$0.isEmpty }.joined(separator: "\n\n")
+            self.fill(kept, pictures: self.claudePictures(in: kept))
+        }
+    }
+
+    // MARK: The queue
+
+    /// What waits in Claude Code's queue, put in the box (before what's being written there), and out of its queue: ↑ takes
+    /// all of it into its own box, which is then cleared. The words are the transcript's, whole, not what its box shows of
+    /// them ("[Pasted text #1 +20 lines]"). What came back, and what the box holds now; nil with nothing waiting.
+    private func bringBackQueue() -> (held: [String], box: String)? {
+        guard let pane else { return nil }
+        let canvas = view.canvas, waiting = canvas.queuedNow.map(\.text)
+        guard !waiting.isEmpty else { return nil }
+        // Claude Code's own copy where it has one: its pictures are numbered as its files are.
+        let held = waiting.map { w in canvas.queued.first { ChatLog.sameMessage($0, w) } ?? w }
+        pane.send("\u{1b}[A")
+        canvas.held(waiting)
+        let draft = view.input.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let own = images.compactMap { p in imageNumbers[p].map { (path: p, n: $0) } }
+        var pictures = claudePictures(in: held.joined(separator: "\n"))
+        if pictures.isEmpty, let d = lastSent, waiting.contains(where: { ChatLog.sameMessage($0, d.text) }) { pictures = d.pictures }
+        fill((held + (draft.isEmpty ? [] : [draft])).joined(separator: "\n\n"), pictures: pictures + own.filter { o in !pictures.contains { $0.path == o.path } })
+        lastSent = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.clearClaudesBox() }
+        return (held, view.input.string)
+    }
+
+    /// The message Claude was on when it was stopped, when Claude Code has put it back in its box.
+    private func unanswered() -> String? {
+        guard let pane, case .user(let t)? = view.canvas.items.last(where: { if case .notice = $0.kind { return false } else { return true } })?.kind else { return nil }
+        let screen = pane.terminal
+        guard let box = ChatLog.promptBox((0..<screen.rows).map { screen.screen[$0].text() }, cursorRow: screen.cursorY) else { return nil }
+        return box.contains("[Pasted text #") || ChatLog.sameMessage(box, t) ? t : nil
+    }
+
+    private func fill(_ text: String, pictures: [(path: String, n: Int)]) {
+        restoreImages(pictures)
+        view.input.string = text
+        view.textDidChange(Notification(name: NSText.didChangeNotification))
+        focusInput()
+        view.input.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        view.input.scrollRangeToVisible(view.input.selectedRange())
+    }
+
+    /// Whatever Claude Code's box holds, out of it (⌃U clears a line before the cursor): it's in this one.
+    private func clearClaudesBox() {
+        guard let pane, pane.agent?.status != .waiting else { return }
+        let t = pane.terminal
+        guard let text = ChatLog.promptBox((0..<t.rows).map { t.screen[$0].text() }, cursorRow: t.cursorY) else { return }
+        pane.send(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
+    }
+
+    /// ↑ in an empty box while messages wait in the queue, or Edit under them: they come back to edit, as ↑ in Claude Code's
+    /// own box does. Claude goes on.
+    func pullQueued() { _ = bringBackQueue() }
+
+    /// Send now, under what's queued: Claude stops what it's doing and takes them, which is what one Esc does.
+    func sendQueueNow() {
+        guard let pane, stopping == nil, !view.canvas.queuedNow.isEmpty else { return }
+        pane.updateAgent()
+        guard pane.agent?.status == .working else { return }
+        pane.send("\u{1b}")
+    }
+
+    /// Stopped before Claude had answered, a message goes back to its box: to this one, then, to edit and send again.
+    private func takeBackPromptBox() {
+        guard let pane, view.input.string.isEmpty else { return }
+        let t = pane.terminal
+        let box = ChatLog.promptBox((0..<t.rows).map { t.screen[$0].text() }, cursorRow: t.cursorY)
+        let recent = lastSent.flatMap { Date().timeIntervalSince($0.at) < 30 ? $0 : nil }
+        guard let text = box, !text.hasPrefix("Try \""), !text.hasPrefix("Press up to edit") else {
+            // Nothing back there. One that never got into the conversation is given back from here; one that did was sent.
+            if let d = recent, !view.canvas.items.suffix(12).contains(where: { if case .user(let t) = $0.kind { return ChatLog.sameMessage(t, d.text) } else { return false } }) { giveBack(d) }
+            return
+        }
+        if let d = recent, text.contains("[Pasted text #") || ChatLog.sameMessage(text, d.text) {
+            view.canvas.takenBack(d.text)
+            giveBack(d)
+        } else {
+            view.canvas.takenBack(text)
+            view.canvas.pending = []
+            // Its pictures come back with it, to go again when it's sent again.
+            fill(text, pictures: claudePictures(in: text))
+        }
+        clearClaudesBox()
+    }
+
+    // MARK: Side questions
+
+    /// Another side question, for the panel that's up.
+    func askAside(_ text: String) -> Bool {
+        guard let pane else { return false }
+        var t = text
+        if t.hasPrefix("/btw ") { t = String(t.dropFirst(5)) }
+        if pane.terminal.bracketedPaste { pane.sendPaste(t) } else { pane.send(t) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak pane] in pane?.send("\r") }
+        refreshSoon()
+        return true
+    }
+
+    /// The panel closed for good, whatever it's doing (Esc only stops an answer that's still coming).
+    func closeSide() { menuKey("\u{18}x") }
+}
+
+extension ChatView {
+    /// A side question's panel on Claude Code's screen, if it's up: looked for by its line of keys, near the cursor.
+    func sideQuestion(_ pane: TerminalView) -> ChatSide? {
+        let t = pane.terminal
+        let near = max(0, t.cursorY - 8)..<min(t.rows, t.cursorY + 9)
+        guard near.contains(where: { ChatSide.isFoot(t.screen[$0].text()) }) else { return nil }
+        return ChatSide.read((0..<t.rows).map { t.screen[$0].text() })?.filled(from: controller?.sideAnswers ?? [])
+    }
+}
+
+extension ChatCanvas {
+    private static let small = NSFont.systemFont(ofSize: 12.5), bold = NSFont.systemFont(ofSize: 14, weight: .semibold)
+
+    /// Brought back to the box: no longer waiting here, nor shown from Claude Code's queue until that changes.
+    func held(_ texts: [String]) {
+        pending.removeAll { p in texts.contains { ChatLog.sameMessage($0, p.text) } }
+        queuedPending.subtract(texts)
+        pulled = true
+        resize(stickToBottom: isNearBottom)
+    }
+
+    /// Under what's queued: "Queued · sends when Claude finishes · Send now · Edit". The y under it.
+    func queueActions(x: CGFloat, y: CGFloat, width w: CGFloat) -> CGFloat {
+        var right = x + w
+        func link(_ title: String, _ id: String, _ action: @escaping () -> Void) {
+            let lw = PageCanvas.textWidth(title, Self.small) + 1
+            text(title, Self.small, hover == id ? th.foreground : th.accent, x: right - lw, y: y + 3, width: lw)
+            hit(NSRect(x: right - lw - 5, y: y, width: lw + 10, height: 22), id, action)
+            right -= lw
+        }
+        func plain(_ s: String) {
+            let lw = PageCanvas.textWidth(s, Self.small) + 1
+            text(s, Self.small, th.dimText, x: right - lw, y: y + 3, width: lw)
+            right -= lw
+        }
+        link("Edit", "queue.edit") { [weak self] in self?.chat?.controller?.pullQueued() }
+        plain("  ·  ")
+        link("Send now", "queue.now") { [weak self] in self?.chat?.controller?.sendQueueNow() }
+        plain(w > 420 ? "Queued · sends when Claude finishes  ·  " : "Queued  ·  ")
+        return y + 20
+    }
+
+    /// A side question and its answer (and those before it in the same thread), apart from the conversation.
+    func drawSide(_ s: ChatSide, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
+        let inner = w - 40
+        return twice(y0, { draw, top in
+            var y = top + 14
+            if draw {
+                symbol("bubble.left.and.bubble.right", NSRect(x: x + 20, y: y, width: 18, height: 18), th.dimText, size: 12, weight: .medium)
+                let tw = text("Side question", Self.bold, th.foreground, x: x + 46, y: y, width: inner - 90)
+                if w > 440 { text("not part of the conversation", Self.small, th.dimText, x: x + 56 + tw, y: y + 1.5, width: inner - 110 - tw) }
+                let cw = PageCanvas.textWidth("Close", Self.small) + 1
+                text("Close", Self.small, hover == "side.close" ? th.foreground : th.accent, x: x + w - 20 - cw, y: y + 1.5, width: cw)
+                hit(NSRect(x: x + w - 26 - cw, y: y - 3, width: cw + 12, height: 24), "side.close") { [weak self] in self?.chat?.controller?.closeSide() }
+            }
+            y += 30
+            for e in s.exchanges {
+                if let q = e.question {
+                    let a = MarkdownLite.inline(q, font: Self.bold, color: th.foreground)
+                    y += (draw ? drawAttributed(a, x: x + 20, y: y, width: inner) : attributedHeight(a, width: inner)) + 6
+                }
+                if !e.answer.isEmpty { y += MarkdownLite.draw(e.answer, in: self, x: x + 20, y: y, width: inner, measuring: !draw) + 4 }
+                if e.asking {
+                    if draw { text("Answering…", Self.small, Self.claude, x: x + 20, y: y, width: inner) }
+                    y += 20
+                }
+                y += 8
+            }
+            // Only part of it's on Claude Code's screen, and the rest isn't in the transcript until Claude's turn ends.
+            if s.above + s.below > 0 {
+                if draw {
+                    var bx = x + 20
+                    if s.above > 0 { bx += button("Earlier", id: "side.up", x: bx, y: y, height: 26, style: .secondary) { [weak self] in self?.chat?.controller?.menuKey("\u{1b}[5~") } + 8 }
+                    if s.below > 0 { bx += button("\(s.below) more line\(s.below == 1 ? "" : "s")", id: "side.down", x: bx, y: y, height: 26, style: .secondary) { [weak self] in self?.chat?.controller?.menuKey("\u{1b}[6~") } + 8 }
+                }
+                y += 34
+            }
+            return y + 6 - top
+        }, card: plainCard, x: x, width: w)
+    }
+}

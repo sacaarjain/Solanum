@@ -128,6 +128,17 @@ extension ChatWorkers {
         check("stop: again while it goes on with its queue, then no more", AgentStop.step(working: true, pressed: 0, sincePress: 99) == .press
               && AgentStop.step(working: true, pressed: 1, sincePress: 0.3) == .wait && AgentStop.step(working: true, pressed: 1, sincePress: 0.8) == .press
               && AgentStop.step(working: true, pressed: AgentStop.presses, sincePress: 0.8) == .wait && AgentStop.step(working: true, pressed: AgentStop.presses, sincePress: 2) == .gaveUp)
+        // While it writes its answer Claude Code shows no busy line, but its title turns.
+        func status(_ title: String, _ foot: String) -> AgentStatus {
+            let t = Terminal(cols: 80, rows: 12, scrollbackLimit: 100)
+            let rule = String(repeating: "─", count: 80)
+            let screen = "\u{1b}]0;\(title)\u{07}  one hundred two\r\n  one hundred three\r\n\(rule)\r\n❯ \r\n\(rule)\r\n  \(foot)"
+            Array(screen.utf8).withUnsafeBufferPointer { t.feed($0) }
+            return t.agentScreenStatus()
+        }
+        let idle = "⏵⏵ auto mode on (shift+tab to cycle)"
+        check("status: working while it writes", status("◑ Counting", idle) == .working && status("✳ Counting", idle) == .done && AgentKind.fromTitle("◐ Counting") == .claude && !AgentKind.spins("◐"),
+              "\(status("◑ Counting", idle)) \(status("✳ Counting", idle))")
         let pastedQueue = ChatLog()
         func queueLine(_ op: String, _ text: String) -> String {
             let o: [String: Any] = ["type": "queue-operation", "operation": op, "content": text]
@@ -151,6 +162,7 @@ extension ChatWorkers {
         let kept = [(question: "what is 2+2?", answer: "**4**"), (question: "and 2 planets?", answer: "Mars\n\nVenus")]
         let full = long?.filled(from: kept)
         check("side question: whole, once the transcript has it", one?.filled(from: kept).exchanges.first?.answer == "**4**" && full?.exchanges.map(\.answer) == ["**4**", "Mars\n\nVenus"] && full?.above == 0)
+        check("side question: in a narrow pane, its keys cut short", ChatSide.read(panel([" ❯ q", "", " ⏺ a"], foot: "esc to go back · ctrl+x c/f/s to copy/fork/send"))?.exchanges.first?.answer == "a")
         check("side question: none on an ordinary screen", ChatSide.read(["  hi", wide, "❯ ", wide, "  status"]) == nil)
         let sideLog = ChatLog()
         sideLog.feed(Data((#"{"type":"system","subtype":"informational","uuid":"x","pluginRow":{"plugin":"cc-plugin-btw","name":"state:kept","data":{"key":"chat","id":"btw-1","value":[{"question":"q","answer":"a","calls":[]}]}}}"# + "\n").utf8))

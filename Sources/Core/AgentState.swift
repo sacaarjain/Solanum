@@ -75,10 +75,17 @@ enum AgentKind: Equatable {
         return nil
     }
 
-    /// Claude Code sets the window title to "✳ …" when idle and a braille spinner while working, also over ssh.
+    /// Claude Code sets the window title to "✳ …" when idle and a spinner while working (braille, and since 2.1 a turning
+    /// half circle), also over ssh.
     static func fromTitle(_ title: String?) -> AgentKind? {
         guard let first = title?.unicodeScalars.first else { return nil }
-        return first == "✳" || (0x2800...0x28FF).contains(first.value) ? .claude : nil
+        return first == "✳" || spins(title) ? .claude : nil
+    }
+
+    /// A title that starts with a spinner: "⠂ Fix the login", "◐ Fix the login".
+    static func spins(_ title: String?) -> Bool {
+        guard let scalars = title?.unicodeScalars, let first = scalars.first else { return false }
+        return (0x2800...0x28FF).contains(first.value) || (0x25D0...0x25D3).contains(first.value) && scalars.dropFirst().first == " "
     }
 
     /// A title without the status glyph agents put in front of it (Claude Code's ✳ and spinners), which the tab shows
@@ -191,7 +198,8 @@ extension Terminal {
             return t.dropFirst().first == " "
         }) { return .working }
         if let foot = lines.last?.trimmingCharacters(in: .whitespaces), foot.hasPrefix("esc to cancel") { return .working }
-        if let first = title?.unicodeScalars.first, (0x2800...0x28FF).contains(first.value) { return .working }
+        // Claude Code drops its busy line while it writes its answer, and its title still turns.
+        if AgentKind.spins(title) { return .working }
         if lines.suffix(12).contains(where: { $0.contains("⎿") && $0.contains("API Error") }) { return .failed }
         return .done
     }

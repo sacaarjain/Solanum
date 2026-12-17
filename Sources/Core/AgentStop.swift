@@ -38,8 +38,15 @@ struct ChatSide: Equatable {
     var above = 0
     var below = 0
 
-    /// The panel's last line of keys ("esc to go back · … · ctrl+x x to close"): a quick look for whether it's up.
-    static func isFoot(_ row: String) -> Bool { row.contains("x to close") && row.contains("esc to ") && row.contains("│") }
+    /// The panel's last line of keys ("│   esc to go back · ctrl+x c/f/s to copy/fork/send · …", as much of it as fits): a
+    /// quick look for whether it's up.
+    static func isFoot(_ row: String) -> Bool {
+        guard row.contains("esc to ") else { return false }
+        let t = row.drop { $0 == " " || $0 == "\u{a0}" }
+        guard t.first == "│" else { return false }
+        let keys = t.dropFirst().drop { $0 == " " || $0 == "\u{a0}" }
+        return keys.hasPrefix("esc to go back") || keys.hasPrefix("esc to stop")
+    }
 
     static func read(_ rows: [String]) -> ChatSide? {
         guard let foot = rows.lastIndex(where: isFoot), let top = rows[..<foot].lastIndex(where: { trim($0).hasPrefix("╭") }), foot - top > 2 else { return nil }
