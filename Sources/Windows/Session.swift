@@ -50,6 +50,14 @@ struct SavedSession: Codable {
         /// A page that isn't a file, as on the Mac: "extensions" (the marketplace), or an extension's id. Its path is
         /// empty, so a build from before pages were kept skips it.
         var page: String?
+        /// Web Pages: the site it showed and where; for a page an agent opened by address, its name and address, and the
+        /// agent's pane and the id it knows the page by.
+        var site: String? = nil
+        var url: String? = nil
+        var name: String? = nil
+        var address: String? = nil
+        var agentPane: String? = nil
+        var agentID: String? = nil
     }
     struct Group: Codable {
         var name: String

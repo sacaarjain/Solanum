@@ -4511,7 +4511,7 @@ final class TerminalWindow {
             for (i, item) in pane.editors.enumerated() {
                 if item.key == "extensions" || item.key == WindowsExtensions.webPages.id {
                     if i == pane.activeEditor { active = pages.count }
-                    pages.append(SavedSession.Page(path: "", page: item.key))
+                    pages.append((item.panel as? WebPagesPanel)?.saved ?? SavedSession.Page(path: "", page: item.key))
                     continue
                 }
                 let parts = item.key.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
@@ -4587,7 +4587,15 @@ final class TerminalWindow {
                 || FileManager.default.fileExists(atPath: page.path) {
                 if page.page == "extensions" { showExtensions() }
                 else if page.page == WindowsExtensions.webPages.id {
-                    if WindowsExtensions.isInstalled(page.page ?? "") { showWebPages(in: pane, focus: false) } else { continue }
+                    guard WindowsExtensions.isInstalled(page.page ?? "") else { continue }
+                    // On the page it showed, an agent's too.
+                    if let id = page.site {
+                        if let address = page.address { WebPagesStore.agentSites[id] = (WebSite(id: id, name: page.name ?? address, url: address), page.agentPane ?? "") }
+                        if let pane = page.agentPane, page.address != nil { WebPagesPanel.starting = AgentPageUse(site: id, pane: pane, id: page.agentID ?? "here", opened: Date()) }
+                        if let u = page.url, !u.isEmpty { WebPagesStore.lastURL[id] = u }
+                    }
+                    showWebPages(site: page.site, in: pane, focus: false)
+                    WebPagesPanel.starting = nil
                 }
                 else if page.preview == true { showPreview(page.path, in: pane) } else { showFile(page.path, in: pane, focus: false) }
                 if i == tab.activePage { shown = pane.editors.count - 1 }

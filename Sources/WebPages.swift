@@ -208,11 +208,13 @@ final class WebSiteStore {
 
     // MARK: Agents' pages
 
-    /// Pages agents opened by address (open_page, AgentPages.swift): sites of their own, kept in memory only and never
-    /// in the bar's chips, each with its agent's pane, whose own website data store it uses.
+    /// Pages agents opened by address (open_page, AgentPages.swift): sites of their own, never in the bar's chips nor
+    /// saved with the user's (their tab keeps them, to show again), each with its agent's pane.
     private(set) var agentSites: [String: (site: WebSite, pane: String)] = [:]
-    /// An agent's website data, by its pane: in memory only, apart from every saved site's, and gone when Solanum quits.
-    private var agentStores: [String: WKWebsiteDataStore] = [:]
+    /// The website data of every page agents open by address: one store, apart from each of the user's saved sites',
+    /// kept by macOS so what you sign into there (an artifact's site) stays signed in.
+    private lazy var agentStore: WKWebsiteDataStore = Headless.active ? .nonPersistent() : WKWebsiteDataStore(forIdentifier: Self.agentPagesData)
+    private static let agentPagesData = UUID(uuidString: "5A1A2E7D-0C3B-4D8E-9F21-6A9E0B7C4D10")!
 
     func isAgentSite(_ id: String?) -> Bool { agentSites[id ?? ""] != nil }
 
@@ -225,6 +227,11 @@ final class WebSiteStore {
         return site
     }
 
+    /// One a tab kept, back as it was (its id too, which the tab knows it by).
+    func restoreAgentSite(_ site: WebSite, pane: String) {
+        agentSites[site.id] = (site, pane)
+    }
+
     func removeAgentSite(_ id: String) {
         agentSites[id] = nil
         lastURL[id] = nil
@@ -232,11 +239,7 @@ final class WebSiteStore {
 
     /// The website data store a site's page uses: an agent's own for its pages, else the site's (dataStore(for:)).
     func dataStore(for site: WebSite) -> WKWebsiteDataStore {
-        guard let pane = agentSites[site.id]?.pane else { return Self.dataStore(for: site.id) }
-        if let s = agentStores[pane] { return s }
-        let s = WKWebsiteDataStore.nonPersistent()
-        agentStores[pane] = s
-        return s
+        agentSites[site.id] != nil ? agentStore : Self.dataStore(for: site.id)
     }
 
     /// Whether the certificate with this SHA-256 is trusted for this site at this host and port: one the user trusted

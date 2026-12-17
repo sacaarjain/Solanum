@@ -474,6 +474,9 @@ final class TabColumn: NSObject, TabOwner {
                 t.pinnedFolder = (LocalFileSystem.shared, pin)
             }
         }
+        // Its Web Pages on the page it showed (made as its files open).
+        WebPagesView.restoring = ts.web
+        defer { WebPagesView.restoring = nil }
         if ts.terminalHidden == true, let first = files.first {
             t.fileOrigin = (first.fs, first.mode == .file ? FilePaths.parent(first.path) : first.path)
             t.showFileOnly(FileEditorView(fs: first.fs, path: first.path, mode: first.mode))

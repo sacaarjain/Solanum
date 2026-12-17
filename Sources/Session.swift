@@ -59,6 +59,20 @@ struct TabState: Codable {
     var pinnedSSH: String?
     /// The sidebar's Files or Agents while this tab was active ("files" / "agents"), shown again on returning to it.
     var sidebar: String?
+    /// The page its Web Pages showed, to show again.
+    var web: WebState?
+
+    struct WebState: Codable, Equatable {
+        /// The site, and where on it.
+        var site: String
+        var url: String?
+        /// A page an agent opened by address (a site of its own, not saved with the user's): its name and address, and
+        /// the agent's pane and the id it knows the page by.
+        var name: String?
+        var address: String?
+        var agentPane: String?
+        var agentID: String?
+    }
 }
 
 extension TabState {
@@ -344,6 +358,7 @@ extension TabSession {
                  pinnedHost: pinHost?.hostLabel,
                  pinnedSSH: pinHost.map { $0.sshArgs ?? "" })
         state.sidebar = sidebarMode?.rawValue
+        state.web = Projects.webPage(in: self)?.savedState
         if let w = worker {
             state.worker = WorkerState(name: w.name, task: w.task, branch: w.worktree?.branch, folder: w.worktree?.folder, base: w.worktree?.base,
                                        claims: w.claims.isEmpty ? nil : w.claims, session: w.session, index: w.index, joined: w.joined ? true : nil,

@@ -128,6 +128,18 @@ final class WebPagesPanel: ColumnPanel {
     }
 
     var site: WebSite? { WebPagesStore.site(siteID) }
+
+    /// What its tab saves of it, as the Mac's: the site shown and where; an agent's page by address, all of it.
+    var saved: SavedSession.Page {
+        var p = SavedSession.Page(path: "", page: WindowsExtensions.webPages.id)
+        guard let id = siteID, let site else { return p }
+        p.site = id
+        let at = address.isEmpty ? WebPagesStore.lastURL[id] : address
+        p.url = at
+        if WebPagesStore.isAgentSite(id) { (p.name, p.address) = (site.name, site.url) }
+        if let use = agentUse, use.site == id { (p.agentPane, p.agentID) = (use.pane, use.id) }
+        return p
+    }
     /// What its sub-tab, and a tab of its own, say: the site's name ("PiDrop"), as the Mac's; an agent's page, its title.
     var tabTitle: String? { agentUse == nil ? site?.name : PageTools.names([agentPlace]).first }
     /// The Mac's dimText.
@@ -199,10 +211,10 @@ final class WebPagesPanel: ColumnPanel {
 
     private func makeWeb(profile: String) -> WebPagesView {
         let folder = Self.userDataOverride ?? ((ProcessInfo.processInfo.environment["LOCALAPPDATA"] ?? NSTemporaryDirectory()) + "\\Solanum\\WebView2")
-        // An agent's site by address: its agent's own profile, in memory only (its pages share a sign-in, apart from every
-        // saved site's, forgotten when Solanum quits).
-        let agentPane = WebPagesStore.agentSites[profile]?.pane
-        let web = WebPagesView(parent: parent, userData: folder, profile: agentPane.map(AgentPageSession.profile) ?? profile, inPrivate: agentPane != nil)
+        // An agent's site by address: one profile for every page agents open, apart from each saved site's, kept so what's
+        // signed into there (an artifact's site) stays signed in, as on the Mac.
+        let agents = WebPagesStore.isAgentSite(profile)
+        let web = WebPagesView(parent: parent, userData: folder, profile: agents ? "agent-pages" : profile)
         // The agent's page: its console and network caught from its first request.
         if agentUse?.site == profile { web.agent = AgentPageSession() }
         // What a page tells counts only while it's the one shown (a site's page left behind can still finish loading).

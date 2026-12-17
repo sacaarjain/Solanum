@@ -10,9 +10,9 @@ import WebKit
 //
 // The user's rules hold (WebPagesView): plain http only to local addresses, https only with a certificate macOS trusts
 // or one the user trusted for that host and port on a saved site; agents can't trust certificates. A page opened by
-// address is a site of the agent's own (WebSiteStore.addAgentSite: not in the bar's chips, not saved) in the agent's own
-// website data store, kept in memory: one per agent, so its pages share a sign-in, apart from every saved site's and
-// gone when Solanum quits. A saved site opened by name is the user's, with its own data store, signed in as they are.
+// address is a site of the agent's own (WebSiteStore.addAgentSite: not in the bar's chips, not saved with the user's
+// sites; its tab keeps it, to show again) in the website data store of every agent's page, apart from every saved site's
+// and kept, so what's signed into there stays signed in. A saved site opened by name is the user's, with its own data store, signed in as they are.
 // Downloads go where Web Pages puts them; file pickers aren't driven.
 //
 // Everything happens through the page's own script (callAsyncJavaScript in the page's world), so clicks and keys are

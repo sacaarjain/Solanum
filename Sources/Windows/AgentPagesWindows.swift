@@ -10,8 +10,9 @@ import WinSDK
 //
 // The user's rules hold (WebPagesPanel): plain http only to local addresses, https only with a certificate Windows
 // trusts or one the user trusted for that host and port on a saved site; agents can't trust certificates. A page opened
-// by address is a site of the agent's own (not in the bar's chips, not saved) in a WebView2 profile of the agent's own,
-// kept in memory (InPrivate): its pages share a sign-in, apart from every saved site's, forgotten when Solanum quits. A
+// by address is a site of the agent's own (not in the bar's chips, not saved with the user's sites; its tab keeps it, to
+// show again) in the WebView2 profile of every agent's page, apart from every saved site's and kept, so what's signed
+// into there stays signed in. A
 // saved site opened by name is the user's, in its own profile, signed in as they are.
 //
 // What the Mac does with scripts of its own in the page and AppKit's events, WebView2 does through the DevTools protocol:
@@ -31,8 +32,8 @@ struct AgentPageUse {
 }
 
 extension WebPagesStore {
-    /// Pages agents opened by address: sites of their own, kept in memory only and never in the bar's chips, each with
-    /// its agent's pane, whose own profile its page uses.
+    /// Pages agents opened by address: sites of their own, never in the bar's chips nor saved with the user's (their tab
+    /// keeps them, to show again), each with its agent's pane. They share one profile (WebPagesPanel.makeWeb).
     nonisolated(unsafe) static var agentSites: [String: (site: WebSite, pane: String)] = [:]
 
     static func isAgentSite(_ id: String?) -> Bool { agentSites[id ?? ""] != nil }
@@ -82,11 +83,6 @@ final class AgentPageSession {
     static let events = ["Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Runtime.executionContextCreated", "Runtime.executionContextDestroyed",
                          "Runtime.executionContextsCleared", "Log.entryAdded", "Network.requestWillBeSent", "Network.responseReceived",
                          "Network.loadingFinished", "Network.loadingFailed"]
-
-    /// The WebView2 profile an agent's pages by address share: its pane's (ASCII letters, digits, - and _, at most 64).
-    static func profile(_ pane: String) -> String {
-        "agent-" + String(String(pane.unicodeScalars.filter { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_") }).prefix(57))
-    }
 
     /// Turns the domains on and listens; `then` once the network is caught (the first page waits for it).
     func start(on web: WebPagesView, then: @escaping () -> Void) {

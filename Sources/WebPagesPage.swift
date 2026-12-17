@@ -101,6 +101,19 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
             select(use.site)
             return
         }
+        // A tab come back: on the page it showed, an agent's too.
+        if let r = Self.restoring {
+            Self.restoring = nil
+            if let address = r.address {
+                store.restoreAgentSite(WebSite(id: r.site, name: r.name ?? address, url: address), pane: r.agentPane ?? "")
+                if let pane = r.agentPane { agentUse = AgentUse(site: r.site, pane: pane, id: r.agentID ?? "here", opened: Date()) }
+            }
+            if let u = r.url.flatMap(URL.init(string:)), WebPagesView.policy(u) == .allow { store.lastURL[r.site] = u }
+            if store.site(r.site) != nil {
+                select(r.site)
+                return
+            }
+        }
         let start = store.lastSite.flatMap { store.site($0) } ?? store.sites.first
         if let start { select(start.id) } else { refresh() }
     }
@@ -622,6 +635,17 @@ final class WebPagesView: NSView, ExtensionPage, ExtensionPageTitled, WKNavigati
 
     /// The agent's page a page made now starts on (Extensions.showPage makes it).
     static var starting: AgentUse?
+    /// The page a page made now shows, as its tab saved it (TabColumn.makeTab sets it).
+    static var restoring: TabState.WebState?
+
+    /// What its tab saves of it: the site it shows, and where; for an agent's page by address, all of it.
+    var savedState: TabState.WebState? {
+        guard let id = current, let site = store.site(id) else { return nil }
+        var s = TabState.WebState(site: id, url: (webs[id]?.url ?? store.lastURL[id])?.absoluteString)
+        if store.isAgentSite(id) { (s.name, s.address) = (site.name, site.url) }
+        if let use = agentUse, use.site == id { (s.agentPane, s.agentID) = (use.pane, use.id) }
+        return s
+    }
     private(set) var agentUse: AgentUse?
     /// The agent's page's web view.
     var agentWeb: WKWebView? { agentUse.flatMap { webs[$0.site] } }
