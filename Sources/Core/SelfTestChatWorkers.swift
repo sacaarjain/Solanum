@@ -30,6 +30,9 @@ extension ChatWorkers {
         check("workers: under an item, or a line that leads into a list", whose("- fix-login:\n  - one\n  - two\n- other") == ["fix-login", "fix-login", "fix-login", "-"]
               && whose("fix-login needs two answers:\n\n1. This?\n2. That?\n\nThanks.") == ["fix-login", "fix-login", "fix-login", "-"],
               "\(whose("- fix-login:\n  - one\n  - two\n- other")) \(whose("fix-login needs two answers:\n\n1. This?\n2. That?\n\nThanks."))")
+        let titled = "Two are at it.\n\n**`fix-login`: the sign-in**\n- one\n- two\n\n**What csv-export does**\n\n- three\n- four\n\n**How it's checked:** both run.\n- five\n\nMerged fix-login today.\n\n- six"
+        check("workers: a list under a worker's title, with or without a colon at its end, and not under a passing mention",
+              whose(titled) == ["-", "fix-login", "fix-login", "fix-login", "csv-export", "csv-export", "csv-export", "-", "-", "fix-login", "-"], "\(whose(titled))")
         check("workers: code goes with what's above it, and isn't read for names", whose("fix-login: ran this\n\n```\ncsv-export\n```") == ["fix-login", "fix-login"])
         func tag(_ text: String) -> String? {
             var b = WorkerBlocks(names: names, turn: nil)
