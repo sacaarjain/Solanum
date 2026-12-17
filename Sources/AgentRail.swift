@@ -416,11 +416,13 @@ final class AgentRailView: PageCanvas {
         let id = "oldWorktrees"
         let y = y0 + 8
         let lw = PageCanvas.textWidth(lead, Self.lineFont), kw = PageCanvas.textWidth(link, Self.lineFont)
-        symbol("arrow.triangle.branch", NSRect(x: Self.innerX, y: y, width: 13, height: 17), th.dimText, size: 10)
-        text(lead, Self.lineFont, th.dimText, x: Self.innerX + 20, y: y, width: lw + 1)
-        let lr = NSRect(x: Self.innerX + 20 + lw, y: y, width: kw + 2, height: 17)
+        // In the middle, as the New worker button under it is.
+        let x = max(Self.innerX, ((w - 20 - lw - kw) / 2).rounded())
+        symbol("arrow.triangle.branch", NSRect(x: x, y: y, width: 13, height: 17), th.dimText, size: 10)
+        text(lead, Self.lineFont, th.dimText, x: x + 20, y: y, width: lw + 1)
+        let lr = NSRect(x: x + 20 + lw, y: y, width: kw + 2, height: 17)
         text(link, Self.lineFont, hover == id ? th.foreground : th.accent, x: lr.minX, y: lr.minY, width: lr.width)
-        hit(NSRect(x: Self.innerX, y: y - 2, width: 20 + lw + kw + 4, height: 21), id) { [weak self] in self?.cleanUpWorktrees(folder: folder) }
+        hit(NSRect(x: x, y: y - 2, width: 20 + lw + kw + 4, height: 21), id) { [weak self] in self?.cleanUpWorktrees(folder: folder) }
         return y + 24
     }
 

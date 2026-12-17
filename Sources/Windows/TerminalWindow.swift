@@ -1585,11 +1585,14 @@ final class TerminalWindow {
     /// When the cursor last showed fresh: typing or clicking restarts its blink, as in other terminals.
     private var blinkStart = Date()
     private var cursorShown = true
+    /// For tests: how often a field's caret has come or gone, and why its blink began again.
+    private(set) var caretBlinks = 0, blinkRestarts = 0
 
     func restartBlink() {
         blinkStart = Date()
+        blinkRestarts += 1
         if !cursorShown { cursorShown = true; cursorBlinked() }
-        if !CaretBlink.shown { CaretBlink.shown = true; caretBlinked() }
+        if !CaretBlink.shown { CaretBlink.shown = true; caretBlinks += 1; caretBlinked() }
     }
 
     private func updateBlink() {
@@ -1604,6 +1607,7 @@ final class TerminalWindow {
         let fieldShown = !(AppSettings.shared.cursorBlink && isFocused) || phase
         if fieldShown != CaretBlink.shown {
             CaretBlink.shown = fieldShown
+            caretBlinks += 1
             caretBlinked()
         }
     }
@@ -1623,6 +1627,17 @@ final class TerminalWindow {
             guard let pane = terminal(holding: r) else { return invalidate() }
             terminalChanged(pane)
         }
+    }
+
+    /// For tests: the mouse pointer over a point of the window, in front with the keyboard.
+    func movePointerForTest(x: Float, y: Float) {
+        var p = POINT(x: LONG(x), y: LONG(y))
+        ClientToScreen(hwnd, &p)
+        SetCursorPos(p.x, p.y)
+    }
+    func focusForTest() {
+        SetForegroundWindow(hwnd)
+        SetFocus(hwnd)
     }
 
     /// For tests: the cursor (and the caret) the other way, as its blink would have it.

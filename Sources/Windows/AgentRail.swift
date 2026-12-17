@@ -381,8 +381,10 @@ final class AgentRail {
         guard let r = worktreesRead, r.folder == folder, !r.old.isEmpty, !r.main.isEmpty else { return y0 }
         let s = d.s, n = r.old.count, id = "oldWorktrees"
         let lead = "\(n) old worktree\(n == 1 ? "" : "s") · ", link = "Clean up…"
-        let x = area.x + Self.innerX * s, y = y0 + 8 * s, h = 17 * s
+        let y = y0 + 8 * s, h = 17 * s
         let lw = d.p.width(lead, pixels: 12), kw = d.p.width(link, pixels: 12)
+        // In the middle, as the New worker button under it is.
+        let x = area.x + max(Self.innerX * s, ((area.width - 20 * s - lw - kw) / 2).rounded())
         if !d.measuring { GitIcons.draw(.branch, in: UIRect(x: x, y: y, width: 13 * s, height: h), on: d.p.canvas, scale: s, color: d.fg, alpha: Self.dimAlpha, points: 11) }
         d.text(lead, UIRect(x: x + 20 * s, y: y, width: lw + 1, height: h), pixels: 12, alpha: Self.dimAlpha)
         d.text(link, UIRect(x: x + 20 * s + lw, y: y, width: kw + 2, height: h), pixels: 12, color: hover == id ? d.fg : TerminalPalette.accent)
