@@ -76,7 +76,8 @@ final class FilesBanner: PageCanvas, DropdownAnchor {
         if id == "list" { return "Every worker and worktree" }
         if id == "about" { return current.map { i in ([places[i].folder] + (places[i].shares.isEmpty ? [] : [ClaudeTranscript.joined(places[i].shares.map(\.name)) + (places[i].shares.count == 1 ? " works" : " work") + " here too"])).joined(separator: "\n") } }
         guard id.hasPrefix("place."), let i = Int(id.dropFirst(6)), places.indices.contains(i) else { return nil }
-        return places[i].folder
+        let who = places[i].shares.map(\.name)
+        return places[i].folder + (who.isEmpty ? "" : "\nAlso " + ClaudeTranscript.joined(who))
     }
 
     /// Left of a name: the Lead's star, a worker's square in its color, an outlined one for a worktree no one's in.
@@ -86,7 +87,8 @@ final class FilesBanner: PageCanvas, DropdownAnchor {
         if p.spare { return stroke(q.insetBy(dx: 0.6, dy: 0.6), c, radius: 2, width: 1.2) }
         fill(q, c, radius: 2.5)
     }
-    private static let markW: CGFloat = 15
+    private static let markW: CGFloat = 15, shareStep: CGFloat = 12, mostShares = 5
+    private func marksWidth(_ p: FilePlace) -> CGFloat { Self.markW + Self.shareStep * CGFloat(min(p.shares.count, Self.mostShares)) + (p.isLead && !p.shares.isEmpty ? 1.5 : 0) }
 
     /// The line under the one shown: it glides to another's name, its color turning into that one's on the way.
     private struct Line {
@@ -136,14 +138,18 @@ final class FilesBanner: PageCanvas, DropdownAnchor {
         guard !places.isEmpty else { return Self.height }
         let w = bounds.width, rule = Self.rowH - 0.5
         let tabs = places.indices.filter { !places[$0].spare || $0 == current }
-        let widths = tabs.map { min(165, Self.markW + ceil(PageCanvas.textWidth(places[$0].name, Self.bold))) }
+        let widths = tabs.map { marksWidth(places[$0]) + min(150, ceil(PageCanvas.textWidth(places[$0].name, Self.bold))) }
         let shown = PageTools.fitting(widths.map(Double.init), gap: Double(Self.gap), more: 18, room: Double(max(0, w - Self.pad * 2 - 18)), current: current.flatMap { tabs.firstIndex(of: $0) })
         line(rule, from: Self.pad, to: w - Self.pad, th.foreground.withAlphaComponent(th.isDark ? 0.10 : 0.12))
         var x = Self.pad
         for k in shown {
             let i = tabs[k], p = places[i], id = "place.\(i)", on = i == current, tw = widths[k]
             mark(p, x: x, midY: 10.5, strength: on || hover == id ? 1 : 0.7)
-            text(p.name, on ? Self.bold : Self.font, th.foreground.withAlphaComponent(on ? 1 : hover == id ? 0.9 : 0.6), x: x + Self.markW, y: 3, width: tw - Self.markW + 1)
+            // Then a square for each worker that works in the same folder.
+            for (n, w) in p.shares.prefix(Self.mostShares).enumerated() {
+                fill(NSRect(x: x + 1 + (p.isLead ? 1.5 : 0) + Self.shareStep * CGFloat(n + 1), y: 6.5, width: 8, height: 8), WorkerTint.color(w.color).withAlphaComponent(on || hover == id ? 1 : 0.7), radius: 2.5)
+            }
+            text(p.name, on ? Self.bold : Self.font, th.foreground.withAlphaComponent(on ? 1 : hover == id ? 0.9 : 0.6), x: x + marksWidth(p), y: 3, width: tw - marksWidth(p) + 1)
             if on, !measuring {
                 let l = underline(to: Line(of: p.folder, x: x, width: tw, color: p.tint(th)))
                 fill(NSRect(x: l.x, y: rule - 1.5, width: l.width, height: 2), l.color, radius: 1)
