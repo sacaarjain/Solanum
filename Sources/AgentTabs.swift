@@ -92,6 +92,8 @@ extension Projects {
         info.joined = true
         let taken = Set(column.tabs(in: g).compactMap { $0.worker?.index })
         info.index = (1...ProjectTools.maxWorkers + 4).first { !taken.contains($0) } ?? 1
+        // Its color, as every worker gets one (its line and name on the Agents side, its parts of the Lead's chat).
+        p.giveColor(name, live: Set(others))
         tab.group = g
         tab.opener = nil
         tab.worker = info
