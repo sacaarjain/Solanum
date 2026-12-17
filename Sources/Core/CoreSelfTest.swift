@@ -1075,6 +1075,14 @@ enum CoreSelfTest {
                   && rtext.contains("Tokens: 12k written, 81k of context.") && rtext.hasSuffix("Its last message:\n> Wrote the docs.\n> Ran the build."), rtext)
             check("reports: what the user did goes first, apart", ProjectReports.message(["[Solanum] The user merged x.", "r1"]) .hasPrefix("[Solanum] The user merged x.\n\nA worker finished:\n\nr1")
                   && ProjectReports.message(["[Solanum] Kept."]) == "[Solanum] Kept.")
+            let twice = ["esc finished its turn (8 min).\nBranch b: 2 commits.\nIts last message:\n> Fixed.\n> Two lines.", "docs finished its turn (1 min).\nIts last message:\n> Docs.",
+                         "esc finished its turn (under a minute).\nBranch b: 3 commits.\nIts last message:\n> Understood."]
+            let once = ProjectReports.message(twice), cards = ChatCards.report(String(once.dropFirst(10))).workers
+            check("reports: a worker that finished twice, once", once.hasPrefix("[Solanum] 2 worker reports:\n\ndocs finished its turn (1 min).")
+                  && once.contains("\n\nesc finished its turn (8 min).\nBranch b: 3 commits.\nIts last 2 messages, oldest first:\n> Fixed.\n> Two lines.\n>\n> ---\n>\n> Understood.")
+                  && cards.map(\.name) == ["docs", "esc"] && cards.last?.commits == 3 && cards.last?.summary == "Fixed.\nTwo lines.\n\n---\n\nUnderstood.", once)
+            let before = ChatCards.report("2 worker reports:\n\n" + twice[0] + "\n\n" + twice[2]).workers
+            check("reports: and one reported twice before that, too", before.count == 1 && before[0].summary == "Fixed.\nTwo lines.\n\n---\n\nUnderstood." && before[0].worked == "8 min" && before[0].commits == 3, "\(before)")
             check("reports: batched", ProjectReports.message(["a", "b"]).hasPrefix("[Solanum] 2 worker reports:\n\na\n\nb\n\n(") && ProjectReports.message(["a"]).hasPrefix("[Solanum] A worker finished:"))
             let t0 = Date(timeIntervalSince1970: 1000)
             check("reports: pasted only into an idle Lead nobody's typing to",
