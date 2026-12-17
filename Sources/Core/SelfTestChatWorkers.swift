@@ -78,8 +78,9 @@ extension ChatWorkers {
         let mid = [item("u", .user("go")), item("a", .assistant("Is it the parser? Let me look.")), item("t", .tools([])), item("b", .assistant("Shall I fix it?"))]
         check("needs you: not what it says on its way, nor before it stops", waits(mid, busy: true) == [] && waits(mid) == ["-|Shall I fix it?"], "\(waits(mid))")
         let asks = waiting(chat, names: names, turns: turns, busy: false)
-        check("needs you: shown once something's been said since", showsBar(asks, items: chat) && !showsBar(asks.filter { $0.item == "a4" }, items: chat)
-              && !showsBar(waiting(mid, names: names, turns: Self.turns(mid, names: names), busy: false), items: mid) && !showsBar([], items: chat))
+        check("needs you: a question that's all of the last paragraph, in bold, with code in it",
+              waits([item("a", .assistant("fix-login is idle.\n\n**Can fix-login fix this and commit it to `EZ-584`, without pushing?**"))])
+              == ["fix-login|Can fix-login fix this and commit it to EZ-584, without pushing?"])
         check("needs you: a question's sentence", lastQuestion("It's on now. Should an empty name show an error? It does today.") == "It's on now. Should an empty name show an error?"
               || lastQuestion("It's on now. Should an empty name show an error? It does today.") == "Should an empty name show an error?")
         check("needs you: an address isn't a question", lastQuestion("See http://x.com/?a=1 for it.") == nil && lastQuestion("Done.") == nil
@@ -87,7 +88,7 @@ extension ChatWorkers {
         let reader = ChatWorkerReader()
         let first = reader.read(Array(chat.prefix(5)), given: ["docs": 3], busy: false), then = reader.read(chat, given: ["docs": 3], busy: false)
         check("workers: a chat followed as it grows", first.asks.map(\.text) == ["Good. Want me to merge it?"] && then.asks.map(\.text) == asks.map(\.text)
-              && then.turns == turns && then.colors == ["docs": 3, "fix-login": 0, "csv-export": 1] && then.showsBar && !first.showsBar,
+              && then.turns == turns && then.colors == ["docs": 3, "fix-login": 0, "csv-export": 1],
               "\(first) \(then)")
         func call(_ id: String, _ tool: String, _ who: [String], _ result: String?) -> ChatItem {
             var c = ChatTool(id: id, name: "mcp__solanum__" + tool, summary: "", workers: who)

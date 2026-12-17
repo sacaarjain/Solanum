@@ -1,8 +1,8 @@
 import AppKit
 
 // "Needs you", over the chat's box: every question still waiting for you, the Lead's (ChatWorkers.waiting) and those of
-// workers stopped on one on their own screens, once it isn't all right there above the box. One line until it's clicked,
-// then a row for each: a click goes to it, and under the pointer a row has Reply and ✕ (not shown again this session).
+// workers stopped on one on their own screens. One line until it's clicked, then a row for each: a click goes to it, and
+// under the pointer a row has Reply and ✕ (not shown again this session).
 
 final class ChatNeedsYou: PageCanvas {
     weak var chat: ChatView?
@@ -158,7 +158,7 @@ extension ChatController {
             }
         }
         asks.removeAll { dismissed.contains($0.id) }
-        view.setNeeds(ChatWorkers.showsBar(asks, items: view.canvas.items) ? asks : [])
+        view.setNeeds(asks)
     }
 }
 

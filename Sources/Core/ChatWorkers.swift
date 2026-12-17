@@ -455,12 +455,6 @@ enum ChatWorkers {
     private static func contentWords(_ t: String) -> Set<String> {
         Set(t.lowercased().split { !($0.isLetter || $0.isNumber || $0 == "-" || $0 == "/") }.map(String.init)).subtracting(smallWords)
     }
-
-    /// Whether the bar's worth showing: not when all that waits is in the last thing in the chat, right above the box.
-    static func showsBar(_ asks: [Ask], items: [ChatItem]) -> Bool {
-        guard let last = items.last(where: { if case .output = $0.kind { return false } else { return true } }) else { return !asks.isEmpty }
-        return asks.contains { $0.item != last.id }
-    }
 }
 
 /// A worker that's no longer in the project: its chip fades, and its cards say so.
@@ -514,7 +508,6 @@ final class ChatWorkerReader {
         var colors: [String: Int] = [:]
         /// Those that have left the project since.
         var gone: [String: WorkerGone] = [:]
-        var showsBar = false
     }
 
     private var names = WorkerNames([])
@@ -555,7 +548,7 @@ final class ChatWorkerReader {
         let (been, merged) = ChatWorkers.comings(items) { id, _ in about[id] ?? [] }
         var gone: [String: WorkerGone] = [:]
         for n in live.map({ been.union(given.keys).subtracting($0) }) ?? merged { gone[n] = merged.contains(n) ? .merged : .removed }
-        return Result(names: names, turns: turns, asks: asks, colors: colors, gone: gone, showsBar: ChatWorkers.showsBar(asks, items: items))
+        return Result(names: names, turns: turns, asks: asks, colors: colors, gone: gone)
     }
 }
 

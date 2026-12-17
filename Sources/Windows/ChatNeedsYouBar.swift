@@ -2,9 +2,9 @@ import CCanvas
 import Foundation
 
 // "Needs you", over the chat's box, as on the Mac (ChatNeedsYou.swift there): every question still waiting for you, the
-// Lead's (Core's ChatWorkers.waiting) and those of workers stopped on one on their own screens, once it isn't all right
-// there above the box. One line until it's clicked, then a row for each: a click goes to it, and under the pointer a row
-// has Reply and ✕ (not shown again this session). It gives way to the lists and menus that open over the box.
+// Lead's (Core's ChatWorkers.waiting) and those of workers stopped on one on their own screens. One line until
+// it's clicked, then a row for each: a click goes to it, and under the pointer a row has Reply and ✕ (not shown again
+// this session). It gives way to the lists and menus that open over the box.
 
 /// The bar: what waits (none: it isn't shown), whether it's open, and how far its rows are scrolled.
 struct ChatNeeds {
@@ -78,7 +78,6 @@ extension ChatController {
         needsFrom = from
         var asks = stopped.isEmpty ? workers.asks : ChatNeeds.adding(stopped, to: workers.asks, items: items)
         asks.removeAll { dismissed.contains($0.id) }
-        if !ChatWorkers.showsBar(asks, items: items) { asks = [] }
         guard asks != needs.asks else { return }
         needs.asks = asks
         needs.lines = asks.map { ChatNeeds.line($0.text) }
