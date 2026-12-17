@@ -877,8 +877,9 @@ class PageCanvas: NSView {
 
     /// Wrapped to `width`; returns the height it took.
     @discardableResult
-    func paragraph(_ s: String, _ font: NSFont, _ color: NSColor, x: CGFloat, y: CGFloat, width: CGFloat, maxLines: Int = 0) -> CGFloat {
+    func paragraph(_ s: String, _ font: NSFont, _ color: NSColor, x: CGFloat, y: CGFloat, width: CGFloat, maxLines: Int = 0, align: NSTextAlignment = .left) -> CGFloat {
         let p = NSMutableParagraphStyle()
+        p.alignment = align
         p.lineBreakMode = .byWordWrapping
         p.lineSpacing = 2
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: p]

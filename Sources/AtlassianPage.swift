@@ -619,7 +619,7 @@ final class BoardCanvas: PageCanvas {
             symbol(m.boardError == nil ? "rectangle.split.3x1" : "exclamationmark.triangle", NSRect(x: 0, y: 60, width: bounds.width, height: 30),
                    m.boardError == nil ? th.dimText : th.red, size: 22)
             paragraph(msg, .systemFont(ofSize: 13), m.boardError == nil ? th.dimText : th.red, x: max(20, bounds.width / 2 - 240), y: 100,
-                      width: min(480, bounds.width - 40))
+                      width: min(480, bounds.width - 40), align: .center)
             return 200
         }
         let n = config.columns.count
