@@ -79,6 +79,48 @@ final class FilesBanner: PageCanvas, DropdownAnchor {
         return places[i].folder
     }
 
+    /// The line under the one shown: it glides to another's name, its color turning into that one's on the way.
+    private struct Line {
+        var of: String
+        var x: CGFloat
+        var width: CGFloat
+        var color: NSColor
+    }
+    private var lineNow: Line?
+    private var glide: (from: Line, at: CFTimeInterval)?
+    private var timer: Timer?
+    private static let glideTime: CFTimeInterval = 0.24
+
+    private func underline(to: Line) -> Line {
+        if let was = lineNow, was.of != to.of, window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            glide = (was, CACurrentMediaTime())
+            if timer == nil {
+                let t = Timer(timeInterval: 1 / 120, repeats: true) { [weak self] _ in
+                    guard let self else { return }
+                    self.needsDisplay = true
+                    if self.glide == nil { self.timer?.invalidate(); self.timer = nil }
+                }
+                RunLoop.main.add(t, forMode: .common)
+                timer = t
+            }
+        }
+        var out = to
+        if let g = glide {
+            let t = (CACurrentMediaTime() - g.at) / Self.glideTime
+            if t >= 1 { glide = nil } else {
+                let k = CGFloat(1 - pow(1 - max(0, t), 3))
+                out.x = g.from.x + (to.x - g.from.x) * k
+                out.width = g.from.width + (to.width - g.from.width) * k
+                out.color = g.from.color.mix(to.color, k)
+                if Headless.active { FileHandle.standardError.write("files-line: x=\(Int(out.x)) w=\(Int(out.width)) \(out.color.hexString)\n".data(using: .utf8)!) }
+            }
+        }
+        lineNow = out
+        return out
+    }
+
+    deinit { timer?.invalidate() }
+
     /// Names in a row, the one shown bright and underlined in its color, its branch under them. The worktrees no one's in are
     /// in the list at the end of the row, with the names that don't fit, unless one of them's what shows.
     override func render() -> CGFloat {
@@ -92,7 +134,10 @@ final class FilesBanner: PageCanvas, DropdownAnchor {
         for k in shown {
             let i = tabs[k], p = places[i], id = "place.\(i)", on = i == current, tw = widths[k]
             text(p.name, on ? Self.bold : Self.font, th.foreground.withAlphaComponent(on ? 1 : hover == id ? 0.9 : 0.6), x: x, y: 3, width: tw + 1)
-            if on { fill(NSRect(x: x, y: rule - 1.5, width: tw, height: 2), p.tint(th), radius: 1) }
+            if on, !measuring {
+                let l = underline(to: Line(of: p.folder, x: x, width: tw, color: p.tint(th)))
+                fill(NSRect(x: l.x, y: rule - 1.5, width: l.width, height: 2), l.color, radius: 1)
+            }
             hit(NSRect(x: x - Self.gap / 2, y: 0, width: tw + Self.gap, height: Self.rowH), id) { [weak self] in self?.onPick?(i) }
             x += tw + Self.gap
         }
