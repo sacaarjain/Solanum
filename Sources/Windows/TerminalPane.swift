@@ -858,12 +858,13 @@ final class TerminalPane: TerminalDelegate, Groupable {
         let busy = terminal.currentBlock.map { $0.state == .running } ?? true
         var kind: AgentKind?
         if busy {
-            // Claude Code's title (also over ssh), else what was typed (an agent's command, or through npx and the like),
-            // else the agent's program running under the shell (an alias for it, a script).
-            kind = AgentKind.fromTitle(terminal.title)
-            if kind == nil, let b = terminal.currentBlock, let continuing = AgentResume.command(continuing: b.command) {
-                kind = continuing.split(separator: " ").first.flatMap { AgentKind.named(String($0)) }
-            }
+            // What was typed (an agent's command, or through npx and the like), else Claude Code's title (also over ssh), else
+            // the agent's program running under the shell (an alias for it, a script).
+            kind = terminal.currentBlock.flatMap { AgentResume.agent(typed: $0.command) }.flatMap(AgentKind.named)
+            let titled = kind == nil ? AgentKind.fromTitle(terminal.title) : nil
+            if kind == nil { kind = titled }
+            // (Codex's title turns too, as it works: what's running says which it is.)
+            if titled != nil, AgentKind.spins(terminal.title), ProcessTree.descendantNames(of: shellProcessID).contains(where: { AgentKind.detect(name: $0, path: "", args: []) == .codex }) { kind = .codex }
             if kind == nil {
                 kind = ProcessTree.descendantNames(of: shellProcessID).lazy.compactMap { AgentKind.detect(name: $0, path: "", args: []) }.first
             }
@@ -874,7 +875,7 @@ final class TerminalPane: TerminalDelegate, Groupable {
             failedAgent = nil
             next = AgentInfo(kind: kind, status: terminal.agentScreenStatus())
             // The command it runs in is Claude Code's session, whatever it's called (an alias, a script), as on the Mac.
-            if kind == .claude, let b = terminal.currentBlock, b.state == .running, !b.runsAgent { b.runsAgent = true }
+            if ChatController.agents.contains(kind), let b = terminal.currentBlock, b.state == .running, !b.runsAgent { b.runsAgent = true }
         } else {
             if let r = runningAgent {
                 runningAgent = nil

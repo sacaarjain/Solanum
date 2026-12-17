@@ -21,6 +21,8 @@ enum ChatOp {
     case picture(String, UIRect, alpha: Float, hover: String?)
     /// A glyph of the system's icon font.
     case icon(UInt16, UIRect, pixels: Float, color: UInt32, alpha: Float)
+    /// An agent's mark, as on its tab.
+    case mark(AgentKind, UIRect, alpha: Float)
     /// A button: its words, and what it does by its id (see ChatController.perform).
     case button(String, id: String, UIRect, style: ChatButtonStyle)
     /// Words that do something, brighter under the pointer.
@@ -50,6 +52,7 @@ extension ChatOp {
         case let .bubble(r, c, fill, line, rad, corner, dash, gap): return .bubble(m(r), color: c, fill: fill, line: line, radius: rad, corner: corner, dash: dash, gap: gap)
         case let .picture(p, r, a, id): return .picture(p, m(r), alpha: a, hover: id)
         case let .icon(g, r, px, c, a): return .icon(g, m(r), pixels: px, color: c, alpha: a)
+        case let .mark(kind, r, a): return .mark(kind, m(r), alpha: a)
         case let .button(t, id, r, style): return .button(t, id: id, m(r), style: style)
         case let .link(t, id, r, px): return .link(t, id: id, m(r), pixels: px)
         case let .hit(id, r): return .hit(id, m(r))
@@ -222,6 +225,9 @@ struct ChatPaint {
             case let .icon(g, r, pixels, color, alpha):
                 guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
                 icon(g, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), pixels: pixels, color: color, alpha: alpha)
+            case let .mark(kind, r, alpha):
+                guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
+                AgentMarks.draw(kind, on: canvas, in: UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), scale: s, alpha: alpha)
             case let .button(t, id, r, style):
                 guard r.y + dy < clip.maxY, r.maxY + dy > clip.y else { continue }
                 button(t, UIRect(x: r.x + dx, y: r.y + dy, width: r.width, height: r.height), style: style, hovered: hover == id)

@@ -5,14 +5,15 @@ import Foundation
 // it's written (Core's ChatLog), and what's typed in it goes to that same Claude Code in the terminal (pasted, then
 // Return), so switching (the Chat | Terminal switch over the tab) loses nothing. A question Claude Code asks on its
 // screen is a card with its options as buttons, which press that option in the terminal. Settings › Claude Code ›
-// "Open Claude Code as a chat" makes it the view each new session starts in.
+// "Open Claude Code and Codex as a chat" makes it the view each new session starts in. Codex has the same, from its own
+// records of its conversation (Core's CodexLog and CodexFiles; CodexTabs finds which) and its own screen (CodexScreen).
 //
 // This file has the session and what's sent; ChatConversation.swift lays out and draws the conversation and its cards,
 // ChatBox.swift the box to type in, ChatHeader.swift the bar over the tab with the switch. Their drawing-free rules
 // (wrapping, tables, the box's editing) are Core's ChatText and ChatInputText.
 
 extension AppSettings {
-    /// Settings › Claude Code › "Open Claude Code as a chat": the view each new Claude Code session starts in.
+    /// Settings › Claude Code › "Open Claude Code and Codex as a chat": the view each new session of theirs starts in.
     var claudeChat: Bool { file.bool("claude-chat", false) }
 }
 
@@ -44,6 +45,17 @@ final class ChatController {
     /// For tests: a transcript to show, as if Claude Code ran here; and its state.
     var devPath: String?
     var devStatus: AgentStatus?
+    var devAgent: AgentKind?
+
+    /// The agents with a chat, and the one this tab runs.
+    static let agents: [AgentKind] = [.claude, .codex]
+    private(set) var ran = AgentKind.claude
+    var agent: AgentKind { devAgent ?? ran }
+    var isCodex: Bool { agent == .codex }
+    /// What it's called in the chat: "Claude", "Codex".
+    var agentName: String { isCodex ? "Codex" : "Claude" }
+    /// Where the Codex here keeps its conversations.
+    private var codexFiles: CodexFiles?
 
     init(pane: TerminalPane) {
         self.pane = pane
@@ -320,7 +332,14 @@ final class ChatController {
     /// Ten times a second, from the tab's tick: the header while Claude Code runs here, and the chat when it's wanted.
     func update() {
         guard let pane else { return }
-        let seen = pane.agent?.kind == .claude || devPath != nil
+        let seen = pane.agent.map { Self.agents.contains($0.kind) } == true || devPath != nil
+        if seen, devPath == nil, let kind = pane.agent?.kind, kind != ran {
+            // Another agent than the last one here: nothing of that one's conversation, its model or its mode.
+            ran = kind
+            session = nil
+            startOver(nil)
+            (model, pickedModel, mode, usage, footerShells) = (nil, nil, "default", nil, 0)
+        }
         // A moment when something else has the foreground doesn't take the header away (it'd move everything under it
         // up and back): gone once it's been missing a few seconds.
         if seen { claudeSeen = Date() }
@@ -439,40 +458,50 @@ final class ChatController {
             endFocus()
             forgetWorkers()
         }
+        var looked = false
         if devPath == nil, Date().timeIntervalSince(checkedSessionAt) > 2 || session == nil {
             checkedSessionAt = Date()
-            if let id = ClaudeImages.session(under: pane.shellProcessID), id != session {
-                session = id
-                path = nil
-                offset = 0
-                log = newLog(isWorker: worker)
-                endFocus()
-                sentPictures = [:]
-                queued = []
-                sideAnswers = []
-                pulled = false
-                stopping = nil
-                opening = nil
-                takenBack = []
-                withdrawn = []
-                resending = nil
-                preview = nil
-                settled = []
-                answering = nil
-                stripOffsets = [:]
-                dismissed = Set(Self.closedQuestions.chats[id] ?? [])
-                forgetWorkers()
-                setItems([], version: -1)
+            looked = true
+            let codex = isCodex ? CodexTabs.conversation(of: pane) : nil
+            codexFiles = codex?.files
+            if let id = isCodex ? codex?.id : ClaudeImages.session(under: pane.shellProcessID) {
+                if id != session {
+                    session = id
+                    startOver(id)
+                }
+            } else if isCodex, session != nil {
+                // On a new one (/new), with nothing said in it yet.
+                session = nil
+                startOver(nil)
             }
         }
         guard let id = session else { return }
         reading = true
         let start = offset, known = path, log = self.log, saved = sentPictures, reader = workerReader
+        let codex = isCodex && devPath == nil ? codexFiles : nil, look = looked
         var from = workersNow(version: 0)
         let had = workersFrom
         readingQueue.async { [weak self] in
-            let p = known ?? Self.transcript(id)
+            // (Codex goes on in another file when you go back to an earlier message: the latest's looked for now and then.)
+            let p = codex.map { look || known == nil ? $0.path(id) ?? known : known } ?? known ?? Self.transcript(id)
+            if let known, p != known {
+                guard let host = self?.pane?.host else { self?.reading = false; return }
+                return host.runOnWindowThreadPublic {
+                    guard let self else { return }
+                    self.reading = false
+                    guard log === self.log else { return }
+                    self.startOver(id)
+                    self.path = p
+                }
+            }
             var next = start
+            if start == 0, let codex, let p {
+                for part in codex.parts(p).dropLast() {
+                    guard let h = FileHandle(forReadingAtPath: part.path) else { continue }
+                    log.feed(part.upTo.map { h.readData(ofLength: Int($0)) } ?? h.readDataToEndOfFile())
+                    try? h.close()
+                }
+            }
             if let p, let h = FileHandle(forReadingAtPath: p) {
                 defer { try? h.close() }
                 let size = (try? h.seekToEnd()) ?? 0
@@ -484,7 +513,7 @@ final class ChatController {
                     next += UInt64(data.count)
                 }
             }
-            let items = log.items, version = log.version, m = log.model, queued = log.queued, withdrawn = log.withdrawn, summaries = log.summaries, aside = log.sideAnswers
+            let items = log.items, version = log.version, m = log.model, queued = log.queued, withdrawn = log.withdrawn, summaries = log.summaries, aside = log.sideAnswers, recorded = log.recordedUsage
             let sent = ChatSentPictures.save(log.images, known: saved)
             let stay = log.questionsFrom ?? .max
             from?.version = version
@@ -501,6 +530,7 @@ final class ChatController {
                     self.model = m
                     self.pickedModel = nil
                 }
+                if let recorded, recorded != self.usage { self.usage = recorded; self.invalidate() }
                 self.sentPictures = sent
                 if queued != self.queued { self.pulled = false }
                 self.withdrawn = withdrawn
@@ -512,6 +542,31 @@ final class ChatController {
                 self.setItems(items, version: version)
             }
         }
+    }
+
+    /// Another conversation (nil, none yet), or the one it's on from its start: nothing kept of what was shown. (What's just
+    /// been sent goes on waiting for it.)
+    private func startOver(_ id: String?) {
+        path = nil
+        offset = 0
+        log = newLog(isWorker: pane.flatMap { ProjectBook.worker($0) } != nil)
+        endFocus()
+        sentPictures = [:]
+        queued = []
+        sideAnswers = []
+        pulled = false
+        stopping = nil
+        opening = nil
+        takenBack = []
+        withdrawn = []
+        resending = nil
+        preview = nil
+        settled = []
+        answering = nil
+        stripOffsets = [:]
+        dismissed = Set(id.flatMap { Self.closedQuestions.chats[$0] } ?? [])
+        forgetWorkers()
+        setItems([], version: -1)
     }
 
     // MARK: Whose each part is
@@ -628,6 +683,7 @@ final class ChatController {
         withdrawn = log.withdrawn
         summaries = log.summaries
         sideAnswers = log.sideAnswers
+        if let u = log.recordedUsage { usage = u }
         forgetWorkers()
         let list = log.items, reader = workerReader
         if let from = workersNow(version: log.version) {
@@ -658,6 +714,7 @@ final class ChatController {
     func refreshScreen() {
         guard pane != nil, devPath == nil || devStatus != nil else { return }
         let rows = screenRows, cursor = cursorRow
+        if isCodex { return refreshCodexScreen(rows, cursor: cursor) }
         var q: ChatAsk.Question?
         var menu: ChatLog.ScreenMenu?
         // A "/" command sent from here owns what follows it, until Claude Code's prompt is back.
@@ -725,6 +782,26 @@ final class ChatController {
         }
     }
 
+    /// The same of Codex's: its question or menu as a card, and its busy line. It has no page or side question to draw here.
+    private func refreshCodexScreen(_ rows: [String], cursor: Int) {
+        var q = CodexScreen.question(rows)
+        if q == nil, status == .waiting || status != .working && menuCommand != nil && !CodexScreen.hasPrompt(rows, cursorRow: cursor) {
+            // A page of its own, or a menu that can't be read: to see to in the terminal.
+            q = ChatAsk.Question(kind: .other, title: "", options: [])
+        }
+        if q == nil, opening == nil { menuCommand = nil }
+        var b: String?
+        if status == .working {
+            b = stopping != nil ? "Stopping…" : CodexScreen.busy(Array(rows[min(max(0, cursor - 30), rows.count)..<min(rows.count, max(cursor, 0) + 2)])) ?? "Working…"
+        }
+        guard q != question || b != busy || screenMenu != nil || page != nil || side != nil else { return }
+        question = q
+        busy = b
+        (screenMenu, page, side) = (nil, nil, nil)
+        if q != nil { opening = nil }
+        invalidate()
+    }
+
     /// Just after a command: Claude Code's screen looked at often, for a few seconds, so a menu it opens shows at once.
     private func watchForMenu(_ command: String) {
         opening = command
@@ -739,7 +816,8 @@ final class ChatController {
                     if case .output = item.kind { return !known.contains(item.id) }
                     return false
                 }
-                if tries >= 40 || printed || (tries > 5 && self.busy != nil) { self.opening = nil }
+                // (What Codex opens is a card, or its box is back with nothing opened.)
+                if tries >= 40 || printed || (tries > 5 && self.busy != nil) || (self.isCodex && (self.question != nil || tries > 8)) { self.opening = nil }
                 self.invalidate()
                 if self.opening != nil { look(tries + 1) }
             }
@@ -757,7 +835,8 @@ final class ChatController {
     /// its usage, its permission mode, and how many shells it has in the background.
     func readMode() {
         // (They're further down the screen while a side question's panel is up.)
-        guard pane != nil, devPath == nil || devRows != nil, side == nil else { return }
+        // (Codex's figures are in its records, and its line's the user's to arrange.)
+        guard pane != nil, !isCodex, devPath == nil || devRows != nil, side == nil else { return }
         let all = screenRows, cursor = cursorRow
         func rows(_ from: Int, _ to: Int) -> [String] { from < to ? Array(all[from..<to]) : [] }
         let near = rows(max(0, min(all.count, cursor - 3)), min(all.count, cursor + 8))
@@ -833,7 +912,7 @@ final class ChatController {
             return true
         }
         if status == .waiting, submit {
-            if let q = ChatAsk.question(screenRows)?.question ?? question, !q.options.isEmpty,
+            if let q = (isCodex ? CodexScreen.question(screenRows) : ChatAsk.question(screenRows)?.question) ?? question, !q.options.isEmpty,
                let picked = ProjectTools.pick(typed, from: q.options.map { ($0.key, $0.label) }) {
                 answer(q.options[picked.index].key)
                 if let words = picked.typeIn {
@@ -909,7 +988,7 @@ final class ChatController {
     }
 
     /// A command's page or menu is on Claude Code's screen, in its prompt's place.
-    private var pageOpen: Bool { promptSeen && (screenMenu != nil || page != nil) && !ChatLog.hasPrompt(screenRows) }
+    private var pageOpen: Bool { !isCodex && promptSeen && (screenMenu != nil || page != nil) && !ChatLog.hasPrompt(screenRows) }
 
     /// A message sent while Claude Code shows a menu it can't answer: Esc first, then the message once it's gone.
     func closeQuestion(then send: @escaping () -> Void, tries: Int = 0) {
@@ -950,10 +1029,10 @@ final class ChatController {
 
     /// Switching with something written: it goes with it, to the terminal's box or from it.
     private func carryDraft(toChat: Bool) {
-        guard let pane, devPath == nil, pane.agent?.kind == .claude, status != .waiting else { return }
+        guard let pane, devPath == nil, pane.agent?.kind == agent, status != .waiting else { return }
         if toChat {
-            guard input.isEmpty, let text = ChatLog.promptBox(screenRows, cursorRow: pane.terminal.cursorY),
-                  !text.hasPrefix("Press up to edit queued"), !text.hasPrefix("Try \"") else { return }
+            // (Codex doesn't say where the pictures in its box are: that's left to send from there.)
+            guard input.isEmpty, let text = agentsBox, !isCodex || !text.contains("[Image #") else { return }
             input.set(text)
             keys(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
         } else {
@@ -992,13 +1071,13 @@ final class ChatController {
 
     /// For the header: the Lead, a worker (and its branch), or Claude Code in its folder.
     var headerInfo: (lead: Bool, worker: Bool, name: String, branch: String?) {
-        guard let pane else { return (false, false, "Claude Code", nil) }
+        guard let pane else { return (false, false, agent.name, nil) }
         let branch = pane.git.map { $0.branch }.flatMap { $0.isEmpty ? nil : $0 }
         if let w = ProjectBook.worker(pane)?.worker { return (false, true, w.name, w.worktree?.branch ?? branch) }
         if ProjectBook.led(by: pane) != nil { return (true, false, "Lead", branch) }
         let cwd = pane.terminal.cwd ?? ""
         let folder = cwd.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? ""
-        return (false, false, folder.isEmpty ? "Claude Code" : folder, branch)
+        return (false, false, folder.isEmpty ? agent.name : folder, branch)
     }
 
     var workerName: String? { pane.flatMap { ProjectBook.worker($0)?.worker.name } }
@@ -1191,6 +1270,14 @@ final class ChatController {
 
     private func modelMenu() {
         guard let pane else { return }
+        if isCodex {
+            // Its own menu of them, as a card.
+            let choose = MenuItem(title: "Choose a model… (/model)", run: { [weak self] in
+                guard let self, self.send("/model") else { return }
+                self.watchForMenu("/model")
+            })
+            return pane.showChatMenu([choose], hits.last { $0.id == "model" }?.rect ?? boxRect, true)
+        }
         let current = modelLabel.lowercased()
         var items = [("Opus", "opus"), ("Sonnet", "sonnet"), ("Haiku", "haiku")].map { label, alias in
             MenuItem(title: label, isChecked: current.hasPrefix(alias), run: { [weak self] in self?.setModel(alias, label: label) })

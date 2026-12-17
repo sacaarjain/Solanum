@@ -173,7 +173,8 @@ extension ChatController {
         let recent = lastSent.flatMap { Date().timeIntervalSince($0.at) < 30 ? $0 : nil }
         guard let text = box, !text.hasPrefix("Try \""), !text.hasPrefix("Press up to edit") else {
             // Nothing back there. One that never got into the conversation is given back from here; one that did was sent.
-            if let d = recent, !view.canvas.items.suffix(12).contains(where: { if case .user(let t) = $0.kind { return ChatLog.sameMessage(t, d.text) } else { return false } }) { back(d.text, d.pictures) }
+            // (Codex has every message it's been given, and what's queued there goes in as it's stopped.)
+            if let d = recent, !isCodex, !view.canvas.items.suffix(12).contains(where: { if case .user(let t) = $0.kind { return ChatLog.sameMessage(t, d.text) } else { return false } }) { back(d.text, d.pictures) }
             return
         }
         if let d = recent, text.contains("[Pasted text #") || ChatLog.sameMessage(text, d.text) {

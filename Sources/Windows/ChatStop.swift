@@ -62,7 +62,8 @@ extension ChatController {
         guard working || status == .waiting || justSent else { return }
         stopping = ChatStopping()
         // (While it asks something, ↑ would move in its menu: what's queued then goes when the question does, and is stopped too.)
-        let held = working ? bringBackQueue { [weak self] _ in self?.stopStep(force: justSent) } : nil
+        // (Codex can't give its back: they go in, and it's stopped again.)
+        let held = working && !isCodex ? bringBackQueue { [weak self] _ in self?.stopStep(force: justSent) } : nil
         stopping?.held = held
         busy = working ? "Stopping…" : nil
         if held == nil { stopStep(force: justSent) }
@@ -80,7 +81,7 @@ extension ChatController {
         guard var s = stopping, let pane else { return }
         // (Looked at now: the tab looks once a second, and Esc on what it saw then could be one too many.)
         pane.refreshAgent(now: true)
-        guard devStatus != nil || pane.agent?.kind == .claude else { return stopping = nil }
+        guard devStatus != nil || pane.agent?.kind == agent else { return stopping = nil }
         let working = status == .working || status == .waiting
         switch AgentStop.step(working: working || (force && s.pressed == 0), pressed: s.pressed, sincePress: Date().timeIntervalSince(s.lastPress)) {
         case .press:
@@ -104,7 +105,7 @@ extension ChatController {
         stopping = nil
         busy = nil
         var held = s.held
-        let there = claudesBox, back = unanswered(there, held: held != nil)
+        let there = agentsBox, back = unanswered(there, held: held != nil)
         if let back {
             let untouched = held?.box == input.text
             markTakenBack(back.text)
@@ -126,7 +127,8 @@ extension ChatController {
     private func unanswered(_ there: String?, held: Bool) -> (text: String, pictures: Pictures)? {
         let recent = recentlySent(within: 30)
         guard let there else {
-            guard let d = recent, !items.suffix(12).contains(where: { if case .user(let t) = $0.kind { return ChatLog.sameMessage(t, d.text) } else { return false } }) else { return nil }
+            // (Codex has every message it's been given, and what's queued there goes in as it's stopped.)
+            guard let d = recent, !isCodex, !items.suffix(12).contains(where: { if case .user(let t) = $0.kind { return ChatLog.sameMessage(t, d.text) } else { return false } }) else { return nil }
             return (d.text, d.pictures)
         }
         // (Its box shows a long paste as "[Pasted text #1 +20 lines]": the words are the message's.)
@@ -165,7 +167,7 @@ extension ChatController {
     /// ↑ in an empty box while messages wait in the queue, or Edit under them: they come back to edit, as ↑ in Claude Code's
     /// own box does. Claude goes on.
     func pullQueued() {
-        guard stopping == nil else { return }
+        guard stopping == nil, !isCodex else { return }
         var held: ChatHeld?
         held = bringBackQueue { [weak self] taken in
             self?.later(0.6) {
@@ -219,7 +221,7 @@ extension ChatController {
     /// The pictures behind each "[Image #N]" in what was in Claude Code's box: the files it keeps them in.
     private func claudePictures(in text: String) -> Pictures {
         let numbers = ChatPictures.numbers(in: text)
-        guard !numbers.isEmpty, let pane, let canvas = pane.host?.canvas, let session = ClaudeImages.session(under: pane.shellProcessID) else { return [] }
+        guard !numbers.isEmpty, !isCodex, let pane, let canvas = pane.host?.canvas, let session = ClaudeImages.session(under: pane.shellProcessID) else { return [] }
         var retry = false
         return Set(numbers).sorted().compactMap { n in ClaudeImages.lookup(n, session: session, canvas: canvas, retry: &retry).map { (path: $0.path, n: n) } }
     }
@@ -227,14 +229,15 @@ extension ChatController {
     // MARK: Claude Code's box
 
     /// What's in it, from its screen: not the hints it shows in an empty one.
-    private var claudesBox: String? {
-        ChatLog.promptBox(screenRows, cursorRow: cursorRow).flatMap { $0.hasPrefix("Try \"") || $0.hasPrefix("Press up to edit") ? nil : $0 }
+    var agentsBox: String? {
+        if isCodex { return CodexScreen.promptBox(screenRows, cursorRow: cursorRow) }
+        return ChatLog.promptBox(screenRows, cursorRow: cursorRow).flatMap { $0.hasPrefix("Try \"") || $0.hasPrefix("Press up to edit") ? nil : $0 }
     }
 
     /// Whatever it holds, out of it (Ctrl+U clears a line before the cursor): it's in this one. Whether it held anything.
     @discardableResult
     private func clearClaudesBox() -> Bool {
-        guard status != .waiting, let text = claudesBox else { return false }
+        guard status != .waiting, let text = agentsBox else { return false }
         keys(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
         return true
     }
@@ -339,11 +342,13 @@ extension ChatController {
             plain("·")
             right -= 7 * s
         }
-        link("Edit", "queue.edit")
-        dot()
+        if !isCodex {
+            link("Edit", "queue.edit")
+            dot()
+        }
         link("Send now", "queue.now")
         dot()
-        plain(w > 420 * s ? "Queued · sends when Claude finishes" : "Queued")
+        plain(w <= 420 * s ? "Queued" : isCodex ? "Queued · Codex sees it after this step" : "Queued · sends when Claude finishes")
         return 20 * s
     }
 

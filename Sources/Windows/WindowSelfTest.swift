@@ -3515,6 +3515,8 @@ enum WindowSelfTest {
         for s in chatFilterWindowTest(window: window, pane: { pane }, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
         // Stopping Claude, what's queued sent now or taken back, and side questions (ChatStopWindowTest.swift).
         for s in chatStopWindowTest(window: window, pane: { pane }, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
+        // The same chat on Codex (ChatCodexWindowTest.swift).
+        for s in chatCodexWindowTest(window: window, pane: { pane }, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
         // A message with a picture, queued while Claude works: Claude Code's copy of it (numbered its own way) isn't a
         // second one; then in the transcript, its picture comes from there.
         steps.append(Step(name: "chat view: a queued message shows once, with its picture", action: {
