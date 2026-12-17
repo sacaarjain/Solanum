@@ -82,7 +82,7 @@ final class FilesBanner: PageCanvas, DropdownAnchor {
     /// Left of a name: the Lead's star, a worker's square in its color, an outlined one for a worktree no one's in.
     private func mark(_ p: FilePlace, x: CGFloat, midY: CGFloat, strength: CGFloat) {
         let c = p.tint(th).withAlphaComponent(strength), q = NSRect(x: x + 1, y: midY - 4, width: 8, height: 8)
-        if p.isLead { return symbol("star.fill", NSRect(x: x - 0.5, y: midY - 6, width: 11, height: 12), c, size: 9, weight: .semibold) }
+        if p.isLead { return symbol("star.fill", NSRect(x: x, y: midY - 6.25, width: 11, height: 12), c, size: 9, weight: .semibold) }
         if p.spare { return stroke(q.insetBy(dx: 0.6, dy: 0.6), c, radius: 2, width: 1.2) }
         fill(q, c, radius: 2.5)
     }
@@ -142,7 +142,7 @@ final class FilesBanner: PageCanvas, DropdownAnchor {
         var x = Self.pad
         for k in shown {
             let i = tabs[k], p = places[i], id = "place.\(i)", on = i == current, tw = widths[k]
-            mark(p, x: x, midY: 11.5, strength: on || hover == id ? 1 : 0.7)
+            mark(p, x: x, midY: 10.5, strength: on || hover == id ? 1 : 0.7)
             text(p.name, on ? Self.bold : Self.font, th.foreground.withAlphaComponent(on ? 1 : hover == id ? 0.9 : 0.6), x: x + Self.markW, y: 3, width: tw - Self.markW + 1)
             if on, !measuring {
                 let l = underline(to: Line(of: p.folder, x: x, width: tw, color: p.tint(th)))
