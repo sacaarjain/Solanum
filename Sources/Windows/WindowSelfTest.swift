@@ -2255,8 +2255,8 @@ enum WindowSelfTest {
         for review in reviewWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: review.name, action: review.action, done: review.done)) }
         // The Mac's sheets: New project, New worker, Clean up old worktrees, and Web Pages' site dialog (SheetsWindowTest.swift).
         for s in sheetsWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
-        // The pointer and the caret keep still over a form (PointerWindowTest.swift).
-        for s in pointerWindowTest(window: window) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
+        // A form's caret blinks as any other, with no second one of Windows' own over it (CaretWindowTest.swift).
+        for s in caretWindowTest(window: window) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
         // Whose files the Files side shows, an agent's page's bar, the frosted cards and Ask Claude (FilesTabsWindowTest.swift).
         for s in filesTabsWindowTest(window: window, pane: pane, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
         // Each scene scripts/parity/run.sh puts beside the Mac's, as parity-<scene>.png (ParityWindowTest.swift).

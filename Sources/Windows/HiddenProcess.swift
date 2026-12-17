@@ -17,8 +17,6 @@ final class HiddenProcess {
     private var outputRead: HANDLE?
     private var errorRead: HANDLE?
     private let writeQueue = DispatchQueue(label: "solanum.hidden.write")
-    /// Off only in the window test, to see what Windows does with the pointer then (PointerWindowTest).
-    nonisolated(unsafe) static var quietsPointer = true
     /// How many have been started, for the window test: each costs far more than anything the window does on a tick.
     nonisolated(unsafe) private(set) static var started = 0
     private static let startedLock = NSLock()
@@ -53,8 +51,7 @@ final class HiddenProcess {
 
         var info = STARTUPINFOEXW()
         info.StartupInfo.cb = DWORD(MemoryLayout<STARTUPINFOEXW>.size)
-        // Without Windows' busy pointer, which flashed over the window each time git was run behind it.
-        info.StartupInfo.dwFlags = DWORD(STARTF_USESTDHANDLES) | (Self.quietsPointer ? DWORD(STARTF_FORCEOFFFEEDBACK) : 0)
+        info.StartupInfo.dwFlags = DWORD(STARTF_USESTDHANDLES)
         info.StartupInfo.hStdInput = inputRead
         info.StartupInfo.hStdOutput = outputWrite
         info.StartupInfo.hStdError = errorWrite

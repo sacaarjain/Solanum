@@ -1585,12 +1585,11 @@ final class TerminalWindow {
     /// When the cursor last showed fresh: typing or clicking restarts its blink, as in other terminals.
     private var blinkStart = Date()
     private var cursorShown = true
-    /// For tests: how often a field's caret has come or gone, and why its blink began again.
-    private(set) var caretBlinks = 0, blinkRestarts = 0
+    /// For tests: how often a field's caret has come or gone.
+    private(set) var caretBlinks = 0
 
     func restartBlink() {
         blinkStart = Date()
-        blinkRestarts += 1
         if !cursorShown { cursorShown = true; cursorBlinked() }
         if !CaretBlink.shown { CaretBlink.shown = true; caretBlinks += 1; caretBlinked() }
     }
@@ -1629,12 +1628,7 @@ final class TerminalWindow {
         }
     }
 
-    /// For tests: the mouse pointer over a point of the window, in front with the keyboard.
-    func movePointerForTest(x: Float, y: Float) {
-        var p = POINT(x: LONG(x), y: LONG(y))
-        ClientToScreen(hwnd, &p)
-        SetCursorPos(p.x, p.y)
-    }
+    /// For tests: in front, with the keyboard.
     func focusForTest() {
         SetForegroundWindow(hwnd)
         SetFocus(hwnd)
@@ -1728,7 +1722,6 @@ final class TerminalWindow {
             }
             if let sheet {
                 sheet.draw(on: canvas, width: Float(clientWidth), height: Float(clientHeight), scale: scale)
-                placeSystemCaret()
             }
             if let menu { MenuView(canvas: canvas, menu: menu).draw() }
             if let dialog { DialogView(canvas: canvas, dialog: dialog, width: Float(clientWidth), height: Float(clientHeight), scale: scale).draw() }
@@ -1942,6 +1935,7 @@ final class TerminalWindow {
         switch message {
         case Win.WM_PAINT:
             paint()
+            placeSystemCaret()
             return 0
         case Win.WM_ERASEBKGND:
             return 1
@@ -4754,7 +4748,9 @@ final class TerminalWindow {
         s.closed()
     }
 
-    /// Puts the (hidden) system caret where the sheet's caret is, so an IME's composition opens there.
+    /// Puts the (hidden) system caret where the sheet's caret is, so an IME's composition opens there. After a frame, never
+    /// within one: BeginPaint hides the window's caret and EndPaint shows it again, so one made between the two, which
+    /// BeginPaint hadn't hidden, was left showing, and blinked over the sheet's own as each frame was drawn over it.
     private func placeSystemCaret() {
         guard let r = sheet?.caretRect else {
             if systemCaret { DestroyCaret(); systemCaret = false }
