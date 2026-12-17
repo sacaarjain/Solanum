@@ -43,6 +43,49 @@ enum PageTools {
         return key(a) == key(b)
     }
 
+    // MARK: An agent's pages
+
+    /// What to call an agent's pages where they're listed: each one's title, else where it is ("localhost:3000/login");
+    /// those with the same title by where they are as well, and by a number when that's the same too.
+    static func names(_ pages: [(title: String?, url: URL?)]) -> [String] {
+        func place(_ u: URL?) -> String {
+            guard let u else { return "New page" }
+            if u.isFileURL { return u.lastPathComponent }
+            let host = (u.host ?? u.absoluteString) + (u.port.map { ":\($0)" } ?? ""), last = u.lastPathComponent
+            return last.isEmpty || last == "/" ? host : host + "/" + last
+        }
+        let titles = pages.map { p -> String in
+            let t = (p.title ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return t.isEmpty ? place(p.url) : t
+        }
+        var seen: [String: Int] = [:]
+        return zip(titles, pages).map { t, p in
+            let at = place(p.url)
+            let name = t != at && titles.filter { $0 == t }.count > 1 ? "\(t) · \(at)" : t
+            let n = (seen[name] ?? 0) + 1
+            seen[name] = n
+            return n == 1 ? name : "\(name) (\(n))"
+        }
+    }
+
+    /// Which of a row's chips, `widths` wide and `gap` apart, fit in `room`, in their order: all, or as many as leave
+    /// `more` for the menu of the rest. `current` is always one of them, in the last one's place if it must be.
+    static func fitting(_ widths: [Double], gap: Double, more: Double, room: Double, current: Int?) -> [Int] {
+        if widths.reduce(0, { $0 + $1 + gap }) - gap <= room { return Array(widths.indices) }
+        var out: [Int] = [], used = 0.0
+        for (i, w) in widths.enumerated() {
+            guard used + w + gap + more <= room else { break }
+            used += w + gap
+            out.append(i)
+        }
+        guard let c = current, widths.indices.contains(c), !out.contains(c) else { return out }
+        while let last = out.last, used + widths[c] + gap + more > room {
+            used -= widths[last] + gap
+            out.removeLast()
+        }
+        return out + [c]
+    }
+
     // MARK: page_act
 
     /// What to act on: a CSS selector, or the text an element shows (a button's label, a link's words, a field's label

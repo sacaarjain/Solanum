@@ -74,6 +74,16 @@ enum WebPagesExtension {
         if !Extensions.isInstalled(id) { Extensions.install(id) }
         // A page made now starts on this site, rather than on the one last shown and then moving.
         if let siteId, WebSiteStore.shared.site(siteId) != nil { WebSiteStore.shared.lastSite = siteId }
+        // An agent's page stays what it is: a site of the user's opens beside it, in a tab of its own.
+        var tab = tab
+        if let siteId, let at = tab ?? (NSApp.keyWindow?.windowController as? TerminalWindowController)?.activeTab, let p = Projects.webPage(in: at), let use = p.agentUse,
+           use.site != siteId, let wc = at.view.window?.windowController as? TerminalWindowController {
+            tab = wc.openTabBeside()
+            defer { tab?.hideTerminal() }
+            let page = Extensions.showPage(id, in: tab, focus: focus)?.pageView as? WebPagesView
+            page?.select(siteId)
+            return page
+        }
         guard let page = Extensions.showPage(id, in: tab, focus: focus)?.pageView as? WebPagesView else { return nil }
         if let siteId { page.select(siteId) }
         return page
@@ -321,6 +331,12 @@ enum WebPagesDev {
             if kv.count == 2 { page()?.devSheetSet(kv[0], kv[1]) }
         case "web-sheet-submit": page()?.devSheetSubmit()
         case "web-menu": page()?.devSiteMenu(arg)
+        case "web-press", "web-hover":
+            // web-press:<hit id>, web-hover:<hit id>: the bar's (chip.<site id>, agent.<i>, agentx.<i>, more, back...), clicked or under the pointer.
+            guard let bar = page()?.bar else { return say("web: no page") }
+            bar.display()
+            if action.hasPrefix("web-hover") { bar.hover = arg; return bar.display() }
+            if let h = bar.hits.last(where: { $0.id == arg }) { h.action() } else { say("web: no \(arg) among \(bar.hits.map(\.id))") }
         case "web-trust": page()?.devTrust()
         case "web-retry": page()?.retry()
         case "web-back": page()?.goBack()
