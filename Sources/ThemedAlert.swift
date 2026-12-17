@@ -93,22 +93,7 @@ final class ThemedAlertView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let th = Config.shared.theme
-        NSColor.black.withAlphaComponent(th.isDark ? 0.4 : 0.22).setFill()
-        bounds.fill()
-
-        // The card, with a soft shadow under it.
-        let path = NSBezierPath(roundedRect: card.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14)
-        NSGraphicsContext.saveGraphicsState()
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
-        shadow.shadowBlurRadius = 24
-        shadow.shadowOffset = NSSize(width: 0, height: -6)
-        shadow.set()
-        th.background.mix(th.isDark ? .white : .black, th.isDark ? 0.06 : 0.02).withAlphaComponent(1).setFill()
-        path.fill()
-        NSGraphicsContext.restoreGraphicsState()
-        th.border.setStroke()
-        path.stroke()
+        SheetCard.draw(card, over: bounds)
 
         let mark = NSRect(x: card.midX - markSize / 2, y: card.minY + pad, width: markSize, height: markSize)
         if let symbol {

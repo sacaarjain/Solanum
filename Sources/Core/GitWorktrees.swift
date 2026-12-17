@@ -264,6 +264,16 @@ struct GitWorktree: Equatable {
         }
     }
 
+    /// What "Ask Claude" on the Clean up sheet asks: which of them can go, and what going would lose.
+    static func question(_ list: [GitWorktree], main: String, home: String?) -> String {
+        let lines = list.map { w -> String in
+            let at = w.branch.map { "branch \($0)" } ?? "on no branch, at \(w.head.prefix(7))"
+            return "- \(w.path) (\(at)): \(w.lossText)" + (w.lastCommit.map { "; last commit \($0)" } ?? "")
+        }
+        return "These git worktrees of \(ProjectPaths.abbreviate(main, home: home)) have no one in them (no worker, and no open tab):\n" + lines.joined(separator: "\n")
+            + "\n\nLook at what each one is for, and whether anything in it isn't on another branch or pushed. Then tell me which are safe to remove and what I'd lose with the others. Don't remove anything yet."
+    }
+
     /// Ticked when the sheet opens: those whose removal loses nothing (a gone folder, a clean checkout).
     var removedByDefault: Bool { loss == .folderGone || loss == .clean }
 

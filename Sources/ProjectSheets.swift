@@ -220,21 +220,7 @@ final class ProjectSheet: NSView, NSTextFieldDelegate {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let th = Config.shared.theme
-        NSColor.black.withAlphaComponent(th.isDark ? 0.45 : 0.22).setFill()
-        bounds.fill()
-        let path = NSBezierPath(roundedRect: card.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14)
-        NSGraphicsContext.saveGraphicsState()
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
-        shadow.shadowBlurRadius = 30
-        shadow.shadowOffset = NSSize(width: 0, height: -10)
-        shadow.set()
-        th.background.mix(th.isDark ? .white : .black, th.isDark ? 0.07 : 0.02).withAlphaComponent(1).setFill()
-        path.fill()
-        NSGraphicsContext.restoreGraphicsState()
-        th.foreground.withAlphaComponent(th.isDark ? 0.14 : 0.16).setStroke()
-        path.stroke()
+        SheetCard.draw(card, over: bounds)
     }
 
     override func mouseDown(with event: NSEvent) {}
@@ -572,7 +558,7 @@ enum ProjectSheets {
     /// what removing it loses, ticked when that's nothing. Remove takes away the ticked ones (their branches stay) and
     /// closes; one git refuses keeps the sheet open with git's words under its row. `main` is the repository's main
     /// checkout, which the commands run in and "Open Git Changes" opens.
-    static func cleanUpWorktrees(_ old: [GitWorktree], main: String, in window: NSWindow?, openGitChanges: @escaping (String) -> Void) {
+    static func cleanUpWorktrees(_ old: [GitWorktree], main: String, in window: NSWindow?, ask: @escaping (String) -> Void, openGitChanges: @escaping (String) -> Void) {
         var rows = GitWorktree.sortedForDisplay(old, now: Int(Date().timeIntervalSince1970))
         var ticked = Set(rows.filter(\.removedByDefault).map(\.path))
         var errors: [String: String] = [:]
@@ -688,7 +674,13 @@ enum ProjectSheets {
             let n = rows.filter { ticked.contains($0.path) }.count
             let title = running ? "Removing…" : "Remove \(n) worktree\(n == 1 ? "" : "s")"
             let bw = c.sheetButton(title, id: "remove", right: pad + inner, y: y, primary: true, enabled: n > 0 && !running) { remove() }
-            c.sheetButton("Cancel", id: "cancel", right: pad + inner - bw - 10, y: y, primary: false) { s.close() }
+            let cw = c.sheetButton("Cancel", id: "cancel", right: pad + inner - bw - 10, y: y, primary: false) { s.close() }
+            // Not sure which can go: Claude looks, in the tab this was opened from.
+            c.sheetButton("Ask Claude", id: "ask", right: pad + inner - bw - cw - 20, y: y, primary: false, enabled: !running) {
+                let question = GitWorktree.question(rows, main: main, home: home)
+                s.close()
+                ask(question)
+            }
             let link = "Open Git Changes"
             let lw = c.text(link, ProjectFormCanvas.hintFont, c.hover == "gitChanges" ? th.foreground : th.accent, x: pad, y: y + 8, width: 200)
             c.hit(NSRect(x: pad - 2, y: y + 4, width: lw + 4, height: 22), "gitChanges") {

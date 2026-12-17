@@ -75,25 +75,10 @@ final class ThemeSheet: PageCanvas {
 
     override func render() -> CGFloat {
         let th = Config.shared.theme
-        if !measuring {
-            NSColor.black.withAlphaComponent(th.isDark ? 0.4 : 0.22).setFill()
-            bounds.fill()
-        }
         let h = measuring ? 0 : body(at: card.minY, measure: true)
         card = NSRect(x: round((bounds.width - Self.cardWidth) / 2), y: round(max(20, (bounds.height - h) / 2)), width: Self.cardWidth, height: h)
         if !measuring {
-            let path = NSBezierPath(roundedRect: card.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14)
-            NSGraphicsContext.saveGraphicsState()
-            let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
-            shadow.shadowBlurRadius = 24
-            shadow.shadowOffset = NSSize(width: 0, height: -6)
-            shadow.set()
-            th.background.mix(th.isDark ? .white : .black, th.isDark ? 0.06 : 0.02).withAlphaComponent(1).setFill()
-            path.fill()
-            NSGraphicsContext.restoreGraphicsState()
-            th.border.setStroke()
-            path.stroke()
+            SheetCard.draw(card, over: bounds)
             _ = body(at: card.minY, measure: false)
         }
         return bounds.height

@@ -80,20 +80,7 @@ final class GitWorktreeSheet: NSView, NSTextFieldDelegate {
 
     override func draw(_ dirtyRect: NSRect) {
         let th = Config.shared.theme
-        NSColor.black.withAlphaComponent(th.isDark ? 0.4 : 0.22).setFill()
-        bounds.fill()
-        let path = NSBezierPath(roundedRect: card.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14)
-        NSGraphicsContext.saveGraphicsState()
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
-        shadow.shadowBlurRadius = 24
-        shadow.shadowOffset = NSSize(width: 0, height: -6)
-        shadow.set()
-        th.background.mix(th.isDark ? .white : .black, th.isDark ? 0.06 : 0.02).withAlphaComponent(1).setFill()
-        path.fill()
-        NSGraphicsContext.restoreGraphicsState()
-        th.border.setStroke()
-        path.stroke()
+        SheetCard.draw(card, over: bounds)
         // The field's box: dark and outlined, the outline in the accent while it's being typed in.
         let box = NSRect(x: card.minX + pad, y: field.frame.minY - 8, width: card.width - pad * 2, height: 34)
         let bp = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)

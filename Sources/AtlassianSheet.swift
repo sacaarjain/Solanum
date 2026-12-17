@@ -274,17 +274,8 @@ final class SheetCanvas: PageCanvas, DropdownAnchor {
 
     override func render() -> CGFloat {
         guard let sheet else { return 0 }
-        fill(bounds, NSColor.black.withAlphaComponent(th.isDark ? 0.45 : 0.25))
         let c = sheet.card
-        NSGraphicsContext.saveGraphicsState()
-        let shadow = NSShadow()
-        shadow.shadowBlurRadius = 24
-        shadow.shadowOffset = NSSize(width: 0, height: -6)
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
-        shadow.set()
-        fill(c, th.background.mix(th.surface, 0.6), radius: PageCanvas.radius)
-        NSGraphicsContext.restoreGraphicsState()
-        stroke(c, th.border, radius: PageCanvas.radius)
+        SheetCard.draw(c, over: bounds)
         text(sheet.title, .systemFont(ofSize: 17, weight: .bold), th.foreground, x: c.minX + 28, y: c.minY + 24, width: c.width - 56)
         if let s = sheet.subtitle { text(s, .systemFont(ofSize: 12), th.dimText, x: c.minX + 28, y: c.minY + 50, width: c.width - 56) }
         for (r, f0) in zip(sheet.rows, sheet.rowFrames) {

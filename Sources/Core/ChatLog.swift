@@ -510,6 +510,7 @@ final class ChatLog {
             case "Task", "Agent": add("agent")
             case "WebFetch", "WebSearch": add("web")
             case "TodoWrite": add("todo")
+            case "mcp__solanum__" + ChatQuestions.tool: add("settle")
             default:
                 // Solanum's tools about workers say which: "told fix-login and docs".
                 let verb = c.workers.isEmpty ? nil : c.verb.isEmpty ? ClaudeTranscript.workerVerb(c.name, [:]) : c.verb
@@ -530,6 +531,7 @@ final class ChatLog {
             case "agent": parts.append("ran " + n(k, "an agent", "agents"))
             case "web": parts.append("looked " + (k == 1 ? "something" : "\(k) things") + " up")
             case "todo": parts.append("updated the to-do list")
+            case "settle": parts.append("checked off questions")
             case _ where key.hasPrefix("worker:"):
                 let verb = String(key.dropFirst(7))
                 parts.append(verb.prefix(1).lowercased() + verb.dropFirst() + " " + ClaudeTranscript.joined(about[verb] ?? []))

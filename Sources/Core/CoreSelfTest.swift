@@ -887,6 +887,8 @@ enum CoreSelfTest {
             // The Clean up sheet: what removing each old worktree loses, whether it starts ticked, and how it goes.
             var dirty = GitWorktree(path: "/r/it's dirty", branch: "d", ahead: 2, changes: 3)
             let cleanWt = GitWorktree(path: "/r/clean", branch: "c", ahead: 0, changes: 0)
+            let question = GitWorktree.question([cleanWt, dirty], main: "/r", home: nil)
+            check("worktrees: what Claude's asked of them", question.contains("- \(cleanWt.path) (") && question.contains("): clean") && question.contains("3 uncommitted") && question.hasSuffix("Don't remove anything yet."), question)
             check("worktrees: what cleaning up loses", wts[2].lossText == "folder gone" && wts[1].lossText == "↑4 not merged" && cleanWt.lossText == "clean"
                   && dirty.lossText == "3 uncommitted · ↑2 not merged" && GitWorktree(path: "/r/x", changes: nil).lossText == "couldn't look inside",
                   [wts[2], wts[1], cleanWt, dirty].map(\.lossText).joined(separator: " | "))

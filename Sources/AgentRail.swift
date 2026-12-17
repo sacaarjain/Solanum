@@ -397,7 +397,9 @@ final class AgentRailView: PageCanvas {
             let workers = GitWho.workers()
             let held = Set(((NSApp.delegate as? AppDelegate)?.windows ?? []).flatMap(\.allTabs).flatMap(\.panes)
                 .compactMap { $0.currentDirectory.flatMap { GitWho.holder(of: $0, in: paths) } }.map(GitWho.key))
-            let old = all.filter { !$0.isMain && workers[GitWho.key($0.path)] == nil && !held.contains(GitWho.key($0.path)) }
+            // (Solanum's own updates are built in one: it isn't left over.)
+            let own = GitWho.key(Updater.worktree)
+            let old = all.filter { !$0.isMain && GitWho.key($0.path) != own && workers[GitWho.key($0.path)] == nil && !held.contains(GitWho.key($0.path)) }
             let changed = self.worktreesRead.map { $0.main != main || $0.old.map(\.path) != old.map(\.path) } ?? true
             self.worktreesRead = (folder, main, old, Date())
             if changed { self.resize() }
@@ -426,8 +428,18 @@ final class AgentRailView: PageCanvas {
     func cleanUpWorktrees(folder: String) {
         readWorktrees(folder, fresh: true) { [weak self] in
             guard let self, let r = self.worktreesRead, r.folder == folder, !r.old.isEmpty, !r.main.isEmpty else { return }
-            ProjectSheets.cleanUpWorktrees(r.old, main: r.main, in: self.window) { [weak self] main in self?.onOpenGitChanges?(main) }
+            ProjectSheets.cleanUpWorktrees(r.old, main: r.main, in: self.window, ask: { [weak self] q in self?.askClaude(q) }) { [weak self] main in self?.onOpenGitChanges?(main) }
         }
+    }
+
+    /// To the Claude in this tab, else its project's Lead, else one started here.
+    private func askClaude(_ question: String) {
+        guard let tab = activeTab else { return NSSound.beep() }
+        let runs = { (t: TabSession) in t.panes.contains { $0.pty?.foregroundAgent == .claude } }
+        let lead = project.flatMap { p in Projects.allPanes.first { $0.paneID == p.info.leadPane }?.tab }
+        let to = runs(tab) ? tab : lead.flatMap { runs($0) ? $0 : nil } ?? tab
+        if to !== tab, let pane = to.panes.first(where: { $0.pty?.foregroundAgent == .claude }) { AgentsRunning.shared.go(to: pane) }
+        ExtensionChat.ask(question, in: to)
     }
 
     /// Dev aid: the Clean up sheet for the active tab's folder, as its link opens it.

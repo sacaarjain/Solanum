@@ -344,6 +344,10 @@ enum ExtensionChat {
             v = cur.superview
         }
         guard let tab else { return NSSound.beep() }
+        ask(prompt, in: tab, submit: submit)
+    }
+
+    static func ask(_ prompt: String, in tab: TabSession, submit: Bool = true) {
         if let pane = tab.panes.first(where: { $0.pty?.foregroundAgent == .claude }) {
             return send(prompt, to: pane, submit: submit)
         }
@@ -363,8 +367,15 @@ enum ExtensionChat {
         AgentChats.startChat(.claude, text: prompt, from: pane)
     }
 
+    /// Claude Code's message box is there to paste into: not a question of its own (whether the folder's trusted, as it
+    /// starts), which ↩ would answer, nor a side question's panel.
+    private static func messageBox(_ pane: TerminalView) -> Bool {
+        let t = pane.terminal
+        return ChatLog.hasPrompt((0..<t.rows).map { t.screen[$0].text() }) && !pane.sidePanelUp
+    }
+
     private static func send(_ text: String, to pane: TerminalView, submit: Bool) {
-        guard pane.terminal.bracketedPaste, pane.agent?.status != .waiting else { return pane.chatPasteFailed(text) }
+        guard pane.terminal.bracketedPaste, pane.agent?.status != .waiting, messageBox(pane) else { return pane.chatPasteFailed(text) }
         pane.sendPaste(text)
         pane.window?.makeFirstResponder(pane)
         if submit {
@@ -380,7 +391,7 @@ enum ExtensionChat {
             guard let pane else { return t.invalidate() }
             pane.updateAgent()
             let ready = pane.pty?.foregroundAgent == .claude && pane.pty?.hasForegroundJob == true && AgentChats.readyForPaste(
-                bracketed: pane.terminal.bracketedPaste, status: pane.agent?.status, quietFor: Date().timeIntervalSince(pane.lastOutputAt))
+                bracketed: pane.terminal.bracketedPaste, status: pane.agent?.status, quietFor: Date().timeIntervalSince(pane.lastOutputAt)) && messageBox(pane)
             guard ready || pane.exited || Date() > deadline else { return }
             t.invalidate()
             if ready { send(text, to: pane, submit: submit) } else { pane.chatPasteFailed(text) }
