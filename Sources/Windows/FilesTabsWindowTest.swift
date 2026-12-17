@@ -278,6 +278,10 @@ func filesTabsWindowTest(window: TerminalWindow, pane main: TerminalPane, snapsh
     }
     refused("on the clipboard, with a card, while it asks whether the folder's trusted", ["Do you trust the files in this folder?", "", "\u{276F} 1. Yes, proceed", "  2. No, exit"], .done, snap: true)
     refused("and while it waits on a question, its box showing or not", box, .waiting)
+    // (Its panel over a prompt still on the screen.)
+    let side = ["\u{256D}" + rule + "\u{256E}", "\u{2502} > what does it do?", "\u{2502} It stops Claude.", "\u{2502} " + rule, "\u{2502} > ", "\u{2502} esc to go back"]
+    step("(a /btw panel over it, as Claude Code draws one)", done: { ChatSide.isUp(box + side) && ChatLog.hasPrompt(box + side) })
+    refused("and while a side question's panel is up, which would take it", box + side, .done)
     step("(it's asked nothing)", { lead?.chat.devRows = nil; lead?.chat.devKeys = [] }, done: { true })
     step("(everything goes)", {
         lead?.agentForTest = nil
