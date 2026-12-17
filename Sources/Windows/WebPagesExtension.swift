@@ -148,6 +148,9 @@ extension TerminalWindow {
         panel.tookKeyboard = { [weak self, weak panel] in
             // Clicked into: its tab, and its page, have the keyboard.
             guard let self, let panel, let pane = self.owner(of: panel) else { return }
+            // Given it as its tab was shown, and that's been left since: not a click, and the next frame takes it back.
+            let showing = pane === self.activePane && pane.editorFocused && pane.editors.indices.contains(pane.activeEditor) && pane.editors[pane.activeEditor].panel === panel
+            if panel.wasGivenKeyboard, !showing { return self.invalidateForWebPages() }
             if pane !== self.activePane, let i = self.panes.firstIndex(where: { $0 === pane }) { self.selectTab(i) }
             if let i = pane.editors.firstIndex(where: { $0.panel === panel }) { pane.activeEditor = i }
             self.setEditorFocus(true, in: pane)

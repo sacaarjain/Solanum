@@ -17,6 +17,10 @@ final class WebPagesPanel: ColumnPanel {
     var openInBrowser: (String) -> Void = { _ in }
     /// The page was clicked and has the keyboard: its tab should be the one with it.
     var tookKeyboard: () -> Void = {}
+    /// When the page was last given the keyboard by its tab being shown, until it says it has it, which is a moment later:
+    /// by then another tab may be.
+    private var gaveKeyboard: Date?
+    var wasGivenKeyboard: Bool { gaveKeyboard.map { Date().timeIntervalSince($0) < 1 } ?? false }
     /// One of Solanum's shortcuts pressed in the page: true if the window took it.
     var shortcut: (_ key: Int32, _ shift: Bool, _ ctrl: Bool, _ alt: Bool) -> Bool = { _, _, _, _ in false }
 
@@ -249,6 +253,7 @@ final class WebPagesPanel: ColumnPanel {
         web.onFocused = { [weak self] in
             self?.hasKeyboard = true
             self?.tookKeyboard()
+            self?.gaveKeyboard = nil
         }
         web.onCaptured = { [weak self] hr in self?.captured?(hr) }
         return web
@@ -411,6 +416,7 @@ final class WebPagesPanel: ColumnPanel {
             if shown || !isParked { web?.show(shown) } else { parkWeb() }
         }
         if keyboard && shown && !hasKeyboard && addressEdit == nil && GetForegroundWindow() == parent {
+            gaveKeyboard = Date()
             web?.focus()
         } else if hasKeyboard && !(keyboard && shown) {
             // Back to the window, which has the keyboard everywhere else.

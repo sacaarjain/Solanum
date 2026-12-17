@@ -46,6 +46,8 @@ func pointerWindowTest(window: TerminalWindow) -> [(name: String, action: () -> 
     func step(_ name: String, _ action: @escaping () -> Void = {}, done: @escaping () -> Bool) { steps.append(("pointer: " + name, action, done)) }
     var watch: PointerWatch?, since = Date(), blinks = 0, restarts = 0, paints = 0, began = 0, programs: [HiddenProcess] = [], was = POINT()
     let length = 4.0
+    /// The pointers the window itself asked for meanwhile, over the same spot (a machine with no mouse shows none).
+    var asked: [UInt] = []
 
     /// Over the form's field `i`, or the card beside its fields.
     func point(atField i: Int?) {
@@ -55,14 +57,21 @@ func pointerWindowTest(window: TerminalWindow) -> [(name: String, action: () -> 
     }
     func begin() {
         (since, blinks, restarts, paints, began) = (Date(), window.caretBlinks, window.blinkRestarts, window.paints, HiddenProcess.started)
+        asked = []
         watch = PointerWatch()
+    }
+    func ask() {
+        _ = SendMessageW(window.hwnd, Win.WM_SETCURSOR, WPARAM(UInt(bitPattern: window.hwnd)), LPARAM(Win.HTCLIENT) | LPARAM(Win.WM_MOUSEMOVE) << 16)
+        let now = UInt(bitPattern: GetCursor())
+        if asked.last != now { asked.append(now) }
     }
     /// What went on, said in the log, once the time's up.
     func told(_ what: String) -> (pointers: [String], blinks: Int)? {
+        ask()
         guard Date().timeIntervalSince(since) >= length, let w = watch else { return nil }
         watch = nil
         let seen = w.stop(), n = window.caretBlinks - blinks
-        print("    \(what), \(length) s: pointer \(seen.joined(separator: ", ")); the caret came or went \(n) times, its blink began again \(window.blinkRestarts - restarts); "
+        print("    \(what), \(length) s: pointer \(seen == ["hidden"] ? "not shown (no mouse here)" : seen.joined(separator: ", ")), the window asked for \(asked.count); the caret came or went \(n) times, its blink began again \(window.blinkRestarts - restarts); "
               + "\(window.paints - paints) frames; \(HiddenProcess.started - began) programs started")
         return (seen, n)
     }
@@ -88,11 +97,11 @@ func pointerWindowTest(window: TerminalWindow) -> [(name: String, action: () -> 
     }, done: { window.sheet != nil })
     step("it stays one pointer, and the caret blinks as slowly as anywhere", { result = nil; begin() }, done: {
         result = result ?? told("over a field")
-        return result.map { $0.pointers.count <= 2 && $0.blinks <= 10 } ?? false
+        return result.map { $0.pointers.count <= 2 && asked.count == 1 && $0.blinks <= 10 } ?? false
     })
     step("beside the fields too", { result = nil; point(atField: nil); begin() }, done: {
         result = result ?? told("beside them")
-        return result.map { $0.pointers.count <= 2 && $0.blinks <= 10 } ?? false
+        return result.map { $0.pointers.count <= 2 && asked.count == 1 && $0.blinks <= 10 } ?? false
     })
     // Only said: what Windows does with the pointer when nothing's asked of it.
     step("(programs started behind it, Windows' way)", { result = nil; start(false); begin() }, done: {
