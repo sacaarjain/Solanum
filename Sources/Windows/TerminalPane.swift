@@ -2493,34 +2493,42 @@ final class TerminalPane: TerminalDelegate, Groupable {
     }
 
     /// Text waiting for the agent starting here to be ready, and how long it may wait.
-    private var chatPaste: (text: String, deadline: Date, box: Bool)?
+    private var chatPaste: (text: String, deadline: Date, send: Bool)?
 
     /// Pastes `text` once the agent starting in this tab is ready for it. A question it asks first (trusting the folder,
     /// say) can take as long as it takes.
-    /// `box`: only into Claude Code's message box.
-    func pasteWhenAgentReady(_ text: String, box: Bool = false) {
-        chatPaste = (text, Date().addingTimeInterval(45), box)
+    /// `send`: a message for Claude Code, once its box is there, and sent.
+    func pasteWhenAgentReady(_ text: String, send: Bool = false) {
+        chatPaste = (text, Date().addingTimeInterval(45), send)
     }
 
-    /// `text` in the message box that shows, the chat's or Claude Code's own, for you to send.
-    func putInMessageBox(_ text: String) {
-        guard chat.shown else { return pasteText(text) }
-        chat.input.insert(text)
-        chat.invalidate()
+    /// Sends Claude Code here a message: pasted into its box, then Return once it's landed, as typed by hand. On the
+    /// clipboard instead (a card says so) while it's asking something, which Return would answer, or its box isn't there.
+    func sendToClaude(_ text: String) {
+        guard agentShown?.status != .waiting, hasMessageBox else { return chatPasteFailed(text) }
+        chat.paste(text)
+        chat.later(0.25) { [weak self] in
+            // (A question can have come up since: the text waits in the box then.)
+            guard let self, self.agentShown?.status != .waiting, self.hasMessageBox else { return }
+            self.chat.keys("\r")
+        }
     }
 
     /// Claude Code's message box is there to paste into: not a question of its own (whether the folder's trusted, as it
     /// starts), nor a side question's panel.
-    var hasMessageBox: Bool { ChatLog.hasPrompt((0..<terminal.rows).map { terminal.screen[$0].text() }) && !sidePanelUp }
+    var hasMessageBox: Bool {
+        let rows = chat.devRows ?? (0..<terminal.rows).map { terminal.screen[$0].text() }
+        return ChatLog.hasPrompt(rows) && !ChatSide.isUp(rows)
+    }
 
     private func checkChatPaste() {
         guard let waiting = chatPaste else { return }
         _ = updateAgent()
         if agent?.status == .waiting { chatPaste?.deadline = Date().addingTimeInterval(45) }
-        let ready = agent != nil && AgentChats.readyForPaste(status: agent?.status, quietFor: Date().timeIntervalSince(lastOutputAt)) && (!waiting.box || hasMessageBox)
+        let ready = agent != nil && AgentChats.readyForPaste(status: agent?.status, quietFor: Date().timeIntervalSince(lastOutputAt)) && (!waiting.send || hasMessageBox)
         guard ready || Date() > waiting.deadline else { return }
         chatPaste = nil
-        if ready { waiting.box ? putInMessageBox(waiting.text) : pasteText(waiting.text) } else { chatPasteFailed(waiting.text) }
+        if ready { waiting.send ? sendToClaude(waiting.text) : pasteText(waiting.text) } else { chatPasteFailed(waiting.text) }
     }
 
     /// Into this tab's chat, unless it's asking a question (which could take the paste as its answer).

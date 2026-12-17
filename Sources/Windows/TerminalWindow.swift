@@ -5748,25 +5748,23 @@ final class TerminalWindow {
     /// The tab (by its pane's id) the Send to Chat menu's highlighted chat is in, marked in the tab strip.
     var sendTargetPane: UInt?
 
-    /// `question` for the Claude Code in `pane`: into its message box, not sent, or on the clipboard (with a card saying so)
-    /// while that isn't there. With none running, one's started in its terminal, or, when that's busy, in a new tab.
+    /// Asks the Claude Code in `pane` `question` (see TerminalPane.sendToClaude). With none running, one's started in its terminal, or, when that's busy, in a new tab.
     func askClaude(_ question: String, in pane: TerminalPane) {
         if let agent = pane.agentShown, agent.kind == .claude, agent.status != .failed {
-            guard agent.status != .waiting, pane.hasMessageBox else { return pane.chatPasteFailed(question) }
-            return pane.putInMessageBox(question)
+            return pane.sendToClaude(question)
         }
         if !pane.showsTerminal, !pane.editors.isEmpty { toggleTerminal(in: pane) }
-        guard pane.sshArguments == nil, pane.atPrompt, pane.typeCommand("claude") else { return startChat(.claude, text: question, from: pane, box: true) }
-        pane.pasteWhenAgentReady(question, box: true)
+        guard pane.sshArguments == nil, pane.atPrompt, pane.typeCommand("claude") else { return startChat(.claude, text: question, from: pane, send: true) }
+        pane.pasteWhenAgentReady(question, send: true)
     }
 
     /// A new tab running the agent, in the sending tab's folder (when it's on this PC); the text follows once it's ready.
-    private func startChat(_ kind: AgentKind, text: String, from pane: TerminalPane, box: Bool = false) {
+    private func startChat(_ kind: AgentKind, text: String, from pane: TerminalPane, send: Bool = false) {
         let cwd = pane.sshArguments == nil ? pane.terminal.cwd : nil
         guard addPane(cwd: cwd, column: pane.column) else { return fileProblem() }
         let chat = activePane
         chat.pendingCommand = kind.command
-        chat.pasteWhenAgentReady(text, box: box)
+        chat.pasteWhenAgentReady(text, send: send)
         invalidate()
     }
 

@@ -246,7 +246,6 @@ func filesTabsWindowTest(window: TerminalWindow, pane main: TerminalPane, snapsh
     }, done: { window.sheet == nil && TerminalPalette.isDark })
 
     // Clean up's Ask Claude.
-    let chatFile = WindowsPath.join(scratch, "chat.jsonl")
     var cleanUp: GitWorktree { var w = GitWorktree(path: old.replacingOccurrences(of: "\\", with: "/")); w.branch = "old-one"; w.changes = 2; return w }
     var asked = ""
     step("Clean up's Ask Claude asks about each of them, and closes", {
@@ -254,32 +253,34 @@ func filesTabsWindowTest(window: TerminalWindow, pane main: TerminalPane, snapsh
         window.redrawNowForTest()
         _ = window.sheet?.testPress("ask")
     }, done: { window.sheet == nil && asked.contains("shop-old") && asked.contains("old-one") && asked.contains("Don't remove anything yet") })
-    step("into Claude Code's message box, when it's there, and not sent", {
+    let rule = String(repeating: "\u{2500}", count: 40), box = ["\u{25CF} Done.", "", rule, "\u{276F} ", rule]
+    step("into Claude Code's message box, and sent once it's landed", {
         guard let lead else { return }
-        try? "".write(toFile: chatFile, atomically: true, encoding: .utf8)
         lead.agentForTest = AgentInfo(kind: .claude, status: .done)
-        lead.chat.devPath = chatFile
-        lead.chat.chosen = true
-        lead.chat.update()
-    }, done: { lead?.chat.shown == true })
-    step("(asked)", {
-        guard let lead else { return }
-        let rule = String(repeating: "\u{2500}", count: 40)
-        lead.feedForTest("\u{1b}[2J\u{1b}[H\(rule)\r\n> \r\n\(rule)\r\n")
+        (lead.chat.devRows, lead.chat.devKeys) = (box, [])
         window.askClaude(asked, in: lead)
-    }, done: { lead?.chat.input.text == asked && window.notices.isEmpty })
-    step("on the clipboard, with a card, when it isn't", {
-        guard let lead else { return }
-        lead.chat.input = ChatInputText()
-        lead.feedForTest("\u{1b}[2J\u{1b}[HDo you trust the files in this folder?\r\n  1. Yes\r\n")
-        window.askClaude(asked, in: lead)
-    }, done: { lead?.chat.input.isEmpty == true && lead?.clipboardText()?.replacingOccurrences(of: "\r\n", with: "\n") == asked && !window.notices.isEmpty && snapshot("clipboard") })
+    }, done: { lead?.chat.devKeys == [asked, "\r"] && window.notices.isEmpty })
+    var tried = Date()
+    /// Asked with that on its screen: on the clipboard, with a card, and no Return.
+    func refused(_ what: String, _ rows: [String], _ status: AgentStatus, snap: Bool = false) {
+        step(what, {
+            guard let lead else { return }
+            lead.setClipboard("before")
+            lead.agentForTest = AgentInfo(kind: .claude, status: status)
+            (lead.chat.devRows, lead.chat.devKeys) = (rows, [])
+            window.askClaude(asked, in: lead)
+            tried = Date()
+        }, done: {
+            guard Date().timeIntervalSince(tried) > 0.5, lead?.chat.devKeys.isEmpty == true, !window.notices.isEmpty else { return false }
+            return lead?.clipboardText()?.replacingOccurrences(of: "\r\n", with: "\n") == asked && (!snap || snapshot("clipboard"))
+        })
+        step("(its card goes)", { window.notices.dismissAllForTest() }, done: { window.notices.isEmpty })
+    }
+    refused("on the clipboard, with a card, while it asks whether the folder's trusted", ["Do you trust the files in this folder?", "", "\u{276F} 1. Yes, proceed", "  2. No, exit"], .done, snap: true)
+    refused("and while it waits on a question, its box showing or not", box, .waiting)
+    step("(it's asked nothing)", { lead?.chat.devRows = nil; lead?.chat.devKeys = [] }, done: { true })
     step("(everything goes)", {
-        window.notices.dismissAllForTest()
-        lead?.chat.devPath = nil
-        lead?.chat.chosen = nil
         lead?.agentForTest = nil
-        lead?.chat.update()
         Projects.devFrozenLive = false
         if let p = project { ProjectBook.remove(p) }
         for t in tabs + [lead].compactMap({ $0 }) { if let i = index(t) { window.closeTab(i) } }
