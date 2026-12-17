@@ -83,6 +83,19 @@ extension CoreSelfTest {
         ProjectCollisions.dropSettled(&waiting, kept: [apart[1]], told: &known)
         check("engine: a collision settled before the Lead's told isn't told", waiting == [ProjectCollisions.message(apart[1]), "[Solanum] Kept."] && known == [apart[1].key], "\(waiting) \(known)")
 
+        // Whose files.
+        let places = [FilePlace(name: "Lead", folder: "/r/shop", branch: "main"), FilePlace(name: "a", folder: "/r/shop/.claude/worktrees/a/", branch: "solanum/a", color: 0, changed: 3),
+                      FilePlace(name: "b", folder: "/r/shop.b", color: 1, changed: 0)]
+        func whose(_ p: String) -> String { FilePlaces.owner(of: p, in: places).map { places[$0].name } ?? "-" }
+        check("files: whose a path is, the innermost folder's", ["/r/shop/Sources/x", "/r/shop", "/r/shop/.claude/worktrees/a/Sources/x", "/r/shop/.claude/worktrees/a", "/r/shop.b/x", "/r/shop.c/x", "/r/shop/.claude/worktrees/ab"].map(whose)
+              == ["Lead", "Lead", "a", "a", "b", "-", "Lead"])
+        let there: Set<String> = ["/r/shop.b/Sources"]
+        check("files: the same folder in another's, or the nearest that's there", FilePlaces.counterpart(of: "/r/shop/Sources/Core", in: places, to: 2, exists: there.contains) == "/r/shop.b/Sources"
+              && FilePlaces.counterpart(of: "/r/shop/.claude/worktrees/a/Tests", in: places, to: 0) { _ in true } == "/r/shop/Tests" && FilePlaces.counterpart(of: "/r/shop", in: places, to: 1) { _ in true } == "/r/shop/.claude/worktrees/a"
+              && FilePlaces.counterpart(of: "/elsewhere", in: places, to: 1) { _ in true } == "/r/shop/.claude/worktrees/a")
+        check("files: the folders open there too", FilePlaces.moved(["/r/shop/Sources", "/r/shop/Sources/Core", "/r/shop/.claude/worktrees/a/Docs", "/x"], in: places, from: 0, to: 1)
+              == ["/r/shop/.claude/worktrees/a/Sources", "/r/shop/.claude/worktrees/a/Sources/Core"] && places[1].changes == "3 changed" && places[2].changes == nil)
+
         // Usage and the budget.
         func line(_ id: String, _ out: Int, _ read: Int, side: Bool = false) -> String {
             #"{"type":"assistant","isSidechain":\#(side),"message":{"id":"\#(id)","usage":{"input_tokens":10,"cache_creation_input_tokens":\#(read),"cache_read_input_tokens":0,"output_tokens":\#(out)}}}"#

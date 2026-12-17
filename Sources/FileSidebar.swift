@@ -280,7 +280,9 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     /// Set while this sidebar tells others its git status changed, so it doesn't take its own word as news.
     private var postingGitStatus = false
     private let placeholder = NSTextField(wrappingLabelWithString: "")
-    static let headerHeight: CGFloat = 76
+    /// The title, the buttons and the folder shown, or, in a project with worktrees, whose folder it is.
+    private var headerHeight: CGFloat { banner.isHidden ? 76 : 57 + FilesBanner.height + 6 }
+    private let banner = FilesBanner()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -301,6 +303,9 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         subtitleLabel.lineBreakMode = .byTruncatingHead
         addSubview(titleLabel)
         addSubview(subtitleLabel)
+        banner.isHidden = true
+        banner.onPick = { [weak self] i in self?.go(to: i) }
+        addSubview(banner)
         for (symbol, tip, action) in [("pin", "Pin This Folder (⇧⌘B)", #selector(togglePinFromButton(_:))),
                                       ("arrow.up", "Parent Folder", #selector(goToParent(_:))),
                                       ("doc.badge.plus", "New File…", #selector(newFile(_:))),
@@ -394,6 +399,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
             self?.updateHeader()
             self?.updateAgentsDot()
         }
+        NotificationCenter.default.addObserver(forName: AgentWords.factsChanged, object: nil, queue: .main) { [weak self] _ in self?.updateBanner() }
         rail.onNewProject = { [weak self] in Projects.newProjectHere(self?.window?.windowController as? TerminalWindowController) }
         mode = Mode(rawValue: UserDefaults.standard.string(forKey: "solanum.sidebar.mode") ?? "") ?? .files
         applyMode()
@@ -429,7 +435,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         if shown == .ext { modeSwitch.showExtension() } else { modeSwitch.mode = mode }
         updateAgentsDot()
         buttons.forEach { $0.isHidden = !files }
-        subtitleLabel.isHidden = !files
+        updateBanner()
         scroll.isHidden = !files
         if !files { placeholder.isHidden = true }
         railScroll.isHidden = shown != .agents
@@ -462,9 +468,10 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
             x += 24
         }
         subtitleLabel.frame = NSRect(x: 12, y: 57, width: bounds.width - 24, height: 14)
-        scroll.frame = NSRect(x: 0, y: Self.headerHeight, width: bounds.width, height: max(0, bounds.height - Self.headerHeight - foot))
+        scroll.frame = NSRect(x: 0, y: headerHeight, width: bounds.width, height: max(0, bounds.height - headerHeight - foot))
+        banner.frame = NSRect(x: 0, y: 57, width: bounds.width, height: FilesBanner.height)
         fitColumn()
-        placeholder.frame = NSRect(x: 14, y: Self.headerHeight + 20, width: bounds.width - 28, height: 80)
+        placeholder.frame = NSRect(x: 14, y: headerHeight + 20, width: bounds.width - 28, height: 80)
         railScroll.frame = NSRect(x: 0, y: 32, width: bounds.width, height: max(0, bounds.height - 32 - foot))
         rail.frame.size.width = railScroll.contentSize.width
         if mode == .agents { rail.resize() }
@@ -496,6 +503,13 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         // A card on the window's chrome (see `Cards`): the outline around it is the gutter's.
         th.tabBarTint.setFill()
         bounds.fill()
+        // Whose files these are, all the way down: a line in their color at the edge, and a little of it beside.
+        if !banner.isHidden, let i = banner.current {
+            let c = banner.places[i].tint(th), tree = scroll.frame
+            NSGradient(starting: c.withAlphaComponent(th.isDark ? 0.10 : 0.08), ending: c.withAlphaComponent(0))?.draw(in: NSRect(x: 0, y: tree.minY, width: tree.width * 0.6, height: tree.height), angle: 0)
+            c.setFill()
+            NSRect(x: 0, y: tree.minY, width: 3, height: tree.height).fill()
+        }
         // Hovering the tab's name outlines it like a text field: clicking edits it, in the same box stretched to
         // the full width and outlined in the accent.
         let renaming = !titleEditor.isHidden
@@ -527,7 +541,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: NSRect(x: 0, y: 0, width: bounds.width, height: Self.headerHeight),
+        addTrackingArea(NSTrackingArea(rect: NSRect(x: 0, y: 0, width: bounds.width, height: headerHeight),
                                        options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways], owner: self))
     }
 
@@ -641,7 +655,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     private func updateHeader() {
         // The tab's name, or else the folder its shell is in (else the folder shown).
-        defer { updateGroupChip(); window?.invalidateCursorRects(for: self); if hoverTitle { needsDisplay = true } }
+        defer { updateBanner(); updateGroupChip(); window?.invalidateCursorRects(for: self); if hoverTitle { needsDisplay = true } }
         titleLabel.toolTip = showsTabName ? "Click to rename this tab" : nil
         if side == .ext, let v = extensionSide?.view {
             titleLabel.stringValue = v.title
@@ -724,6 +738,50 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         endRename(commit: false)
         window?.makeFirstResponder(outline)
         return true
+    }
+
+    // MARK: Whose files
+
+    /// The banner: for a tab in a project whose workers have worktrees of their own, on this Mac.
+    private func updateBanner() {
+        let project = fs.isRemote || side != .files ? nil : activeProject
+        let places = project.map(Projects.places) ?? []
+        // The one shown merged or discarded, its folder gone: back to the tab's own.
+        if isPinned, !fs.isRemote, let rootPath, rootPath.contains("/.claude/worktrees/"), !FileManager.default.fileExists(atPath: rootPath) {
+            DispatchQueue.main.async { [weak self] in self?.unpin() }
+        }
+        let at = rootPath.flatMap { FilePlaces.owner(of: $0, in: places) }
+        banner.show(places, current: at, inside: at.flatMap { i in rootPath.flatMap { FilePlaces.inside($0, places[i].folder) } } ?? rootPath.map { FilePaths.abbreviate($0, home: fs.home) } ?? "")
+        let hide = places.isEmpty || rootPath == nil
+        if banner.isHidden != hide {
+            banner.isHidden = hide
+            needsLayout = true
+        }
+        subtitleLabel.isHidden = side != .files || !hide
+        needsDisplay = true
+    }
+
+    /// To another's files: the folder shown, as it is there, with the same folders open in it.
+    private func go(to i: Int) {
+        let places = banner.places
+        guard places.indices.contains(i), i != banner.current else { return }
+        var folder = places[i].folder
+        if let rootPath, let from = banner.current {
+            folder = FilePlaces.counterpart(of: rootPath, in: places, to: i) { var dir: ObjCBool = false; return FileManager.default.fileExists(atPath: $0, isDirectory: &dir) && dir.boolValue }
+            openFolders[openFoldersKey, default: []].formUnion(FilePlaces.moved(openFolders[openFoldersKey] ?? [], in: places, from: from, to: i))
+            onOpenFoldersChanged?(openFolders)
+        }
+        // The terminal's own folder is followed as ever; another's is kept until you go back.
+        if isPinned, let last = lastFollow, last.fs === LocalFileSystem.shared, last.directory == folder { unpin() } else { pin(folder, fs: LocalFileSystem.shared) }
+    }
+
+    /// Dev aid (files-of:<name>, files-list, print-files-of): a click on that one's square, the list, and what shows.
+    func devFiles(_ action: String) {
+        banner.display()
+        if action == "files-list" { banner.hits.first { $0.id == "list" }?.action() }
+        if action.hasPrefix("files-of:"), let i = banner.places.firstIndex(where: { $0.name == action.dropFirst(9) }) { go(to: i) }
+        let now = banner.current.map { banner.places[$0].name } ?? "-"
+        FileHandle.standardError.write("files: hidden=\(banner.isHidden) of=\(now) root=\(rootPath ?? "-") pinned=\(isPinned) places=\(banner.places.map { "\($0.name):\($0.branch ?? "-"):\($0.changed ?? -1)" }) open=\(expandedPaths.sorted())\n".data(using: .utf8)!)
     }
 
     // MARK: Pinning

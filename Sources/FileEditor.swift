@@ -205,6 +205,23 @@ final class FileEditorView: NSView, NSTextViewDelegate {
     /// A remote file's local copy for the preview; removed with the editor.
     private var mediaCopy: URL?
 
+    private var ownerObservers: [NSObjectProtocol] = []
+
+    /// Whose copy of it this is, in a project whose workers have worktrees of their own: on its header.
+    private func updateOwner() {
+        if case .extensionPage = mode { return }
+        let now = fs.isRemote ? nil : Projects.place(of: path)
+        guard now != header.owner else { return }
+        header.owner = now
+        // Its tab over the file says so too.
+        var v = superview
+        while let cur = v, !(cur is EditorAreaView) { v = cur.superview }
+        (v as? EditorAreaView)?.strip.needsDisplay = true
+    }
+
+    /// Whose copy it is, when it's a worker's.
+    var workersCopy: FilePlace? { header.owner.flatMap { $0.isLead ? nil : $0 } }
+
     init(fs: FileSystem, path: String, mode: EditorMode = .file) {
         self.fs = fs
         self.path = path
@@ -224,6 +241,10 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         // The file's sub-tab above carries its name; the header just shows where it lives.
         header.subtitle = location
         header.toolTip = path
+        updateOwner()
+        for name in [Notification.Name.solanumProjectsChanged, AgentWords.factsChanged] {
+            ownerObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.updateOwner() })
+        }
         header.onClose = { [weak self] in self?.requestClose() }
         header.onSave = { [weak self] in self?.saveDocument(nil) }
         header.onFormat = { [weak self] in self?.formatDocument(nil) }
@@ -383,6 +404,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
     }
 
     deinit {
+        ownerObservers.forEach(NotificationCenter.default.removeObserver)
         if let m = inputMonitor { NSEvent.removeMonitor(m) }
         existsTimer?.invalidate()
         observers.forEach { NotificationCenter.default.removeObserver($0) }
@@ -423,6 +445,7 @@ final class FileEditorView: NSView, NSTextViewDelegate {
         refreshGitChanges()
         header.subtitle = location
         header.toolTip = path
+        updateOwner()
         if mode != .file {
             load()
         } else if loaded, let storage = textView.textStorage, storage.length <= SyntaxHighlighter.maxLength {
@@ -2611,6 +2634,8 @@ final class EditorHeaderView: NSView {
     var title = "" { didSet { needsDisplay = true } }
     var subtitle = "" { didSet { needsDisplay = true } }
     var dirty = false { didSet { needsDisplay = true } }
+    /// Whose copy it is (nil: not in a project with worktrees).
+    var owner: FilePlace? { didSet { if owner != oldValue { needsDisplay = true } } }
     var wraps = false { didSet { needsDisplay = true } }
     var status: String? { didSet { needsDisplay = true } }
     /// The file is gone from disk: the header says so, and saving (which puts it back) is offered.
@@ -2728,6 +2753,14 @@ final class EditorHeaderView: NSView {
         // On the card's own background (see `Cards`), set off from the file by one hairline, inset from the card's
         // rounded edges.
         let th = Config.shared.theme
+        // A worker's copy: in its color, so it isn't taken for the Lead's.
+        if let owner, !owner.isLead {
+            let c = owner.tint(th)
+            c.withAlphaComponent(th.isDark ? 0.14 : 0.10).setFill()
+            bounds.fill()
+            c.setFill()
+            NSRect(x: 0, y: 0, width: bounds.width, height: 2).fill()
+        }
         th.border.setFill()
         let inset: CGFloat = 12
         NSBezierPath(roundedRect: NSRect(x: inset, y: bounds.height - 1, width: max(0, bounds.width - 2 * inset), height: 1),
@@ -2756,6 +2789,7 @@ final class EditorHeaderView: NSView {
             icon.draw(in: NSRect(x: x, y: (bounds.height - icon.size.height) / 2, width: icon.size.width, height: icon.size.height))
             x += icon.size.width + 7
         }
+        if let owner { x += drawOwner(owner, x: x, room: right - x - 60, th) }
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingMiddle
         let titleAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: th.foreground, .paragraphStyle: para]
@@ -2809,6 +2843,26 @@ final class EditorHeaderView: NSView {
             (sub as NSString).draw(in: pathRect, withAttributes: subAttrs)
         }
         window?.invalidateCursorRects(for: self)
+    }
+
+    /// Whose copy it is: a pill with its name, as in the chat. How far it reaches.
+    private func drawOwner(_ p: FilePlace, x: CGFloat, room: CGFloat, _ th: Theme) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: 11.5, weight: .semibold), c = p.tint(th)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: WorkerTint.text(c, th)]
+        let tw = ceil((p.name as NSString).size(withAttributes: attrs).width)
+        guard tw + 32 < room else { return 0 }
+        let r = NSRect(x: x, y: bounds.midY - 9, width: tw + 29, height: 18)
+        c.withAlphaComponent(0.26).setFill()
+        NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9).fill()
+        if p.isLead, let star = symbol("star.fill", c) {
+            let s = NSSize(width: star.size.width * 0.75, height: star.size.height * 0.75)
+            star.draw(in: NSRect(x: r.minX + 6, y: r.midY - s.height / 2, width: s.width, height: s.height))
+        } else {
+            c.setFill()
+            NSBezierPath(roundedRect: NSRect(x: r.minX + 8, y: r.midY - 4, width: 8, height: 8), xRadius: 2.5, yRadius: 2.5).fill()
+        }
+        (p.name as NSString).draw(at: NSPoint(x: r.minX + 20, y: r.midY - 7.5), withAttributes: attrs)
+        return r.width + 8
     }
 
     override func resetCursorRects() {

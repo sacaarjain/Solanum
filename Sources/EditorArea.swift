@@ -325,7 +325,13 @@ final class FileTabStrip: NSView {
             if ed.mode == .file, let img = IconPacks.current?.icon(forName: name, directory: false, light: !th.isDark) {
                 img.draw(in: NSRect(x: r.minX + 9, y: r.midY - 7, width: 14, height: 14))
             } else {
-                drawSymbol(ed.mode, name, r, th)
+                // A worker's copy of a file: its square, so it's told from the Lead's of the same name.
+                if let own = ed.workersCopy {
+                    own.tint(th).withAlphaComponent(active ? 1 : 0.8).setFill()
+                    NSBezierPath(roundedRect: NSRect(x: r.minX + 12, y: r.midY - 4.5, width: 9, height: 9), xRadius: 2.7, yRadius: 2.7).fill()
+                } else {
+                    drawSymbol(ed.mode, name, r, th)
+                }
             }
             let para = NSMutableParagraphStyle()
             para.lineBreakMode = .byTruncatingMiddle
