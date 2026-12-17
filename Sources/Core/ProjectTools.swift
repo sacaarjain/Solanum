@@ -449,7 +449,7 @@ enum ProjectTools {
             let has = labels.indices.filter { labels[$0].contains(lower) }
             if has.count == 1 { return (has[0], nil) }
         }
-        let open = labels.lastIndex { $0.hasPrefix("type something") || $0 == "other" || $0.hasPrefix("other ") || $0.contains("tell claude what to do") }
+        let open = labels.lastIndex { $0.hasPrefix("type something") || $0 == "other" || $0.hasPrefix("other ") || $0.contains("tell claude what to do") || $0.contains("tell codex what to do") }
         return open.map { ($0, a) }
     }
 

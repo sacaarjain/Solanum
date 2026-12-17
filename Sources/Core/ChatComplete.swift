@@ -35,6 +35,18 @@ enum ChatComplete {
         return (kind, query, i, end)
     }
 
+    /// Codex's own commands, those of use from the chat (the rest arrange its terminal).
+    static let codex: [Suggestion] = [
+        ("agents", "Open the agent command center"), ("approve", "Let a command that was turned down be tried again"), ("archive", "Archive this session"),
+        ("compact", "Summarize the conversation to free up room"), ("config", "Open the settings"), ("diff", "Show the changes so far"), ("exit", "Quit Codex"),
+        ("experimental", "Turn experimental features on or off"), ("export", "Export the conversation"), ("fork", "Carry on in a copy of this conversation"),
+        ("goal", "Set or see the goal of a long task"), ("hooks", "See and manage hooks"), ("init", "Write an AGENTS.md for the project"), ("mcp", "See MCP servers and their tools"),
+        ("memories", "Set how it remembers things"), ("model", "Choose the model and how hard it thinks"), ("new", "Start a new conversation"),
+        ("permissions", "Choose what Codex may do by itself"), ("plan", "Plan before changing anything"), ("plugins", "Browse plugins"), ("presets", "Use or save prompts"),
+        ("rename", "Name this conversation"), ("resume", "Go back to an earlier conversation"), ("review", "Review the changes and find problems"),
+        ("side", "Start a side conversation"), ("skills", "Use skills"), ("status", "Show the session's settings and usage"), ("worktree", "Carry on in a new worktree"),
+    ].map { Suggestion(insert: "/" + $0.0, label: "/" + $0.0, detail: $0.1) }
+
     /// Claude Code's own commands.
     static let builtins: [(String, String)] = [
         ("add-dir", "Add a working directory"), ("agents", "Manage agents"), ("btw", "Ask a side question, apart from the conversation"), ("bug", "Report a bug"),

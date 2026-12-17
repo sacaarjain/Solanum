@@ -383,7 +383,7 @@ extension TabSession {
             return .pane(PaneState(cwd: t.currentDirectory, text: text?.isEmpty == false ? text : nil,
                                    agent: running?.command ?? waiting, agentSession: session,
                                    ssh: ssh, remoteCwd: ssh == nil ? nil : t.browseDirectory, history: t.historyID, id: t.paneID,
-                                   chat: running == .claude ? t.chatShown : waiting != nil ? t.restoredFrom?.chat : nil))
+                                   chat: running.map(ChatController.agents.contains) == true ? t.chatShown : waiting != nil ? t.restoredFrom?.chat : nil))
         }
         if let s = v as? PaneSplitView {
             let children = s.arrangedSubviews.compactMap(node)

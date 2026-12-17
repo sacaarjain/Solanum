@@ -277,24 +277,38 @@ final class PTYProcess {
     var foregroundIsClaudeCode: Bool { foregroundAgent == .claude }
 
     /// A process's argv, from KERN_PROCARGS2 (argc, the exec path, padding, then the arguments).
-    static func arguments(of pid: pid_t) -> [String] {
+    static func arguments(of pid: pid_t) -> [String] { launched(pid).arguments }
+
+    /// A variable of a process's environment, as it was started with (nil for another user's, or one that hides it).
+    static func environment(_ name: String, of pid: pid_t) -> String? {
+        launched(pid, variable: name + "=").variable.map { String($0.dropFirst(name.count + 1)) }
+    }
+
+    /// (The rest of its environment, which can hold secrets, is passed over.)
+    private static func launched(_ pid: pid_t, variable: String? = nil) -> (arguments: [String], variable: String?) {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
-        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return [] }
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return ([], nil) }
         var buf = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0, size > 4 else { return [] }
+        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0, size > 4 else { return ([], nil) }
         let argc = Int(buf.withUnsafeBytes { $0.load(as: Int32.self) })
         var i = 4
         while i < size && buf[i] != 0 { i += 1 }
         while i < size && buf[i] == 0 { i += 1 }
         var args: [String] = []
-        while args.count < argc && i < size {
+        while i < size, args.count < argc || variable != nil {
             let start = i
             while i < size && buf[i] != 0 { i += 1 }
-            args.append(String(decoding: buf[start..<i], as: UTF8.self))
+            // The environment follows the arguments, up to an empty one.
+            if args.count >= argc, i == start { break }
+            if args.count < argc {
+                args.append(String(decoding: buf[start..<i], as: UTF8.self))
+            } else if let variable, buf[start..<i].starts(with: variable.utf8) {
+                return (args, String(decoding: buf[start..<i], as: UTF8.self))
+            }
             i += 1
         }
-        return args
+        return (args, nil)
     }
 
     /// The shell's current working directory (works without shell integration).

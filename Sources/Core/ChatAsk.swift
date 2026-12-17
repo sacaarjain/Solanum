@@ -45,7 +45,7 @@ enum ChatAsk {
         var takesWords: Bool {
             options.contains { o in
                 let l = o.label.lowercased()
-                return l.hasPrefix("type something") || l == "other" || l.contains("tell claude what to do")
+                return l.hasPrefix("type something") || l == "other" || l.contains("tell claude what to do") || l.contains("tell codex what to do")
             }
         }
     }

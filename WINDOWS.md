@@ -192,6 +192,10 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   (`layoutID`), and the next frame puts what was in view back in place (`pendingPlace`). Code, tables and quotes have a Copy
   button (`ChatCopies.swift`), a quote copied as HTML too (Core's `MarkdownHTML`). The window test's `chat workers:` and `chat filter:` steps
   (`ChatWorkersWindowTest.swift`, `ChatFilterWindowTest.swift`) and nine of the parity scenes show `scripts/parity/chat-workers.jsonl`.
+  Codex's chat is the Mac's only, so far. What it's read from is Core's and ready for here: `CodexLog` (its records, into
+  `ChatLog`), `CodexFiles` (where they are, over several files once you go back to an earlier message), and `CodexScreen`
+  (its box, busy line and questions, and which conversation a running one is on). What's left is the Mac's
+  `CodexSessions` (what a process has open, and its CODEX_HOME) and what `ChatView.swift` does where `isCodex`.
 - **The Agents side and rings**, as on the Mac: the left sidebar's title row has a Files | Agents switch whose thumb glides
   to the word picked (Show Agents in Sidebar in the palette), the two sides going by under it as if on one strip (`FileSidebar.side`). Each tab keeps its own, kept in the session (`sidebar`),
   and a project starting in a window whose sidebar is out shows Agents, on its Lead's and workers' tabs too. The Agents side (`AgentRail.swift`) follows the

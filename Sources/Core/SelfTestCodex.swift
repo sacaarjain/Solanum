@@ -1,0 +1,128 @@
+import Foundation
+
+// Codex in the chat view: its records as it writes them (0.175), its screens, and which of its conversations is which.
+// (CoreSelfTest runs these, on the Mac and on Windows.)
+
+extension CodexReader {
+    static func selfTest(_ check: (String, Bool, String) -> Void) {
+        func log(_ lines: [String]) -> ChatLog {
+            let l = ChatLog()
+            l.feed(Data((lines.joined(separator: "\n") + "\n").utf8))
+            return l
+        }
+        func item(_ json: String) -> String { #"{"timestamp":"2026-12-17T18:57:00.056Z","type":"event_msg","payload":{"type":"item_completed","item":\#(json)}}"# }
+        func sent(_ json: String) -> String { #"{"timestamp":"2026-12-17T18:57:00.056Z","type":"response_item","payload":\#(json)}"# }
+        func tools(_ l: ChatLog) -> [ChatTool] { l.items.flatMap { i -> [ChatTool] in if case .tools(let c) = i.kind { return c } else { return [] } } }
+        let meta = #"{"type":"session_meta","payload":{"id":"t","cwd":"/w/shop","history_mode":"paginated"}}"#
+        let context = #"{"type":"turn_context","payload":{"cwd":"/w/shop","model":"gpt-5.5-codex"}}"#
+        // What the harness adds for the model isn't yours; your message and what it says show once, though each is written twice.
+        let talk = log([meta, context, sent(##"{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>…"}]}"##),
+                        sent(#"{"type":"message","role":"user","content":[{"type":"input_text","text":"look around"}]}"#), item(#"{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"look around"}]}"#),
+                        item(#"{"type":"Reasoning","id":"r1","summary_text":["**Looking**"]}"#), item(#"{"type":"AgentMessage","id":"a1","content":[{"type":"Text","text":"I'll look."}],"phase":"commentary"}"#),
+                        sent(#"{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I'll look."}]}"#)])
+        check("codex: a message and its reply, once each", talk.items.map(\.kind) == [.user("look around"), .assistant("I'll look.")] && talk.model.map(ChatLog.modelName) == "GPT-5.5 Codex", "\(talk.items) \(talk.model ?? "-")")
+        // A command shows as it's made, and is filled in when it's done: reading and searching told apart by Codex's own word.
+        let made = [meta, sent(#"{"type":"function_call","name":"exec_command","arguments":"{\"cmd\": \"cat README.md\"}","call_id":"c1"}"#),
+                    sent(#"{"type":"function_call","name":"exec_command","arguments":"{\"cmd\": \"ls /nope\"}","call_id":"c2"}"#)]
+        let going = tools(log(made))
+        check("codex: a command shows as it's made", going.map(\.summary) == ["Bash: cat README.md", "Bash: ls /nope"] && going.allSatisfy { $0.result == nil }, "\(going)")
+        let ran = log(made + [
+            item(##"{"type":"CommandExecution","id":"c1","command":["/bin/bash","-lc","cat README.md"],"parsed_cmd":[{"type":"read","cmd":"cat README.md","name":"README.md","path":"README.md"}],"status":"completed","aggregated_output":"# Shop\n","exit_code":0}"##),
+            sent(#"{"type":"function_call_output","call_id":"c1","output":"Chunk ID: 1\nWall time: 0.0 seconds\nProcess exited with code 0\nOutput:\n# Shop\n"}"#),
+            item(#"{"type":"CommandExecution","id":"c2","command":["/bin/bash","-lc","ls /nope"],"parsed_cmd":[{"type":"list_files","cmd":"ls /nope","path":"nope"}],"status":"failed","aggregated_output":"No such file","exit_code":1}"#),
+            item(#"{"type":"CommandExecution","id":"c3","command":["/bin/bash","-lc","grep -rn signIn Sources"],"parsed_cmd":[{"type":"search","cmd":"grep","query":"signIn","path":"Sources"}],"status":"completed","aggregated_output":"","exit_code":0}"#)])
+        check("codex: and is filled in when it's done", tools(ran).map(\.summary) == ["Read README.md", "Look in nope", "Search for signIn in Sources"]
+              && tools(ran).map(\.failed) == [false, true, false] && tools(ran).first?.result == "# Shop\n" && ran.items.count == 1, "\(tools(ran))")
+        // A model that works by scripts: its commands take the script's place.
+        let script = log([meta, sent(#"{"type":"custom_tool_call","name":"exec","call_id":"s1","input":"const r = await tools.exec_command({cmd:\"git diff --stat\",\"workdir\":\"/w/shop\"});\ntext(r.output);"}"#)])
+        check("codex: a script's command", tools(script).map(\.summary) == ["Bash: git diff --stat"], "\(tools(script))")
+        script.feed(Data(([item(#"{"type":"CommandExecution","id":"exec-1","command":["/bin/zsh","-lc","git diff --stat"],"parsed_cmd":[{"type":"unknown","cmd":"git diff --stat"}],"status":"completed","aggregated_output":"1 file"}"#),
+                                item(#"{"type":"CommandExecution","id":"exec-2","command":["/bin/zsh","-lc","swift test"],"parsed_cmd":[{"type":"unknown","cmd":"swift test"}],"status":"completed","aggregated_output":"ok"}"#),
+                                sent(#"{"type":"custom_tool_call_output","call_id":"s1","output":[{"type":"input_text","text":"Script completed\nOutput:\n"}]}"#)].joined(separator: "\n") + "\n").utf8))
+        check("codex: a script's commands take its place", tools(script).map(\.summary) == ["Bash: git diff --stat", "Bash: swift test"] && tools(script).map(\.result) == ["1 file", "ok"], "\(tools(script))")
+        // Files changed, each with its lines; one turned down; a tool of a server's; a search.
+        let edits = log([meta, sent(#"{"type":"custom_tool_call","name":"apply_patch","call_id":"e1","input":"*** Begin Patch\n*** Update File: A.swift\n@@\n-a\n+b\n*** Add File: B.swift\n+c\n*** End Patch"}"#),
+                         item(#"{"type":"FileChange","id":"e1","changes":{"/w/shop/B.swift":{"type":"add","content":"c\nd\n"},"/w/shop/A.swift":{"type":"update","unified_diff":"@@ -1 +1,2 @@\n x\n-a\n+b\n+b2\n","move_path":null}},"status":"completed","stdout":"","stderr":""}"#),
+                         item(#"{"type":"CommandExecution","id":"n1","command":["/bin/bash","-lc","rm -r x"],"parsed_cmd":[],"status":"declined","aggregated_output":""}"#),
+                         item(#"{"type":"McpToolCall","id":"m1","server":"shop","tool":"find_order","arguments":{"id":"42"},"status":"completed","result":{"content":[{"type":"text","text":"3 items"}]}}"#),
+                         item(#"{"type":"Extension","kind":"web.search","id":"w1","query":"a b","action":{"type":"search","queries":["a b"]},"results":[{"title":"T","url":"https://x.test"}]}"#)])
+        check("codex: files changed, with their lines", tools(edits).prefix(2).map { "\($0.summary) +\($0.added) -\($0.removed)" } == ["Edit A.swift +2 -1", "Write B.swift +2 -0"], "\(tools(edits))")
+        check("codex: turned down, a server's tool, a search", tools(edits).dropFirst(2).map(\.summary) == ["Bash: rm -r x", "Shop: find order", "WebSearch a b"]
+              && tools(edits).dropFirst(2).map(\.failed) == [true, false, false] && tools(edits)[3].result == "3 items", "\(tools(edits).dropFirst(2))")
+        // Stopped (nothing's left going), compacted, taken back.
+        let stopped = log([meta, item(#"{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"one"}]}"#), sent(#"{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"sleep 9\"}","call_id":"z"}"#),
+                           #"{"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}"#, item(#"{"type":"ContextCompaction","id":"k"}"#), #"{"type":"compacted","payload":{"message":""}}"#])
+        check("codex: stopped and compacted", stopped.items.map(\.kind).suffix(2) == [.notice("Interrupted"), .notice("Conversation compacted")] && stopped.items.count == 4 && tools(stopped).first?.result != nil, "\(stopped.items)")
+        stopped.feed(Data((#"{"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":1}}"# + "\n").utf8))
+        check("codex: turns taken back", stopped.items.isEmpty, "\(stopped.items)")
+        // An older Codex's records.
+        let old = log([#"{"type":"session_meta","payload":{"id":"t","cwd":"/w/shop"}}"#, #"{"type":"event_msg","payload":{"type":"user_message","message":"hi"}}"#, #"{"type":"event_msg","payload":{"type":"agent_message","message":"Hello."}}"#,
+                       sent(#"{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"ls\"]}","call_id":"o"}"#), sent(#"{"type":"function_call_output","call_id":"o","output":"Exit code: 1\nWall time: 0 seconds\nOutput:\nno"}"#)])
+        check("codex: an older one's records", old.items.prefix(2).map(\.kind) == [.user("hi"), .assistant("Hello.")] && tools(old).map(\.summary) == ["Bash: ls"] && tools(old).first?.result == "no" && tools(old).first?.failed == true, "\(old.items)")
+        // A picture of yours, and how much is used.
+        let pic = log([meta, item(#"{"type":"UserMessage","id":"p","content":[{"type":"image","image_url":"data:image/png;base64,iVBORw0K"},{"type":"text","text":"see [Image #1]"}]}"#),
+                       #"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":135200},"model_context_window":258400},"rate_limits":{"primary":{"used_percent":12.4,"window_minutes":300},"secondary":{"used_percent":40,"window_minutes":10080}}}}"#])
+        check("codex: a picture", pic.items.map(\.kind) == [.user("see [Image #1]")] && pic.images["p"]?.first?.starts(with: [0x89, 0x50]) == true, "\(pic.images)")
+        check("codex: what's used", pic.recordedUsage == ChatLog.Usage(context: 50, fiveHour: 12, week: 40), "\(String(describing: pic.recordedUsage))")
+        CodexScreen.selfTest(check)
+    }
+}
+
+extension CodexScreen {
+    static func selfTest(_ check: (String, Bool, String) -> Void) {
+        let approval = ["› please approve this", "", "    ▸ Running touch /tmp/x", "", "", "  Would you like to run the following command?", "", "  Environment: local", "", "  Reason: Make a file outside the project?", "",
+                        "  $ touch /tmp/x &&", "    echo done", "", "", "› 1. Yes, proceed (y)", "  2. Yes, and don't ask again for commands that start with `touch", "     /tmp/x` (p)", "  3. No, and tell Codex what to do differently (esc)", "",
+                        "  Press enter to confirm or esc to cancel"]
+        let q = question(approval)
+        check("codex: an approval as a card", q?.kind == .permission && q?.action == "run a command" && q?.code == ["touch /tmp/x && echo done"] && q?.context == "Make a file outside the project?"
+              && q?.options.map(\.label) == ["Yes, proceed", "Yes, and don't ask again for commands that start with `touch /tmp/x`", "No, and tell Codex what to do differently"] && q?.takesWords == true
+              && q?.options.map { ChatCards.shortLabel($0.label) } == ["Allow once", "Always allow ones like it", "Deny"], "\(String(describing: q))")
+        let model = ["  >_ OpenAI Codex (v0.175.0)", "     ~/shop", "", "", "", "  Select Model and Effort", "", "", "› 1. GPT-6.2-Sol    Fast, go-to model.", "  2. GPT-6.2-Astra  Most capable.", "  enter select · esc back"]
+        let m = question(model)
+        check("codex: a menu of its own", m?.kind == .choice && m?.options.map(\.label) == ["GPT-6.2-Sol", "GPT-6.2-Astra"] && m?.options.first?.detail == "Fast, go-to model." && m?.title == "Select Model and Effort", "\(String(describing: m))")
+        let idle = ["• It's done.", "", "› Ask Codex to do anything", "", "  gpt-5.5-codex default · ~/shop", "  ← for agents · ? for shortcuts"], typed = ["› two lines", "  of it", "", "  gpt-5.5-codex default"]
+        check("codex: its box", promptBox(idle, cursorRow: 2) == nil && promptBox(typed, cursorRow: 1) == "two lines\nof it" && hasPrompt(idle, cursorRow: 2) && question(idle) == nil && !hasPrompt(model, cursorRow: 8), "")
+        check("codex: its busy line", busy(["• Working (1m 3s • esc to interrupt) · 1 background terminal running"]) == "Working 1m 3s" && busy(idle) == nil, busy(["• Working (1m 3s • esc to interrupt)"]) ?? "nil")
+        check("codex: the conversation's name in its title", name(inTitle: "⠙ Fix it | shop") == "Fix it" && name(inTitle: "[ ! ] Action Required | Fix it | shop") == "Fix it" && name(inTitle: "shop") == nil && name(inTitle: "a | b | shop") == "a | b", "")
+        // Which one it's on, when only its title says: the latest of that name in its folder, not one another Codex is on.
+        let a = "01a2855d-4eb3-7633-aab8-2f0688ab40ad", b = "01a2855d-b708-7543-a24e-d90cbd1ac001", c = "01a2857b-df84-7111-a442-0dd73336c50b"
+        let index = threads(index: Data(#"{"id":"\#(a)","thread_name":"Fix it"}"#.utf8) + Data("\n".utf8) + Data(#"{"id":"\#(b)","thread_name":"Fix it"}"#.utf8) + Data("\n".utf8) + Data(#"{"id":"\#(c)","thread_name":"please approve this and here is a very long first message t…"}"#.utf8))
+        func on(_ title: String?, _ set: (inout Seen) -> Void = { _ in }, forked: [String: String] = [:]) -> String? {
+            var seen = Seen(title: title, began: .distantFuture, cwd: "/w/shop")
+            set(&seen)
+            return pick(seen, threads: index, recent: { [c, b, a] }, folder: { [a, b, c].contains($0) ? "/w/shop" : nil }, forked: { forked[$0] })
+        }
+        check("codex: which conversation, by its title", on("Fix it | shop") == b && on("Fix it | shop", { $0.taken = [b] }) == a && on("⠙ please approve this and here is a very long f... | shop") == c
+              && on("shop") == nil && on("shop", { $0.resumed = a }) == a && on("shop", { $0.began = CodexFiles.began(c)!.addingTimeInterval(-1) }) == c, "\(on("Fix it | shop") ?? "-")")
+        check("codex: two of one name keep to their own, but for a fork", on("Fix it | shop", { $0.current = a }) == a && on("Fix it | shop", { $0.current = a }, forked: [b: a]) == b
+              && on("Fix it | shop", { $0.current = a; $0.taken = [b] }, forked: [b: a]) == a, "")
+        let new = "01a2857f-0000-7111-a442-0dd73336c50b"
+        check("codex: a new conversation after another", on("shop", { $0.held = [a] }) == a && on("shop", { $0.held = [a, new]; $0.current = a; $0.named = true }) == new
+              && on("Fix it | shop", { $0.held = [a, new] }) == a && on("shop", { $0.current = a; $0.named = true; $0.began = .distantPast }) == nil, "")
+        CodexFiles.selfTest(check)
+    }
+}
+
+extension CodexFiles {
+    static func selfTest(_ check: (String, Bool, String) -> Void) {
+        let a = "01a2857b-df84-7111-a442-0dd73336c50b", a2 = "01a2857c-260e-77a1-ad85-453d51ad9894", f = "01a2857c-4384-7340-8da2-362e17573af4"
+        check("codex: a file's conversation, from its name", ids(file: "rollout-2026-12-17T11-30-17-\(a).jsonl")! == (a, a) && ids(file: "rollout-2026-12-17T11-30-35-\(a)_\(a2).jsonl")! == (a, a2) && ids(file: "notes.jsonl") == nil
+              && began("not-an-id") == nil && began(a).map { Int($0.timeIntervalSince1970) } == 1_797_535_817, "\(String(describing: began(a)))")
+        // Gone back to an earlier message, then forked: each file goes on from part of the one before.
+        let home = NSTemporaryDirectory() + "solanum-codex-\(UUID().uuidString.prefix(8))", day = home + "/sessions/2026/12/17"
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        try? FileManager.default.createDirectory(atPath: day, withIntermediateDirectories: true)
+        func said(_ id: String, _ t: String) -> String { #"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"\#(id)","content":[{"type":"text","text":"\#(t)"}]}}}"# + "\n" }
+        func meta(_ id: String, _ base: String = "") -> String { #"{"type":"session_meta","payload":{"id":"\#(id)","cwd":"/w/shop","history_mode":"paginated"\#(base)}}"# + "\n" }
+        func base(_ id: String, _ end: Int) -> String { #","history_base":{"thread_id":"\#(id)","end_ordinal_exclusive":2,"end_byte_offset":\#(end)}"# }
+        let first = meta(a) + said("1", "one"), second = meta(a, base(a, first.utf8.count)) + said("3", "three")
+        try? (first + said("2", "two")).write(toFile: day + "/rollout-2026-12-17T11-30-17-\(a).jsonl", atomically: true, encoding: .utf8)
+        let files = CodexFiles(home: home), had = files.path(a)
+        try? second.write(toFile: day + "/rollout-2026-12-17T11-30-35-\(a)_\(a2).jsonl", atomically: true, encoding: .utf8)
+        try? (meta(f, base(a2, second.utf8.count)) + said("4", "four")).write(toFile: day + "/rollout-2026-12-17T11-30-43-\(f).jsonl", atomically: true, encoding: .utf8)
+        let log = ChatLog(), parts = files.path(f).map(files.parts) ?? []
+        for p in parts { log.feed((FileManager.default.contents(atPath: p.path) ?? Data()).prefix(p.upTo.map(Int.init) ?? .max)) }
+        check("codex: a conversation over several files", had?.hasSuffix("17-\(a).jsonl") == true && files.path(a)?.hasSuffix("_\(a2).jsonl") == true && parts.count == 3
+              && log.items.map(\.kind) == [.user("one"), .user("three"), .user("four")] && files.folder(f) == "/w/shop" && files.recent() == [f, a], "\(parts.map(\.path)) \(log.items)")
+    }
+}

@@ -243,7 +243,10 @@ enum ChatCards {
     /// A permission prompt's option, in a few words: "Allow once", "Allow for this project", "Deny".
     static func shortLabel(_ label: String) -> String {
         let l = label.lowercased()
-        if l == "yes" { return "Allow once" }
+        if l == "yes" || l == "yes, proceed" || l == "yes, just this once" { return "Allow once" }
+        // Codex's.
+        if l.contains("don't ask again for commands that start with") { return "Always allow ones like it" }
+        if l.contains("don't ask again for these files") { return "Allow these files" }
         if l.hasPrefix("no") { return "Deny" }
         if l.contains("don't ask again for this domain") { return "Allow this domain" }
         if l.contains("allow all edits") { return "Allow edits this session" }

@@ -824,10 +824,11 @@ final class TerminalView: NSView, TerminalDelegate {
         AgentsRunning.shared.tick()
     }
 
-    /// Claude Code on this Mac: its Chat | Terminal switch, and its chat when that's the view.
+    /// Claude Code or Codex on this Mac: its Chat | Terminal switch, and its chat when that's the view.
     func updateChat() {
-        let claude = !exited && remote == nil && pty?.foregroundAgent == .claude && pty?.hasForegroundJob == true || devPretendingClaude
-        // The command it runs in is Claude Code's session, whatever it's called (an alias, a script).
+        let kind = devPretendingClaude ? .claude : pty?.foregroundAgent, talks = kind.map(ChatController.agents.contains) == true
+        let claude = !exited && remote == nil && talks && pty?.hasForegroundJob == true || devPretendingClaude
+        // The command it runs in is its session, whatever it's called (an alias, a script).
         if claude, let b = terminal.currentBlock, b.state == .running, !b.runsAgent { b.runsAgent = true; needsDisplay = true }
         if claude, chat == nil {
             chat = ChatController(pane: self)
@@ -835,7 +836,7 @@ final class TerminalView: NSView, TerminalDelegate {
             chat?.chosen = restoredFrom?.chat
             needsLayout = true
         }
-        chat?.update(claudeRunning: claude)
+        chat?.update(running: claude, kind ?? .claude)
     }
 
     /// Claude Code on this Mac: what its latest prompt has changed, followed (see PromptChangesPanel).

@@ -29,7 +29,8 @@ extension ChatController {
         guard status == .working || status == .waiting || justSent else { return }
         var s = ChatStopping()
         // (While it asks something, ↑ would move in its menu: what's queued then goes when the question does, and is stopped too.)
-        if status == .working, let back = bringBackQueue() { (s.held, s.box) = back }
+        // (Codex can't give its back: they go in, and it's stopped again.)
+        if status == .working, !isCodex, let back = bringBackQueue() { (s.held, s.box) = back }
         stopping = s
         view.stopped()
         // Once what was queued has left Claude Code's box (see bringBackQueue).
@@ -119,9 +120,8 @@ extension ChatController {
 
     /// The message Claude was on when it was stopped, when Claude Code has put it back in its box.
     private func unanswered() -> String? {
-        guard let pane, case .user(let t)? = view.canvas.items.last(where: { if case .notice = $0.kind { return false } else { return true } })?.kind else { return nil }
-        let screen = pane.terminal
-        guard let box = ChatLog.promptBox((0..<screen.rows).map { screen.screen[$0].text() }, cursorRow: screen.cursorY) else { return nil }
+        guard pane != nil, case .user(let t)? = view.canvas.items.last(where: { if case .notice = $0.kind { return false } else { return true } })?.kind else { return nil }
+        guard let box = agentBox else { return nil }
         return box.contains("[Pasted text #") || ChatLog.sameMessage(box, t) ? t : nil
     }
 
@@ -138,14 +138,13 @@ extension ChatController {
     /// Whatever Claude Code's box holds, out of it (⌃U clears a line before the cursor): it's in this one.
     private func clearClaudesBox() {
         guard let pane, pane.agent?.status != .waiting else { return }
-        let t = pane.terminal
-        guard let text = ChatLog.promptBox((0..<t.rows).map { t.screen[$0].text() }, cursorRow: t.cursorY) else { return }
+        guard let text = agentBox else { return }
         pane.send(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
     }
 
     /// ↑ in an empty box while messages wait in the queue, or Edit under them: they come back to edit, as ↑ in Claude Code's
     /// own box does. Claude goes on.
-    func pullQueued() { _ = bringBackQueue() }
+    func pullQueued() { if !isCodex { _ = bringBackQueue() } }
 
     /// Send now, under what's queued: Claude stops what it's doing and takes them, which is what one Esc does.
     func sendQueueNow() {
@@ -158,7 +157,7 @@ extension ChatController {
     /// Stopped before Claude had answered, a message goes back to its box: to this one, then, to edit and send again, over
     /// what's being written here. (Left there, it'd be joined to the next one sent.)
     private func takeBackPromptBox() {
-        guard let pane else { return }
+        guard pane != nil else { return }
         let draft = view.input.string.trimmingCharacters(in: .whitespacesAndNewlines)
         let own = images.compactMap { p in imageNumbers[p].map { (path: p, n: $0) } }
         func back(_ text: String, _ pictures: [(path: String, n: Int)]) {
@@ -170,8 +169,7 @@ extension ChatController {
             let all = ChatPictures.numbered([(draft, own), (text, pictures)])
             fill(all[1].text + (draft.isEmpty ? "" : "\n\n" + all[0].text), pictures: all[1].pictures + all[0].pictures)
         }
-        let t = pane.terminal
-        let box = ChatLog.promptBox((0..<t.rows).map { t.screen[$0].text() }, cursorRow: t.cursorY)
+        let box = agentBox
         let recent = lastSent.flatMap { Date().timeIntervalSince($0.at) < 30 ? $0 : nil }
         guard let text = box, !text.hasPrefix("Try \""), !text.hasPrefix("Press up to edit") else {
             // Nothing back there. One that never got into the conversation is given back from here; one that did was sent.
@@ -291,10 +289,13 @@ extension ChatCanvas {
             text(s, Self.small, th.dimText, x: right - lw, y: y + 3, width: lw)
             right -= lw
         }
-        link("Edit", "queue.edit") { [weak self] in self?.chat?.controller?.pullQueued() }
-        plain("  ·  ")
+        let codex = chat?.controller?.isCodex == true
+        if !codex {
+            link("Edit", "queue.edit") { [weak self] in self?.chat?.controller?.pullQueued() }
+            plain("  ·  ")
+        }
         link("Send now", "queue.now") { [weak self] in self?.chat?.controller?.sendQueueNow() }
-        plain(w > 420 ? "Queued · sends when Claude finishes  ·  " : "Queued  ·  ")
+        plain(w <= 420 ? "Queued  ·  " : codex ? "Queued · Codex sees it after this step  ·  " : "Queued · sends when Claude finishes  ·  ")
         return y + 20
     }
 

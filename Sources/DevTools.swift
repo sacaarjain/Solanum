@@ -2861,6 +2861,16 @@ enum SnapshotHelper {
                     if action == "print-chat", let ctl = c.activeTab?.focusedPane.chat {
                         FileHandle.standardError.write("chat: plans=\(ctl.planState) workers=\(ctl.workerState) arming=\(ctl.arming ?? "-") input=\(ctl.view.input.string) model=\(ctl.modelLabel) mode=\(ctl.mode)\n".data(using: .utf8)!)
                     }
+                    if action == "chat-print", let ctl = c.activeTab?.focusedPane.chat {
+                        // What the chat shows: whose it is, each thing in the conversation, and what's under it.
+                        let v = ctl.view.canvas
+                        var out = "chat-print: \(ctl.agentName) shown=\(ctl.shown) model=\(ctl.modelLabel) usage=\(ctl.usage.map { "\($0)" } ?? "-") busy=\(v.busy ?? "-") box=\(String(reflecting: ctl.view.input.string)) hint=\(ctl.view.placeholder)\n"
+                        for i in v.items { out += "  \(String(String(describing: i.kind).replacingOccurrences(of: "\n", with: "⏎").prefix(400)))\(v.sentImages[i.id].map { " [\($0.count) pictures]" } ?? "")\n" }
+                        for p in v.sendingNow { out += "  sending: \(p.text)\n" }
+                        for p in v.queuedNow { out += "  queued: \(p.text)\n" }
+                        if let q = v.question { out += "  asks: \(q)\n" }
+                        FileHandle.standardError.write(out.data(using: .utf8)!)
+                    }
                     if action == "chat-send", let v = c.activeTab?.focusedPane.chat?.view { v.submit() }
                     // The pane's last rows with anything on them, as the status is read from them.
                     if action.hasPrefix("print-foot:"), let t = c.activeTab?.focusedPane.terminal {

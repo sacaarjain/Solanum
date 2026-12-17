@@ -4,13 +4,20 @@ import AppKit
 // session: the chat is drawn from the session's transcript as it's written (ChatLog), and what you type in it goes to
 // that same Claude Code in the terminal (pasted, then Return), so switching (the Chat | Terminal switch over the pane)
 // loses nothing. A question Claude Code asks on its screen (a permission, a choice) is a card with its options as
-// buttons, which press that option's number in the terminal. Settings › Claude Code › "Open Claude Code as a chat"
-// makes it the view each new session starts in.
+// buttons, which press that option's number in the terminal. Settings › Claude Code › "Open Claude Code and
+// Codex as a chat" makes it the view each new session starts in. Codex has the same, from its own records of its conversation (CodexLog,
+// CodexSessions) and its own screen (CodexScreen).
 
 /// One pane's chat: its view, and the transcript it follows.
 final class ChatController {
     private(set) weak var pane: TerminalView?
     let view = ChatView()
+    /// The agents with a chat, and the one this pane runs.
+    static let agents: [AgentKind] = [.claude, .codex]
+    private(set) var agent = AgentKind.claude
+    var isCodex: Bool { agent == .codex }
+    /// What it's called in the chat: "Claude", "Codex".
+    var agentName: String { isCodex ? "Codex" : "Claude" }
     /// Claude Code being stopped (ChatStop.swift): how many Escs so far, when the last was, and what was brought back.
     var stopping: ChatStopping?
     /// The side questions of the transcript's latest thread, answered in full.
@@ -23,6 +30,8 @@ final class ChatController {
     var chosen: Bool?
     private var session: String?
     private var path: String?
+    /// Where the Codex here keeps its conversations.
+    private var codexFiles: CodexFiles?
     private var offset: UInt64 = 0
     private var log = ChatLog()
     private var timer: Timer?
@@ -89,8 +98,16 @@ final class ChatController {
     var headerInset: CGFloat { toggle.isHidden ? 0 : ChatView.headerHeight }
 
     /// Every second (with the agent's state): the switch while Claude Code runs here, and the chat when it's wanted.
-    func update(claudeRunning seen: Bool) {
+    func update(running seen: Bool, _ kind: AgentKind) {
         guard let pane else { return }
+        if seen, kind != agent {
+            // Another agent than the last one here: nothing of that one's conversation, its model or its mode.
+            agent = kind
+            session = nil
+            path = nil
+            (model, pickedModel, mode, usage) = (nil, nil, "default", nil)
+            startOver(pane)
+        }
         // A moment when something else has the foreground (Claude Code's own child, a look that missed) doesn't take
         // the header away: it'd move everything under it, and Claude Code's box with it, up and back. Gone once
         // there's no job in front (back at the shell) or it's been missing a few seconds.
@@ -160,11 +177,22 @@ final class ChatController {
             path = dev
             startOver(pane)
         }
+        var looked = false
         if devPath == nil, Date().timeIntervalSince(checkedSessionAt) > 2 || session == nil {
+            looked = true
             checkedSessionAt = Date()
-            let id = Projects.session(of: pane)
+            let codex = isCodex ? CodexSessions.conversation(of: pane) : nil
+            codexFiles = codex?.files
+            let id = isCodex ? codex?.id : Projects.session(of: pane)
             if let id, id != session {
+                // (A Codex has no conversation until something's said in it: what was just sent goes on waiting for it.)
+                let first = isCodex && session == nil
                 session = id
+                path = nil
+                startOver(pane, keepingSent: first)
+            } else if id == nil, isCodex, session != nil {
+                // On a new one (/new), with nothing said in it yet.
+                session = nil
                 path = nil
                 startOver(pane)
             }
@@ -177,10 +205,23 @@ final class ChatController {
         let project = pane.tab?.group?.project.flatMap { $0.leadPane == pane.paneID ? $0 : nil }
         var want = WorkersRead(version: 0, given: project?.colors ?? [:], live: devPath == nil || project != nil ? liveWorkers : nil,
                                busy: status == .working || status == .waiting, dismissed: dismissed)
-        let last = workersRead, reader = workersReader
+        let last = workersRead, reader = workersReader, codex = isCodex ? codexFiles : nil, look = looked
         queue.async { [weak self] in
-            let p = known ?? ClaudeSessions.transcript(id)
+            // (Codex goes on in another file when you go back to an earlier message: the latest's looked for now and then.)
+            let p = codex.map { look || known == nil ? $0.path(id) ?? known : known } ?? known ?? ClaudeSessions.transcript(id)
+            if let known, p != known {
+                return DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.reading = false
+                    guard log === self.log, let pane = self.pane else { return }
+                    self.path = p
+                    self.startOver(pane)
+                }
+            }
             var next = start
+            if start == 0, let codex, let p {
+                for part in codex.parts(p).dropLast() { Self.read(part.path, upTo: part.upTo, into: log) }
+            }
             if let p, let h = FileHandle(forReadingAtPath: p) {
                 defer { try? h.close() }
                 let size = (try? h.seekToEnd()) ?? 0
@@ -199,6 +240,7 @@ final class ChatController {
             }
             let side = log.sideAnswers
             let items = log.items, version = log.version, queued = log.queued, sent = log.images, withdrawn = log.withdrawn, summaries = log.summaries
+            let recorded = log.recordedUsage
             want.version = version
             let threads = isWorker || want == last ? nil : reader.read(items, given: want.given, live: want.live, busy: want.busy, dismissed: want.dismissed, stay: log.questionsFrom ?? .max)
             DispatchQueue.main.async {
@@ -212,6 +254,7 @@ final class ChatController {
                     self.pickedModel = nil
                     self.view.bar.needsDisplay = true
                 }
+                if let u = recorded, u != self.usage { self.usage = u; self.view.bar.needsDisplay = true }
                 if Set(sent.keys) != Set(self.view.canvas.sentImages.keys) { self.view.canvas.sentImages = sent }
                 self.view.canvas.logWithdrawn = withdrawn
                 self.sideAnswers = side
@@ -224,14 +267,27 @@ final class ChatController {
         }
     }
 
+    /// A file a conversation goes on from, as far as it does, a piece at a time.
+    private static func read(_ path: String, upTo: UInt64?, into log: ChatLog) {
+        guard let h = FileHandle(forReadingAtPath: path) else { return }
+        defer { try? h.close() }
+        var left = upTo ?? .max
+        while left > 0, autoreleasepool(invoking: {
+            guard let data = try? h.read(upToCount: Int(min(left, 4 << 20))), !data.isEmpty else { return false }
+            log.feed(data)
+            left -= UInt64(data.count)
+            return true
+        }) {}
+    }
+
     /// Another session's transcript: read from its start, with nothing kept of the last one's.
-    private func startOver(_ pane: TerminalView) {
+    private func startOver(_ pane: TerminalView, keepingSent: Bool = false) {
         offset = 0
         log = ChatLog(isWorker: pane.tab?.worker != nil, questionsSince: Self.closedQuestions.since)
         workersReader = ChatWorkerReader()
         workersRead = nil
         dismissed = Set(session.flatMap { Self.closedQuestions.chats[$0] } ?? [])
-        view.setItems([], version: -1, threads: ChatWorkerReader.Result())
+        view.setItems([], version: -1, threads: ChatWorkerReader.Result(), keepingSent: keepingSent)
     }
 
     /// The switch (in the chat's header while it shows), and the chat; how far down the pane they reach.
@@ -417,7 +473,8 @@ final class ChatController {
         view.refreshQuestion(pane)
         // Opened, or it printed something and nothing opened, or long enough: the box goes over to it, or away.
         let printed = view.canvas.items.last.map { if case .output = $0.kind { return true } else { return false } } ?? false
-        if s.screenMenu != nil || view.canvas.side != nil || tries >= 40 || (printed && tries > 3) {
+        // (What Codex opens is a card, or its box is back with nothing opened.)
+        if s.screenMenu != nil || view.canvas.side != nil || tries >= 40 || (printed && tries > 3) || (isCodex && (view.canvas.question != nil || tries > 8)) {
             if s.loading != nil {
                 s.loading = nil
                 s.isHidden = s.screenMenu == nil && s.items.isEmpty
@@ -455,7 +512,7 @@ final class ChatController {
     /// The pictures behind each "[Image #N]" in what was in Claude Code's box: the files it keeps them in (or a copy
     /// pasted here), to go with that text into the chat's box.
     func claudePictures(in text: String) -> [(path: String, n: Int)] {
-        guard let pane, let pid = pane.pty?.foregroundPID, let cwd = PTYProcess.directory(of: pid),
+        guard let pane, !isCodex, let pid = pane.pty?.foregroundPID, let cwd = PTYProcess.directory(of: pid),
               let re = try? NSRegularExpression(pattern: #"\[Image #(\d+)\]"#) else { return [] }
         var pictures: [(path: String, n: Int)] = []
         for m in re.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
@@ -477,9 +534,9 @@ final class ChatController {
         guard let pane, pane.pty?.hasForegroundJob == true, pane.agent?.status != .waiting, pane.terminal.bracketedPaste else { return }
         if toChat {
             guard view.input.string.isEmpty else { return }
-            let t = pane.terminal
-            guard let text = ChatLog.promptBox((0..<t.rows).map { t.screen[$0].text() }, cursorRow: t.cursorY),
-                  !text.hasPrefix("Press up to edit queued"), !text.hasPrefix("Try \"") else { return }
+            guard let text = agentBox, !text.hasPrefix("Press up to edit queued"), !text.hasPrefix("Try \"") else { return }
+            // (Codex doesn't say where the pictures in its box are: that's left to send from there.)
+            if isCodex, text.contains("[Image #") { return }
             restoreImages(claudePictures(in: text))
             view.input.string = text
             view.textDidChange(Notification(name: NSText.didChangeNotification))
@@ -492,6 +549,13 @@ final class ChatController {
             view.input.string = ""
             view.textDidChange(Notification(name: NSText.didChangeNotification))
         }
+    }
+
+    /// What's typed in the agent's own box, from its screen; nil when it's empty.
+    var agentBox: String? {
+        guard let t = pane?.terminal else { return nil }
+        let rows = (0..<t.rows).map { t.screen[$0].text() }
+        return isCodex ? CodexScreen.promptBox(rows, cursorRow: t.cursorY) : ChatLog.promptBox(rows, cursorRow: t.cursorY)
     }
 
     func showTerminal() {
@@ -549,6 +613,8 @@ final class ChatController {
     }
 
     func readMode(_ pane: TerminalView) {
+        // (Codex's figures are in its records, and its line's the user's to arrange.)
+        guard !isCodex else { return }
         // Its status line is under its input box, by the cursor (at the screen's foot only once output has filled it).
         let t = pane.terminal
         let rows = (max(0, t.cursorY - 3)..<min(t.rows, t.cursorY + 8)).map { t.screen[$0].text() }
@@ -804,6 +870,7 @@ final class ChatController {
     /// Claude Code's commands, the user's and the project's (~/.claude, <folder>/.claude), and skills, by name.
     var commandList: [ChatComplete.Suggestion] {
         let dir = pane?.currentDirectory ?? NSHomeDirectory()
+        if isCodex { return ChatComplete.codex }
         if let c = commandsCache, c.dir == dir, Date().timeIntervalSince(c.at) < 30 { return c.list }
         let home = NSHomeDirectory()
         let own = ChatComplete.custom(commands: [(dir + "/.claude/commands", "project"), (home + "/.claude/commands", "user")],
@@ -878,11 +945,11 @@ final class ChatController {
 
     /// Who this is, for the header: the Lead, a worker (and its branch), or Claude Code in its folder.
     var headerInfo: (lead: Bool, worker: Bool, name: String, branch: String?) {
-        guard let pane else { return (false, false, "Claude Code", nil) }
+        guard let pane else { return (false, false, agent.name, nil) }
         if let w = pane.tab?.worker { return (false, true, w.name, w.worktree?.branch ?? branch) }
         if let p = pane.tab?.group?.project, p.leadPane == pane.paneID { return (true, false, "Lead", branch) }
         let folder = pane.currentDirectory.map { ($0 as NSString).lastPathComponent } ?? ""
-        return (false, false, folder.isEmpty ? "Claude Code" : folder, branch)
+        return (false, false, folder.isEmpty ? agent.name : folder, branch)
     }
 }
 
@@ -1226,9 +1293,13 @@ final class ChatView: NSView, NSTextViewDelegate {
         if let w = controller?.paneIsWorker { return "Message \(w) directly (usually you'd ask the Lead)…" }
         if canvas.side != nil { return "Ask another side question, or Esc to go back to the conversation" }
         if suggestions.screenMenu != nil { return "↑ ↓ to move, Return to pick, Esc to close Claude Code's menu" }
-        if canvas.busy != nil { return canvas.waiting.isEmpty ? "Queue a message for when Claude stops…" : "Press ↑ to edit queued messages" }
+        let name = controller?.agentName ?? "Claude"
+        if canvas.busy != nil {
+            if controller?.isCodex == true { return "Add to what Codex is doing…" }
+            return canvas.waiting.isEmpty ? "Queue a message for when Claude stops…" : "Press ↑ to edit queued messages"
+        }
         if canvas.awaitingPlan { return "Or reply: \"go\", \"keep it all here\"…" }
-        return boxPill.isHidden ? "Message Claude…" : ChatFocus.placeholder
+        return boxPill.isHidden ? "Message \(name)…" : ChatFocus.placeholder
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
@@ -1379,7 +1450,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     }
 
     /// The conversation as read, and whose each part of it is when that's been read again.
-    func setItems(_ items: [ChatItem], version v: Int, threads: ChatWorkerReader.Result?) {
+    func setItems(_ items: [ChatItem], version v: Int, threads: ChatWorkerReader.Result?, keepingSent: Bool = false) {
         let was = canvas.threads
         if let threads, threads != was {
             canvas.threads = threads
@@ -1402,7 +1473,7 @@ final class ChatView: NSView, NSTextViewDelegate {
                 canvas.resize(stickToBottom: canvas.isNearBottom)
             }
         }
-        if v < 0 { canvas.pending = []; canvas.queued = []; endFocus() }
+        if v < 0 { if !keepingSent { canvas.pending = [] }; canvas.queued = []; endFocus() }
         let atBottom = canvas.isNearBottom
         canvas.items = items
         canvas.resize(stickToBottom: atBottom || v < 0)
@@ -1413,10 +1484,20 @@ final class ChatView: NSView, NSTextViewDelegate {
     func refreshQuestion(_ pane: TerminalView) {
         let status = pane.agent?.status
         var question: ChatAsk.Question?
-        let side = sideQuestion(pane)
+        let codex = controller?.isCodex == true
+        let side = codex ? nil : sideQuestion(pane)
         // A menu Claude Code shows (/model, /mcp, /agents…) opened from the box: over the box, to pick from.
         var onScreen: ChatLog.ScreenMenu?
-        if status != .working, side == nil {
+        if codex {
+            let t = pane.terminal, rows = (0..<t.rows).map { t.screen[$0].text() }
+            if let q = CodexScreen.question(rows) {
+                question = q
+            } else if status == .waiting || status != .working && !CodexScreen.hasPrompt(rows, cursorRow: t.cursorY) && controller?.menuCommand != nil {
+                // A page of its own, or a menu that can't be read: to see to in the terminal.
+                question = ChatAsk.Question(kind: .other, title: "", options: [])
+            }
+            if question == nil, suggestions.loading == nil { controller?.menuCommand = nil }
+        } else if status != .working, side == nil {
             // The whole screen: on a fresh one Claude Code draws near the top, not the foot.
             let rows = (0..<pane.terminal.rows).map { pane.terminal.screen[$0].text() }
             // A "/" command sent from here opens what follows it, until Claude Code's prompt is back.
@@ -1438,8 +1519,8 @@ final class ChatView: NSView, NSTextViewDelegate {
         if status == .working {
             // Its busy line is just above its input box, where the cursor is.
             let t = pane.terminal
-            let rows = (max(0, t.cursorY - 10)..<min(t.rows, t.cursorY + 2)).map { t.screen[$0].text().trimmingCharacters(in: .whitespaces) }
-            busy = rows.last { $0.contains("esc to interrupt") || ($0.contains("…") && $0.contains("(")) }.map(ChatCards.busy) ?? "Working…"
+            let rows = (max(0, t.cursorY - (codex ? 30 : 10))..<min(t.rows, t.cursorY + 2)).map { t.screen[$0].text().trimmingCharacters(in: .whitespaces) }
+            busy = codex ? CodexScreen.busy(rows) ?? "Working…" : rows.last { $0.contains("esc to interrupt") || ($0.contains("…") && $0.contains("(")) }.map(ChatCards.busy) ?? "Working…"
             if controller?.stopping != nil { busy = "Stopping…" }
         }
         // Done working before its reply is in the transcript (written a moment later): the busy line stays until
@@ -1573,7 +1654,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         let sel = input.selectedRange()
         if up, text.substring(to: sel.location).contains("\n") { return false }
         if !up, text.substring(from: min(text.length, sel.location + sel.length)).contains("\n") { return false }
-        if up, input.string.isEmpty, historyIndex == nil, canvas.busy != nil, !canvas.waiting.isEmpty, let c = controller {
+        if up, input.string.isEmpty, historyIndex == nil, canvas.busy != nil, !canvas.waiting.isEmpty, let c = controller, !c.isCodex {
             c.pullQueued()
             return true
         }
@@ -1843,7 +1924,7 @@ final class ChatCanvas: PageCanvas {
     func answered(_ key: String) {
         guard let q = question, let o = q.options.first(where: { $0.key == key }) else { return }
         let picked = q.kind == .permission ? ChatCards.shortLabel(o.label) : o.label
-        let who = chat?.controller?.paneIsWorker ?? "Claude"
+        let who = chat?.controller?.paneIsWorker ?? chat?.controller?.agentName ?? "Claude"
         var about = q.kind == .permission ? q.action.map { "\(who) wanted to \($0)" } ?? q.title : q.title.isEmpty ? "\(who) asked" : q.title
         if let code = q.code.first, q.kind == .permission { about += ": " + code }
         let line = Settled(answer: picked, about: about, after: items.last?.id)
@@ -1933,6 +2014,14 @@ final class ChatCanvas: PageCanvas {
                 if editing != nil {
                     editing = nil
                     resending = nil
+                    turningSolid[it.id] = now
+                    continue
+                }
+                // Several that waited in Codex go in as one.
+                if chat?.controller?.isCodex == true, let n = (2...max(2, pending.count)).first(where: { n in
+                    n <= pending.count && ChatLog.sameMessage(pending.prefix(n).map(\.text).joined(separator: "\n"), t) }) {
+                    queuedPending.subtract(pending.prefix(n).map(\.text))
+                    pending.removeFirst(n)
                     turningSolid[it.id] = now
                     continue
                 }
@@ -2585,7 +2674,7 @@ final class ChatCanvas: PageCanvas {
         workersDoing = [:]
         if !measuring { runs = []; runKinds = []; runWorkers = []; bars = []; barsFrom = 0; replySpots = []; layouts = [:]; copyRects = []; drawnFinds = []; strips = [] }
         if items.isEmpty && question == nil && busy == nil {
-            y += paragraph("Claude Code is running in this pane. Type below to talk to it; Terminal, at the top right, shows its screen.",
+            y += paragraph("\(chat?.controller?.agent.name ?? "Claude Code") is running in this pane. Type below to talk to it; Terminal, at the top right, shows its screen.",
                            Self.smallFont, th.dimText, x: x0, y: y, width: w) + 16
         }
         // A long session's latest messages; earlier ones on asking (each is measured on every redraw).
@@ -2699,7 +2788,7 @@ final class ChatCanvas: PageCanvas {
         drawThreadLines(x: x0)
         if let b = busy {
             spinner(x: x0, y: y)
-            text(b, Self.bodyFont, Self.claude, x: x0 + Self.indent, y: y, width: w - Self.indent)
+            text(b, Self.bodyFont, chat?.controller?.isCodex == true ? th.dimText : Self.claude, x: x0 + Self.indent, y: y, width: w - Self.indent)
             y += 26
         }
         // What's queued behind Claude's work, under its busy line.
@@ -2888,6 +2977,7 @@ final class ChatCanvas: PageCanvas {
 
     /// Claude's mark, by its message.
     private func mark(x: CGFloat, y: CGFloat) {
+        if chat?.controller?.isCodex == true { return AgentKind.codex.drawMark(in: NSRect(x: x + 1, y: y + 2, width: 13, height: 13), alpha: 0.85) }
         let m = ChatHeader.claudeMark
         let r = NSRect(x: x + 2, y: y, width: m.size.width, height: m.size.height)
         if visible(r) { m.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil) }
@@ -3655,7 +3745,7 @@ final class ChatCanvas: PageCanvas {
     private func drawQuestion(_ q: ChatAsk.Question, x: CGFloat, y y0: CGFloat, width w: CGFloat) -> CGFloat {
         let c = chat?.controller
         let inner = w - 40
-        let who = c?.paneIsWorker ?? "Claude"
+        let who = c?.paneIsWorker ?? c?.agentName ?? "Claude", agent = c?.agent.name ?? "Claude Code"
         let answer = answering.flatMap { $0.question == q ? $0.answer : nil }
         return twice(y0, { draw, top in
             var y = top + 16
@@ -3667,7 +3757,7 @@ final class ChatCanvas: PageCanvas {
             let title: String
             if q.kind == .permission, let action = q.action { title = "\(who) wants to \(action)" }
             else if !q.title.isEmpty { title = q.title }
-            else { title = q.options.isEmpty ? "Claude Code is waiting for you in the terminal" : "\(who) is asking" }
+            else { title = q.options.isEmpty ? "\(agent) is waiting for you in the terminal" : "\(who) is asking" }
             if q.kind == .choice {
                 // AskUserQuestion: who's asking, and its header chip.
                 if draw {
@@ -3714,7 +3804,7 @@ final class ChatCanvas: PageCanvas {
                 // Answered: what was picked, in place of the options, until Claude Code moves on.
                 if draw {
                     let bw = badge(answer, symbol: "checkmark", color: th.accent, x: x + 20, y: y + 2, maxWidth: inner)
-                    text("Sent to Claude Code", Self.smallFont, th.dimText, x: x + 20 + bw + 10, y: y + 4, width: inner - bw - 10)
+                    text("Sent to \(agent)", Self.smallFont, th.dimText, x: x + 20 + bw + 10, y: y + 4, width: inner - bw - 10)
                 }
                 return y + 24 + 16 - top
             }
@@ -4321,8 +4411,12 @@ final class ChatHeader: PageCanvas {
         if info.lead {
             symbol("star", NSRect(x: x, y: mid - 9, width: 14, height: 18), th.foreground, size: 12.5, weight: .semibold)
         } else {
-            Self.claudeMark.draw(in: NSRect(x: x + 1, y: mid - 9, width: Self.claudeMark.size.width, height: Self.claudeMark.size.height),
-                                 from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            if chat?.controller?.isCodex == true {
+                AgentKind.codex.drawMark(in: NSRect(x: x, y: mid - 7.5, width: 15, height: 15))
+            } else {
+                Self.claudeMark.draw(in: NSRect(x: x + 1, y: mid - 9, width: Self.claudeMark.size.width, height: Self.claudeMark.size.height),
+                                     from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
         }
         x += 24
         let room = bounds.width - ChatModeSwitch.width - 40 - x
@@ -4677,10 +4771,11 @@ final class ChatInputBar: PageCanvas {
     override func tip(for id: String) -> String? {
         switch id {
         case "attach": return "Add a picture or files: from the clipboard, or from Finder"
-        case "model": return "The model: picking one types /model in Claude Code"
+        case "model": return "The model: picking one types /model in \(chat?.controller?.agent.name ?? "Claude Code")"
         case "mode": return "Claude Code's permission mode (⇧⇥ in the terminal)"
         case "send": return "Send (⏎; ⇧⏎ for a new line)"
-        case "stop": return "Stop Claude (esc)"
+        case "stop": return "Stop \(chat?.controller?.agentName ?? "Claude") (esc)"
+        case "usage" where chat?.controller?.isCodex == true: return "How much of the conversation's room is used, and of your plan's limits, as Codex last said"
         case "usage": return "From Claude Code's status line: the session's context, and your 5-hour and weekly limits"
         case "shells":
             let list = chat?.controller?.shells ?? []
@@ -4713,10 +4808,13 @@ final class ChatInputBar: PageCanvas {
         let modelRect = NSRect(x: x, y: 0, width: mw, height: bounds.height)
         hit(modelRect, "model") { [weak self] in self?.modelMenu(at: modelRect) }
         x += mw + 8
-        let modeW = chip(ChatLog.modeName(c.mode), id: "mode", x: x)
-        let modeRect = NSRect(x: x, y: 0, width: modeW, height: bounds.height)
-        hit(modeRect, "mode") { [weak self] in self?.modeMenu(at: modeRect) }
-        x += modeW + 14
+        if !c.isCodex {
+            let modeW = chip(ChatLog.modeName(c.mode), id: "mode", x: x)
+            let modeRect = NSRect(x: x, y: 0, width: modeW, height: bounds.height)
+            hit(modeRect, "mode") { [weak self] in self?.modeMenu(at: modeRect) }
+            x += modeW
+        }
+        x += 14
         // Usage, when Claude Code's status line shows it: context, the 5-hour limit (and its reset), the week's.
         var usageEnd = x
         if let u = c.usage {
@@ -4726,6 +4824,7 @@ final class ChatInputBar: PageCanvas {
             if let v = u.context { parts.append(("Context", v)) }
             if let v = u.fiveHour { parts.append(("5h", v)) }
             if let v = u.week { parts.append(("Week", v)) }
+            if let v = u.month { parts.append(("Month", v)) }
             // Every figure fits before any is dropped: in a narrow pane the 5h reset time goes first, then the bars
             // get shorter, then they go, then the labels shorten, and only then the context (the week's limit was the
             // one cut off, behind the reset time).
@@ -4821,6 +4920,11 @@ final class ChatInputBar: PageCanvas {
     private func modelMenu(at r: NSRect) {
         guard let c = chat?.controller else { return }
         let menu = NSMenu()
+        if c.isCodex {
+            // Its own menu of them, as a card.
+            menu.addItem(ActionMenuItem("Choose a model… (/model)") { if c.send("/model") { c.watchForMenu(command: "/model") } else { NSSound.beep() } })
+            return ThemedDropdown.show(menu, under: self, rect: r, minWidth: 190)
+        }
         let current = c.modelLabel.lowercased()
         for (label, alias) in [("Opus", "opus"), ("Sonnet", "sonnet"), ("Haiku", "haiku")] {
             menu.addItem(ActionMenuItem(label, checked: current.hasPrefix(alias)) { c.setModel(alias, label: label) })

@@ -4,6 +4,7 @@ import Foundation
 // <session>.jsonl) read as a conversation. Your prompts; Claude's messages; its tool calls between them gathered into one
 // line ("Read 3 files, edited 2, ran a command"), each call with what it was on and how it went; a worker's brief and
 // Solanum's reports to a Lead set apart. Fed the file's lines as they're written, so it follows the session live.
+// Codex's (~/.codex/sessions/…/rollout-….jsonl) is read too, by CodexReader, into the same conversation.
 // Foundation only: Windows reads it too.
 
 struct ChatTool: Equatable {
@@ -208,7 +209,90 @@ final class ChatLog {
         if changed { version += 1 }
     }
 
+    /// The conversation is Codex's, and what reads it.
+    private var codex: CodexReader?
+    /// The conversation's room used and the plan's limits, where its records say (Codex's do).
+    private(set) var recordedUsage: Usage?
+
+    /// What one of Codex's records said, into the conversation. Whether it changed it.
+    private func apply(_ e: CodexReader.Event) -> Bool {
+        switch e {
+        case .user(let id, let text, let pictures):
+            let data = pictures.compactMap { p -> Data? in
+                switch p {
+                case .data(let d): return d
+                case .file(let path): return FileManager.default.contents(atPath: path)
+                }
+            }
+            if !data.isEmpty { images[id] = data }
+            // A message of pictures alone has no words to show, but is one all the same.
+            return prompt(text.isEmpty && !data.isEmpty ? "[Image #1]" : text, id: id, meta: false)
+        case .assistant(let id, let text):
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            items.append(ChatItem(id: id, kind: .assistant(text)))
+        case .call(let tool):
+            add(tool, item: tool.id)
+        case .done(let tool, let replacing):
+            guard let (i, j) = toolAt[replacing], case .tools(var calls) = items[i].kind else {
+                add(tool, item: tool.id)
+                return true
+            }
+            var tool = tool
+            tool.result = tool.result.map(Self.cut)
+            calls[j] = tool
+            items[i].kind = .tools(calls)
+            toolAt[replacing] = nil
+            toolAt[tool.id] = (i, j)
+        case .result(let id, let text, let failed):
+            guard let (i, j) = toolAt[id], case .tools(var calls) = items[i].kind else { return false }
+            calls[j].result = Self.cut(text)
+            calls[j].failed = failed
+            items[i].kind = .tools(calls)
+        case .interrupted(let id):
+            // What it was on when it was stopped isn't going on any more.
+            for i in items.indices.suffix(8) {
+                guard case .tools(var calls) = items[i].kind, calls.contains(where: { $0.result == nil }) else { continue }
+                for j in calls.indices where calls[j].result == nil { calls[j].result = "" }
+                items[i].kind = .tools(calls)
+            }
+            items.append(ChatItem(id: id, kind: .notice("Interrupted")))
+        case .compacted(let id):
+            items.append(ChatItem(id: id, kind: .notice("Conversation compacted")))
+        case .rewound(let turns):
+            let yours = items.indices.filter { if case .user = items[$0].kind { return true } else { return false } }
+            guard turns > 0, let from = yours.suffix(turns).first else { return false }
+            truncate(at: from)
+        case .model(let m):
+            guard m != model else { return false }
+            model = m
+        case .usage(let u):
+            guard u != recordedUsage else { return false }
+            recordedUsage = u
+        }
+        return true
+    }
+
+    /// A call, with those just before it when nothing's been said since.
+    private func add(_ call: ChatTool, item id: String) {
+        var call = call
+        call.result = call.result.map(Self.cut)
+        if case .tools(var calls)? = items.last?.kind {
+            calls.append(call)
+            items[items.count - 1].kind = .tools(calls)
+            toolAt[call.id] = (items.count - 1, calls.count - 1)
+        } else {
+            items.append(ChatItem(id: id, kind: .tools([call])))
+            toolAt[call.id] = (items.count - 1, 0)
+        }
+    }
+
     private func take(_ r: [String: Any]) -> Bool {
+        if codex != nil || CodexReader.isRecord(r) {
+            var reader = codex ?? CodexReader()
+            let events = reader.read(r)
+            codex = reader
+            return events.reduce(false) { apply($1) || $0 }
+        }
         guard r["isSidechain"] as? Bool != true else { return false }
         if let u = r["uuid"] as? String, !seen.insert(u.hashValue).inserted { return false }
         let id = r["uuid"] as? String ?? UUID().uuidString
@@ -279,14 +363,7 @@ final class ChatLog {
                     call.workers = ChatTool.workers(name, input)
                     call.verb = ClaudeTranscript.workerVerb(name, input) ?? ""
                     if ClaudeTranscript.solanumTool(name) == ChatQuestions.tool { call.settles = ChatQuestions.settles(input) }
-                    if case .tools(var calls)? = items.last?.kind {
-                        calls.append(call)
-                        items[items.count - 1].kind = .tools(calls)
-                        toolAt[call.id] = (items.count - 1, calls.count - 1)
-                    } else {
-                        items.append(ChatItem(id: id + ".\(n)", kind: .tools([call])))
-                        toolAt[call.id] = (items.count - 1, 0)
-                    }
+                    add(call, item: id + ".\(n)")
                     changed = true
                 default: continue
                 }
@@ -563,6 +640,10 @@ final class ChatLog {
     /// A model's id as people say it: "claude-opus-5-5" → "Opus 5.5", "claude-sonnet-4-5-20250929" → "Sonnet 4.5".
     static func modelName(_ id: String) -> String {
         var parts = id.split(separator: "-").map(String.init)
+        if parts.first?.lowercased() == "gpt", parts.count > 1 {
+            // "gpt-5.5-codex" → "GPT-5.5 Codex".
+            return (["GPT-" + parts[1]] + parts.dropFirst(2).map { $0.prefix(1).uppercased() + $0.dropFirst() }).joined(separator: " ")
+        }
         if parts.first == "claude" { parts.removeFirst() }
         // An older id puts the version first ("claude-3-5-sonnet").
         if let i = parts.firstIndex(where: { Int($0) == nil }), i > 0 {
@@ -681,6 +762,8 @@ final class ChatLog {
         var fiveHour: Int?
         var week: Int?
         var reset: String?
+        /// The month's, on a plan that has one instead (Codex's free one).
+        var month: Int?
     }
 
     static func usage(_ rows: [String]) -> Usage? {
