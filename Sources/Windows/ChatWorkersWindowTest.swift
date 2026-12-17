@@ -49,12 +49,17 @@ func chatWorkersWindowTest(window: TerminalWindow, pane chatPane: @escaping () -
     let source = checkout.appendingPathComponent("scripts").appendingPathComponent("parity").appendingPathComponent("chat-workers.jsonl").path
     let file = NSTemporaryDirectory() + "solanum-chat-workers-\(ProcessInfo.processInfo.processIdentifier).jsonl"
     var before: String?, project: ProjectInfo?, stopped: TerminalPane?
+    /// Projects this tab led already: the "chat view:" steps start a plan for real, and a Lead stays one once its workers
+    /// are gone. Put aside meanwhile, or the chat would show that one's.
+    var led: [ProjectInfo] = []
 
     // MARK: Colored threads
 
     step("a Lead with three workers", {
         home = chatPane()
         before = chat.devPath
+        led = ProjectBook.projects.filter { $0.lead === home }
+        led.forEach(ProjectBook.remove)
         try? FileManager.default.removeItem(atPath: file)
         try? FileManager.default.copyItem(atPath: source, toPath: file)
         let p = ProjectInfo(lead: chatPane(), name: "chat-workers", folder: NSTemporaryDirectory(), group: nil, ownsGroup: false)
@@ -342,6 +347,7 @@ func chatWorkersWindowTest(window: TerminalWindow, pane chatPane: @escaping () -
 
     step("(the project and its chat gone)", {
         if let p = project { ProjectBook.remove(p) }
+        led.forEach(ProjectBook.add)
         stopped = nil
         chat.devPath = before
         (chat.devStatus, chat.devRows) = (nil, nil)

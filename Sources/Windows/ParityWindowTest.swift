@@ -352,12 +352,13 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         chat.needs.open = false
         chat.hover = nil
         chat.reply("OK to delete it?", worker: "fix-login")
-        lead?.type("yes delete it")
+        chat.input.insert("yes delete it")
         chat.reply("Do you want a setting for the user's own format?", worker: "csv-export")
-        lead?.type("no")
+        chat.input.insert("no")
+        chat.invalidate()
     }, done: {
         window.redrawNowForTest()
-        return chat?.quotesInBox.bars.count == 2 && chat?.input.text.hasSuffix("no") == true && snapshot("chat-reply")
+        return chat?.quotesInBox.bars.count == 2 && chat?.input.text.contains("\nyes delete it\n\n>") == true && chat?.input.text.hasSuffix("\nno") == true && snapshot("chat-reply")
     })
     step("(the theme, the chat and the scene's things go)", {
         chat?.input = ChatInputText()
