@@ -59,8 +59,9 @@ extension ChatController {
         if stripH > 0 { drawPictures(paint, in: UIRect(x: box.x + 12 * s, y: box.y + 10 * s, width: box.width - 24 * s, height: stripH)) }
         let tx = box.x + 14 * s, ty = box.y + 10 * s + stripH
         if input.isEmpty {
-            let hint = ChatText.placeholder(worker: workerName, menu: screenMenu != nil, page: page != nil, busy: busy != nil, waiting: !onTheirWay.waiting.isEmpty,
-                                            awaitingPlan: awaitingPlan)
+            let hint = side != nil && workerName == nil ? "Ask another side question, or Esc to go back to the conversation"
+                : ChatText.placeholder(worker: workerName, menu: screenMenu != nil, page: page != nil, busy: busy != nil, waiting: !onTheirWay.waiting.isEmpty,
+                                       awaitingPlan: awaitingPlan)
             paint.label(hint, UIRect(x: tx, y: ty, width: width, height: lineH), pixels: px, color: ChatLook.dim)
         }
         let chars = Array(input.text)
@@ -509,7 +510,7 @@ extension ChatController {
         case 0x1B:
             // A selection in the conversation goes first; then Esc is Claude Code's.
             if hasConversationSelection { clearConversationSelection(); return true }
-            escape()
+            interrupt()
             return true
         case 0x08: input.deleteBackward(word: ctrl)
         case 0x2E: input.deleteForward(word: ctrl)

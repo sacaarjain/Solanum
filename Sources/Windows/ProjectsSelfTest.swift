@@ -63,6 +63,42 @@ enum ProjectsSelfTest {
         let repo = NSTemporaryDirectory() + "solanum-projects-\(GetCurrentProcessId())"
         let chatFile = NSTemporaryDirectory() + "solanum-plan-\(GetCurrentProcessId()).jsonl"
         var repoReady = false, committed = false
+        // A pretend worker for tell_worker's interrupt: a program whose title turns as Claude Code's does while it works, and
+        // that writes down each Esc and line it's given. It goes on after the first Esc, as with a message in its queue.
+        let pretendScript = NSTemporaryDirectory() + "solanum-pretend-\(GetCurrentProcessId()).ps1"
+        let pretendLog = NSTemporaryDirectory() + "solanum-pretend-\(GetCurrentProcessId()).log"
+        func pretended() -> [String] {
+            let text = FileManager.default.contents(atPath: pretendLog).map { String(decoding: $0, as: UTF8.self) } ?? ""
+            return text.split(whereSeparator: \.isNewline).map(String.init)
+        }
+        func pretendEscs() -> Int { pretended().filter { $0 == "esc" }.count }
+        let pretend = """
+        $log = '\(pretendLog)'
+        function Note($text) { [IO.File]::AppendAllText($log, $text + "`r`n") }
+        function Title($mark) { $Host.UI.RawUI.WindowTitle = [string][char]$mark + ' Its part' }
+        $goesOn = $true; $working = $true; $line = ''
+        Title 0x25D0
+        Note 'started'
+        $end = (Get-Date).AddMinutes(4)
+        while ((Get-Date) -lt $end) {
+            if (-not [Console]::KeyAvailable) { Start-Sleep -Milliseconds 20; continue }
+            $key = [Console]::ReadKey($true)
+            if ($key.Key -eq 'Escape') {
+                Start-Sleep -Milliseconds 20
+                if ([Console]::KeyAvailable) {
+                    # A paste's brackets (Esc [200~), not the key.
+                    do { $key = [Console]::ReadKey($true) } while ($key.KeyChar -ne '~' -and [Console]::KeyAvailable)
+                    continue
+                }
+                Note 'esc'
+                if (-not $working) { Note 'rewind' } elseif ($goesOn) { $goesOn = $false } else { $working = $false; Title 0x2733 }
+            } elseif ($key.Key -eq 'Enter') {
+                Note ('line ' + $line)
+                $line = ''; $working = $true
+                Title 0x25D0
+            } else { $line += $key.KeyChar }
+        }
+        """
         var repoLead: TerminalPane?
         var hookExit: [Int32?] = [nil, nil]
         var hookErr = [Data(), Data()]
@@ -310,6 +346,35 @@ enum ProjectsSelfTest {
             ("projects: close_tab closes the tab it opened", {
                 probe.ask("close_tab", ["tab": "probe"], for: lead)
             }, { probe.says("Closed tab-") && window.panes.count == tabsBefore + 1 && ProjectBook.openers.isEmpty }),
+            ("projects: a pretend worker at work", {
+                try? pretend.write(toFile: pretendScript, atomically: true, encoding: .utf8)
+                Projects.devWorkerCommand = "powershell -NoProfile -ExecutionPolicy Bypass -File \"\(pretendScript)\""
+                probe.ask("start_workers", ["workers": [["name": "w5", "task": "Its part.", "files": ["five/**"]]], "worktrees": false], for: lead)
+            }, { probe.reply?.error == false && pretended() == ["started"] && info("w5", of: lead)?.pane?.agent == AgentInfo(kind: .claude, status: .working) }),
+            ("projects: tell_worker's interrupt stops it, again while it goes on, then gives it the message", {
+                Projects.devWorkerCommand = "echo worker-started"
+                probe.ask("tell_worker", ["name": "w5", "message": "do the docs first", "interrupt": true], for: lead)
+            }, {
+                probe.says("Interrupted w5, and gave it your message.") && pretendEscs() == 2 && !pretended().contains("rewind")
+                    && pretended().last?.hasPrefix("line ") == true && pretended().last?.contains("[From the Lead] do the docs first") == true
+            }),
+            ("projects: (it's at work on that)", {}, { info("w5", of: lead)?.pane?.agent?.status == .working }),
+            ("projects: interrupt without a message stops it, and it waits", {
+                probe.ask("tell_worker", ["name": "w5", "interrupt": true], for: lead)
+            }, {
+                probe.says("Interrupted w5: it's stopped and waits for you") && pretendEscs() == 3 && !pretended().contains("rewind")
+                    && info("w5", of: lead)?.pane?.agent?.status == .done
+            }),
+            ("projects: and once it's stopped, presses nothing", {
+                probe.ask("tell_worker", ["name": "w5", "interrupt": true], for: lead)
+            }, { probe.says("w5 wasn't working; it waits for you.") && pretendEscs() == 3 }),
+            ("projects: (the pretend worker gone)", {
+                probe.ask("discard_worker", ["name": "w5"], for: lead)
+            }, {
+                guard probe.says("Closed w5's tab") else { return false }
+                for f in [pretendScript, pretendLog] { try? FileManager.default.removeItem(atPath: f) }
+                return window.panes.count == tabsBefore + 1
+            }),
             ("projects: discard_worker closes its tab, and the Lead stays one", {
                 probe.ask("discard_worker", ["name": "w1"], for: lead)
             }, {

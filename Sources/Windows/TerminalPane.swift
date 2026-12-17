@@ -1557,8 +1557,12 @@ final class TerminalPane: TerminalDelegate, Groupable {
         write(Array((bracketed ? "\u{1b}[200~" + text + "\u{1b}[201~" : text).utf8))
     }
 
-    /// Looks again at the agent running here (at most once a second).
-    func refreshAgent() { _ = updateAgent() }
+    /// Looks again at the agent running here: at most once a second, or `now` (stopping it, where what was so a second ago
+    /// would be one Esc too many).
+    func refreshAgent(now: Bool = false) {
+        if now { agentCheckedAt = .distantPast }
+        _ = updateAgent()
+    }
 
     // MARK: - A shell as someone else on the host (sudo -i -u), as on the Mac
 

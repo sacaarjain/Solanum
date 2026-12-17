@@ -109,6 +109,7 @@ extension ChatController {
         if !TerminalPalette.isFading, laidColors != TerminalPalette.current {
             laidColors = TerminalPalette.current
             layouts = [:]
+            sideLaid = nil
         }
         // Kept layouts for items that have gone (a /clear) go too.
         if layouts.count > items.count + 50 {
@@ -120,7 +121,7 @@ extension ChatController {
         var placed: [ChatPlaced] = []
         var y: Float = 14 * s
         let from = max(0, items.count - shownCount)
-        if items.isEmpty && question == nil && busy == nil {
+        if items.isEmpty && question == nil && busy == nil && side == nil {
             let b = ChatBuilder(paint)
             let h = b.wrapped("Claude Code is running in this tab. Type below to talk to it; Terminal, at the top right, shows its screen.",
                               x: 0, y: 0, width: w, pixels: ChatLook.small * s, color: ChatLook.dim)
@@ -185,12 +186,12 @@ extension ChatController {
         var spinnerAt: Float?
         var ty: Float = 0
         // Your messages on their way, each sliding up from the box.
-        func place(_ list: [ChatOnItsWay], _ kind: String, label: String? = nil) {
+        func place(_ list: [ChatOnItsWay], _ kind: String, label: String? = nil, last: Bool = false) {
             for (i, m) in list.enumerated() {
                 let b = ChatBuilder(paint), p = entrance(m.at)
-                let h = userBubble(m.text, pictures: m.pictures, b: b, y: 0, width: w, solid: 0, label: label)
+                let h = userBubble(m.text, pictures: m.pictures, b: b, y: 0, width: w, solid: 0, label: last && i == list.count - 1 ? nil : label)
                 placed.append(ChatPlaced(id: "\(kind).\(i)", ops: b.ops, y: y, h: h, shift: (1 - p) * 44 * s, opacity: max(0.05, p)))
-                y += h + 14 * s
+                y += h + (last && i == list.count - 1 ? 0 : 14 * s)
             }
         }
         place(way.sending, "sending")
@@ -206,7 +207,18 @@ extension ChatController {
         placed.append(ChatPlaced(id: "tail", ops: tail.ops, y: y, h: ty, threads: tail.threads))
         y += ty
         // What's queued behind Claude's work, under its busy line.
-        place(way.waiting, "waiting", label: "Queued · sends when Claude finishes")
+        place(way.waiting, "waiting", label: "Queued", last: true)
+        // What can be done with them, once, under the last: Claude Code takes them all together.
+        if !way.waiting.isEmpty {
+            let b = ChatBuilder(paint), h = queueActions(b, width: w)
+            placed.append(ChatPlaced(id: "queue", ops: b.ops, y: y, h: h + 2 * s))
+            y += h + 14 * s
+        }
+        if let side {
+            let l = sideCard(side, paint: paint, width: w)
+            placed.append(ChatPlaced(id: "side", ops: l.ops, y: y, h: l.height))
+            y += l.height + 14 * s
+        }
         let content = y + 8 * s
 
         // Bottom-aligned, scrolled up `fromBottom`. Grown while scrolled up, it stays where it was.
@@ -767,7 +779,7 @@ extension ChatController {
 
     /// Workers' reports. One worker's is a card in its color, headed by its chip; several share a plain one, each with its
     /// chip over its part and its line beside it. For each, its branch and lines, the facts, its last message, and Merge,
-    /// Diff, Open thread and Discard (or what became of it).
+    /// Diff, Open worker and Discard (or what became of it).
     private func report(_ report: ChatCards.Report, id: String, look: ChatWorkerLook, b: ChatBuilder, x: Float, width w: Float) -> Float {
         let s = b.s, inner = w - 40 * s, mark = b.mark, left = x + 20 * s
         let names = report.workers.map(\.name)
@@ -883,7 +895,7 @@ extension ChatController {
                 bx += b.button("Merge into " + (wk.into ?? "your branch"), id: "merge." + name, x: bx, y: y, height: 28 * s, style: .primary) + 8 * s
             }
             bx += b.button("Diff", id: "diff." + name, x: bx, y: y, height: 28 * s, style: .secondary) + 8 * s
-            bx += b.button("Open thread", id: "thread." + name, x: bx, y: y, height: 28 * s, style: .secondary) + 8 * s
+            bx += b.button("Open worker", id: "thread." + name, x: bx, y: y, height: 28 * s, style: .secondary) + 8 * s
             if wk.branch != nil {
                 let armed = arming == name
                 b.button(armed ? "Discard its work?" : "Discard", id: "discard." + name, x: bx, y: y, height: 28 * s, style: armed ? .danger : .plain)

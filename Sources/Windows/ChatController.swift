@@ -86,6 +86,13 @@ final class ChatController {
     var queued: [String] = []
     /// Taken back to edit (see pullQueued): what's in the queue isn't shown until Claude Code says it has changed.
     var pulled = false
+    /// Claude Code being stopped (ChatStop.swift): how many Escs so far, when the last was, and what was brought back.
+    var stopping: ChatStopping?
+    /// A side question's panel on Claude Code's screen, as a card at the end, and the card as last laid out.
+    var side: ChatSide?
+    var sideLaid: ChatSideLaid?
+    /// The side questions of the transcript's latest thread, answered in full.
+    private(set) var sideAnswers: [(question: String, answer: String)] = []
     /// A command just sent ("/mcp"), while what it opens is looked for: said over the box.
     var opening: String?
     /// The rows of a command's page on Claude Code's screen (/config, a server of /mcp's), in its prompt's place, where
@@ -258,7 +265,7 @@ final class ChatController {
     var devRows: [String]?
     var devCursor = 0
     var devKeys: [String] = []
-    private var cursorRow: Int { devRows != nil ? devCursor : pane?.terminal.cursorY ?? 0 }
+    var cursorRow: Int { devRows != nil ? devCursor : pane?.terminal.cursorY ?? 0 }
 
     /// Text pasted into Claude Code's box (bracketed, so it isn't run as it arrives).
     func paste(_ text: String) {
@@ -397,7 +404,9 @@ final class ChatController {
                 log = ChatLog(isWorker: worker)
                 sentPictures = [:]
                 queued = []
+                sideAnswers = []
                 pulled = false
+                stopping = nil
                 opening = nil
                 takenBack = []
                 withdrawn = []
@@ -430,7 +439,7 @@ final class ChatController {
                     next += UInt64(data.count)
                 }
             }
-            let items = log.items, version = log.version, m = log.model, queued = log.queued, withdrawn = log.withdrawn, summaries = log.summaries
+            let items = log.items, version = log.version, m = log.model, queued = log.queued, withdrawn = log.withdrawn, summaries = log.summaries, aside = log.sideAnswers
             let sent = ChatSentPictures.save(log.images, known: saved)
             from?.version = version
             let found = from.flatMap { $0 == had ? nil : reader.read(items, given: $0.given, live: $0.live, busy: $0.busy, dismissed: $0.dismissed) }
@@ -450,6 +459,7 @@ final class ChatController {
                 self.withdrawn = withdrawn
                 self.summaries = summaries
                 self.queued = queued
+                self.sideAnswers = aside
                 if let found, let from { self.setWorkers(found, from: from) }
                 self.setItems(items, version: version)
             }
@@ -539,6 +549,7 @@ final class ChatController {
         queued = log.queued
         withdrawn = log.withdrawn
         summaries = log.summaries
+        sideAnswers = log.sideAnswers
         forgetWorkers()
         let list = log.items, reader = workerReader
         if let from = workersNow(version: log.version) {
@@ -573,7 +584,10 @@ final class ChatController {
         var menu: ChatLog.ScreenMenu?
         // A "/" command sent from here owns what follows it, until Claude Code's prompt is back.
         if menuCommand != nil, opening == nil, ChatLog.hasPrompt(rows) { menuCommand = nil }
-        if status == .working {
+        let aside = sideQuestion(rows, cursor: cursor)
+        if aside != nil {
+            // Its panel is over the prompt, and what's in it isn't a menu or a page.
+        } else if status == .working {
             // A menu a command opened (/mcp, /agents) while Claude works.
             menu = ChatLog.screenMenu(rows)
         } else {
@@ -592,7 +606,7 @@ final class ChatController {
         }
         // Anything else in its prompt's place, once it's been there a moment (it's drawn again between the two).
         var shownPage: Range<Int>?
-        if ChatLog.hasPrompt(rows) {
+        if aside != nil || ChatLog.hasPrompt(rows) {
             promptGone = nil
             promptSeen = true
         } else {
@@ -611,6 +625,14 @@ final class ChatController {
         if status == .working {
             let near = (min(max(0, cursor - 10), rows.count)..<min(rows.count, max(cursor, 0) + 2)).map { rows[$0].trimmingCharacters(in: .whitespaces) }
             b = near.last { $0.contains("esc to interrupt") || ($0.contains("…") && $0.contains("(")) }.map(ChatCards.busy) ?? "Working…"
+            if stopping != nil { b = "Stopping…" }
+        }
+        if aside != side {
+            // It comes into view, as it opens.
+            if side == nil { (fromBottom, scrollTarget) = (0, 0) }
+            side = aside
+            if aside != nil { opening = nil }
+            invalidate()
         }
         if q != question || b != busy || menu != screenMenu {
             question = q
@@ -652,7 +674,8 @@ final class ChatController {
     /// Its status line and footer, under its input box by the cursor (at the screen's foot only once output has filled it):
     /// its usage, its permission mode, and how many shells it has in the background.
     func readMode() {
-        guard pane != nil, devPath == nil || devRows != nil else { return }
+        // (They're further down the screen while a side question's panel is up.)
+        guard pane != nil, devPath == nil || devRows != nil, side == nil else { return }
         let all = screenRows, cursor = cursorRow
         func rows(_ from: Int, _ to: Int) -> [String] { from < to ? Array(all[from..<to]) : [] }
         let near = rows(max(0, min(all.count, cursor - 3)), min(all.count, cursor + 8))
@@ -696,11 +719,18 @@ final class ChatController {
 
     func pressReturn(after delay: Double) {
         returnPending = true
+        sending(after: delay) { c in
+            c.returnPending = false
+            c.keys("\r")
+        }
+    }
+
+    /// A part of a message on its way, unless it's taken back first.
+    func sending(after delay: Double, _ work: @escaping (ChatController) -> Void) {
         let g = sendGeneration
         later(delay) { [weak self] in
             guard let self, self.sendGeneration == g else { return }
-            self.returnPending = false
-            self.keys("\r")
+            work(self)
         }
     }
 
@@ -709,6 +739,11 @@ final class ChatController {
     @discardableResult
     func send(_ text: String, submit: Bool = true) -> Bool {
         guard pane != nil, devPath == nil || devStatus != nil else { return false }
+        // A side question's panel would take it as another for it: put away first (what's typed in the box is, see submit).
+        if side != nil, submit {
+            closeSide { [weak self] in self?.send(text, submit: submit) }
+            return true
+        }
         // A command's page is open: it'd take the text as its own. Closed first.
         if pageOpen, submit, status != .waiting {
             closeQuestion { [weak self] in self?.send(text, submit: submit) }
@@ -745,6 +780,14 @@ final class ChatController {
         let text = input.trimmed
         guard !text.isEmpty || !pictures.isEmpty else { return }
         if let m = screenMenu, !m.items.isEmpty { return menuKey("\r") }
+        // A side question's panel is up, and what's typed goes to it: another for it, not a message.
+        if side != nil {
+            guard !text.isEmpty else { return }
+            askAside(text)
+            pictures = []
+            input = ChatInputText()
+            return updateSuggestions()
+        }
         // With pictures, a piece at a time: each picture's path pasted on its own where its "[Image #N]" is.
         let parts = ChatPictures.pieces(text, pictures: pictures)
         guard pictures.isEmpty ? send(text) : send(parts: parts) else { return }
@@ -792,32 +835,20 @@ final class ChatController {
         }
     }
 
-    /// Esc in the box: what waits in the queue comes back to edit, and Claude goes on; with nothing waiting (or something
-    /// being written), Claude stops. Stopping with a message waiting makes Claude Code send it at once, so it can't be
-    /// taken back that way.
-    func escape() {
-        if !returnPending, input.isEmpty, busy != nil, !onTheirWay.waiting.isEmpty { pullQueued() } else { interrupt() }
+    /// A message whose Return hasn't gone yet stops there, and comes back to edit. Whether one was.
+    func takeBackUnsent() -> Bool {
+        guard returnPending, let d = lastSent else { return false }
+        sendGeneration += 1
+        returnPending = false
+        let lines = d.text.split(separator: "\n", omittingEmptySubsequences: false).count
+        keys(String(repeating: "\u{15}", count: lines * 2 + 2))
+        giveBack(d)
+        return true
     }
 
-    /// Esc: a message whose Return hasn't gone yet comes back to edit; else Claude stops, and a message it hadn't begun
-    /// on comes back from its box to this one.
-    func interrupt() {
-        if returnPending, let d = lastSent {
-            sendGeneration += 1
-            returnPending = false
-            let lines = d.text.split(separator: "\n", omittingEmptySubsequences: false).count
-            keys(String(repeating: "\u{15}", count: lines * 2 + 2))
-            giveBack(d)
-            return
-        }
-        let justSent = lastSent.map { Date().timeIntervalSince($0.at) < 3 } ?? false
-        guard status == .working || justSent else { return }
-        // Stopped, Claude Code goes on to what's queued: that's sent, not to be given back.
-        let waiting = !onTheirWay.waiting.isEmpty
-        keys("\u{1b}")
-        busy = nil
-        takeBackPromptBox(after: 0.8, orLastSent: !waiting)
-        invalidate()
+    /// The last message sent from here, if it's that recent (a command isn't one).
+    func recentlySent(within seconds: TimeInterval) -> (text: String, pictures: [(path: String, n: Int)])? {
+        lastSent.flatMap { !$0.text.hasPrefix("/") && Date().timeIntervalSince($0.at) < seconds ? ($0.text, $0.pictures) : nil }
     }
 
     private func giveBack(_ d: (text: String, pictures: [(path: String, n: Int)], at: Date)) {
@@ -828,76 +859,6 @@ final class ChatController {
         lastSent = nil
         updateSuggestions()
         invalidate()
-    }
-
-    /// What's in Claude Code's box (a message put back there, a queue pulled back), moved to this one.
-    private func takeBackPromptBox(after delay: Double, orLastSent: Bool) {
-        later(delay) { [weak self] in
-            guard let self, self.pane != nil, self.input.isEmpty else { return }
-            guard let text = ChatLog.promptBox(self.screenRows, cursorRow: self.cursorRow), !text.hasPrefix("Try \""), !text.hasPrefix("Press up to edit") else {
-                // Not there, so it comes back from here, unless Claude has it and is at work on it.
-                if orLastSent, self.status != .working, let d = self.lastSent, Date().timeIntervalSince(d.at) < 8 { self.giveBack(d) }
-                return
-            }
-            self.pending = []
-            self.markTakenBack(text)
-            if let d = self.lastSent, ChatLog.sameMessage(d.text, text) { self.pictures = d.pictures; self.input.set(d.text) } else { self.input.set(text) }
-            self.updateSuggestions()
-            // Cleared there (Ctrl+U clears a line before the cursor), so sending it doesn't add it twice.
-            keys(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
-            self.invalidate()
-        }
-    }
-
-    /// ↑ or Esc in an empty box while messages wait in Claude Code's queue: they come back to edit, as ↑ in its own box does.
-    func pullQueued() {
-        let waiting = onTheirWay.waiting
-        guard !pulled, !waiting.isEmpty else { return }
-        pulled = true
-        pending.removeAll { p in waiting.contains { $0.text == p.text } }
-        keys("\u{1b}[A")
-        takePulled(waiting, known: Set(items.map(\.id)))
-        invalidate()
-    }
-
-    /// What was queued, once it's in Claude Code's box: moved to this one, as it was written here, with its pictures.
-    private func takePulled(_ waiting: [ChatOnItsWay], known: Set<String>, tries: Int = 0) {
-        later(tries == 0 ? 0.4 : 0.2) { [weak self] in
-            guard let self, self.pane != nil else { return }
-            let there = ChatLog.promptBox(self.screenRows, cursorRow: self.cursorRow)
-                .flatMap { $0.hasPrefix("Try \"") || $0.hasPrefix("Press up to edit") ? nil : $0 }
-            // Cleared there whatever becomes of it, so the next message isn't added to it.
-            func clear() {
-                guard let there else { return }
-                self.keys(String(repeating: "\u{15}", count: there.split(separator: "\n", omittingEmptySubsequences: false).count * 2 + 2))
-            }
-            // Claude took it just before: it's been sent, and ↑ brought back only a copy from the history.
-            let sent = self.items.contains { item in
-                guard case .user(let t) = item.kind, !known.contains(item.id) else { return false }
-                return waiting.contains { ChatLog.sameMessage($0.text, t) }
-            }
-            if sent {
-                clear()
-                self.pulled = false
-                return self.invalidate()
-            }
-            guard there != nil else {
-                if tries < 4 { return self.takePulled(waiting, known: known, tries: tries + 1) }
-                // Still in the queue, then: shown there again.
-                self.pulled = false
-                self.pending.insert(contentsOf: waiting.filter { $0.at != .distantPast }, at: 0)
-                return self.invalidate()
-            }
-            let written = self.input.text, text = waiting.map(\.text).joined(separator: "\n")
-            // The pictures of one message: two would each have an [Image #1].
-            let withPictures = waiting.filter { !$0.pictures.isEmpty }
-            if withPictures.count == 1, self.pictures.isEmpty { self.pictures = Array(zip(withPictures[0].pictures, withPictures[0].numbers)).map { (path: $0, n: $1) } }
-            self.input.set(written.isEmpty ? text : text + "\n" + written)
-            self.lastSent = nil
-            clear()
-            self.updateSuggestions()
-            self.invalidate()
-        }
     }
 
     /// Switching with something written: it goes with it, to the terminal's box or from it.
@@ -1114,7 +1075,12 @@ final class ChatController {
         else if let i = after("pick.").flatMap({ Int($0) }) { acceptSuggestion(i) }
         else if let i = after("menu.").flatMap({ Int($0) }), let m = screenMenu, m.items.indices.contains(i) { pickMenuItem(m.items[i].text) }
         else if id == "send" { submit() }
-        else if id == "stop" { interrupt() }
+        else if id == "stop" { stopClaude() }
+        else if id == "queue.now" { sendQueueNow() }
+        else if id == "queue.edit" { pullQueued() }
+        else if id == "side.close" { closeSide() }
+        else if id == "side.up" { menuKey("\u{1b}[5~") }
+        else if id == "side.down" { menuKey("\u{1b}[6~") }
         else if id == "model" { modelMenu() }
         else if id == "mode" { modeMenu() }
         else if id == "attach" { attachMenu() }

@@ -3494,6 +3494,8 @@ enum WindowSelfTest {
         // A Lead's chat with its workers in their colors, replying to a part of it, and what needs an answer
         // (ChatWorkersWindowTest.swift).
         for s in chatWorkersWindowTest(window: window, pane: { pane }, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
+        // Stopping Claude, what's queued sent now or taken back, and side questions (ChatStopWindowTest.swift).
+        for s in chatStopWindowTest(window: window, pane: { pane }, snapshots: snapshotDirectory) { steps.append(Step(name: s.name, action: s.action, done: s.done)) }
         // A message with a picture, queued while Claude works: Claude Code's copy of it (numbered its own way) isn't a
         // second one; then in the transcript, its picture comes from there.
         steps.append(Step(name: "chat view: a queued message shows once, with its picture", action: {
@@ -3593,19 +3595,19 @@ enum WindowSelfTest {
         }))
         steps.append(Step(name: "chat view: Esc puts it away", action: { _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false) },
                           done: { chat.preview == nil && chatHit("preview.open") == nil }))
-        // What waits in Claude Code's queue, taken back with Esc and sent again: once, not twice. A stand-in for its screen.
+        // What waits in Claude Code's queue, taken back with ↑ and sent again: once, not twice. A stand-in for its screen.
         func addLine(_ line: String) {
             if let h = FileHandle(forWritingAtPath: chatFile) { h.seekToEndOfFile(); h.write(Data((line + "\n").utf8)); h.closeFile() }
         }
         let emptyBox = ["✻ Sketching… (9s · esc to interrupt)", "", "────────────────────", "❯ ", "────────────────────"]
-        steps.append(Step(name: "chat view: Esc takes a queued message back to edit, and Claude goes on", action: {
+        steps.append(Step(name: "chat view: \u{2191} takes a queued message back to edit, with its picture, and Claude goes on", action: {
             chat.devStatus = .working
             (chat.devRows, chat.devCursor, chat.devKeys) = (emptyBox, 3, [])
             addLine(#"{"type":"queue-operation","operation":"enqueue","content":"fix [Image #7] too"}"#)
             chat.readNow()
             chat.refreshScreen()
             chat.pending = [ChatOnItsWay(text: "fix [Image #1] too", at: Date(), pictures: [chatPicture], numbers: [1], queued: true)]
-            _ = window.keyDown(Win.VK_ESCAPE, shift: false, ctrl: false, alt: false)
+            _ = window.keyDown(Win.VK_UP, shift: false, ctrl: false, alt: false)
             chat.devRows = ["✻ Sketching… (9s · esc to interrupt)", "", "────────────────────", "❯ fix [Image #7] too", "────────────────────"]
         }, done: {
             chat.input.text == "fix [Image #1] too" && chat.pictures.count == 1 && chat.pictures[0].path == chatPicture && chat.onTheirWay.waiting.isEmpty
@@ -3624,9 +3626,9 @@ enum WindowSelfTest {
         }))
         var menuOpening = false, takenBackShown = false
         var queueKnown = Date()
-        steps.append(Step(name: "chat view: Stop with a message queued sends it, and doesn't give it back", action: {
+        steps.append(Step(name: "chat view: Send now with a message queued sends it, and doesn't give it back", action: {
             queueKnown = Date()
-            chat.interrupt()
+            chat.sendQueueNow()
             addLine(#"{"type":"queue-operation","operation":"dequeue"}"#)
             addLine(#"{"type":"user","uuid":"s-u5","message":{"content":"fix [Image #8] too"}}"#)
             chat.readNow()

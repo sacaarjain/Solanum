@@ -163,8 +163,14 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   Collapse/Expand All) act on the chat while it shows. Pictures (`ChatPictureBox.swift`): a copied one is saved as a
   PNG in %TEMP% (`ChatClipboard`: the clipboard's "PNG", else its bitmap read by `ChatPictures.rgba` and saved by a
   canvas), and sent as its path pasted on its own where its "[Image #N]" is, which Claude Code takes as a picture.
-  Esc (or ↑) in an empty box takes what waits in Claude Code's queue back to edit, with its pictures, and Claude goes on
-  (`pullQueued`); with nothing waiting it stops Claude. A command's menu (/mcp, /agents) is read off Claude Code's screen
+  Esc and the box's Stop (`ChatStop.swift`, as the Mac's) stop Claude for good: Esc again while it goes on (Core's `AgentStop`,
+  the tab's agent looked at now each time, `refreshAgent(now:)`, not once a second), "Stopping…" meanwhile. What was queued is
+  brought back to the box first, over what's being written, and so is the message it was on if it hadn't begun to answer, their
+  pictures numbered apart (`numbered`). Under what's queued are Send now (one Esc: Claude Code goes on with its queue) and Edit,
+  which is ↑ in an empty box too: the queue comes back to the box and Claude goes on (`pullQueued`). A side question (/btw) is
+  a card at the end (`sideCard`), read from Claude Code's panel by Core's `ChatSide` and in full from the transcript
+  (`sideAnswers`); what's typed asks it another, and Esc closes it before it stops Claude. The window test's `chat stop:` steps
+  (`ChatStopWindowTest.swift`) have a stand-in for Claude Code that answers keys as it does (`PretendClaude`). A command's menu (/mcp, /agents) is read off Claude Code's screen
   (`ChatLog.screenMenu`) and drawn over the box, with "Opening /mcp…" until it's there (`watchForMenu`).
   Anything else a command puts in the prompt's place (`ChatLog.hasPrompt`, `pageRows`) is drawn over the box as it is on that
   screen, every key going to it. A message Esc took back before Claude answered is greyed where it is while it's edited, and
