@@ -2230,6 +2230,7 @@ enum SnapshotHelper {
                     if action == "print-sidebar" { let r = c.rootView.sidebar.frame; FileHandle.standardError.write("sidebar x=\(Int(r.minX)) w=\(Int(r.width)) hidden=\(c.rootView.sidebar.isHidden) terminals.x=\(Int(c.rootView.columnArea.minX))\n".data(using: .utf8)!) }
                     if action.hasPrefix("sidebar-rename:") { c.rootView.sidebar.devBeginRename(String(action.dropFirst(15))) }
                     if action.hasPrefix("sidebar-rename-to:") { c.rootView.sidebar.devFinishRename(String(action.dropFirst(18))) }
+                    if action == "print-files-of" { FileHandle.standardError.write("files-bar: path=\(c.rootView.statusBar.path ?? "-") branch=\(c.rootView.statusBar.git?.branch ?? "-")\n".data(using: .utf8)!) }
                     if action.hasPrefix("files-of:") || action == "files-list" || action == "print-files-of" { c.rootView.sidebar.devFiles(action) }
                     if action.hasPrefix("sidebar-click:") { c.rootView.sidebar.devClick(String(action.dropFirst(14))) }
                     if action.hasPrefix("sidebar-repo:") { c.rootView.sidebar.devClickRepo(String(action.dropFirst(13))) }

@@ -89,6 +89,13 @@ extension ChatView {
         styleImageTokens()
         controller?.focusInput()
         canvas.refreshPointer()
+        followFiles()
+    }
+
+    /// The Files side and the status bar go where the worker it's filtered to works.
+    private func followFiles() {
+        guard let tab = controller?.pane?.tab else { return }
+        tab.windowController?.followChat(tab)
     }
 
     /// Everyone again without a word: another session, or no such worker any more.
@@ -103,6 +110,7 @@ extension ChatView {
         needsLayout = true
         needsDisplay = true
         header.needsDisplay = true
+        followFiles()
     }
 
     // MARK: The box

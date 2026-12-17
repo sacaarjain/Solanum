@@ -188,6 +188,9 @@ final class TabSession: NSObject {
     var fileOrigin: (fs: FileSystem, dir: String)?
     /// The folder the sidebar stays on while this tab is active, if one is pinned.
     var pinnedFolder: (fs: FileSystem, path: String)?
+    /// Whose files show instead of this tab's own, on this Mac: one of the project's tabs clicked in Files, or the worker its
+    /// chat is filtered to. The sidebar and the status bar are there until another tab's shown.
+    var pickedFolder: String?
     /// Folders opened in the sidebar while this tab was active, by machine (see `FileSidebarView.openFolders`).
     var openFolders: [String: Set<String>] = [:]
     /// Where the sidebar was while this tab was active (see `FileSidebarView.applyTabPlace`).
@@ -2362,6 +2365,31 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
     private var themeFadeObserver: NSObjectProtocol?
     /// The tab each sidebar last showed (see `updateSidebar`).
     private var sidebarTabs: [ObjectIdentifier: ObjectIdentifier] = [:]
+    /// The tab each column last showed, for whose files show to start from its own on going to another.
+    private var pickTabs: [ObjectIdentifier: ObjectIdentifier] = [:]
+
+    /// A tab just gone to shows its own files, or those of the worker its chat is filtered to.
+    private func settlePick(_ column: TabColumn) {
+        guard let tab = column.activeTab, pickTabs[ObjectIdentifier(column)] != ObjectIdentifier(tab) else { return }
+        pickTabs[ObjectIdentifier(column)] = ObjectIdentifier(tab)
+        tab.pickedFolder = chatsFolder(tab)
+    }
+
+    /// Where the worker `tab`'s chat is filtered to works, when that isn't the tab's own folder.
+    private func chatsFolder(_ tab: TabSession) -> String? {
+        guard tab.browseRemote == nil, let name = tab.focusedPane.chat?.view.canvas.focus, let p = tab.group?.project, let dir = tab.browseDirectory else { return nil }
+        let places = Projects.places(p)
+        guard let to = places.firstIndex(where: { $0.name == name }) else { return nil }
+        let there = FilePlaces.counterpart(of: dir, in: places, to: to) { FileManager.default.fileExists(atPath: $0) }
+        return there == dir ? nil : there
+    }
+
+    /// `tab`'s chat filtered to a worker, or to everyone again: its files go along.
+    func followChat(_ tab: TabSession) {
+        guard columns.contains(where: { $0.activeTab === tab }) else { return }
+        tab.pickedFolder = chatsFolder(tab)
+        updateFileChrome()
+    }
     /// The extension page whose wish the left sidebar last followed (see `followExtensionPage`).
     private weak var sidebarPage: AnyObject?
     /// That page wanted no sidebar, but the user showed it anyway: it stays until they leave the page.
@@ -2463,6 +2491,14 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
             tab.pinnedFolder = (LocalFileSystem.shared, pinned)
         }
         focusedIndex = 0
+        // Whose files were picked used to be kept as a pin, so a tab came back to someone else's: those go, once.
+        let key = "solanum.files.picksDropped"
+        if !Headless.active, !UserDefaults.standard.bool(forKey: key) {
+            for tab in allTabs where tab.group?.project != nil {
+                if let pin = tab.pinnedFolder, !pin.fs.isRemote, let dir = tab.browseDirectory, FilePlaces.inside(dir, pin.path) == nil, FilePlaces.inside(pin.path, dir) == nil { tab.pinnedFolder = nil }
+            }
+            DispatchQueue.main.async { UserDefaults.standard.set(true, forKey: key) }
+        }
         return true
     }
 
@@ -2542,7 +2578,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
                 tab.focus()
             }
             sidebar.onChangeDirectory = { dir in column()?.activeTab?.focusedPane.changeDirectory(to: dir) }
-            sidebar.onPinChanged = { pinned in column()?.activeTab?.pinnedFolder = pinned }
+            sidebar.onPinChanged = { [weak self] pinned in
+                guard let tab = column()?.activeTab else { return }
+                tab.pinnedFolder = pinned
+                guard tab.pickedFolder != nil else { return }
+                tab.pickedFolder = nil
+                self?.updateFileChrome()
+            }
+            sidebar.onPicked = { [weak self] folder in
+                column()?.activeTab?.pickedFolder = folder
+                self?.updateFileChrome()
+            }
             sidebar.onOpenFoldersChanged = { folders in column()?.activeTab?.openFolders = folders }
             sidebar.onPlaceChanged = { fs, root, followed in column()?.activeTab?.sidebarPlace = (fs, root, followed) }
             sidebar.onModeChanged = { mode in column()?.activeTab?.sidebarMode = mode }
@@ -2586,7 +2632,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
                 done(names.sorted { $0.localizedStandardCompare($1) == .orderedAscending })
             }
         }
-        let git = GitController(bar: bar, pane: { column()?.activeTab?.focusedPane },
+        let git = GitController(bar: bar, pane: { column()?.activeTab?.focusedPane }, picked: { column()?.activeTab?.pickedFolder },
                                 openFile: { fs, path in column()?.activeTab?.openFile(fs, path) },
                                 openGraph: { fs, root in column()?.activeTab?.openFile(fs, root, mode: .graph) },
                                 openStatus: { fs, root in column()?.activeTab?.openFile(fs, root, mode: .status) },
@@ -2600,6 +2646,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
 
     /// Points the status bar and sidebar at the focused pane's folder (local, or remote inside ssh).
     private func updateFileChrome() {
+        columns.forEach(settlePick)
         let bars = [rootView.statusBar, rootView.rightStatusBar]
         for (i, bar) in bars.enumerated() {
             guard columns.indices.contains(i), let tab = columns[i].activeTab else { bar.path = nil; continue }
@@ -2608,7 +2655,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
             let connecting = remote.map { !$0.isReady } ?? false
             bar.host = remote.map { _ in tab.browseHostLabel ?? "ssh" }
             bar.home = fs.home
-            bar.path = connecting ? nil : tab.browseDirectory
+            bar.path = connecting ? nil : tab.pickedFolder ?? tab.browseDirectory
         }
         git?.update()
         rightGit?.update()
@@ -2672,7 +2719,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
                 sidebar.applyTabPlace(tab.sidebarPlace, fs: fs, directory: tab.browseDirectory)
             }
         }
-        sidebar.applyTabPin(tab.pinnedFolder)
+        if let picked = tab.pickedFolder { sidebar.applyTabPin((LocalFileSystem.shared, picked), picked: true) } else { sidebar.applyTabPin(tab.pinnedFolder) }
         if connecting {
             sidebar.show(fs: fs, directory: nil, status: "Connecting to the ssh session…\nFiles appear here once you're logged in.")
         } else {

@@ -44,6 +44,11 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     /// The tree stays on the pinned folder instead of following the terminal.
     private(set) var isPinned = false
+    /// It's there for one of the project's tabs (whose files, see FilesBanner) rather than pinned by hand: until another tab
+    /// of the window's, which shows its own.
+    private(set) var isPicked = false
+    /// One of those was clicked: its folder, or nil for the tab's own again.
+    var onPicked: ((String?) -> Void)?
     /// The pin was set or cleared here (nil: unpinned), so the active tab can keep it.
     var onPinChanged: (((fs: FileSystem, path: String)?) -> Void)?
     /// What the terminal last asked to show, re-applied on unpin.
@@ -607,7 +612,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     private func setRoot(_ path: String) {
         rootPath = path
-        onPlaceChanged?(fs, path, followed)
+        if !isPicked { onPlaceChanged?(fs, path, followed) }
         gitStatus = nil
         repos = [:]
         lastRepoScan = .distantPast
@@ -758,7 +763,10 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         let places = project.map(Projects.places) ?? []
         // The one shown merged or discarded, its folder gone: back to the tab's own.
         if isPinned, !fs.isRemote, let rootPath, banner.current != nil || rootPath.contains("/.claude/worktrees/"), !FileManager.default.fileExists(atPath: rootPath) {
-            DispatchQueue.main.async { [weak self] in self?.unpin() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.isPicked { self.onPicked?(nil) } else { self.unpin() }
+            }
         }
         let at = rootPath.flatMap { FilePlaces.owner(of: $0, in: places) }
         banner.show(places, current: at, inside: at.flatMap { i in rootPath.flatMap { FilePlaces.inside($0, places[i].folder) } } ?? rootPath.map { FilePaths.abbreviate($0, home: fs.home) } ?? "")
@@ -781,8 +789,9 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
             openFolders[openFoldersKey, default: []].formUnion(FilePlaces.moved(openFolders[openFoldersKey] ?? [], in: places, from: from, to: i))
             onOpenFoldersChanged?(openFolders)
         }
-        // The terminal's own folder is followed as ever; another's is kept until you go back.
-        if isPinned, let last = lastFollow, last.fs === LocalFileSystem.shared, last.directory == folder { unpin() } else { pin(folder, fs: LocalFileSystem.shared) }
+        // The terminal's own folder is followed as ever; another's shows until you go back, or to another tab.
+        let own = lastFollow.map { $0.fs === LocalFileSystem.shared && $0.directory == folder } ?? false
+        if own, isPinned, !isPicked { unpin() } else { onPicked?(own ? nil : folder) }
     }
 
     /// Dev aid (files-of:<name>, files-list, print-files-of): a click on that one's square, the list, and what shows.
@@ -791,7 +800,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         if action == "files-list" { banner.hits.first { $0.id == "list" }?.action() }
         if action.hasPrefix("files-of:"), let i = banner.places.firstIndex(where: { $0.name == action.dropFirst(9) }) { go(to: i) }
         let now = banner.current.map { banner.places[$0].name } ?? "-"
-        FileHandle.standardError.write("files: hidden=\(banner.isHidden) of=\(now) root=\(rootPath ?? "-") pinned=\(isPinned) places=\(banner.places.map { "\($0.name):\($0.branch ?? "-"):\($0.changed ?? -1)" }) open=\(expandedPaths.sorted())\n".data(using: .utf8)!)
+        FileHandle.standardError.write("files: hidden=\(banner.isHidden) of=\(now) root=\(rootPath ?? "-") pinned=\(isPinned && !isPicked) picked=\(isPicked) places=\(banner.places.map { "\($0.name):\($0.branch ?? "-"):\($0.changed ?? -1)" }) open=\(expandedPaths.sorted())\n".data(using: .utf8)!)
     }
 
     // MARK: Pinning
@@ -802,6 +811,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         let changed = pinFS.map { $0 !== fs } ?? false
         if let pinFS { fs = pinFS }
         isPinned = true
+        isPicked = false
         if target != rootPath || changed { setRoot(target) } else { updateHeader() }
         updatePinButton()
         onPinChanged?((fs, target))
@@ -811,6 +821,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     func unpin() {
         guard isPinned else { return }
         isPinned = false
+        isPicked = false
         updatePinButton()
         onPinChanged?(nil)
         if let last = lastFollow {
@@ -823,18 +834,24 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
         }
     }
 
-    func togglePin() { isPinned ? unpin() : pin() }
+    func togglePin() { isPinned && !isPicked ? unpin() : pin() }
 
     /// Switching tabs: shows the new tab's pin (nil: none). The `show` that follows re-roots an unpinned tree.
-    func applyTabPin(_ pinned: (fs: FileSystem, path: String)?) {
+    func applyTabPin(_ pinned: (fs: FileSystem, path: String)?, picked: Bool = false) {
         if let pinned {
-            guard !isPinned || pinned.fs !== fs || pinned.path != rootPath else { return }
+            let same = isPinned && isPicked == picked
+            isPicked = picked
+            guard !isPinned || pinned.fs !== fs || pinned.path != rootPath else {
+                if !same { updatePinButton() }
+                return
+            }
             isPinned = true
             fs = pinned.fs
             setRoot(pinned.path)
         } else {
             guard isPinned else { return }
             isPinned = false
+            isPicked = false
             followed = nil
             rootPath = nil
         }
@@ -863,6 +880,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     private func updatePinButton() {
         let th = Config.shared.theme
+        let isPinned = isPinned && !isPicked
         pinButton.image = NSImage(systemSymbolName: isPinned ? "pin.fill" : "pin", accessibilityDescription: "Pin")
         pinButton.tint = isPinned ? th.accent : th.foreground
         pinButton.toolTip = isPinned ? "Unpin — follow Solanum's current folder again (⇧⌘B)" : "Pin This Folder (⇧⌘B)"

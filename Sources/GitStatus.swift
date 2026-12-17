@@ -162,10 +162,14 @@ final class GitController {
     private var trailingRefresh: DispatchWorkItem?
     private var timer: Timer?
 
-    init(bar: StatusBarView, pane: @escaping () -> TerminalView?, openFile: @escaping (FileSystem, String) -> Void,
+    /// A folder on this Mac shown instead of the pane's (whose files were picked in the sidebar).
+    private let picked: () -> String?
+
+    init(bar: StatusBarView, pane: @escaping () -> TerminalView?, picked: @escaping () -> String? = { nil }, openFile: @escaping (FileSystem, String) -> Void,
          openGraph: @escaping (FileSystem, String) -> Void, openStatus: @escaping (FileSystem, String) -> Void, newTab: @escaping (String?) -> TerminalView?) {
         self.bar = bar
         self.pane = pane
+        self.picked = picked
         self.openFile = openFile
         self.openGraph = openGraph
         self.openStatus = openStatus
@@ -183,7 +187,9 @@ final class GitController {
     /// Follows the focused pane's folder; call whenever it (or the pane) may have changed.
     func update() {
         var next: GitRunner?
-        if let p = pane(), let dir = p.browseDirectory, p.remote?.isReady ?? true {
+        if let dir = picked() {
+            next = GitRunner(dir: dir, remote: nil)
+        } else if let p = pane(), let dir = p.browseDirectory, p.remote?.isReady ?? true {
             next = GitRunner(dir: dir, remote: p.remote)
         }
         if next?.key != folderRunner?.key {
