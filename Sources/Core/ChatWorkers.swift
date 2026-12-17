@@ -3,7 +3,7 @@ import Foundation
 // Which worker each part of a Lead's chat is about, in the worker's own color: its reports and questions, what the Lead
 // did about them, and the Lead's replies, block by block (one reply can ask about several workers). It's all from names:
 // Solanum knows its workers' names, and which one a message it wrote to the Lead is about; nothing's guessed beyond
-// "a reply to one worker's report is about that worker". Also the replies quoting a part of the chat, and the questions
+// "a reply to one worker's report is about that worker", or, once it's gone on to others, by the words it shares with them. Also the replies quoting a part of the chat, and the questions
 // still waiting for the user (the "Needs you" bar). Foundation only: Windows reads it too.
 
 /// A worker's color: its place in `all`. Kept clear of the states' colors (green done, orange working, purple asking, red
@@ -187,6 +187,8 @@ struct WorkerBlocks {
         var worker: String?
         var mentions: [WorkerNames.Mention] = []
         var tag: WorkerNames.Tag?
+        /// It names nobody, and may be about any of several: `worker` is by its words, or nil.
+        var guessed = false
         /// Every worker it's about, for showing only one's (ChatFocus): whose it is, or the several it's under, and those it names.
         var about: [String] = []
     }
@@ -205,6 +207,22 @@ struct WorkerBlocks {
     /// The block before was a paragraph a list or code under it belongs to: one ending in ":", opening with a worker's name
     /// ("fix-login: the sign-in"), or all bold about one, as a title is.
     private var leadIn = false
+    /// What's been said of each worker so far in the message, in order: once it's gone on to another than the one it answers,
+    /// a block that names nobody may be about either.
+    private var said: [(worker: String, text: String)] = []
+
+    /// Whose a block naming nobody is, from the words it shares with what was said of each ("commit the zoom fix?", after
+    /// "fix-zoom: the zoom fix works"); nil when they don't tell.
+    private func likely(_ pieces: [WorkerNames.Piece]) -> String? {
+        let words = ChatWorkers.contentWords(pieces.map(\.text).joined()).subtracting(Self.common)
+        let shared = said.map { ($0.worker, words.intersection(ChatWorkers.contentWords($0.text)).count) }.sorted { $0.1 > $1.1 }
+        guard let best = shared.first, best.1 >= 2, shared.count < 2 || shared[1].1 < best.1 else { return nil }
+        return best.0
+    }
+
+    /// Words that say nothing of whose something is.
+    private static let common: Set<String> = ["one", "once", "if", "are", "may", "without", "was", "were", "has", "have", "not", "no", "but", "by", "from", "will", "still", "before", "after",
+                                              "until", "any", "all", "first", "last", "what", "which", "than", "there", "here", "my", "your", "i'll", "some", "each", "as", "so", "about"]
 
     init(names: WorkerNames, turn: String?) {
         self.names = names
@@ -248,12 +266,22 @@ struct WorkerBlocks {
         }
         last = owner
         let worker: String?, about: [String]
+        var guessed = false
         switch owner {
         case .worker(let n): worker = n; about = [n]
         case .several(let list): worker = nil; about = list
+        case .unsaid where turn != nil && said.contains { $0.worker != turn }:
+            worker = likely(pieces)
+            guessed = true
+            // (Whoever it may be about sees it.)
+            about = worker.map { [$0] } ?? said.map(\.worker) + (said.contains { $0.worker == turn } ? [] : [turn].compactMap { $0 })
         case .unsaid: worker = turn; about = turn.map { [$0] } ?? []
         }
-        return Block(worker: worker, mentions: found, tag: tag, about: about + distinct.filter { !about.contains($0) })
+        if let w = worker, !names.isEmpty, kind != .code {
+            let text = pieces.map(\.text).joined() + " "
+            if let i = said.firstIndex(where: { $0.worker == w }) { said[i].text += text } else { said.append((w, text)) }
+        }
+        return Block(worker: worker, mentions: found, tag: tag, guessed: guessed, about: about + distinct.filter { !about.contains($0) })
     }
 
     /// A parsed Markdown block (MarkdownDoc), as `next` takes it.
@@ -394,14 +422,16 @@ enum ChatWorkers {
         var item: String?
         var worker: String?
         var text: String
+        /// `worker` is only by its words (WorkerBlocks), or nobody's said.
+        var guessed = false
     }
 
     /// The questions in one of the Lead's replies: each sentence ending in "?", the last one of a block standing for it,
     /// with whose it is. Not those in code, quotes, headings or tables.
-    static func questions(in text: String, names: WorkerNames, turn: String?) -> [(text: String, worker: String?)] {
+    static func questions(in text: String, names: WorkerNames, turn: String?) -> [(text: String, worker: String?, guessed: Bool)] {
         guard text.contains("?") else { return [] }
         var blocks = WorkerBlocks(names: names, turn: turn)
-        var out: [(String, String?)] = []
+        var out: [(String, String?, Bool)] = []
         for block in MarkdownDoc.parse(text) {
             let whose = blocks.next(block)
             let spans: [MarkdownDoc.Span]
@@ -414,7 +444,7 @@ enum ChatWorkers {
                 if let t = whose.tag, i < t.piece { continue }
                 plain += whose.tag.map { i == $0.piece ? String(s.text[$0.rest...]) : s.text } ?? s.text
             }
-            if let q = lastQuestion(plain) { out.append((q, whose.worker)) }
+            if let q = lastQuestion(plain) { out.append((q, whose.worker, whose.guessed)) }
         }
         return out
     }
@@ -447,14 +477,14 @@ enum ChatWorkers {
     }
 
     fileprivate static func waiting(_ items: [ChatItem], names: WorkerNames, turns: [String?], spoken: [String?], busy: Bool, dismissed: Set<String>, stay: Int,
-                                    questions: (String, String, String?) -> [(text: String, worker: String?)]) -> [Ask] {
+                                    questions: (String, String, String?) -> [(text: String, worker: String?, guessed: Bool)]) -> [Ask] {
         var out: [Ask] = []
         var lastSaid: Int?
         func close() {
             defer { lastSaid = nil }
             guard let i = lastSaid, case .assistant(let t) = items[i].kind else { return }
             for (n, q) in questions(items[i].id, t, turns.indices.contains(i) ? turns[i] : nil).enumerated() {
-                out.append(Ask(id: "\(items[i].id)?\(n)", kind: .question, item: items[i].id, worker: q.worker, text: q.text))
+                out.append(Ask(id: "\(items[i].id)?\(n)", kind: .question, item: items[i].id, worker: q.worker, text: q.text, guessed: q.guessed))
             }
             // (Now, not at the end: once the latest is answered, so are those it stood for.)
             out = latest(out)
@@ -497,17 +527,21 @@ enum ChatWorkers {
     }
 
     /// Asked again in a later reply, in much the same words: the latest stands for them all. (Two in one reply are two.)
+    /// It stays whose it was when the latest asking doesn't name anyone.
     private static func latest(_ asks: [Ask]) -> [Ask] {
         guard asks.count > 1 else { return asks }
+        var asks = asks
         let words = asks.map { contentWords($0.text) }
         return asks.indices.filter { i in
-            !asks.indices.contains { j in
+            guard let by = asks.indices.first(where: { j in
                 guard j > i, asks[i].kind == .question, asks[j].kind == .question, asks[i].item != asks[j].item,
-                      asks[i].worker == asks[j].worker || asks[i].worker == nil || asks[j].worker == nil else { return false }
-                if words[i] == words[j] { return true }
+                      asks[i].worker == asks[j].worker || asks[i].worker == nil || asks[j].worker == nil || asks[i].guessed || asks[j].guessed else { return false }
+                if words[i] == words[j], asks[i].worker == asks[j].worker || words[i].count >= 3 { return true }
                 let both = words[i].intersection(words[j]).count
                 return both >= 3 && Double(both) >= 0.6 * Double(min(words[i].count, words[j].count))
-            }
+            }) else { return true }
+            if asks[by].worker == nil || asks[by].guessed, let w = asks[i].worker { (asks[by].worker, asks[by].guessed) = (w, asks[i].guessed) }
+            return false
         }.map { asks[$0] }
     }
 
@@ -586,11 +620,11 @@ final class ChatWorkerReader {
     private var names = WorkerNames([])
     private var said: [String: [String]] = [:]
     private var about: [String: [String]] = [:]
-    private var questions: [String: [(text: String, worker: String?)]] = [:]
+    private var questions: [String: [(text: String, worker: String?, guessed: Bool)]] = [:]
     private var spokenTo: [String: String?] = [:]
     private var parts: [String: (turn: String?, size: Int, about: [String])] = [:]
 
-    private func asked(_ id: String, _ text: String, _ turn: String?) -> [(text: String, worker: String?)] {
+    private func asked(_ id: String, _ text: String, _ turn: String?) -> [(text: String, worker: String?, guessed: Bool)] {
         if let q = questions[id] { return q }
         let q = ChatWorkers.questions(in: text, names: names, turn: turn)
         questions[id] = q

@@ -119,6 +119,15 @@ extension ChatWorkers {
                     "Want me to let it push its own branch, `solanum/chat-win`, so they can run?") == 1
               && again("Shall I go on?", "Shall I go on?") == 1 && again("OK to delete the old screen?", "OK to delete the old branch?") == 2
               && again("fix-login: Shall I merge its branch into main now?", "csv-export: Shall I merge its branch into main now?") == 2)
+        // A reply that goes through several workers, then asks with no name: by its words, not whoever reported last; and asked
+        // again after another's report, it's still the one question.
+        let zoom = "fix-login: the zoom fix holds in every run.\n\ncsv-export: the menu is waiting for its tests.\n\n**Is it OK to commit the zoom fix, without pushing, "
+        let report = { (n: String) in ChatItem.Kind.solanum("[Solanum] A worker finished:\n\n\(n) finished its turn (6 min).\nIts last message:\n> Done.") }
+        let askedOnce = [item("s", report("csv-export")), item("a", .assistant(zoom + "once those failures are explained?**"))]
+        check("needs you: whose a question naming nobody is", waits(askedOnce) == ["fix-login|Is it OK to commit the zoom fix, without pushing, once those failures are explained?"], "\(waits(askedOnce))")
+        let silent = "csv-export: no change.\n\nfix-login: still running.\n\n**Is it OK to commit the zoom fix, without pushing, if these runs are clean?**"
+        check("needs you: asked again after another's report, once", waits(askedOnce + [item("t", report("csv-export")), item("b", .assistant(silent))]) == ["fix-login|Is it OK to commit the zoom fix, without pushing, if these runs are clean?"],
+              "\(waits(askedOnce + [item("t", report("csv-export")), item("b", .assistant(silent))]))")
         let mid = [item("u", .user("go")), item("a", .assistant("Is it the parser? Let me look.")), item("t", .tools([])), item("b", .assistant("Shall I fix it?"))]
         check("needs you: not what it says on its way, nor before it stops", waits(mid, busy: true) == [] && waits(mid) == ["-|Shall I fix it?"], "\(waits(mid))")
         let asks = waiting(chat, names: names, turns: turns, busy: false)

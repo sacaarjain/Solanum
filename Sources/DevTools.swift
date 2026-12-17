@@ -70,7 +70,7 @@ enum SelfTest {
             let s = a.text?.string ?? ""
             check("chat threads: a block that opens with a worker's name gets its chip", a.worker == "fix-login" && a.tagged && s == "\u{00A0}fix-login Should it? csv-export too.", s)
             check("chat threads: other names are colored", a.text.map { $0.attribute(.foregroundColor, at: ($0.string as NSString).range(of: "csv-export").location, effectiveRange: nil) as? NSColor } == look.colors["csv-export"]?.text)
-            check("chat threads: a block that names nobody is its turn's", plain.worker == "csv-export" && !plain.tagged && plain.text?.string == "Nothing named.")
+            check("chat threads: a block that names nobody, after another worker's, is nobody's (not its turn's)", plain.worker == nil && !plain.tagged && plain.text?.string == "Nothing named.")
             t.start()
             check("chat threads: gone through once, and kept", t.next(.paragraph, nil).text === a.text)
             if let x = a.text {
@@ -2869,6 +2869,7 @@ enum SnapshotHelper {
                         for p in v.sendingNow { out += "  sending: \(p.text)\n" }
                         for p in v.queuedNow { out += "  queued: \(p.text)\n" }
                         if let q = v.question { out += "  asks: \(q)\n" }
+                        for a in v.threads.asks { out += "  needs you: \(a.worker ?? "-"): \(a.text)\n" }
                         FileHandle.standardError.write(out.data(using: .utf8)!)
                     }
                     if action == "chat-send", let v = c.activeTab?.focusedPane.chat?.view { v.submit() }
