@@ -158,6 +158,12 @@ extension Terminal {
     private static let selectedOption = try? NSRegularExpression(pattern: #"^\s*[❯›●▶>]\s*\d+[.)]\s+\S"#)
     private static let option = try? NSRegularExpression(pattern: #"^\s*([❯›●▶>]\s*)?\d+[.)]\s+\S"#)
 
+    /// A row of an agent's box, to type in: its "❯" or "›" first on the row (or after an older box's side), empty or not.
+    private static func isBox(_ row: String) -> Bool {
+        let t = row.drop { $0 == "│" }.prefix(3)
+        return row.first == "❯" || row.first == "›" || row.first == "│" && t.contains { $0 == "❯" || $0 == ">" }
+    }
+
     /// What the agent drawing this screen is doing. Only its live UI at the bottom of what's drawn is read:
     /// words like "Enter to select" also turn up in transcripts, so the checks look for the UI's shapes
     /// (a menu with a highlighted numbered option, a spinner line with a timer) rather than phrases.
@@ -182,8 +188,12 @@ extension Terminal {
         // answer it said under it ("Esc to cancel", "Enter to select", an option "… (esc)"). A numbered list in a
         // message or a reply ("❯ 1. …" in the box, "● 1. …") has no such hint.
         for (i, l) in lines.enumerated() where matches(Self.selectedOption, l) {
+            // Its box is there under it: a menu takes the box's place, so this is a message of yours that's a list ("1. Yes",
+            // "2. No"), which shows with the same mark in front.
+            if lines[(i + 1)...].contains(where: { Self.isBox($0) && !matches(Self.selectedOption, $0) }) { continue }
             let near = lines[max(0, i - 6)..<min(lines.count, i + 7)]
-            let below = lines[i..<min(lines.count, i + 12)].map { $0.lowercased() }
+            // (What stops it while it works isn't a menu's key.)
+            let below = lines[i..<min(lines.count, i + 12)].map { $0.lowercased() }.filter { !$0.contains("esc to interrupt") }
             let keys = below.contains { $0.contains("esc") || $0.contains("enter to") || $0.contains("to navigate") || $0.contains("to select") }
             if keys, near.filter({ matches(Self.option, $0) }).count >= 2 { return .waiting }
         }

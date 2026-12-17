@@ -1298,6 +1298,23 @@ enum CoreSelfTest {
             let worker = ChatLog(isWorker: true)
             worker.feed(Data((#"{"type":"user","uuid":"b","message":{"content":"You're \"docs\"…"}}"# + "\n" + #"{"type":"user","uuid":"c","message":{"content":"More."}}"# + "\n").utf8))
             check("chat: a worker's brief", worker.items.map(\.kind) == [.brief("You're \"docs\"…"), .user("More.")])
+            // A message of yours that's a numbered list, with the agent at work on it or done: not a menu to answer.
+            do {
+                func state(_ rows: [String]) -> AgentStatus {
+                    let (t, _) = make(100, 30)
+                    feed(t, rows.joined(separator: "\r\n"))
+                    return t.agentScreenStatus()
+                }
+                let across = String(repeating: "─", count: 60), replied = ["❯ 1. Yes", "  2. yes", "  3. yes", ""]
+                let claudeBox = [across, "❯ ", across, "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt"]
+                check("agent status: your numbered reply isn't a menu", state(replied + ["✻ Thinking… (5s · esc to interrupt)", ""] + claudeBox) == .working
+                      && state(replied + ["⏺ Done.", ""] + claudeBox) == .done && state(["❯ 1. press esc", "  2. enter to send", ""] + [across, "❯ ", across, "  ? for shortcuts"]) == .done
+                      && state(["› 1. Yes", "  2. yes", "", "• Working (3s • esc to interrupt)", "", "› Ask Codex to do anything", "", "  gpt-5.5-codex default"]) == .working,
+                      "\(state(replied + ["✻ Thinking… (5s · esc to interrupt)", ""] + claudeBox)) \(state(replied + ["⏺ Done.", ""] + claudeBox))")
+                check("agent status: a menu after one is", state(replied + [across, " Bash command", "", "   git push", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", " Esc to cancel"]) == .waiting
+                      && state(["› 1. Yes", "  2. yes", "", "  Would you like to run the following command?", "", "› 1. Yes, proceed (y)", "  2. No (esc)", "", "  Press enter to confirm or esc to cancel"]) == .waiting
+                      && state([across, " ☐ Color", "", "Which color?", "", "❯ 1. Blue", "  2. Green", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"]) == .waiting, "")
+            }
             ChatText.selfTest { check($0, $1, $2) }
             ChatWorkers.selfTest { check($0, $1, $2) }
             ChatFocus.selfTest { check($0, $1, $2) }
