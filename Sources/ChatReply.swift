@@ -51,20 +51,31 @@ extension ChatCanvas {
             replyButton("reply.message", replyRect(s)) { [weak self] in self?.chat?.reply(s.text, worker: s.worker) }
         }
         if !selecting, let end = selectionEnd {
-            let w = Self.replyWidth, top = enclosingScrollView?.contentView.bounds.minY ?? 0
+            let w = Self.replyWidth + Self.replyKeyWidth, top = enclosingScrollView?.contentView.bounds.minY ?? 0
             let x = min(max(8, end.maxX - w + 10), bounds.width - w - 8)
             // Above the line, or under it at the very top.
             let y = end.minY - 29 < top ? end.maxY + 5 : end.minY - 29
-            replyButton("reply.selection", NSRect(x: x, y: y, width: w, height: 24)) { [weak self] in self?.replyToSelection() }
+            replyButton("reply.selection", NSRect(x: x, y: y, width: w, height: 24), key: "⌃R") { [weak self] in self?.replyToSelection() }
         }
     }
 
-    private func replyButton(_ id: String, _ r: NSRect, _ action: @escaping () -> Void) {
+    private func replyButton(_ id: String, _ r: NSRect, key: String? = nil, _ action: @escaping () -> Void) {
         fill(r, th.background.mix(th.foreground, hover == id ? 0.24 : 0.15).withAlphaComponent(1), radius: 8)
         stroke(r, th.foreground.withAlphaComponent(0.2), radius: 8)
         symbol("arrow.uturn.backward", NSRect(x: r.minX + 9, y: r.minY, width: 14, height: r.height), th.foreground, size: 10.5, weight: .semibold)
         text("Reply", Self.replyFont, th.foreground, x: r.minX + 27, y: r.minY + (r.height - 16) / 2, width: r.width - 29)
+        if let key { text(key, Self.replyKeyFont, th.foreground.withAlphaComponent(0.55), x: r.maxX - Self.replyKeyWidth - 3, y: r.minY + (r.height - 15) / 2, width: Self.replyKeyWidth) }
         hit(r, id, action)
+    }
+
+    private static let replyKeyFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+    private static let replyKeyWidth = PageCanvas.textWidth("⌃R", replyKeyFont) + 7
+
+    /// ⌃R with text picked in the conversation: Reply to it, as its button does. Whether it was that.
+    func replyKey(_ e: NSEvent) -> Bool {
+        guard e.modifierFlags.intersection([.shift, .command, .option, .control]) == .control, e.charactersIgnoringModifiers?.lowercased() == "r", selectedText != nil else { return false }
+        replyToSelection()
+        return true
     }
 
     func replyToSelection() {

@@ -1424,14 +1424,24 @@ final class ChatView: NSView, NSTextViewDelegate {
         if question != canvas.question || busy != canvas.busy || side != canvas.side {
             // A new question comes into view, and so does a side question's answer.
             let atBottom = canvas.isNearBottom || (question != nil && canvas.question == nil) || (side != nil && canvas.side == nil)
+            // A side question's answer, come whole: from its top, when it's longer than the view.
+            let answered = atBottom && side != nil && side?.loading == false && side?.exchanges.last?.asking == false
+                && (canvas.side?.loading == true || canvas.side?.exchanges.last?.asking != false)
             canvas.side = side
             canvas.question = question
             canvas.busy = busy
             canvas.resize(stickToBottom: atBottom)
+            if answered {
+                canvas.display()
+                canvas.showSideTop()
+            }
             needsDisplay = true
             bar.needsDisplay = true
         }
     }
+
+    /// The side question's panel as it's read (sideQuestion).
+    var sideReading: SideReading?
 
     /// The box's text with its pictures, as pieces to paste: each picture where its "[Image #N]" is (those without
     /// one first), the text between them.
@@ -1603,6 +1613,11 @@ final class ChatInputView: NSTextView {
             default: break
             }
         }
+        // ⌃R with text picked in the conversation: Reply to it, as its button does.
+        if chat?.canvas.replyKey(e) == true { return }
+        // Side questions: ← and → in an empty box go between them.
+        if mods.intersection([.shift, .command, .option, .control]).isEmpty, string.isEmpty, e.keyCode == 123 || e.keyCode == 124,
+           chat?.canvas.side != nil, chat?.pageSide(e.keyCode == 123 ? -1 : 1) == true { return }
         // Claude's question in the conversation: its option's number, typed in an empty box, answers it.
         if mods.intersection([.shift, .command, .option, .control]).isEmpty, string.isEmpty, let c = chat?.controller,
            let key = e.charactersIgnoringModifiers, key.count == 1, Int(key) != nil,
@@ -1795,7 +1810,10 @@ final class ChatCanvas: PageCanvas {
     }
     var busy: String? { didSet { if busy == nil { spinnerView.isHidden = true } } }
     /// A side question's panel on Claude Code's screen, as a card at the end (ChatStop.swift).
-    var side: ChatSide?
+    var side: ChatSide? { didSet { if side?.exchanges.count != oldValue?.exchanges.count { sideAt = nil } } }
+    /// Which of the side questions shows (nil: the last), and where its card was drawn.
+    var sideAt: Int?
+    var sideTop: CGFloat?
     /// Turning by the busy line while there is one.
     private let spinnerView = ChatSpinner()
     /// Where the conversation starts: under what's over the pane's top right (the pills).
@@ -2306,6 +2324,7 @@ final class ChatCanvas: PageCanvas {
             if anchor == nil { selectTurn(nil) }
             return clearSelection()
         }
+        if replyKey(e) { return }
         clearSelection()
         chat?.controller?.focusInput()
         chat?.input.keyDown(with: e)
@@ -2317,7 +2336,7 @@ final class ChatCanvas: PageCanvas {
         if id.hasPrefix("notice.") { return "What Solanum told Claude about the tab" }
         if id.hasPrefix("call.") { return "Show what it returned" }
         if id.hasPrefix("answer.") { return question?.options.first { "answer." + $0.key == id }?.label }
-        if id.hasPrefix("reply.") { return "Quote it in your message" }
+        if id.hasPrefix("reply.") { return "Quote it in your message" + (id == "reply.selection" ? " (⌃R)" : "") }
         if id.hasPrefix("undo.") { return "Stop these workers (you're asked what to do with any work they've done)" }
         if id.hasPrefix("thread.") { return "Go to the worker's tab" }
         return nil
