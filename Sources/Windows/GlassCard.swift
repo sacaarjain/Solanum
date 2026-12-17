@@ -15,18 +15,20 @@ enum GlassCard {
         let c = canvas.raw, dark = TerminalPalette.isDark, card: [Float] = [r.x, r.y, r.width, r.height, radius * s]
         // The glass first: it blurs what's been drawn, which the dimming and the shadow would darken. Where it can't blur,
         // it's the wash's color, solid.
-        lastFrost = sol_canvas_frost_rounded(c, r.x, r.y, r.width, r.height, radius * s, 30 * s, TerminalPalette.background, wash)
+        lastFrost = sol_canvas_frost_rounded(c, r.x, r.y, r.width, r.height, radius * s, 40 * s, tint, covers)
         func around(_ outer: [Float], _ alpha: Float) {
             outer.withUnsafeBufferPointer { o in card.withUnsafeBufferPointer { sol_canvas_fill_around(c, o.baseAddress!, $0.baseAddress!, 0x000000, alpha) } }
         }
         if dims { around([0, 0, width, height, 0], dark ? 0.45 : 0.22) }
         for (grow, alpha) in [(Float(26), Float(0.035)), (19, 0.045), (13, 0.055), (8, 0.065), (4, 0.075)] {
             let g = grow * s
-            around([r.x - g, r.y - g + 10 * s, r.width + g * 2, r.height + g * 2, radius * s + g], alpha)
+            around([r.x - g, r.y - g + 10 * s, r.width + g * 2, r.height + g * 2, radius * s + g], dims ? alpha : alpha * 0.6)
         }
         sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, radius * s, TerminalPalette.foreground, dark ? 0.16 : 0.18, 1)
     }
 
-    /// How much of what's behind the theme's background covers.
-    static let wash: Float = 0.55
+    /// The Mac's wash is the theme's background at 0.55 over the system's own glass, which is a grey (near white in a light
+    /// theme) over the blur already. The two as one color, and how much of what's behind it covers.
+    static var tint: UInt32 { TerminalPalette.mix(0xFFFFFF, TerminalPalette.background, TerminalPalette.isDark ? 0.055 : 0.3) }
+    static let covers: Float = 0.77
 }

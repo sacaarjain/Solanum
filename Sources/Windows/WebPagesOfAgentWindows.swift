@@ -16,8 +16,10 @@ extension WebPagesPanel {
 
     /// What names the agent's page: its title, and where it is.
     var agentPlace: (title: String?, url: URL?) {
-        let w = agentWeb, at = w.flatMap { $0.url.isEmpty || $0.url == "about:blank" ? nil : URL(string: $0.url) }
-        return (w?.title, at ?? WebPagesStore.site(agentUse?.site)?.address)
+        guard let use = agentUse else { return (nil, nil) }
+        // (With a notice in its place, the page has the browser's error page's title: not one to go by.)
+        let at = siteID == use.site ? shownAddress : agentWeb?.url
+        return (siteID == use.site && state != .page ? nil : agentWeb?.title, at.flatMap { URL(string: $0) } ?? WebPagesStore.site(use.site)?.address)
     }
 
     /// The agent's pages' bars say its other pages too: drawn again as one loads, opens or closes.

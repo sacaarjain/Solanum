@@ -87,6 +87,8 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         return tell("tabs \(window.panes.map(\.tabTitle)) old=\(window.agentRail.statuses["oldWorktrees"] ?? "-")")
             && window.agentRail.statuses["oldWorktrees"] != nil && snapshot("agents-empty")
     })
+    step("palette: the command palette", { key(0x50, ctrl: true, shift: true) }, done: { window.isPaletteOpen && snapshot("palette") })
+    step("(Esc)", { key(Win.VK_ESCAPE) }, done: { !window.isPaletteOpen })
     step("new-project: its sheet", {
         ProjectSheetsWindows.startProjectForTest = { _ in }
         if let r = window.agentRail.testRect("new") { window.click(r) }
@@ -158,6 +160,23 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         key(Win.VK_ESCAPE)
         ProjectSheetsWindows.startWorkerForTest = nil
     }, done: { window.sheet == nil })
+
+    // Whose files: the Lead's folder, which w2 and w3 share, then w1's worktree picked.
+    var files: FilesTabs { window.leftFiles }
+    step("files-tabs: a tab for the Lead and one for w1", { window.setSidebarMode(.files) }, done: {
+        window.redrawNowForTest()
+        return tell("files \(files.places.map(\.name)) of \(files.current ?? -1) \(files.places.first?.about ?? "-")")
+            && files.places.map(\.name).prefix(2) == ["Lead", "w1"] && files.places[0].shares.count == 2 && files.current == 0 && window.sidebarSideForTest(after: 0) == 0
+            && window.leftEntry(named: "notes.txt") != nil && snapshot("files-tabs")
+    })
+    step("files-picked: w1's, with the folder path and the branch", { if let r = files.testRect("place.1") { window.click(r) } }, done: {
+        window.redrawNowForTest()
+        return files.current == 1 && !files.isGliding && window.statusBranchForTest == "solanum/w1" && window.leftEntry(named: "Login.swift") != nil && snapshot("files-picked")
+    })
+    step("(back to the Lead's, on Agents)", {
+        if let r = files.testRect("place.0") { window.click(r) }
+        window.setSidebarMode(.agents)
+    }, done: { window.leftPicked == nil && files.current == 0 })
 
     // Its rows: w1's context from its status line, a tab the Lead opened and lit, and a page it opened.
     // (On w1's own screen once it's shown and sized, as the Mac's pane-feed puts it.)
@@ -258,6 +277,24 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
         key(Win.VK_ESCAPE)
         if let lead, let e = lead.editors.first(where: { $0.panel is WebPagesPanel }) { window.closeEditor(e.panel, in: lead) }
     }, done: { window.sheet == nil && web == nil })
+
+    // A page an agent opened, the first of its three.
+    var agentPages: [TerminalPane] { lead.map { l in Projects.pages(of: l).map(\.tab) } ?? [] }
+    step("web-agent: an agent's page, with its other two beside it", {
+        replies = []
+        for page in ["orders", "login", "reports"] { call("open_page", ["url": "http://127.0.0.1:41029/" + page, "wait": false], for: lead) }
+    }, done: {
+        guard replies.count == 3, agentPages.count == 3 else { return false }
+        if window.activePane !== agentPages[0] { select(agentPages[0]) }
+        window.redrawNowForTest()
+        let page = Projects.webPanel(in: agentPages[0])
+        return tell("page \(page.map { "\($0.state)" } ?? "-") parts \(page?.parts.map(\.id) ?? [])") && page?.state == .unreachable
+            && page?.parts.contains { $0.id == "agent:2" } == true && snapshot("web-agent")
+    })
+    step("(they close)", {
+        for t in agentPages { if let i = index(t) { window.closeTab(i) } }
+        select(lead)
+    }, done: { agentPages.isEmpty && window.activePane === lead })
 
     // The chat: Core's sample transcript, Claude Code's status line and footer, a picture in the box; its question; and
     // over a theme's picture.

@@ -17,7 +17,7 @@ app="${SOLANUM_APP:-$root/build/Solanum.app/Contents/MacOS/Solanum}"
 work="${PARITY_WORK:-${TMPDIR:-/tmp}/solanum-parity}"
 windows="${1:-}"
 out="${2:-$work/side-by-side}"
-all="agents-empty agents-project agents-rows pill-folded pill-open edge-folded edge-open review chat chat-question chat-picture chat-workers chat-workers-top chat-needs chat-reply chat-filter chat-filter-one chat-filter-many chat-filter-narrow chat-filter-needs web web-add new-project new-worker clean-up split webpages-tab webpages-menu webpages-many webpages-empty webpages-popover webpages-tile-menu webpages-strip-150 webpages-statusbar"
+all="agents-empty agents-project agents-rows pill-folded pill-open edge-folded edge-open review chat chat-question chat-picture chat-workers chat-workers-top chat-needs chat-reply chat-filter chat-filter-one chat-filter-many chat-filter-narrow chat-filter-needs files-tabs files-picked palette web web-add web-agent new-project new-worker clean-up split webpages-tab webpages-menu webpages-many webpages-empty webpages-popover webpages-tile-menu webpages-strip-150 webpages-statusbar"
 
 # Puts each scene's Mac snapshot (from this run, or the last one) beside Windows'.
 compose() {
@@ -146,7 +146,17 @@ scene() {
     chat-filter-many) chat=true delay=9 workers=8; actions="chat-transcript:$here/chat-workers.jsonl,sleep:1.5,chat-filter-scroll:middle" ;;
     chat-filter-narrow) chat=true delay=9 workers=8; actions="window-size:640:631,chat-transcript:$here/chat-workers.jsonl,sleep:1.5,chat-focus:csv-export" ;;
     chat-filter-needs) chat=true delay=9 workers=3; actions="chat-transcript:$here/chat-workers.jsonl,sleep:1.5,chat-focus:fix-login,chat-press:need.toggle" ;;
+    # Whose files the Files side shows: the Lead's (w1 in a worktree, w2 and w3 in the Lead's folder), and w1's picked.
+    files-tabs) project=1; actions="$project_states" ;;
+    files-picked) project=1 delay=9; actions="$project_states,sleep:2,files-of:w1" ;;
+    palette) side=agents; actions="palette" ;;
     web) actions="ext-page:web-pages,web-open:Docs" ;;
+    # A page an agent opened, the first of its three.
+    web-agent)
+      delay=10; sites="$docs_closed"
+      for page in orders login reports; do actions="$actions,tool:open_page:{\"url\":\"http://127.0.0.1:41029/$page\"|\"wait\":false}"; done
+      actions="${actions#,},sleep:2,select-tab:3"
+      ;;
     web-add) actions="ext-page:web-pages,web-sheet" ;;
     new-project) side=agents; actions="new-project-sheet" ;;
     new-worker) side=agents project=1; actions="$project_states,add-worker-sheet" ;;

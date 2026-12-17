@@ -5751,8 +5751,8 @@ final class TerminalWindow {
     /// `question` for the Claude Code in `pane`: into its message box, not sent, or on the clipboard (with a card saying so)
     /// while that isn't there. With none running, one's started in its terminal, or, when that's busy, in a new tab.
     func askClaude(_ question: String, in pane: TerminalPane) {
-        if Projects.runsClaude(pane) {
-            guard pane.agent?.status != .waiting, pane.hasMessageBox else { return pane.chatPasteFailed(question) }
+        if let agent = pane.agentShown, agent.kind == .claude, agent.status != .failed {
+            guard agent.status != .waiting, pane.hasMessageBox else { return pane.chatPasteFailed(question) }
             return pane.putInMessageBox(question)
         }
         if !pane.showsTerminal, !pane.editors.isEmpty { toggleTerminal(in: pane) }
@@ -6488,6 +6488,11 @@ final class TerminalWindow {
 
     /// As they show: with Alt held, the alternates.
     var menuTitles: [String] { menu.map { m in m.items.indices.map { m.title($0) } } ?? [] }
+
+    /// For tests: picks the open dropdown's item of that name.
+    func pickMenuForTest(_ title: String) {
+        if let i = menuTitles.firstIndex(of: title) { pickMenuItem(i) }
+    }
 
     /// The keys each item shows at its right.
     var menuShortcuts: [String: String] {
