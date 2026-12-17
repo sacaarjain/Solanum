@@ -18,6 +18,8 @@ extension ChatCanvas {
     }
 
     private static let replyFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+    /// A message's button fits in the gap over it, so its words are smaller.
+    private static let smallReplyFont = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
     private static var replyWidth: CGFloat { PageCanvas.textWidth("Reply", replyFont) + 38 }
 
     /// The one worker the runs from `first` on are about.
@@ -26,9 +28,11 @@ extension ChatCanvas {
         return w
     }
 
-    /// The Reply button of a message under the pointer: over its top right, mostly in the gap above it.
+    /// The Reply button of a message under the pointer: at its right, in the gap above it, clear of its first line's end and
+    /// of the last words before it.
     private func replyRect(_ s: ReplySpot) -> NSRect {
-        NSRect(x: s.rect.maxX - Self.replyWidth, y: s.rect.minY - 17, width: Self.replyWidth, height: 22)
+        let w = PageCanvas.textWidth("Reply", Self.smallReplyFont) + 32
+        return NSRect(x: s.rect.maxX - w, y: s.rect.minY - 17.5, width: w, height: 17)
     }
 
     /// The pointer moved: whose message it's over, with only the button's place drawn again when that changes.
@@ -48,7 +52,7 @@ extension ChatCanvas {
     func drawReplies() {
         guard !measuring else { return }
         if let s = hoveredReply.flatMap({ h in replySpots.first { $0.id == h.id } }) {
-            replyButton("reply.message", replyRect(s)) { [weak self] in self?.chat?.reply(s.text, worker: s.worker) }
+            replyButton("reply.message", replyRect(s), small: true) { [weak self] in self?.chat?.reply(s.text, worker: s.worker) }
         }
         if !selecting, let end = selectionEnd {
             let w = Self.replyWidth, top = enclosingScrollView?.contentView.bounds.minY ?? 0
@@ -59,11 +63,11 @@ extension ChatCanvas {
         }
     }
 
-    private func replyButton(_ id: String, _ r: NSRect, _ action: @escaping () -> Void) {
+    private func replyButton(_ id: String, _ r: NSRect, small: Bool = false, _ action: @escaping () -> Void) {
         fill(r, th.background.mix(th.foreground, hover == id ? 0.24 : 0.15).withAlphaComponent(1), radius: 8)
         stroke(r, th.foreground.withAlphaComponent(0.2), radius: 8)
-        symbol("arrow.uturn.backward", NSRect(x: r.minX + 9, y: r.minY, width: 14, height: r.height), th.foreground, size: 10.5, weight: .semibold)
-        text("Reply", Self.replyFont, th.foreground, x: r.minX + 27, y: r.minY + (r.height - 16) / 2, width: r.width - 29)
+        symbol("arrow.uturn.backward", NSRect(x: r.minX + (small ? 7 : 9), y: r.minY, width: 14, height: r.height), th.foreground, size: small ? 9.5 : 10.5, weight: .semibold)
+        text("Reply", small ? Self.smallReplyFont : Self.replyFont, th.foreground, x: r.minX + (small ? 23 : 27), y: r.minY + (r.height - (small ? 14 : 16)) / 2, width: r.width - (small ? 24 : 29))
         hit(r, id, action)
     }
 
@@ -78,6 +82,8 @@ extension ChatCanvas {
     struct BubblePart {
         let text: NSAttributedString
         let quoted: Bool
+        /// It opens with a worker's pill: sent to that one.
+        let tagged: Bool
         let worker: String?
         let bar: NSColor
         /// How wide it'd be on one line.
@@ -89,17 +95,24 @@ extension ChatCanvas {
         func gap(after before: BubblePart?) -> CGFloat { before == nil ? 0 : quoted ? 10 : 4 }
     }
 
-    /// A message's quotes and words; nil when it quotes nothing. `shade`: greyed, on its way.
+    /// A message's quotes and words; nil when it quotes nothing and isn't sent to a worker. `shade`: greyed, on its way.
     func bubbleParts(_ t: String, font: NSFont, shade: CGFloat) -> [BubblePart]? {
-        guard t.hasPrefix(">") || t.contains("\n>") else { return nil }
+        guard t.hasPrefix(">") || t.contains("\n>") || ChatFocus.address(t, names: look.names) != nil else { return nil }
         if shade == 1, let p = quotedBubbles[t] { return p }
         let parts = ChatQuotes.parts(t, names: look.names)
-        guard parts.contains(where: \.quoted) else { return nil }
+        guard parts.contains(where: { $0.quoted || ChatFocus.address($0.text, names: look.names) != nil }) else { return nil }
         let out = parts.map { p -> BubblePart in
             let color = (p.quoted ? th.dimText : th.foreground)
-            var a = MarkdownLite.inline(p.text, font: font, color: color.withAlphaComponent(color.alphaComponent * shade))
+            let to = p.quoted ? nil : ChatFocus.address(p.text, names: look.names)
+            var a = MarkdownLite.inline(to?.rest ?? p.text, font: font, color: color.withAlphaComponent(color.alphaComponent * shade))
+            if let to, let c = look.colors[to.name] {
+                let whole = NSMutableAttributedString(attributedString: ChatThreadText.chip(to.name, (c.color.withAlphaComponent(shade), c.text.withAlphaComponent(shade)), gone: look.gone[to.name] != nil,
+                                                                                          like: a.length > 0 ? a.attribute(.paragraphStyle, at: 0, effectiveRange: nil) : nil))
+                whole.append(a)
+                a = whole
+            }
             if p.quoted { a = look.colored(a, colons: true) }
-            return BubblePart(text: a, quoted: p.quoted, worker: p.worker, bar: quoteBar(p.worker).withAlphaComponent(shade), width: ceil(a.size().width))
+            return BubblePart(text: a, quoted: p.quoted, tagged: to != nil, worker: to?.name ?? p.worker, bar: quoteBar(p.worker).withAlphaComponent(shade), width: ceil(a.size().width))
         }
         if shade == 1 {
             if quotedBubbles.count > 500 { quotedBubbles = [:] }

@@ -14,6 +14,8 @@ extension NSAttributedString.Key {
     static let workerGone = NSAttributedString.Key("solanum.workerGone")
     /// All that stands for "fix-login: " where a block opens with its chip: the worker's name.
     static let workerTag = NSAttributedString.Key("solanum.workerTag")
+    /// A worker's name in its color: a click on it shows only what's about that worker.
+    static let workerName = NSAttributedString.Key("solanum.workerName")
 }
 
 /// The workers' names and colors a chat's drawn with.
@@ -40,7 +42,9 @@ struct ChatThreadLook {
         for m in mentions {
             guard let c = colors[m.name]?.text, pieces.indices.contains(m.piece) else { continue }
             let p = pieces[m.piece], n = NSRange(m.range, in: p.piece.text)
-            mark(NSRange(location: p.at + n.location, length: n.length), c, in: a)
+            let r = NSRange(location: p.at + n.location, length: n.length)
+            mark(r, c, in: a)
+            if r.length > 0, NSMaxRange(r) <= a.length { a.addAttribute(.workerName, value: m.name, range: r) }
         }
     }
 
@@ -87,6 +91,8 @@ struct ChatThreadLook {
 final class ChatThreadText {
     struct Block {
         var worker: String?
+        /// Every worker it's about, for showing only one's (ChatFocus).
+        var about: [String] = []
         /// The block's text with names colored, and the chip it opens with.
         var text: NSAttributedString?
         /// It opens with a chip.
@@ -101,7 +107,9 @@ final class ChatThreadText {
     private let look: ChatThreadLook
     private var walk: WorkerBlocks
     private var blocks: [Block] = []
-    private var at = 0
+    private(set) var at = 0
+    /// How many blocks the last drawing showed, and left out as about others.
+    var shown = 0, left = 0
 
     init(_ source: String, turn: String?, isMessage: Bool, look: ChatThreadLook) {
         self.source = source
@@ -112,13 +120,17 @@ final class ChatThreadText {
     }
 
     /// From its first block again.
-    func start() { at = 0 }
+    func start() {
+        at = 0
+        shown = 0
+        left = 0
+    }
 
     func next(_ kind: WorkerBlocks.Kind, _ a: NSAttributedString? = nil) -> Block {
         take {
-            guard let a else { return Block(worker: walk.next(kind, []).worker) }
+            guard let a else { let b = walk.next(kind, []); return Block(worker: b.worker, about: b.about) }
             let pieces = ChatThreadLook.pieces(a), b = walk.next(kind, pieces.map(\.piece))
-            guard !b.mentions.isEmpty else { return Block(worker: b.worker, text: a) }
+            guard !b.mentions.isEmpty else { return Block(worker: b.worker, about: b.about, text: a) }
             let out = NSMutableAttributedString(attributedString: a)
             look.color(b.mentions, in: out, pieces: pieces)
             var tagged = false
@@ -128,7 +140,7 @@ final class ChatThreadText {
                 out.replaceCharacters(in: NSRange(location: 0, length: rest), with: chip)
                 tagged = true
             }
-            return Block(worker: b.worker, text: out, tagged: tagged)
+            return Block(worker: b.worker, about: b.about, text: out, tagged: tagged)
         }
     }
 
@@ -137,7 +149,7 @@ final class ChatThreadText {
         take {
             let cells = rows.flatMap { $0 }
             let found = walk.next(.other, cells.map { WorkerNames.Piece(text: $0, strong: $0.contains("`") || $0.contains("**")) })
-            guard !found.mentions.isEmpty else { return Block(worker: found.worker) }
+            guard !found.mentions.isEmpty else { return Block(worker: found.worker, about: found.about) }
             var n = 0
             let styled = MarkdownLite.cells(rows).map { row in
                 row.map { cell -> NSAttributedString in
@@ -149,7 +161,7 @@ final class ChatThreadText {
                     return out
                 }
             }
-            return Block(worker: found.worker, table: MarkdownLite.StyledTable(styled))
+            return Block(worker: found.worker, about: found.about, table: MarkdownLite.StyledTable(styled))
         }
     }
 
@@ -175,7 +187,7 @@ final class ChatThreadText {
 
     /// The name with room around it for its chip, which is drawn behind it (ChatCanvas.drawTag): text like the rest, so it's
     /// laid out, selected and found with it.
-    private static func chip(_ name: String, _ c: (color: NSColor, text: NSColor), gone: Bool, like para: Any?) -> NSAttributedString {
+    static func chip(_ name: String, _ c: (color: NSColor, text: NSColor), gone: Bool, like para: Any?) -> NSAttributedString {
         let space = PageCanvas.textWidth("\u{00A0}", chipFont)
         var base: [NSAttributedString.Key: Any] = [.font: chipFont, .foregroundColor: gone ? WorkerTint.faded(c.text) : c.text, .workerTag: name,
                                                    .paragraphStyle: para ?? NSParagraphStyle.default]
@@ -242,7 +254,9 @@ extension ChatCanvas {
     /// A worker's chip heading its card; its width.
     @discardableResult
     func workerChip(_ name: String, x: CGFloat, y: CGFloat, maxWidth: CGFloat) -> CGFloat {
-        nameChip(name, look.colors[name] ?? (th.dimText, th.foreground), gone: look.gone[name] != nil, small: false, x: x, y: y, maxWidth: maxWidth)
+        let w = nameChip(name, look.colors[name] ?? (th.dimText, th.foreground), gone: look.gone[name] != nil, small: false, x: x, y: y, maxWidth: maxWidth)
+        nameHit(name, NSRect(x: x, y: y, width: w, height: 23))
+        return w
     }
 
     /// The chip behind the name a block opens with, laid out with its text at `r`.
@@ -272,6 +286,14 @@ extension ChatCanvas {
     func label(_ a: NSAttributedString, x: CGFloat, y: CGFloat, width: CGFloat) {
         let r = NSRect(x: x, y: y, width: max(0, width), height: 18)
         if visible(r) { a.draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine]) }
+        // Its names take a click of their own, as far as they show.
+        guard !measuring else { return }
+        a.enumerateAttribute(.workerName, in: NSRange(location: 0, length: a.length)) { name, at, _ in
+            guard let name = name as? String else { return }
+            let from = a.attributedSubstring(from: NSRange(location: 0, length: at.location)).size().width
+            guard from < r.width else { return }
+            nameHit(name, NSRect(x: r.minX + from, y: r.minY, width: min(a.attributedSubstring(from: at).size().width, r.width - from), height: r.height))
+        }
     }
 }
 

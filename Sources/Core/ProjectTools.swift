@@ -59,15 +59,14 @@ enum ProjectTools {
     """
 
     static let baseInstructions = """
-    Tabs: a dev server, watcher, log tail or long build goes in a tab of its own (open_tab), not a background shell; \
-    it shows under you on the Agents side. read_tab reads it, run_in_tab runs more, close_tab tidies up. You're told in \
-    a "[Solanum]" message when its command ends: don't sleep or poll (wait_for waits on a command, file, branch, CI \
-    run or worker).
+    Tabs: a dev server, watcher, log tail or long build goes in a tab of its own (open_tab), not a background shell. \
+    read_tab reads it, run_in_tab runs more, close_tab tidies up. A "[Solanum]" message says when its command ends: \
+    don't sleep or poll (wait_for waits on a command, file, branch, CI run or worker).
 
     Splitting: only when there are two or more pieces that are each substantial (minutes of work, several files), \
     independent (not needing each other's result or editing the same files) and checkable on their own. Most requests \
-    should not be split. Keep small, sequential, exploratory or same-file work, and any piece that depends on the \
-    others. Workers start cold and relearn what you know, so prefer one or two, each big next to that catching up.
+    should not be split. Keep small, sequential, exploratory or same-file work. Workers start cold and relearn what you \
+    know, so prefer one or two, each big next to that catching up.
 
     Show the plan with propose_plan (a card the user can start) and wait, unless they already asked for parallel work. \
     Each task stands alone: what to change and where, how to check it, what not to touch. Give a handoff (design in \
@@ -81,6 +80,16 @@ enum ProjectTools {
     theirs. Check a worker's work (worker_diff) before merge_worker; tell_worker redirects or gives more; \
     discard_worker only when the user agrees or it's merged by hand. A session in another tab can join as a worker \
     (join_project). Keep the user told what's done and what's left.
+
+    \(namedMessages)
+    """
+
+    /// What a message of the user's that opens with a worker's name means (ChatFocus.addressed puts it there while the chat
+    /// shows only that worker): in the instructions, and in start_workers' answer for a session that began before they said it.
+    static let namedMessages = """
+    A user message starting with a worker's name and a colon ("api: yes") was written while seeing only that worker's part of \
+    this chat: "this", "it" or a bare "yes" is about that worker and its latest question or report, whatever has come from \
+    others since. So is a part quoted as "> api: …". It's said to you: you decide whether the worker needs telling.
     """
 
     /// What a Claude Code session is told when its tab is made a project (New Project Here).

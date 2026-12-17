@@ -163,10 +163,12 @@ struct WorkerBlocks {
         var worker: String?
         var mentions: [WorkerNames.Mention] = []
         var tag: WorkerNames.Tag?
+        /// Every worker it's about, for showing only one's (ChatFocus): whose it is, or the several it's under, and those it names.
+        var about: [String] = []
     }
 
     private enum Owner: Equatable {
-        case unsaid, worker(String), several
+        case unsaid, worker(String), several([String])
     }
 
     let names: WorkerNames
@@ -187,8 +189,9 @@ struct WorkerBlocks {
     mutating func next(_ kind: Kind, _ pieces: [WorkerNames.Piece]) -> Block {
         let found = kind == .code ? [] : names.mentions(in: pieces)
         let tag = names.tag(pieces, mentions: found)
-        let distinct = Set(found.map(\.name))
-        let own: Owner = tag.map { .worker($0.name) } ?? (distinct.count == 1 ? .worker(found[0].name) : distinct.isEmpty ? .unsaid : .several)
+        var distinct: [String] = []
+        for m in found where !distinct.contains(m.name) { distinct.append(m.name) }
+        let own: Owner = tag.map { .worker($0.name) } ?? (distinct.count == 1 ? .worker(found[0].name) : distinct.isEmpty ? .unsaid : .several(distinct))
         var owner = own
         switch kind {
         case .heading(let level):
@@ -211,13 +214,13 @@ struct WorkerBlocks {
             leadIn = kind == .paragraph && end == ":"
         }
         last = owner
-        let worker: String?
+        let worker: String?, about: [String]
         switch owner {
-        case .worker(let n): worker = n
-        case .several: worker = nil
-        case .unsaid: worker = turn
+        case .worker(let n): worker = n; about = [n]
+        case .several(let list): worker = nil; about = list
+        case .unsaid: worker = turn; about = turn.map { [$0] } ?? []
         }
-        return Block(worker: worker, mentions: found, tag: tag)
+        return Block(worker: worker, mentions: found, tag: tag, about: about + distinct.filter { !about.contains($0) })
     }
 
     /// A parsed Markdown block (MarkdownDoc), as `next` takes it.
@@ -394,13 +397,14 @@ enum ChatWorkers {
 
     /// What in a Lead's chat waits for the user, oldest first. A question counts in the last thing the Lead said before it
     /// stopped (what it says between its tool calls it goes on to answer itself), and is answered by your next message; one
-    /// that quotes some of them (ChatQuotes) answers those alone, and the rest keep waiting. `busy`: the Lead's working, so
+    /// that quotes some of them (ChatQuotes) answers those alone, one to a worker ("fix-login: yes") only that one's, and the
+    /// rest keep waiting. `busy`: the Lead's working, so
     /// the end of its chat isn't the end of its turn. `dismissed`: asks closed by hand.
     static func waiting(_ items: [ChatItem], names: WorkerNames, turns: [String?], busy: Bool, dismissed: Set<String> = []) -> [Ask] {
-        waiting(items, names: names, turns: turns, busy: busy, dismissed: dismissed) { questions(in: $1, names: names, turn: $2) }
+        waiting(items, names: names, turns: turns, spoken: ChatFocus.spoken(items, turns: turns, names: names), busy: busy, dismissed: dismissed) { questions(in: $1, names: names, turn: $2) }
     }
 
-    fileprivate static func waiting(_ items: [ChatItem], names: WorkerNames, turns: [String?], busy: Bool, dismissed: Set<String>,
+    fileprivate static func waiting(_ items: [ChatItem], names: WorkerNames, turns: [String?], spoken: [String?], busy: Bool, dismissed: Set<String>,
                                     questions: (String, String, String?) -> [(text: String, worker: String?)]) -> [Ask] {
         var out: [Ask] = []
         var lastSaid: Int?
@@ -418,7 +422,9 @@ enum ChatWorkers {
             case .user(let t):
                 close()
                 let quotes = ChatQuotes.parts(t, names: names).compactMap { $0.quoted ? $0.words : nil }
-                if quotes.isEmpty { out = [] } else { out.removeAll { a in quotes.contains { ChatQuotes.quotes($0, a.text) } } }
+                if quotes.isEmpty, let to = ChatFocus.address(t, names: names)?.name {
+                    out.removeAll { a in ChatFocus.who(a, names: names, spoken: items.lastIndex { $0.id == a.item }.flatMap { $0 < spoken.count ? spoken[$0] : nil }).contains(to) }
+                } else if quotes.isEmpty { out = [] } else { out.removeAll { a in quotes.contains { ChatQuotes.quotes($0, a.text) } } }
             case .solanum: close()
             case .started, .brief: close(); out = []
             case .plan(let p):
@@ -508,12 +514,18 @@ final class ChatWorkerReader {
         var colors: [String: Int] = [:]
         /// Those that have left the project since.
         var gone: [String: WorkerGone] = [:]
+        /// For showing only what's about one worker (ChatFocus.swift): `turns` with your messages to one worker counted too,
+        /// and every worker some part of each item is about.
+        var spoken: [String?] = []
+        var about: [[String]] = []
     }
 
     private var names = WorkerNames([])
     private var said: [String: [String]] = [:]
     private var about: [String: [String]] = [:]
     private var questions: [String: [(text: String, worker: String?)]] = [:]
+    private var spokenTo: [String: String?] = [:]
+    private var parts: [String: (turn: String?, size: Int, about: [String])] = [:]
 
     /// `given`: the project's colors, and so its workers' names; `live`: those in it now (nil: not known, so only those the
     /// chat says were merged count as gone); `busy`: the Lead's working.
@@ -529,6 +541,8 @@ final class ChatWorkerReader {
             names = now
             about = [:]
             questions = [:]
+            spokenTo = [:]
+            parts = [:]
         }
         guard !names.isEmpty else {
             return Result(asks: [], colors: [:])
@@ -539,7 +553,13 @@ final class ChatWorkerReader {
             about[id] = a
             return a
         }
-        let asks = ChatWorkers.waiting(items, names: names, turns: turns, busy: busy, dismissed: dismissed) { id, text, turn in
+        let spoken = ChatFocus.spoken(items, turns: turns) { id, text in
+            if let w = spokenTo[id] { return w }
+            let w = ChatFocus.told(text, names: names)
+            spokenTo[id] = .some(w)
+            return w
+        }
+        let asks = ChatWorkers.waiting(items, names: names, turns: turns, spoken: spoken, busy: busy, dismissed: dismissed) { id, text, turn in
             if let q = questions[id] { return q }
             let q = ChatWorkers.questions(in: text, names: names, turn: turn)
             questions[id] = q
@@ -548,7 +568,20 @@ final class ChatWorkerReader {
         let (been, merged) = ChatWorkers.comings(items) { id, _ in about[id] ?? [] }
         var gone: [String: WorkerGone] = [:]
         for n in live.map({ been.union(given.keys).subtracting($0) }) ?? merged { gone[n] = merged.contains(n) ? .merged : .removed }
-        return Result(names: names, turns: turns, asks: asks, colors: colors, gone: gone)
+        let all = zip(items, spoken).map { item, turn -> [String] in
+            // Only texts take reading; what a group of tool calls is on can grow.
+            let size: Int
+            switch item.kind {
+            case .assistant(let t), .user(let t): size = t.utf8.count
+            case .solanum: return about[item.id] ?? []
+            default: return ChatFocus.about(item, names: names, turn: turn)
+            }
+            if let p = parts[item.id], p.turn == turn, p.size == size { return p.about }
+            let a = ChatFocus.about(item, names: names, turn: turn)
+            parts[item.id] = (turn, size, a)
+            return a
+        }
+        return Result(names: names, turns: turns, asks: asks, colors: colors, gone: gone, spoken: spoken, about: all)
     }
 }
 

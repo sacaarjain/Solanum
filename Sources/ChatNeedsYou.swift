@@ -7,6 +7,10 @@ import AppKit
 final class ChatNeedsYou: PageCanvas {
     weak var chat: ChatView?
     private(set) var asks: [ChatWorkers.Ask] = []
+    /// How many of them, the first, are the one worker's the chat shows (nil: everyone shows).
+    private(set) var own: Int?
+    /// The workers a question waits from or about, for their dots in the header.
+    private(set) var waits = Set<String>()
     private(set) var open = false
     /// How far its rows are scrolled, when there are more than show.
     private var scrolled: CGFloat = 0
@@ -16,9 +20,11 @@ final class ChatNeedsYou: PageCanvas {
     private static let textFont = NSFont.systemFont(ofSize: 13)
 
     /// What waits now; whether that's changed.
-    func show(_ list: [ChatWorkers.Ask]) -> Bool {
-        guard list != asks else { return false }
+    func show(_ list: [ChatWorkers.Ask], own n: Int? = nil, waits who: Set<String> = []) -> Bool {
+        guard list != asks || n != own || who != waits else { return false }
         asks = list
+        own = n
+        waits = who
         if asks.isEmpty { open = false }
         needsDisplay = true
         return true
@@ -64,10 +70,11 @@ final class ChatNeedsYou: PageCanvas {
         fill(r, th.isDark ? NSColor.black.withAlphaComponent(0.28) : th.foreground.withAlphaComponent(0.04), radius: 12)
         // Its line: how many, the first one's text while it's folded, and which way it opens.
         if hover == "need.toggle", !open { fill(r, th.foreground.withAlphaComponent(0.05), radius: 12) }
-        fill(NSRect(x: r.minX + 13, y: r.minY + Self.headH / 2 - 4, width: 8, height: 8), AgentStatus.waiting.color, radius: 4)
+        fill(NSRect(x: r.minX + 13, y: r.minY + Self.headH / 2 - 4, width: 8, height: 8), own == 0 ? th.dimText.withAlphaComponent(0.5) : AgentStatus.waiting.color, radius: 4)
         var x = r.minX + 31
-        x += text(asks.count == 1 ? "1 needs you" : "\(asks.count) need you", Self.boldFont, th.foreground.withAlphaComponent(0.92), x: x, y: r.minY + 9, width: r.width - 60) + 9
-        if !open { text(Self.line(asks[0].text), Self.font, th.dimText, x: x, y: r.minY + 9, width: r.maxX - 36 - x) }
+        let said = ChatFocus.needs(asks.count, own: own)
+        x += text(said.said, Self.boldFont, th.foreground.withAlphaComponent(own == 0 ? 0.6 : 0.92), x: x, y: r.minY + 9, width: r.width - 60) + 9
+        if let more = said.more { text(more, Self.font, th.dimText, x: x, y: r.minY + 9, width: r.maxX - 36 - x) } else if !open { text(Self.line(asks[0].text), Self.font, th.dimText, x: x, y: r.minY + 9, width: r.maxX - 36 - x) }
         symbol(open ? "chevron.down" : "chevron.up", NSRect(x: r.maxX - 28, y: r.minY, width: 16, height: Self.headH), th.dimText, size: 9.5, weight: .semibold)
         hit(NSRect(x: r.minX, y: r.minY, width: r.width, height: Self.headH), "need.toggle") { [weak self] in self?.toggle() }
         if open { rows(NSRect(x: r.minX, y: r.minY + Self.headH, width: r.width, height: r.height - Self.headH)) }
@@ -164,7 +171,17 @@ extension ChatController {
 
 extension ChatView {
     func setNeeds(_ asks: [ChatWorkers.Ask]) {
-        guard needs.show(asks) else { return }
+        // One worker's first, and whose each is, for the dots in the header.
+        let items = canvas.items, found = canvas.threads
+        let waits = Set(asks.flatMap { ChatFocus.who($0, items: items, found) })
+        var list = asks, own: Int?
+        if let f = canvas.focus {
+            let split = ChatFocus.asks(asks, on: f, items: items, found)
+            list = split.own + split.others
+            own = split.own.count
+        }
+        guard needs.show(list, own: own, waits: waits) else { return }
+        header.needsDisplay = true
         needs.isHidden = asks.isEmpty
         needsLayout = true
         needsDisplay = true
@@ -172,7 +189,11 @@ extension ChatView {
 
     /// A row clicked: the message it's in, flashed; a stopped worker's own tab.
     func go(to a: ChatWorkers.Ask) {
-        if let id = a.item { canvas.show(item: id, saying: a.text) } else if let w = a.worker { controller?.openThread(w) }
+        if let id = a.item {
+            // Another worker's shows with everyone's.
+            if let f = canvas.focus, !ChatFocus.who(a, items: canvas.items, canvas.threads).contains(f) { focus(on: nil) }
+            canvas.show(item: id, saying: a.text)
+        } else if let w = a.worker { controller?.openThread(w) }
     }
 }
 
@@ -182,7 +203,7 @@ extension ChatCanvas {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         // Under a folded message of yours, or among earlier ones: shown first.
         if let of = items[..<i].last(where: { if case .user = $0.kind { return true } else { return false } }) { collapsedTurns.remove(of.id) }
-        if i < items.count - shownCount { shownCount = items.count - i + 20 }
+        bring(id)
         flashItem(id)
         resize(stickToBottom: false)
         guard let f = place(of: id) else { return }

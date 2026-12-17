@@ -40,7 +40,7 @@ extension ChatCanvas {
     /// ⌘↑ (-1) and ⌘↓ (1): the turn before or after the one picked (from none, ⌘↑ picks the latest); past the
     /// latest, none, at the bottom.
     func stepTurn(_ d: Int) {
-        let ids = turnIDs
+        let ids = focus == nil ? turnIDs : turnIDs.filter(shows)
         guard !ids.isEmpty else { return }
         guard let s = selectedTurnID, let i = ids.firstIndex(of: s) else {
             if d < 0 { reveal(ids[ids.count - 1]) }
@@ -59,7 +59,7 @@ extension ChatCanvas {
     func reveal(_ id: String, unfold: Bool = true) {
         if unfold { collapsedTurns.remove(id) }
         selectTurn(id)
-        if let i = items.firstIndex(where: { $0.id == id }), i < items.count - shownCount { shownCount = items.count - i + 20 }
+        bring(id)
         resize(stickToBottom: false)
         guard let f = turnFrames.first(where: { $0.id == id })?.rect, let sv = enclosingScrollView else { return }
         let visible = sv.contentSize.height
@@ -258,7 +258,7 @@ extension ChatCanvas {
             }
             return !EditorFind.matches(of: e, in: t).ranges.isEmpty
         }) {
-            shownCount = items.count
+            shownCount = max(shownCount, items.count)
             resize(stickToBottom: false)
         }
         redrawAll()

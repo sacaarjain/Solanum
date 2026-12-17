@@ -307,7 +307,7 @@ final class ChatController {
         view.canvas.pending.removeAll { ChatLog.sameMessage($0.text, d.text) }
         view.canvas.resending = nil
         restoreImages(d.pictures)
-        view.input.string = d.text
+        view.input.string = view.boxed(d.text)
         view.textDidChange(Notification(name: NSText.didChangeNotification))
         focusInput()
         lastSent = nil
@@ -323,7 +323,8 @@ final class ChatController {
         if images.isEmpty { imageNumbers = [:] }
     }
 
-    func send(_ text: String) -> Bool {
+    /// `as`: what's sent when it's a message rather than an answer (with who it's about in front: ChatFocus.addressed).
+    func send(_ typed: String, as message: String? = nil) -> Bool {
         guard let pane, pane.terminal.bracketedPaste else { return false }
         pane.updateAgent()
         sentAsAnswer = false
@@ -331,7 +332,7 @@ final class ChatController {
         if let q = view.canvas.question, !q.options.isEmpty {
             // What's typed answers Claude's question when it can: an option by its number or words, or your own words
             // where it takes them ("Type something else", "tell Claude what to do differently").
-            if let picked = ProjectTools.pick(text, from: q.options.map { ($0.key, $0.label) }) {
+            if let picked = ProjectTools.pick(typed, from: q.options.map { ($0.key, $0.label) }) {
                 sentAsAnswer = true
                 answer(q.options[picked.index].key)
                 if let words = picked.typeIn {
@@ -347,9 +348,10 @@ final class ChatController {
         }
         if pane.agent?.status == .waiting {
             // A menu with nothing to type into (/model): it's closed, and this goes as a message.
-            closeQuestion { [weak self] in _ = self?.send(text) }
+            closeQuestion { [weak self] in _ = self?.send(typed, as: message) }
             return true
         }
+        let text = message ?? typed
         if text.hasPrefix("/"), !text.contains("\n") {
             pane.send(text)
             pressReturn(after: 0.25)
@@ -966,6 +968,13 @@ final class ChatView: NSView, NSTextViewDelegate {
     let suggestions = ChatSuggestions()
     /// What waits for you, over the box (ChatNeedsYou.swift).
     let needs = ChatNeedsYou()
+    /// What waits, as last given, before it's sorted by who shows.
+    var asked: [ChatWorkers.Ask] = []
+    /// Who the message in the box is to while only one worker's shown, and that it goes without it (ChatFocusView.swift).
+    let boxPill = ChatBoxPill()
+    var pillOff = false
+    /// Where the chat was when it went to one worker, to come back to.
+    var cameFrom: ChatPlaceKept?
     /// Esc closed the list for the word starting here; it stays closed until another word.
     private var dismissedAt: Int?
     static let headerHeight: CGFloat = 46
@@ -1036,6 +1045,9 @@ final class ChatView: NSView, NSTextViewDelegate {
         needs.chat = self
         needs.isHidden = true
         addSubview(needs)
+        boxPill.chat = self
+        boxPill.isHidden = true
+        input.addSubview(boxPill)
         attachments.chat = self
         attachScroll.documentView = attachments
         attachScroll.drawsBackground = false
@@ -1085,6 +1097,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         bar.needsDisplay = true
         suggestions.needsDisplay = true
         needs.needsDisplay = true
+        boxPill.needsDisplay = true
     }
 
     private var inputHeight: CGFloat {
@@ -1098,6 +1111,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         let pad: CGFloat = 14
         let w = bounds.width - pad * 2
         let x = ((bounds.width - w) / 2).rounded()
+        placePill()
         let ih = inputHeight
         let barH: CGFloat = 40
         // Pictures going with the message, in a strip at the top of the box (pushing the conversation up), one row that
@@ -1128,6 +1142,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         input.frame.size.width = inputScroll.contentSize.width
         input.textContainer?.containerSize = NSSize(width: inputScroll.contentSize.width, height: .greatestFiniteMagnitude)
         input.textContainer?.widthTracksTextView = true
+        placePill()
         // The box's height just changed with what's typed: the line being written stays in view.
         if window?.firstResponder === input { input.scrollRangeToVisible(input.selectedRange()) }
         let atBottom = canvas.isNearBottom
@@ -1186,8 +1201,13 @@ final class ChatView: NSView, NSTextViewDelegate {
         path.lineWidth = 1
         path.stroke()
         if input.string.isEmpty {
-            (placeholder as NSString).draw(at: NSPoint(x: inputScroll.frame.minX + 11, y: inputScroll.frame.minY + 10),
-                                           withAttributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: th.dimText])
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: th.dimText]
+            let at = NSPoint(x: inputScroll.frame.minX + 11 + (boxPill.isHidden ? 0 : boxPill.frame.width + 7), y: inputScroll.frame.minY + 10)
+            if boxPill.isHidden { (placeholder as NSString).draw(at: at, withAttributes: attrs) } else {
+                // Beside the pill, it's cut short where the box ends.
+                let a = attrs.merging([.paragraphStyle: PageCanvas.para()]) { $1 }
+                (placeholder as NSString).draw(in: NSRect(x: at.x, y: at.y, width: max(0, inputScroll.frame.maxX - 6 - at.x), height: 20), withAttributes: a)
+            }
         }
     }
 
@@ -1198,7 +1218,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         if suggestions.screenMenu != nil { return "↑ ↓ to move, Return to pick, Esc to close Claude Code's menu" }
         if canvas.busy != nil { return canvas.waiting.isEmpty ? "Queue a message for when Claude stops…" : "Press ↑ to edit queued messages" }
         if canvas.awaitingPlan { return "Or reply: \"go\", \"keep it all here\"…" }
-        return "Message Claude…"
+        return boxPill.isHidden ? "Message Claude…" : ChatFocus.placeholder
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
@@ -1349,6 +1369,9 @@ final class ChatView: NSView, NSTextViewDelegate {
         let was = canvas.threads
         if let threads, threads != was {
             canvas.threads = threads
+            if let f = canvas.focus, threads.colors[f] == nil { endFocus() }
+            header.needsDisplay = true
+            boxPill.needsDisplay = true
             if threads.colors != was.colors, !input.quotes.isEmpty { styleImageTokens() }
         }
         guard v != version else {
@@ -1365,7 +1388,7 @@ final class ChatView: NSView, NSTextViewDelegate {
                 canvas.resize(stickToBottom: canvas.isNearBottom)
             }
         }
-        if v < 0 { canvas.pending = []; canvas.queued = [] }
+        if v < 0 { canvas.pending = []; canvas.queued = []; endFocus() }
         let atBottom = canvas.isNearBottom
         canvas.items = items
         canvas.resize(stickToBottom: atBottom || v < 0)
@@ -1462,13 +1485,15 @@ final class ChatView: NSView, NSTextViewDelegate {
 
     /// Return in the box: the message goes to Claude Code.
     func submit() {
-        let typed = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let own = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        // To the worker whose pill's in the box.
+        let typed = pillWorker.map { ChatFocus.addressed(own, to: $0, names: canvas.look.names) } ?? own
         var text = typed
         let images = (controller?.images ?? []).filter { ChatInputBar.thumbnail($0) != nil }
         guard !text.isEmpty || !images.isEmpty else { return }
         // A side question's panel is up, and what's typed goes to it: another for it, not a message.
         if canvas.side != nil {
-            guard !typed.isEmpty, controller?.askAside(typed) == true else { return NSSound.beep() }
+            guard !own.isEmpty, controller?.askAside(own) == true else { return NSSound.beep() }
             input.string = ""
             needsLayout = true
             return
@@ -1480,12 +1505,13 @@ final class ChatView: NSView, NSTextViewDelegate {
             text = parts.map { if case .image(let p) = $0 { return TerminalView.shellEscaped(p) } else if case .text(let s) = $0 { return s } else { return "" } }.joined()
         }
         let numbered = images.compactMap { p in controller?.imageNumbers[p].map { (path: p, n: $0) } }
-        guard (parts.isEmpty ? controller?.send(text) : controller?.send(parts: parts)) == true else {
+        guard (parts.isEmpty ? controller?.send(own, as: text) : controller?.send(parts: parts)) == true else {
             NSSound.beep()
             return
         }
         controller?.images = []
         input.string = ""
+        pillOff = false
         historyIndex = nil
         needsLayout = true
         needsDisplay = true
@@ -1514,6 +1540,7 @@ final class ChatView: NSView, NSTextViewDelegate {
     /// Where ↑ has got to among what was sent (nil: the text being written), and that text, kept.
     private var historyIndex: Int?
     private var draft = ""
+    private var draftPillOff = false
     private var draftImages: [(path: String, n: Int)] = []
 
     /// ↑ on the first line, ↓ on the last: the messages sent before, as a shell's history.
@@ -1548,6 +1575,7 @@ final class ChatView: NSView, NSTextViewDelegate {
         if up {
             if historyIndex == nil {
                 draft = input.string
+                draftPillOff = pillOff
                 draftImages = (controller?.images ?? []).compactMap { p in controller?.imageNumbers[p].map { (p, $0) } }
             }
             i = (historyIndex ?? history.count) - 1
@@ -1559,9 +1587,10 @@ final class ChatView: NSView, NSTextViewDelegate {
         let s: String
         if i >= history.count {
             s = draft
+            pillOff = draftPillOff
             historyIndex = nil
         } else {
-            s = history[i]
+            s = boxed(history[i])
             historyIndex = i
         }
         input.string = s
@@ -1681,15 +1710,15 @@ final class ChatCanvas: PageCanvas {
     static let claude = NSColor(srgbRed: 0.91, green: 0.53, blue: 0.35, alpha: 1)
     /// Claude's text, tool lines and cards start this far in, past its mark.
     static let indent: CGFloat = 26
-    var items: [ChatItem] = [] { didSet { noteArrivals(oldValue) } }
+    var items: [ChatItem] = [] { didSet { focusRows = nil; noteArrivals(oldValue) } }
     /// Sent from here but not yet in the transcript: shown greyed (queued while Claude works), as the terminal does.
     var pending: [(text: String, at: Date)] = [] { didSet { needsDisplay = true } }
     /// Your messages taken back to edit (Esc before Claude answered): greyed where they are; and those the next
     /// message replaced, not shown. What's been sent again in their place, until Claude Code has it.
     /// Taken back here (Esc, its text back in the box), and by Claude Code (stopped before it answered, in the
     /// transcript). Only your latest message can be: one with a later message after it was replaced by it, not shown.
-    var takenBackIDs = Set<String>() { didSet { needsDisplay = true } }
-    var logWithdrawn = Set<String>() { didSet { if logWithdrawn != oldValue { needsDisplay = true } } }
+    var takenBackIDs = Set<String>() { didSet { focusRows = nil; needsDisplay = true } }
+    var logWithdrawn = Set<String>() { didSet { if logWithdrawn != oldValue { focusRows = nil; needsDisplay = true } } }
     /// Your latest message, when it's been taken back to edit (greyed where it is).
     var editingID: String? { editingID(in: items) }
     private func editingID(in list: [ChatItem]) -> String? {
@@ -1868,6 +1897,7 @@ final class ChatCanvas: PageCanvas {
         for it in items where !seen.contains(it.id) {
             seen.insert(it.id)
             if case .user(let t) = it.kind {
+                if focus != nil, !first, editing != nil || !pending.isEmpty { focusSent.insert(it.id) }
                 if editing != nil {
                     editing = nil
                     resending = nil
@@ -1924,7 +1954,8 @@ final class ChatCanvas: PageCanvas {
         return draw()
     }
 
-    func resize(stickToBottom: Bool) {
+    /// `glides`: what moved in view glides there (not when the chat goes to one worker, or back to everyone).
+    func resize(stickToBottom: Bool, glides: Bool = true) {
         // New lines in while scrolled up: the down button may be wanted now.
         defer { chat?.showDownButton() }
         let before = measured, visibleH = enclosingScrollView?.contentSize.height ?? 0
@@ -1935,7 +1966,8 @@ final class ChatCanvas: PageCanvas {
         // Kept to the bottom (or sitting there, short), what's in view moved by the change in height: it glides there
         // instead (the busy line coming or going, a question, a message turning solid).
         let delta = measured - before
-        if before > 0, abs(delta) > 0.5, abs(delta) < 400, stickToBottom || measured < visibleH { glide(by: delta) }
+        if !glides { glideFrom = 0 }
+        if glides, before > 0, abs(delta) > 0.5, abs(delta) < 400, stickToBottom || measured < visibleH { glide(by: delta) }
         // What's under the pointer, looked at again once it's moved there (a tooltip left behind goes).
         if abs(delta) > 0.5 { DispatchQueue.main.asyncAfter(deadline: .now() + Self.glideTime + 0.05) { [weak self] in self?.refreshPointer() } }
     }
@@ -2028,6 +2060,7 @@ final class ChatCanvas: PageCanvas {
     /// Whose each item is, every worker's color, and what waits for the user.
     var threads = ChatWorkerReader.Result() {
         didSet {
+            focusRows = nil
             guard threads.colors != oldValue.colors || threads.names != oldValue.names || threads.gone != oldValue.gone else { return }
             let now = threads, was = oldValue
             forgetThreads(naming: Set(now.colors.keys).union(was.colors.keys).filter { now.colors[$0] != was.colors[$0] || now.gone[$0] != was.gone[$0] })
@@ -2037,6 +2070,55 @@ final class ChatCanvas: PageCanvas {
     /// Texts gone through for whose each block is, by their place in the chat; and tool calls' lines with names colored.
     var threadTexts: [String: ChatThreadText] = [:]
     var namedLabels: [String: NSAttributedString] = [:]
+    // MARK: Only one worker (ChatFocusView.swift)
+
+    /// The worker the chat shows only what's about.
+    var focus: String? { didSet {
+        guard focus != oldValue else { return }
+        focusRows = nil
+        drawn = drawn.filter { !$0.key.hasPrefix(Self.focusedKey) }
+    } }
+    /// Messages shown whole all the same: a line in place of some clicked, or sent from here since.
+    var focusOpened = Set<String>() { didSet { focusRows = nil } }
+    var focusSent = Set<String>() { didSet { focusRows = nil } }
+    private var focusRows: [ChatFocus.Row]?
+    /// What shows of the conversation while only one worker's does (nil: all of it): worked out when something it goes by changes.
+    var rows: [ChatFocus.Row]? {
+        guard let focus else { return nil }
+        if let r = focusRows { return r }
+        let r = ChatFocus.rows(items, threads, on: focus, opened: focusOpened, sent: editingID.map { focusSent.union([$0]) } ?? focusSent) { self.isReplaced($0.id) }
+        focusRows = r
+        return r
+    }
+    /// Set while a message is drawn with only its parts about this worker.
+    private var drawingPart: String?
+    private static let focusedKey = "\u{1}"
+    private func drawnKey(_ id: String) -> String { focus == nil ? id : Self.focusedKey + id }
+    /// Where each message is laid out, and each part of one, looked for while measuring.
+    private(set) var placing: [ChatPlace]?
+    var placingParts: [ChatPlace]?
+    var lift: CGFloat { max(0, (enclosingScrollView?.contentSize.height ?? bounds.height) - measured) }
+
+    /// Every message as laid out now, from the top of the conversation as it's drawn.
+    func places() -> [ChatPlace] {
+        placing = []
+        defer { placing = nil }
+        _ = measure()
+        return (placing ?? []).map { $0.moved(lift) }
+    }
+
+    /// The parts of one of the Lead's replies that show, `p` being where all of it is.
+    func parts(of p: ChatPlace) -> [ChatPlace] {
+        guard let i = items.firstIndex(where: { $0.id == p.id }), case .assistant(let t) = items[i].kind, !look.names.isEmpty else { return [] }
+        let only = focus != nil && rows?.contains(.item(i, whole: false)) == true ? focus : nil
+        placingParts = []
+        defer { placingParts = nil }
+        let turns = focus == nil ? threads.turns : threads.spoken
+        _ = MarkdownLite.draw(t, in: self, x: 0, y: p.top, width: bounds.width - 32 - Self.indent, measuring: true,
+                              thread: threadText(p.id, t, turn: i < turns.count ? turns[i] : nil, isMessage: true), only: only)
+        return (placingParts ?? []).map { ChatPlace(id: p.id, part: $0.part, top: $0.top, end: $0.end) }
+    }
+
     /// The stretches about a worker drawn this pass, and where the item being drawn began among them.
     var bars: [ThreadBar] = []
     private(set) var barsFrom = 0
@@ -2196,7 +2278,7 @@ final class ChatCanvas: PageCanvas {
 
     /// An I-beam over text (anything drawn can be selected), as the cursor rects say: the pointer's set again on every
     /// move, which would otherwise make it an arrow.
-    override func cursor(at p: NSPoint) -> NSCursor? { runs.contains { $0.rect.insetBy(dx: -2, dy: -1).contains(p) } ? .iBeam : nil }
+    override func cursor(at p: NSPoint) -> NSCursor? { nameAt(p) != nil ? .pointingHand : runs.contains { $0.rect.insetBy(dx: -2, dy: -1).contains(p) } ? .iBeam : nil }
 
     // Where the pointer is, for the Copy buttons on code blocks and tables (see ChatTurns.swift).
     override func mouseMoved(with e: NSEvent) {
@@ -2218,7 +2300,7 @@ final class ChatCanvas: PageCanvas {
             if h != "reply.selection" { clearSelection() }
             return super.mouseDown(with: e)
         }
-        // Text: select it (a double-click a word, a triple-click the whole block); anywhere else, back to typing.
+        // Text: select it (a worker's name shows only that worker, if it's only clicked: mouseUp; a double-click a word, a triple-click the whole block); anywhere else, back to typing.
         let p = convert(e.locationInWindow, from: nil)
         guard let s = spot(at: p), runs[s.run].rect.insetBy(dx: -4, dy: -2).contains(p) || e.modifierFlags.contains(.shift) else {
             clearSelection()
@@ -2269,6 +2351,10 @@ final class ChatCanvas: PageCanvas {
         if selectedText == nil {
             clearSelection()
             let p = convert(e.locationInWindow, from: nil)
+            if e.clickCount == 1, let name = nameAt(p) {
+                chat?.focus(on: name)
+                return
+            }
             if let id = turnAt(p) {
                 // Again on the one picked: let go of it.
                 selectTurn(selectedTurnID == id ? nil : id)
@@ -2318,8 +2404,11 @@ final class ChatCanvas: PageCanvas {
         if id.hasPrefix("call.") { return "Show what it returned" }
         if id.hasPrefix("answer.") { return question?.options.first { "answer." + $0.key == id }?.label }
         if id.hasPrefix("reply.") { return "Quote it in your message" }
+        if id.hasPrefix(Self.nameID) { return ChatFocus.filterTip(String(id.dropFirst(Self.nameID.count)), shown: false) }
+        if id.hasPrefix(Self.othersID) { return "Show here" }
         if id.hasPrefix("undo.") { return "Stop these workers (you're asked what to do with any work they've done)" }
-        if id.hasPrefix("thread.") { return "Go to the worker's tab" }
+        if id.hasPrefix("thread.") { return ChatFocus.openTip(String(id.dropFirst(7))) }
+        if id.hasPrefix("filter.") { let name = String(id.dropFirst(7)); return ChatFocus.filterTip(name, shown: name == focus) }
         return nil
     }
 
@@ -2346,6 +2435,8 @@ final class ChatCanvas: PageCanvas {
         var kinds: [RunKind] = []
         /// Whose it is while it names nobody, each run's worker, and the lines beside it.
         let turn: String?
+        /// The worker it was drawn only for.
+        var part: String?
         var owners: [String?] = []
         var bars: [ThreadBar] = []
         var replies: [ReplySpot] = []
@@ -2399,7 +2490,7 @@ final class ChatCanvas: PageCanvas {
 
     /// Adds what `item` did when it was last drawn, if it'd be the same and isn't in the part being drawn; its end.
     private func drawnBefore(_ item: ChatItem, turn: String?, y: CGFloat, width w: CGFloat) -> CGFloat? {
-        guard let d = drawn[item.id], d.width == w, d.turn == turn, d.cell == cellHeight, settledIn(item), d.item == item,
+        guard let d = drawn[drawnKey(item.id)], d.width == w, d.turn == turn, d.part == drawingPart, d.cell == cellHeight, settledIn(item), d.item == item,
               d.workers.isEmpty || d.workers.map(doing) == d.doing else { return nil }
         if measuring {
             messageRects += d.places.map { ($0.0.offsetBy(dx: 0, dy: y - d.top), $0.1) }
@@ -2433,8 +2524,9 @@ final class ChatCanvas: PageCanvas {
     }
 
     private func keep(_ item: ChatItem, turn: String?, since n: (places: Int, runs: Int, hits: Int, copies: Int, strips: Int, bars: Int, replies: Int), top: CGFloat, end: CGFloat, width: CGFloat) {
-        guard settledIn(item) else { return drawn[item.id] = nil }
+        guard settledIn(item) else { return drawn[drawnKey(item.id)] = nil }
         let d = Drawn(item: item, width: width, top: top, end: end, cell: cellHeight, whole: !measuring, places: Array(messageRects[n.places...]), turn: turn)
+        d.part = drawingPart
         if !measuring {
             d.runs = Array(runs[n.runs...])
             d.kinds = Array(runKinds[n.runs...])
@@ -2447,7 +2539,7 @@ final class ChatCanvas: PageCanvas {
         }
         d.workers = reportWorkers(item)
         d.doing = d.workers.map(doing)
-        drawn[item.id] = d
+        drawn[drawnKey(item.id)] = d
     }
 
     override func render() -> CGFloat {
@@ -2464,7 +2556,8 @@ final class ChatCanvas: PageCanvas {
                            Self.smallFont, th.dimText, x: x0, y: y, width: w) + 16
         }
         // A long session's latest messages; earlier ones on asking (each is measured on every redraw).
-        let from = max(0, items.count - shownCount)
+        let only = rows, count = only?.count ?? items.count
+        let from = max(0, count - shownCount)
         if from > 0 {
             let label = "Show earlier messages (\(from) more)"
             let lw = PageCanvas.textWidth(label, Self.smallFont)
@@ -2489,8 +2582,28 @@ final class ChatCanvas: PageCanvas {
             turn = nil
         }
         userRects = []
-        let turns = threads.turns
-        for i in from..<items.count {
+        let turns = only == nil ? threads.turns : threads.spoken
+        defer { drawingPart = nil }
+        for n in from..<count {
+            var i = n
+            if let only {
+                switch only[n] {
+                case .item(let at, let whole):
+                    i = at
+                    drawingPart = whole ? nil : focus
+                case .others(let o):
+                    // Those left out: one line in their place. (Over the end of a turn, unless what's folded is all of them.)
+                    if items[o.items].contains(where: { if case .user = $0.kind { return true } else { return false } }) { endTurn() }
+                    if let t = turn, collapsedTurns.contains(t.id) { continue }
+                    if !measuring { bars.append(ThreadBar(worker: nil, top: y, end: y)) }
+                    y = othersLine(o.text, id: o.id, x: x0, y: y, width: w) { [weak self] in
+                        guard let self else { return }
+                        self.focusOpened.formUnion(self.items[o.items].map(\.id))
+                    } + 14
+                    previous = nil
+                    continue
+                }
+            }
             let item = items[i]
             if isReplaced(item.id) { continue }
             let whose = i < turns.count ? turns[i] : nil
@@ -2520,6 +2633,7 @@ final class ChatCanvas: PageCanvas {
                 if collapsedTurns.contains(item.id) { y = foldedChip(item.id, x: r.maxX, y: y + 6) }
             }
             if measuring {
+                placing?.append(ChatPlace(id: item.id, part: nil, top: itemTop, end: y))
                 if sought?.id == item.id { sought?.rect = NSRect(x: x0, y: itemTop, width: w, height: y - itemTop) }
             } else if flashedItem?.id == item.id {
                 flashedRect = NSRect(x: x0, y: itemTop, width: w, height: y - itemTop)
@@ -2605,7 +2719,9 @@ final class ChatCanvas: PageCanvas {
                 for (p, before) in zip(parts, [nil] + parts.map { $0 }) {
                     py += p.gap(after: before)
                     runWorker = p.worker
+                    drawsTag = p.tagged
                     let ph = drawAttributed(p.text, x: r.minX + 14 + p.inset, y: py, width: tw - p.inset)
+                    drawsTag = false
                     if p.quoted { fill(NSRect(x: r.minX + 14, y: py, width: 3, height: ph), p.bar, radius: 1.5) }
                     py += ph
                 }
@@ -2869,12 +2985,17 @@ final class ChatCanvas: PageCanvas {
             }
             let notices = parsedNotices(body)
             if !notices.isEmpty { return drawTabNotices(notices, id: item.id, x: cx, y: y, width: cw) }
-            let report = parsedReport(body)
+            var report = parsedReport(body)
             if report.workers.isEmpty {
                 if let n = ChatWorkers.note(body), look.colors[n.name] != nil { return workerNote(n, id: item.id, x: cx, y: y, width: cw) }
                 return note(title: nil, star: false, body: body, x: cx, y: y, width: cw)
             }
-            return drawReport(report, id: item.id, x: cx, y: y, width: cw)
+            // Several workers' reports: only the one's shown, and a line for the rest.
+            let all = report.workers.count
+            if let drawingPart, all > 1 { report.workers.removeAll { $0.name != drawingPart } }
+            y = drawReport(report, id: item.id, x: cx, y: y, width: cw)
+            let left = all - report.workers.count
+            return left == 0 ? y : othersLine(ChatFocus.reports(left), id: item.id, x: x, y: y + 12, width: w) { [weak self] in self?.focusOpened.insert(item.id) }
         case .plan(let plan):
             // What it's for, as Claude's message when it didn't say it first.
             if !plan.summary.isEmpty, !(previous.map { if case .assistant = $0 { return true } else { return false } } ?? false) {
@@ -2908,11 +3029,17 @@ final class ChatCanvas: PageCanvas {
     private func assistant(_ t: String, id: String, turn: String?, x: CGFloat, y: CGFloat, width w: CGFloat) -> CGFloat {
         mark(x: x, y: y + 1)
         let first = runs.count
-        let h = MarkdownLite.draw(t, in: self, x: x + Self.indent, y: y, width: w - Self.indent, measuring: measuring,
-                                  thread: threadText(id, t, turn: turn, isMessage: true))
-        if !measuring { replySpots.append(ReplySpot(rect: NSRect(x: x, y: y, width: w, height: h), id: id, text: t, worker: runsWorker(from: first), hovers: true)) }
+        let thread = threadText(id, t, turn: turn, isMessage: true)
+        let h = MarkdownLite.draw(t, in: self, x: x + Self.indent, y: y, width: w - Self.indent, measuring: measuring, thread: thread, only: drawingPart)
+        let left = thread?.left ?? 0
+        if !measuring {
+            // With some of it left out, a reply quotes what shows.
+            let said = left == 0 ? t : runs[first...].map { ChatThreadText.plain($0.text, NSRange(location: 0, length: $0.text.length)) }.joined(separator: "\n")
+            replySpots.append(ReplySpot(rect: NSRect(x: x, y: y, width: w, height: h), id: id, text: said, worker: runsWorker(from: first), hovers: true))
+        }
         messageRects.append((NSRect(x: x, y: y, width: w, height: h), t))
-        return y + h
+        guard left > 0 else { return y + h }
+        return othersLine(ChatFocus.lines(left), id: id, x: x, y: y + h + 6, width: w) { [weak self] in self?.focusOpened.insert(id) }
     }
 
     /// Where Claude Code compacted the conversation: a line across, with a pill in it that opens what it kept (its summary,
@@ -3226,7 +3353,8 @@ final class ChatCanvas: PageCanvas {
             }
             y += 32
             func row(_ name: String, badge draw: () -> CGFloat, reason: String) {
-                text(name, Self.nameFont, look.colors[name]?.text ?? th.foreground, x: x + 20, y: y + 1, width: nameW - 8)
+                let tw = text(name, Self.nameFont, look.colors[name]?.text ?? th.foreground, x: x + 20, y: y + 1, width: nameW - 8)
+                nameHit(name, NSRect(x: x + 20, y: y, width: tw, height: 20))
                 let bw = draw()
                 text(reason, Self.smallFont, th.dimText, x: x + 20 + nameW + bw + 12, y: y + 2, width: max(0, inner - nameW - bw - 12))
             }
@@ -3298,7 +3426,7 @@ final class ChatCanvas: PageCanvas {
                     stroke(r, th.foreground.withAlphaComponent(0.12), radius: 13)
                     dot(c?.workerColor(name) ?? th.dimText, x: r.minX + 11, midY: r.midY)
                     text(name, Self.smallFont, look.colors[name]?.text ?? th.foreground, x: r.minX + 24, y: r.minY + 4.5, width: cw - 26)
-                    if live.contains(name), let c { hit(r, cid) { [weak c] in c?.openThread(name) } }
+                    if look.colors[name] != nil { nameHit(name, r) } else if live.contains(name), let c { hit(r, cid) { [weak c] in c?.openThread(name) } }
                 }
                 cx += cw + 8
             }
@@ -3307,7 +3435,7 @@ final class ChatCanvas: PageCanvas {
     }
 
     /// Workers' reports: for each, its branch and lines, the facts (files, commits, whether it merges, tokens), its
-    /// last message, and Merge, Diff, Open thread (or what became of it).
+    /// last message, and Merge, Diff, Open worker (or what became of it), and Filter to it.
     /// Solanum's notices and reports, parsed once (each pass parsed every one in the conversation again).
     private var noticesCache: [String: [ChatCards.TabNotice]] = [:]
     private var reportCache: [String: ChatCards.Report] = [:]
@@ -3385,24 +3513,42 @@ final class ChatCanvas: PageCanvas {
                         y += 24
                     }
                 }
+                // Only what's about it, here: after its other buttons, whether or not it's still around. Where there's no room for
+                // its name, it's without it.
+                let filters = look.colors[wk.name] != nil, name = wk.name
+                func filterButton(_ x0: CGFloat, before rest: CGFloat = 0) -> CGFloat {
+                    guard filters else { return 0 }
+                    let long = ChatFocus.filterTo(name, shown: focus == name, short: false)
+                    let short = PageCanvas.textWidth(long, .systemFont(ofSize: 12, weight: .semibold)) + 24 > tx0 + room - x0 - rest
+                    return button(ChatFocus.filterTo(name, shown: focus == name, short: short), id: "filter." + name, x: x0, y: y, height: 28, style: .secondary) { [weak self] in
+                        self?.chat?.focus(on: self?.focus == name ? nil : name)
+                    } + 8
+                }
                 if let c {
                     if let state {
-                        if draw { text(state, Self.smallFont, th.foreground, x: tx0, y: y + 4, width: room) }
-                        y += 28
+                        if draw {
+                            let sw = text(state, Self.smallFont, th.foreground, x: tx0, y: y + 5, width: room)
+                            _ = filterButton(tx0 + sw + 14)
+                        }
+                        y += filters ? 36 : 28
                     } else if c.liveWorkers.contains(wk.name) {
                         if draw {
                             var bx = tx0
-                            let name = wk.name
                             if wk.branch != nil, wk.commits > 0, wk.mergeable {
                                 bx += button("Merge into " + (wk.into ?? "your branch"), id: "merge." + name, x: bx, y: y, height: 28, style: .primary) { [weak c] in c?.act(.merge, on: name) } + 8
                             }
                             bx += button("Diff", id: "diff." + name, x: bx, y: y, height: 28, style: .secondary) { [weak c] in c?.act(.diff, on: name) } + 8
-                            bx += button("Open thread", id: "thread." + name, x: bx, y: y, height: 28, style: .secondary) { [weak c] in c?.openThread(name) } + 8
+                            bx += button(ChatFocus.openWorker, id: "thread." + name, x: bx, y: y, height: 28, style: .secondary) { [weak c] in c?.openThread(name) } + 8
+                            let discard = wk.branch == nil ? 0 : PageCanvas.textWidth("Discard", .systemFont(ofSize: 12, weight: .semibold)) + 32
+                            bx += filterButton(bx, before: discard)
                             if wk.branch != nil {
                                 let armed = c.arming == name
                                 button(armed ? "Discard its work?" : "Discard", id: "discard." + name, x: bx, y: y, height: 28, style: armed ? .danger : .plain) { [weak c] in c?.act(.discard, on: name) }
                             }
                         }
+                        y += 36
+                    } else if filters {
+                        if draw { _ = filterButton(tx0) }
                         y += 36
                     }
                 }
@@ -3674,7 +3820,7 @@ final class ChatCanvas: PageCanvas {
     /// Text laid out to draw, by text and width (as `heights`).
     private var drawLayouts: [HeightKey: (storage: NSTextStorage, lm: NSLayoutManager, tc: NSTextContainer)] = [:]
 
-    private func drawLayout(_ a: NSAttributedString, width: CGFloat) -> (storage: NSTextStorage, lm: NSLayoutManager, tc: NSTextContainer) {
+    func drawLayout(_ a: NSAttributedString, width: CGFloat) -> (storage: NSTextStorage, lm: NSLayoutManager, tc: NSTextContainer) {
         let key = HeightKey(text: a, width: width)
         if let l = drawLayouts[key] { return l }
         let storage = NSTextStorage(attributedString: a)
@@ -3744,8 +3890,9 @@ enum MarkdownLite {
     }
 
     /// Draws `s` (or, measuring, only works out its height) at x, y in `canvas`; the height.
-    /// `thread`: whose each block is, with its names colored (a Lead's chat).
-    static func draw(_ s: String, in canvas: ChatCanvas, x: CGFloat, y y0: CGFloat, width w: CGFloat, measuring: Bool, thread: ChatThreadText? = nil) -> CGFloat {
+    /// `thread`: whose each block is, with its names colored (a Lead's chat). `only`: just the blocks about this worker, as if
+    /// the rest weren't there (`thread` counts those).
+    static func draw(_ s: String, in canvas: ChatCanvas, x: CGFloat, y y0: CGFloat, width w: CGFloat, measuring: Bool, thread: ChatThreadText? = nil, only: String? = nil) -> CGFloat {
         var y = y0
         let whole = canvas.runWorker
         defer {
@@ -3753,11 +3900,12 @@ enum MarkdownLite {
             canvas.drawsTag = false
         }
         // A block's text as it's drawn (its worker's, its line added once it's drawn).
-        var worker: String?, blockTop: CGFloat = 0, past: CGFloat = 0
+        var worker: String?, about: [String] = [], blockTop: CGFloat = 0, past: CGFloat = 0
         func owned(_ kind: WorkerBlocks.Kind, _ a: NSAttributedString) -> NSAttributedString {
             guard let thread else { return a }
             let b = thread.next(kind, a)
             worker = b.worker
+            about = b.about
             canvas.runWorker = b.worker
             canvas.drawsTag = b.tagged
             past = 0
@@ -3770,7 +3918,9 @@ enum MarkdownLite {
             return b.text ?? a
         }
         func drewBlock(to end: CGFloat) {
+            thread?.shown += 1
             if !measuring, thread?.isMessage == true { canvas.threadBar(worker, blockTop, end + past) }
+            if measuring, let thread { canvas.placingParts?.append(ChatPlace(id: "", part: thread.at, top: blockTop, end: end)) }
         }
         let th = Config.shared.theme
         let body = NSFont.systemFont(ofSize: 14)
@@ -3781,8 +3931,11 @@ enum MarkdownLite {
         // between the items of one list or quote, a paragraph's worth otherwise.
         enum Block { case none, paragraph, heading, list, quote, other }
         var last = Block.none
+        // The block drawn above this one (not one left out), and where that left off.
+        var above = Block.none, before = (y: y0, above: Block.none)
         func begin(_ b: Block) {
-            switch (last, b) {
+            before = (y, above)
+            switch (above, b) {
             case (.none, _): break
             case (.heading, _): y += 8
             case (_, .heading): y += 22
@@ -3791,7 +3944,15 @@ enum MarkdownLite {
             default: y += 14
             }
             last = b
+            above = b
             blockTop = y
+        }
+        /// Whether the block begun is left out: it's about others.
+        func leftOut() -> Bool {
+            guard let only, let thread, !ChatFocus.shows(about, on: only) else { return false }
+            (y, above) = before
+            thread.left += 1
+            return true
         }
         // A list item's own lines after its first are drawn as a paragraph, and are whose the item is.
         var goesOn = false, inItem = false
@@ -3799,9 +3960,10 @@ enum MarkdownLite {
             guard !paragraph.isEmpty else { return }
             begin(.paragraph)
             let a = owned(goesOn ? .item(99) : .paragraph, inline(paragraph.joined(separator: "\n"), font: body, color: th.foreground))
+            paragraph = []
+            if leftOut() { return }
             y += measuring ? canvas.attributedHeight(a, width: w) : canvas.drawAttributed(a, x: x, y: y, width: w)
             drewBlock(to: y)
-            paragraph = []
         }
         while let line = lines.popFirst() {
             let t = line.trimmingCharacters(in: .whitespaces)
@@ -3812,6 +3974,7 @@ enum MarkdownLite {
                 while let l = lines.popFirst(), !l.trimmingCharacters(in: .whitespaces).hasPrefix("```") { code.append(l) }
                 // Long lines wrap (at any character) rather than run off the box.
                 let a = owned(.code, wrappedMono(code.joined(separator: "\n").replacingOccurrences(of: "\t", with: "    "), font: mono, color: th.foreground.withAlphaComponent(0.9)))
+                if leftOut() { continue }
                 let th2 = canvas.attributedHeight(a, width: w - 20)
                 let r = NSRect(x: x, y: y, width: w, height: th2 + 14)
                 if !measuring {
@@ -3829,11 +3992,18 @@ enum MarkdownLite {
                 begin(.heading)
                 let size: CGFloat = level == 1 ? 18 : level == 2 ? 16 : 14.5
                 let a = owned(.heading(level), inline(String(t.dropFirst(level + 1)), font: .systemFont(ofSize: size, weight: .semibold), color: th.foreground))
+                if leftOut() { continue }
                 y += measuring ? canvas.attributedHeight(a, width: w) : canvas.drawAttributed(a, x: x, y: y, width: w)
                 drewBlock(to: y)
             } else if t == "---" || t == "***" {
                 flush()
                 begin(.other)
+                if only != nil {
+                    // Between parts that may not show: not drawn, nor counted.
+                    (y, above) = before
+                    thread?.rule()
+                    continue
+                }
                 if !measuring { canvas.fill(NSRect(x: x, y: y + 4, width: w, height: 1), th.foreground.withAlphaComponent(0.15)) }
                 y += 9
                 thread?.rule()
@@ -3845,6 +4015,10 @@ enum MarkdownLite {
                 begin(.list)
                 let indent = CGFloat(m.depth) * 16
                 let a = owned(.item(m.depth), inline(m.text, font: body, color: th.foreground))
+                if leftOut() {
+                    inItem = true
+                    continue
+                }
                 if !measuring { canvas.text(m.marker, body, th.dimText, x: x + indent, y: y, width: 22) }
                 let tx = x + indent + (m.marker.count > 1 ? 22 : 14)
                 y += (measuring ? canvas.attributedHeight(a, width: w - (tx - x)) : canvas.drawAttributed(a, x: tx, y: y, width: w - (tx - x)))
@@ -3854,6 +4028,7 @@ enum MarkdownLite {
                 flush()
                 begin(.quote)
                 let a = owned(.other, inline(String(t.dropFirst()).trimmingCharacters(in: .whitespaces), font: body, color: th.dimText))
+                if leftOut() { continue }
                 let h = canvas.attributedHeight(a, width: w - 14)
                 if !measuring {
                     canvas.fill(NSRect(x: x, y: y, width: 3, height: h), th.foreground.withAlphaComponent(0.2), radius: 1.5)
@@ -3881,7 +4056,9 @@ enum MarkdownLite {
                 let top = y
                 let mine = thread?.next(table: rows)
                 worker = mine?.worker
+                about = mine?.about ?? []
                 past = 0
+                if leftOut() { continue }
                 if thread != nil { canvas.runWorker = worker }
                 canvas.drawsTag = false
                 y = table(rows, styled: mine?.table, in: canvas, x: x, y: y, width: w, measuring: measuring)
@@ -4041,6 +4218,21 @@ final class ChatSpinner: NSView {
 
 final class ChatHeader: PageCanvas {
     weak var chat: ChatView?
+    /// The workers to show only one of (ChatFilter.swift).
+    lazy var filter = ChatHeaderFilter(self)
+
+    override func scrollWheel(with e: NSEvent) { if !filter.scrollWheel(with: e) { super.scrollWheel(with: e) } }
+
+    override func tip(for id: String) -> String? {
+        switch id {
+        case "filter.words", "filter.menu": return ChatFocus.filter
+        case "filter.left", "filter.right": return "Go to one that needs you"
+        default:
+            guard id.hasPrefix("worker.") else { return nil }
+            let name = String(id.dropFirst(7))
+            return ChatFocus.filterTip(name, shown: chat?.canvas.focus == name)
+        }
+    }
     private static let nameFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
     private static let branchFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
     /// Claude's ✳, drawn once: it isn't in the system font, so laying it out means finding a font that has it, every time.
@@ -4072,7 +4264,10 @@ final class ChatHeader: PageCanvas {
         x += 24
         let room = bounds.width - ChatModeSwitch.width - 40 - x
         let bold = Self.nameFont
-        x += text(info.name, bold, th.foreground, x: x, y: mid - 9, width: room * 0.5) + 10
+        // A Lead's workers, against the switch; the branch in what they leave (and in a very narrow pane, they take the title's).
+        let filtered = filter.draw(from: x, title: min(PageCanvas.textWidth(info.name, bold), room * 0.5) + 10, to: bounds.width - ChatModeSwitch.width - 14,
+                                   branch: info.branch.map { PageCanvas.textWidth($0, Self.branchFont) } ?? 0), branchEnd = filtered?.branchEnd
+        if filtered?.title != false { x += text(info.name, bold, th.foreground, x: x, y: mid - 9, width: room * 0.5) + 10 }
         if let b = info.branch {
             let mono = Self.branchFont
             if info.worker {
@@ -4086,7 +4281,9 @@ final class ChatHeader: PageCanvas {
                 x = r.maxX + 8
                 text("· a worker", .systemFont(ofSize: 12.5), th.dimText, x: x, y: mid - 8, width: max(0, bounds.width - ChatModeSwitch.width - 30 - x))
             } else {
-                text(b, mono, th.dimText, x: x, y: mid - 7.5, width: max(0, bounds.width - ChatModeSwitch.width - 30 - x))
+                let bw = max(0, (branchEnd ?? bounds.width - ChatModeSwitch.width - 30) - x)
+                // (Cut to almost nothing, it's only a "…".)
+                if branchEnd == nil || bw >= min(26, PageCanvas.textWidth(b, mono)) { text(b, mono, th.dimText, x: x, y: mid - 7.5, width: bw) }
             }
         }
         // Its bottom edge: a hairline that fades out toward both ends.

@@ -2797,7 +2797,7 @@ enum SnapshotHelper {
                     if action.hasPrefix("chat-press:"), let v = c.activeTab?.focusedPane.chat?.view {
                         // As if that button (by its hit id) in the chat were clicked.
                         let id = String(action.dropFirst(11))
-                        if let h = (v.canvas.hits + v.needs.hits + v.bar.hits + v.attachments.hits + v.preview.hits).last(where: { $0.id == id }) { h.action() } else {
+                        if let h = (v.canvas.hits + v.needs.hits + v.header.hits + v.boxPill.hits + v.bar.hits + v.attachments.hits + v.preview.hits).last(where: { $0.id == id }) { h.action() } else {
                             FileHandle.standardError.write("chat: no button \(id) among \(v.canvas.hits.map(\.id))\n".data(using: .utf8)!)
                         }
                     }
@@ -2935,6 +2935,40 @@ enum SnapshotHelper {
                     if action == "print-needs", let v = c.activeTab?.focusedPane.chat?.view {
                         let rows = v.needs.asks.map { "\($0.kind) \($0.worker ?? "Lead"): \($0.text)" }
                         FileHandle.standardError.write("needs: \(v.needs.isHidden ? "hidden" : v.needs.open ? "open" : "folded") \(rows) flashed=\(v.canvas.flashedItem?.id ?? "-") y=\(Int(v.canvas.visibleRect.minY))\n".data(using: .utf8)!)
+                    }
+                    // chat-focus:<name|off>: only what's about that worker, as a click on its name; chat-press:worker.<name> and
+                    // filter.everyone, filter.words, filter.menu, filter.left and filter.right are the header's; chat-press:others.<item id>
+                    // a line in place of what's left out; chat-press:pill.close the pill's ✕ in the box. chat-filter-scroll:
+                    // <points|start|middle|end>: the header's workers scrolled; print-focus: what shows.
+                    if action.hasPrefix("chat-focus:"), let v = c.activeTab?.focusedPane.chat?.view {
+                        let name = String(action.dropFirst(11)), from = CACurrentMediaTime()
+                        v.focus(on: name == "off" ? nil : name)
+                        let laid = CACurrentMediaTime()
+                        v.window?.displayIfNeeded()
+                        CATransaction.flush()
+                        FileHandle.standardError.write(String(format: "chat-focus %@: %.1fms, and %.1fms to draw\n", name, (laid - from) * 1000, (CACurrentMediaTime() - laid) * 1000).data(using: .utf8)!)
+                    }
+                    // chat-name:<name>: a click on the first of that worker's names in view in the conversation's text; chat-name-drag:
+                    // <name>: a drag across it (what it picked is printed).
+                    if action.hasPrefix("chat-name:") || action.hasPrefix("chat-name-drag:"), let v = c.activeTab?.focusedPane.chat?.view {
+                        let name = String(action[action.index(after: action.firstIndex(of: ":")!)...]), drag = action.hasPrefix("chat-name-drag:")
+                        v.canvas.display()
+                        if let r = v.canvas.devName(name) {
+                            let from = v.canvas.convert(NSPoint(x: drag ? r.minX - 3 : r.midX, y: r.midY), to: nil), to = v.canvas.convert(NSPoint(x: drag ? r.maxX + 40 : r.midX, y: r.midY), to: nil)
+                            func send(_ type: NSEvent.EventType, _ p: NSPoint, _ act: (NSEvent) -> Void) {
+                                NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: c.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1).map(act)
+                            }
+                            v.canvas.pointerMoved(to: from)
+                            send(.leftMouseDown, from, v.canvas.mouseDown)
+                            if drag { send(.leftMouseDragged, to, v.canvas.mouseDragged) }
+                            send(.leftMouseUp, to, v.canvas.mouseUp)
+                            FileHandle.standardError.write("\(action): shows \(v.canvas.focus ?? "everyone"), picked \(v.canvas.selectedText.map { "[\($0)]" } ?? "nothing")\n".data(using: .utf8)!)
+                        } else { FileHandle.standardError.write("\(action): not in view\n".data(using: .utf8)!) }
+                    }
+                    if action.hasPrefix("chat-filter-scroll:"), let v = c.activeTab?.focusedPane.chat?.view { v.header.filter.devScroll(String(action.dropFirst(19))) }
+                    if action == "print-focus", let v = c.activeTab?.focusedPane.chat?.view {
+                        v.displayIfNeeded()
+                        FileHandle.standardError.write((v.devFocus + "\n").data(using: .utf8)!)
                     }
                     // chat-pick:<text>: that text picked in the conversation (then chat-press:reply.selection).
                     if action.hasPrefix("chat-pick:"), let v = c.activeTab?.focusedPane.chat?.view {

@@ -640,6 +640,7 @@ enum Projects {
             text += " Carry on with your own part; their reports come to you (wait_for waits for one)."
             if project.handoff.isEmpty, warm.count + borrowed.count < starting.count { text += " (No handoff given: a worker started cold begins from its task alone, and explores what it needs.)" }
             if checkout != nil || !given.isEmpty { text += " When one is done, look at its branch and merge it." }
+            text += "\n" + ProjectTools.namedMessages
             return ProjectTools.reply(text)
         }
     }

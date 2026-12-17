@@ -90,7 +90,7 @@ extension ChatController {
             guard left.count < s.held.count else { return }
             let gone = s.held.filter { !left.contains($0) }
             let kept = gone.reduce(s.box) { b, g in b.replacingOccurrences(of: g, with: "") }.components(separatedBy: "\n\n").filter { !$0.isEmpty }.joined(separator: "\n\n")
-            self.fill(kept, pictures: self.claudePictures(in: kept))
+            self.fill(kept, pictures: self.claudePictures(in: kept), keepsPill: true)
         }
     }
 
@@ -125,8 +125,9 @@ extension ChatController {
         return box.contains("[Pasted text #") || ChatLog.sameMessage(box, t) ? t : nil
     }
 
-    private func fill(_ text: String, pictures: [(path: String, n: Int)]) {
+    private func fill(_ text: String, pictures: [(path: String, n: Int)], keepsPill: Bool = false) {
         restoreImages(pictures)
+        let text = view.boxed(text, keepsPill: keepsPill)
         view.input.string = text
         view.textDidChange(Notification(name: NSText.didChangeNotification))
         focusInput()
