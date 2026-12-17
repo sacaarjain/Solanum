@@ -42,6 +42,9 @@ final class AtlassianPageView: NSView, ExtensionPage {
         }
     }
 
+    /// The board gets the whole width in a tab of its own, as a site does; the sidebar comes back on any other tab.
+    var sidebar: ExtensionSidebar { .hidden }
+
     var focusView: NSView { model.connected ? board : setup.firstField }
 
     override init(frame: NSRect) {
