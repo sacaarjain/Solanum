@@ -79,6 +79,15 @@ final class FilesBanner: PageCanvas, DropdownAnchor {
         return places[i].folder
     }
 
+    /// Left of a name: the Lead's star, a worker's square in its color, an outlined one for a worktree no one's in.
+    private func mark(_ p: FilePlace, x: CGFloat, midY: CGFloat, strength: CGFloat) {
+        let c = p.tint(th).withAlphaComponent(strength), q = NSRect(x: x + 1, y: midY - 4, width: 8, height: 8)
+        if p.isLead { return symbol("star.fill", NSRect(x: x - 0.5, y: midY - 6, width: 11, height: 12), c, size: 9, weight: .semibold) }
+        if p.spare { return stroke(q.insetBy(dx: 0.6, dy: 0.6), c, radius: 2, width: 1.2) }
+        fill(q, c, radius: 2.5)
+    }
+    private static let markW: CGFloat = 15
+
     /// The line under the one shown: it glides to another's name, its color turning into that one's on the way.
     private struct Line {
         var of: String
@@ -127,13 +136,14 @@ final class FilesBanner: PageCanvas, DropdownAnchor {
         guard !places.isEmpty else { return Self.height }
         let w = bounds.width, rule = Self.rowH - 0.5
         let tabs = places.indices.filter { !places[$0].spare || $0 == current }
-        let widths = tabs.map { min(150, ceil(PageCanvas.textWidth(places[$0].name, Self.bold))) }
+        let widths = tabs.map { min(165, Self.markW + ceil(PageCanvas.textWidth(places[$0].name, Self.bold))) }
         let shown = PageTools.fitting(widths.map(Double.init), gap: Double(Self.gap), more: 18, room: Double(max(0, w - Self.pad * 2 - 18)), current: current.flatMap { tabs.firstIndex(of: $0) })
         line(rule, from: Self.pad, to: w - Self.pad, th.foreground.withAlphaComponent(th.isDark ? 0.10 : 0.12))
         var x = Self.pad
         for k in shown {
             let i = tabs[k], p = places[i], id = "place.\(i)", on = i == current, tw = widths[k]
-            text(p.name, on ? Self.bold : Self.font, th.foreground.withAlphaComponent(on ? 1 : hover == id ? 0.9 : 0.6), x: x, y: 3, width: tw + 1)
+            mark(p, x: x, midY: 11.5, strength: on || hover == id ? 1 : 0.7)
+            text(p.name, on ? Self.bold : Self.font, th.foreground.withAlphaComponent(on ? 1 : hover == id ? 0.9 : 0.6), x: x + Self.markW, y: 3, width: tw - Self.markW + 1)
             if on, !measuring {
                 let l = underline(to: Line(of: p.folder, x: x, width: tw, color: p.tint(th)))
                 fill(NSRect(x: l.x, y: rule - 1.5, width: l.width, height: 2), l.color, radius: 1)
