@@ -128,6 +128,13 @@ extension ChatWorkers {
         let silent = "csv-export: no change.\n\nfix-login: still running.\n\n**Is it OK to commit the zoom fix, without pushing, if these runs are clean?**"
         check("needs you: asked again after another's report, once", waits(askedOnce + [item("t", report("csv-export")), item("b", .assistant(silent))]) == ["fix-login|Is it OK to commit the zoom fix, without pushing, if these runs are clean?"],
               "\(waits(askedOnce + [item("t", report("csv-export")), item("b", .assistant(silent))]))")
+        // Asked word for word again in a reply to another's report: once, and still the first's.
+        let release = "**Is it OK to go through this release branch instead of staging, leaving staging as it is for now?**"
+        let twice = [item("s1", report("fix-login")), item("a1", .assistant("fix-login: the release is ready.\n\n" + release)), item("s2", report("csv-export")),
+                     item("a2", .assistant("csv-export: nothing new.\n\nMy question is still open:\n\n" + release))]
+        check("needs you: the same question after another's report, once, still the first's", waits(twice) == ["fix-login|Is it OK to go through this release branch instead of staging, leaving staging as it is for now?"], "\(waits(twice))")
+        let short = [item("s1", report("fix-login")), item("a1", .assistant("It's done. Ready to merge?")), item("s2", report("csv-export")), item("a2", .assistant("It's done too. Ready to merge?"))]
+        check("needs you: a short one after each report is each's", waits(short) == ["fix-login|It's done. Ready to merge?", "csv-export|It's done too. Ready to merge?"], "\(waits(short))")
         let mid = [item("u", .user("go")), item("a", .assistant("Is it the parser? Let me look.")), item("t", .tools([])), item("b", .assistant("Shall I fix it?"))]
         check("needs you: not what it says on its way, nor before it stops", waits(mid, busy: true) == [] && waits(mid) == ["-|Shall I fix it?"], "\(waits(mid))")
         let asks = waiting(chat, names: names, turns: turns, busy: false)

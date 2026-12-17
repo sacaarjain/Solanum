@@ -187,7 +187,7 @@ struct WorkerBlocks {
         var worker: String?
         var mentions: [WorkerNames.Mention] = []
         var tag: WorkerNames.Tag?
-        /// It names nobody, and may be about any of several: `worker` is by its words, or nil.
+        /// It names nobody: `worker` is whose report it answers, or (once it's gone on to others) by its words, or nil.
         var guessed = false
         /// Every worker it's about, for showing only one's (ChatFocus): whose it is, or the several it's under, and those it names.
         var about: [String] = []
@@ -275,7 +275,7 @@ struct WorkerBlocks {
             guessed = true
             // (Whoever it may be about sees it.)
             about = worker.map { [$0] } ?? said.map(\.worker) + (said.contains { $0.worker == turn } ? [] : [turn].compactMap { $0 })
-        case .unsaid: worker = turn; about = turn.map { [$0] } ?? []
+        case .unsaid: worker = turn; about = turn.map { [$0] } ?? []; guessed = turn != nil
         }
         if let w = worker, !names.isEmpty, kind != .code {
             let text = pieces.map(\.text).joined() + " "
@@ -536,7 +536,11 @@ enum ChatWorkers {
             guard let by = asks.indices.first(where: { j in
                 guard j > i, asks[i].kind == .question, asks[j].kind == .question, asks[i].item != asks[j].item,
                       asks[i].worker == asks[j].worker || asks[i].worker == nil || asks[j].worker == nil || asks[i].guessed || asks[j].guessed else { return false }
-                if words[i] == words[j], asks[i].worker == asks[j].worker || words[i].count >= 3 { return true }
+                // Said of one worker, then again in a reply to another's report: the same, when it says enough to tell
+                // ("Ready to merge?" could be either's).
+                let sameWorker = asks[i].worker == asks[j].worker || asks[i].worker == nil || asks[j].worker == nil
+                guard sameWorker || min(words[i].count, words[j].count) >= 5 else { return false }
+                if words[i] == words[j] { return true }
                 let both = words[i].intersection(words[j]).count
                 return both >= 3 && Double(both) >= 0.6 * Double(min(words[i].count, words[j].count))
             }) else { return true }
