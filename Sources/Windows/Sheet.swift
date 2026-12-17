@@ -2,9 +2,9 @@ import CCanvas
 import Foundation
 import WinSDK
 
-// A sheet over the window, as the Mac's (ProjectSheet in ProjectSheets.swift): the window dims, and a card in the middle
-// holds a form. Drawn by Solanum in the theme's colors, with DialogView's card (Windows 11's ContentDialog): its buttons
-// on a darker strip along the bottom, the main one in the accent color.
+// A sheet over the window, as the Mac's (ProjectSheet in ProjectSheets.swift): a card of frosted glass in the middle holds
+// a form, the window dimmed around it (GlassCard). Drawn by Solanum in the theme's colors, its buttons along the bottom,
+// the main one in the accent color.
 //
 // The form is drawn by its owner's `content`, from the top of the card down, in points (the painter scales them), with
 // the kit here: labels, one-line and wrapping fields (TextFieldState under them, so they edit as every field does:
@@ -118,7 +118,6 @@ final class Sheet {
     func draw(on canvas: Canvas, width w: Float, height h: Float, scale s: Float) {
         self.canvas = canvas
         scale = s
-        let c = canvas.raw, fg = TerminalPalette.foreground
         let cw = min((width * s).rounded(), w - 32 * s)
         // Measured first: the card's height is the form's.
         let measure = SheetPaint(sheet: self, canvas: canvas, scale: s, x: 0, y: 0, width: cw / s, measuring: true)
@@ -126,16 +125,9 @@ final class Sheet {
         let contentHeight = (content?(measure) ?? 0) * s
         card = UIRect(x: ((w - cw) / 2).rounded(), y: max((20 * s).rounded(), ((h - contentHeight) / 2.4).rounded()), width: cw, height: contentHeight.rounded())
 
-        // The window behind dims; the card and its shadow, one color throughout as the Mac's (no strip under its buttons).
-        sol_canvas_fill_rect(c, 0, 0, w, h, 0x000000, TerminalPalette.isDark ? 0.45 : 0.3)
-        // As the Mac's: 14-point corners, a deep soft shadow below it, a faint outline.
-        let r = card, radius = 14 * s
-        for k in 1...4 {
-            let k = Float(k)
-            sol_canvas_fill_rounded(c, r.x - k * 3 * s, r.y - k * 2 * s + 10 * s, r.width + k * 6 * s, r.height + k * 6 * s, radius + k * 3 * s, 0x000000, 0.07)
-        }
-        sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, radius, Sheet.body, 1)
-        sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, radius, fg, TerminalPalette.isDark ? 0.14 : 0.16, 1)
+        // The window behind dims around it; the card and its shadow.
+        let r = card
+        GlassCard.draw(r, on: canvas, width: w, height: h, scale: s, dims: true)
 
         hits = []
         testErrors = []
@@ -146,10 +138,6 @@ final class Sheet {
         // The field with the keyboard was hidden (a choice changed): the next one shown has it.
         if let f = focused, f.rect == nil { focused = fields.first { $0.rect != nil } }
     }
-
-    /// The Mac's card: the background a little toward white (toward black, on a light theme).
-    static var body: UInt32 { TerminalPalette.mix(TerminalPalette.isDark ? 0xFFFFFF : 0x000000, TerminalPalette.background, TerminalPalette.isDark ? 0.07 : 0.02) }
-    static var strip: UInt32 { TerminalPalette.mix(0x000000, body, TerminalPalette.isDark ? 0.18 : 0.04) }
 
     /// Where the focused field's caret is, in the window, for the system caret (which places an IME's window there).
     var caretRect: UIRect? {
@@ -595,7 +583,7 @@ final class SheetPaint {
     /// A field's box: dark under it, a border, the accent's ring while it's being typed in.
     func box(_ r: UIRect, focused: Bool) {
         guard !measuring else { return }
-        let c = canvas.raw, s = scale, radius = 6 * s
+        let c = canvas.raw, s = scale, radius = 8 * s
         sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, radius, 0x000000, TerminalPalette.isDark ? 0.28 : 0.04)
         if focused {
             sol_canvas_stroke_rounded(c, r.x + 0.75 * s, r.y + 0.75 * s, r.width - 1.5 * s, r.height - 1.5 * s, radius, accent, 0.85, 1.5 * s)
@@ -620,16 +608,16 @@ final class SheetPaint {
     func segments(_ titles: [String], picked: Int, id: String, x: Float, y: Float, width w: Float, pick: @escaping (Int) -> Void) {
         let r = rect(x, y, w, 32), s = scale, c = canvas.raw
         if !measuring {
-            sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, 6 * s, 0x000000, TerminalPalette.isDark ? 0.25 : 0.04)
-            sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, 6 * s, fg, TerminalPalette.isDark ? 0.10 : 0.14, 1)
+            sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, 8 * s, 0x000000, TerminalPalette.isDark ? 0.25 : 0.04)
+            sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, 8 * s, fg, TerminalPalette.isDark ? 0.10 : 0.14, 1)
         }
         let n = Float(titles.count), sw = (w - 4 - (n - 1) * 2) / n
         for (i, t) in titles.enumerated() {
             let seg = rect(x + 2 + Float(i) * (sw + 2), y + 2, sw, 28)
             let on = i == picked, segID = "\(id).\(i)"
             if !measuring {
-                if on { sol_canvas_fill_rounded(c, seg.x, seg.y, seg.width, seg.height, 4 * s, accent, TerminalPalette.isDark ? 0.35 : 0.22) }
-                else if hover == segID { sol_canvas_fill_rounded(c, seg.x, seg.y, seg.width, seg.height, 4 * s, fg, 0.05) }
+                if on { sol_canvas_fill_rounded(c, seg.x, seg.y, seg.width, seg.height, 6 * s, accent, TerminalPalette.isDark ? 0.35 : 0.22) }
+                else if hover == segID { sol_canvas_fill_rounded(c, seg.x, seg.y, seg.width, seg.height, 6 * s, fg, 0.05) }
                 let units = Array(t.utf16), px = 12 * s
                 let tw = min(sol_canvas_measure_label(c, units, Int32(units.count), px, 1), seg.width - 8 * s)
                 sol_canvas_draw_label(c, (seg.x + (seg.width - tw) / 2).rounded(), seg.y, tw + 2, seg.height, units, Int32(units.count), px, on ? 1 : 0,
@@ -709,10 +697,10 @@ final class SheetPaint {
         if !measuring {
             let hot = hover == id && enabled, down = sheet.pressed == id && enabled
             if primary {
-                sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, 4 * s, accent, !enabled ? 0.4 : down ? 0.75 : hot ? 0.9 : 1)
+                sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, 8 * s, accent, !enabled ? 0.4 : down ? 0.75 : hot ? 0.9 : 1)
             } else {
-                sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, 4 * s, TerminalPalette.mix(fg, Sheet.body, down ? 0.14 : hot ? 0.11 : 0.08), 1)
-                sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, 4 * s, fg, 0.12, 1)
+                sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, 8 * s, fg, down ? 0.16 : hot ? 0.12 : 0.08)
+                sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, 8 * s, fg, TerminalPalette.isDark ? 0.14 : 0.2, 1)
             }
             let ink: UInt32 = primary ? (HexColor(rgb: accent).luminance > 0.55 ? 0x000000 : 0xFFFFFF) : fg
             let px = tw * s

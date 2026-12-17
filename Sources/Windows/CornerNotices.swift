@@ -308,6 +308,9 @@ final class CornerNoticeStack {
 
     var hasFocusedField: Bool { focused?.hasSecret == true && focused?.isGone == false }
 
+    /// For tests: every card goes.
+    func dismissAllForTest() { notices.forEach { $0.dismiss() } }
+
     /// From the window's timer: cards past their time fade, and faded ones go. True when anything shows differently.
     func tick() -> Bool {
         var redraw = Self.changed

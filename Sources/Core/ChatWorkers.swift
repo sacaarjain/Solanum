@@ -202,7 +202,8 @@ struct WorkerBlocks {
     private var sectionLevel = 7
     private var items: [(depth: Int, owner: Owner)] = []
     private var last = Owner.unsaid
-    /// The block before was a paragraph ending in ":", which a list or code under it belongs to.
+    /// The block before was a paragraph a list or code under it belongs to: one ending in ":", opening with a worker's name
+    /// ("fix-login: the sign-in"), or all bold about one, as a title is.
     private var leadIn = false
 
     init(names: WorkerNames, turn: String?) {
@@ -241,7 +242,9 @@ struct WorkerBlocks {
         }
         if case .item = kind {} else {
             let end = pieces.last { !$0.text.allSatisfy(\.isWhitespace) }?.text.last { !$0.isWhitespace }
-            leadIn = kind == .paragraph && end == ":"
+            let title: Bool
+            if case .worker = own { title = tag != nil || pieces.allSatisfy { $0.strong || $0.text.allSatisfy(\.isWhitespace) } } else { title = false }
+            leadIn = kind == .paragraph && (end == ":" || title)
         }
         last = owner
         let worker: String?, about: [String]

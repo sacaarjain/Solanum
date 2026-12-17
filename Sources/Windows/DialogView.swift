@@ -2,7 +2,7 @@ import CCanvas
 import Foundation
 
 /// A question asked over the window, as Windows 11 asks them (its ContentDialog): the window dims, and a card in the middle
-/// has a title, a message, and buttons along the bottom, the main one in the accent color (the card one color, as the Mac's). Enter picks
+/// (the forms' frosted glass, GlassCard) has a title, a message, and buttons along the bottom, the main one in the accent color. Enter picks
 /// it and Esc cancels. Drawn by Solanum, like its menus, in the theme's colors.
 struct DialogModel {
     let title: String
@@ -60,17 +60,8 @@ struct DialogView {
     func draw() {
         let c = canvas.raw, s = scale, fg = TerminalPalette.foreground
         let l = DialogLayout(dialog, width: width, height: height, scale: s, canvas: canvas)
-        // The window behind dims.
-        sol_canvas_fill_rect(c, 0, 0, width, height, 0x000000, TerminalPalette.isDark ? 0.45 : 0.3)
-        let r = l.card, radius = 8 * s
-        let body = TerminalPalette.mix(fg, TerminalPalette.background, TerminalPalette.isDark ? 0.07 : 0.0)
-        for k in 1...3 {
-            let k = Float(k)
-            sol_canvas_fill_rounded(c, r.x - k * 2 * s, r.y - k * s + 6 * s, r.width + k * 4 * s, r.height + k * 4 * s, radius + k * 2 * s, 0x000000, 0.08)
-        }
-        // One color throughout, as the Mac's cards (no darker strip under the buttons).
-        sol_canvas_fill_rounded(c, r.x, r.y, r.width, r.height, radius, body, 1)
-        sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, radius, fg, 0.12, 1)
+        let r = l.card
+        GlassCard.draw(r, on: canvas, width: width, height: height, scale: s, dims: true)
 
         let pad = (24 * s).rounded()
         let title = Array(dialog.title.utf16)
@@ -80,9 +71,12 @@ struct DialogView {
 
         for (i, b) in l.buttons.enumerated() {
             let primary = i == 0, hovered = dialog.hovered == i, pressed = dialog.pressed == i
-            let fill = primary ? TerminalPalette.accent : TerminalPalette.mix(fg, body, 0.08)
-            sol_canvas_fill_rounded(c, b.x, b.y, b.width, b.height, 4 * s, fill, pressed ? 0.75 : hovered ? 0.9 : 1)
-            if !primary { sol_canvas_stroke_rounded(c, b.x + 0.5, b.y + 0.5, b.width - 1, b.height - 1, 4 * s, fg, 0.12, 1) }
+            if primary {
+                sol_canvas_fill_rounded(c, b.x, b.y, b.width, b.height, 8 * s, TerminalPalette.accent, pressed ? 0.75 : hovered ? 0.9 : 1)
+            } else {
+                sol_canvas_fill_rounded(c, b.x, b.y, b.width, b.height, 8 * s, fg, pressed ? 0.16 : hovered ? 0.12 : 0.08)
+                sol_canvas_stroke_rounded(c, b.x + 0.5, b.y + 0.5, b.width - 1, b.height - 1, 8 * s, fg, TerminalPalette.isDark ? 0.14 : 0.2, 1)
+            }
             let text = dialog.titles[i]
             let units = Array(text.utf16)
             let tw = sol_canvas_measure_label(c, units, Int32(units.count), 14 * s, 0)

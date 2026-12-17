@@ -21,6 +21,8 @@ final class EditorItem {
     /// An extension's page shows the extension's own icon instead, as on the Mac (Web Pages' globe on its blue tile).
     var extensionIcon: String? { panel is WebPagesPanel ? WindowsExtensions.webPages.id : nil }
     let panel: ColumnPanel
+    /// Whose its folder is, for a page of git's (see `workersCopy`).
+    let whose = FileOwner()
 
     /// The file it shows, for its icon from an icon pack; nil for pages that aren't a file (git's).
     var fileName: String? {
@@ -30,7 +32,7 @@ final class EditorItem {
     }
 
     /// What its sub-tab says: Web Pages' is named after the site it shows, as on the Mac.
-    var shownTitle: String { (panel as? WebPagesPanel)?.site?.name ?? title }
+    var shownTitle: String { title }
 
     /// Its file's gone from disk (saving puts it back): its sub-tab is struck through in red, as the Mac's and VS Code's.
     var isDeleted: Bool { (panel as? FileEditorPanel)?.deletedOnDisk == true }
@@ -270,7 +272,13 @@ struct EditorStrip {
                 if faint < 1 { sol_canvas_push_opacity(c, faint) }
                 ExtensionIconWindows.draw(ext, on: canvas, in: UIRect(x: (r.x + 8 * scale).rounded(), y: (r.midY - side / 2).rounded(), width: side, height: side))
                 if faint < 1 { sol_canvas_pop_opacity(c) }
-            } else if !(item.fileName.map { FileIcons.draw(name: $0, directory: false, x: r.x + 8 * scale, y: (r.midY - side / 2).rounded(), size: side, on: canvas, alpha: faint) } ?? false) {
+            } else if item.fileName.map({ FileIcons.draw(name: $0, directory: false, x: r.x + 8 * scale, y: (r.midY - side / 2).rounded(), size: side, on: canvas, alpha: faint) }) == true {
+                // (Drawn.)
+            } else if let own = item.workersCopy {
+                // A worker's copy: its square, so it's told from the Lead's of the same name.
+                let q = (9 * scale).rounded()
+                sol_canvas_fill_rounded(c, (r.x + 15 * scale - q / 2).rounded(), (r.midY - q / 2).rounded(), q, q, 2.7 * scale, own.tint, (isActive ? 1 : 0.8) * faint)
+            } else {
                 sol_canvas_draw_icon(c, r.x + 6 * scale, r.y, 18 * scale, r.height, item.glyph, 10.5 * scale, isActive ? TerminalPalette.accent : fg, (isActive ? 0.95 : 0.55) * faint)
             }
             let units = Array(item.shownTitle.utf16)

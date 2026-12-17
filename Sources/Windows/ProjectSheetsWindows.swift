@@ -310,7 +310,7 @@ enum ProjectSheetsWindows {
     /// closes; one git refuses keeps the sheet open with git's words under its row. `main` is the repository's main
     /// checkout, which the commands run in and "Open Git Changes" opens; the worktrees' paths are git's (C:/…).
     static func cleanUpWorktrees(_ old: [GitWorktree], main: String, in window: TerminalWindow, removed: @escaping () -> Void,
-                                 openGitChanges: @escaping (String) -> Void) {
+                                 ask: @escaping (String) -> Void, openGitChanges: @escaping (String) -> Void) {
         var rows = GitWorktree.sortedForDisplay(old, now: Int(Date().timeIntervalSince1970))
         var ticked = Set(rows.filter(\.removedByDefault).map(\.path))
         var errors: [String: String] = [:]
@@ -410,7 +410,13 @@ enum ProjectSheetsWindows {
             let n = rows.filter { ticked.contains($0.path) }.count
             let title = running ? "Removing…" : "Remove \(n) worktree\(n == 1 ? "" : "s")"
             let bw = p.button(title, id: "remove", right: pad + inner, y: y, primary: true, enabled: n > 0 && !running) { remove() }
-            p.button("Cancel", id: "cancel", right: pad + inner - bw - 8, y: y, primary: false) { sheet.close() }
+            let cw = p.button("Cancel", id: "cancel", right: pad + inner - bw - 8, y: y, primary: false) { sheet.close() }
+            // Not sure which can go: Claude looks, in the tab this was opened from.
+            p.button("Ask Claude", id: "ask", right: pad + inner - bw - cw - 16, y: y, primary: false, enabled: !running) {
+                let question = GitWorktree.question(rows, main: main, home: Projects.home)
+                sheet.close()
+                ask(question)
+            }
             p.link("Open Git Changes", id: "gitChanges", x: pad, y: y + 8) {
                 sheet.close()
                 openGitChanges(main)

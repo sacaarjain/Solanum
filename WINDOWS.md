@@ -205,6 +205,15 @@ Each one ends with something that can be checked. GitHub's Windows machines buil
   workers"). The pill folds a project into its Lead's entry ("Lead + 2 workers") and hides in a window showing the
   Agents side. The tabs an agent opened (open_tab) hang under it on the Agents side, as the Mac's do: each tab's name and what its command is doing (starting, running 12s, done, exit 1, or its own agent's state; Core's `OpenedTabState`), a click going there; the tab you're in, if an agent opened it, shows that agent first. They count toward its hold too. The edge strip
   (`pill-placement = edge`) isn't on Windows yet.
+- **Whose files**, as on the Mac: in a project with more than one checkout the Files side has tabs over the tree
+  (`FilesTabs.swift`; the rules are Core's `FilePlaces`, which takes Windows' paths with either slash and in any case). A click
+  goes to the same folder there, with the folder path and the branch in the status bar, until another tab is shown; a Lead's
+  chat filtered to a worker does the same (`TerminalWindow.followChat`). That's the tab's `pickedFolder`, never a pin, and
+  isn't kept. The repository's worktrees are read once for these tabs and the Agents side's old worktrees (`WorktreesRead`).
+  A worker's copy of an open file has its color and name on its header, and its square on the sub-tab (`FileOwner.swift`).
+- **Cards** (forms, questions, the command palette) are frosted glass with the window dimmed around them, not under them
+  (`GlassCard.swift`). An agent's page lists that agent's pages in its bar (`WebPagesOfAgentWindows.swift`). The window test's
+  steps for these and for whose files are in `FilesTabsWindowTest.swift`.
 - **Projects** (the Mac's Projects.swift and AgentTabs.swift): Claude Code in a tab calls Solanum's tools through
   `Solanum.exe --mcp solanum` (registered with "Projects: Let Claude Code Start Workers" in the palette, or first use of
   "Projects: New Project Here"), which passes each call to the app over the named pipe `\\.\pipe\solanum-<pid>`. Every
