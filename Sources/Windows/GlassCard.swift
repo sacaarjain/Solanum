@@ -20,9 +20,10 @@ enum GlassCard {
             outer.withUnsafeBufferPointer { o in card.withUnsafeBufferPointer { sol_canvas_fill_around(c, o.baseAddress!, $0.baseAddress!, 0x000000, alpha) } }
         }
         if dims { around([0, 0, width, height, 0], dark ? 0.45 : 0.22) }
-        for (grow, alpha) in [(Float(26), Float(0.035)), (19, 0.045), (13, 0.055), (8, 0.065), (4, 0.075)] {
-            let g = grow * s
-            around([r.x - g, r.y - g + 10 * s, r.width + g * 2, r.height + g * 2, radius * s + g], dims ? alpha : alpha * 0.6)
+        // In steps too faint to be told apart, on a light theme too.
+        for i in 1...14 {
+            let g = Float(i) * 2 * s
+            around([r.x - g, r.y - g + 10 * s, r.width + g * 2, r.height + g * 2, radius * s + g], dims ? 0.018 : 0.011)
         }
         sol_canvas_stroke_rounded(c, r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1, radius * s, TerminalPalette.foreground, dark ? 0.16 : 0.18, 1)
     }

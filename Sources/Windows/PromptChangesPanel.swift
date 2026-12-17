@@ -550,8 +550,8 @@ final class PromptChangesPanel {
 
     /// A tip under `anchor` (above it when there's no room below), kept within `bounds`, as the file editor's.
     static func drawTip(_ p: PanelPaint, _ text: String, under anchor: UIRect, within bounds: UIRect) {
-        let s = p.scale, fg = TerminalPalette.foreground
-        let w = min(p.width(text, pixels: 12) + 18 * s, bounds.width - 12 * s), h = 24 * s
+        let s = p.scale, fg = TerminalPalette.foreground, lines = text.components(separatedBy: "\n")
+        let w = min((lines.map { p.width($0, pixels: 12) }.max() ?? 0) + 18 * s, bounds.width - 12 * s), h = (24 + 16 * Float(lines.count - 1)) * s
         let x = min(max(anchor.x + anchor.width / 2 - w / 2, bounds.x + 6 * s), bounds.maxX - w - 6 * s)
         let below = anchor.maxY + 6 * s
         let y = below + h <= bounds.maxY - 4 * s ? below : anchor.y - 6 * s - h
@@ -559,7 +559,9 @@ final class PromptChangesPanel {
         p.fill(UIRect(x: box.x, y: box.y + 2 * s, width: box.width, height: box.height), 0x000000, 0.25, radius: 6)
         p.fill(box, TerminalPalette.mix(fg, TerminalPalette.chrome, 0.12), 1, radius: 6)
         sol_canvas_stroke_rounded(p.canvas.raw, box.x + 0.5, box.y + 0.5, box.width - 1, box.height - 1, 6 * s, fg, 0.18, 1)
-        p.label(text, UIRect(x: box.x + 9 * s, y: box.y, width: box.width - 18 * s, height: box.height), pixels: 12)
+        for (i, line) in lines.enumerated() {
+            p.label(line, UIRect(x: box.x + 9 * s, y: box.y + 16 * Float(i) * s, width: box.width - 18 * s, height: 24 * s), pixels: 12)
+        }
     }
 
     /// The tip for what the pointer's on, if it has one.

@@ -150,6 +150,8 @@ final class FilesTabs {
     /// The list of them all is open.
     var listOpen = false
     private(set) var hover: String?
+    /// It's been pressed: its tip stays away from the files it brought until the pointer's been somewhere else.
+    private var quiet = false
     private var hits: [(rect: UIRect, id: String)] = []
     private var root: String?
 
@@ -279,13 +281,14 @@ final class FilesTabs {
     func point(_ at: (x: Float, y: Float)?) -> Bool {
         let now = at.flatMap { over($0.x, $0.y) }
         guard now != hover else { return false }
-        hover = now
+        (hover, quiet) = (now, false)
         return true
     }
 
     enum Press { case place(Int), list }
     func press(x: Float, y: Float) -> Press? {
         guard let id = over(x, y) else { return nil }
+        quiet = true
         if id.hasPrefix("place."), let i = Int(id.dropFirst(6)), places.indices.contains(i) { return .place(i) }
         return .list
     }
@@ -301,8 +304,19 @@ final class FilesTabs {
 
     /// The tip for what the pointer's on, over all the sidebar.
     func drawTip(_ d: PanelPaint, within bounds: UIRect) {
-        guard !listOpen, let hover, let text = tip(hover), let r = hits.last(where: { $0.id == hover })?.rect else { return }
-        PromptChangesPanel.drawTip(d, text, under: r, within: bounds)
+        guard !listOpen, !quiet, let hover, let text = tip(hover), let r = hits.last(where: { $0.id == hover })?.rect else { return }
+        // A folder too long for the sidebar keeps its end, which tells it from the others.
+        let room = bounds.width - 32 * d.scale
+        let lines = text.components(separatedBy: "\n").map { line -> String in
+            var parts = line.components(separatedBy: "\\"), shown = line
+            while parts.count > 1, d.width(shown, pixels: 12) > room {
+                parts.removeFirst()
+                shown = "\u{2026}\\" + parts.joined(separator: "\\")
+            }
+            return shown
+        }
+        lastTip = lines.joined(separator: "\n")
+        PromptChangesPanel.drawTip(d, lastTip, under: r, within: bounds)
     }
 
     // MARK: The list
@@ -328,6 +342,7 @@ final class FilesTabs {
 
     // MARK: For tests
 
+    private(set) var lastTip = ""
     var testHits: [String] { hits.map(\.id) }
     func testRect(_ id: String) -> UIRect? { hits.last { $0.id == id }?.rect }
 }

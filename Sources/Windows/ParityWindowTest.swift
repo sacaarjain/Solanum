@@ -286,6 +286,8 @@ func parityWindowTest(window: TerminalWindow, pane main: TerminalPane, snapshots
     }, done: {
         guard replies.count == 3, agentPages.count == 3 else { return false }
         if window.activePane !== agentPages[0] { select(agentPages[0]) }
+        // (Its shell is in its folder by then, and the sidebar with it.)
+        guard agentPages[0].atPrompt, agentPages[0].git != nil, window.leftEntry(named: "notes.txt") != nil else { return false }
         window.redrawNowForTest()
         let page = Projects.webPanel(in: agentPages[0])
         return tell("page \(page.map { "\($0.state)" } ?? "-") parts \(page?.parts.map(\.id) ?? [])") && page?.state == .unreachable

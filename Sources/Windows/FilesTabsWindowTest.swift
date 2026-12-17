@@ -80,18 +80,24 @@ func filesTabsWindowTest(window: TerminalWindow, pane main: TerminalPane, snapsh
         ProjectBook.add(p)
         Projects.changed()
         select(lead)
+        // (A project starting turns the sidebar to its Agents side.)
+        window.setSidebarMode(.files)
     }, done: {
         guard window.activePane === lead, shows(repo, branch: "main"), files.places.count == 3 else { return false }
         return files.places.map(\.name) == ["Lead", "fix", "shop-old"] && files.places[0].shares.map(\.name) == ["csv", "docs"] && files.places[2].spare
             && files.current == 0 && files.places[0].about == "main \u{00B7} also csv and docs"
-            && files.testHits.contains("place.0") && files.testHits.contains("place.1") && !files.testHits.contains("place.2") && files.testHits.contains("list")
+            && files.testHits.contains("place.0") && files.testHits.contains("place.1") && !files.testHits.contains("place.2") && files.testHits.contains("list") && window.sidebarSideForTest(after: 0) == 0
             && window.leftListRect.y == window.leftTabsRect.maxY && snapshot("tabs")
+    })
+    step("its tip: the end of its folder, and who else is in it", { if let r = files.testRect("place.0") { window.hover(r) } }, done: {
+        window.redrawNowForTest()
+        return files.lastTip.hasSuffix("\\shop\nAlso csv and docs") && snapshot("tip")
     })
     step("a click on the worker's goes to its folder, with the folders open there too", {
         if let e = window.leftEntry(named: "Sources") { window.leftTree.toggle(e.path) }
         pick("fix")
     }, done: {
-        shows(fix, branch: "solanum/fix") && files.current == 1 && !files.isGliding && window.leftPinned == nil && same(window.leftPicked, fix)
+        shows(fix, branch: "solanum/fix") && files.current == 1 && !files.isGliding && window.leftPinned == nil && same(window.leftPicked, fix) && window.sidebarMode == .files
             && window.leftEntry(named: "top.txt").map { same($0.path, fix + "\\Sources\\top.txt") } == true && window.leftGitCode(named: "notes.txt") == "M" && snapshot("picked")
     })
     step("its line is there, in the worker's color", done: {
@@ -288,10 +294,11 @@ func filesTabsWindowTest(window: TerminalWindow, pane main: TerminalPane, snapsh
         Projects.devFrozenLive = false
         if let p = project { ProjectBook.remove(p) }
         for t in tabs + [lead].compactMap({ $0 }) { if let i = index(t) { window.closeTab(i) } }
-        window.showLeftSidebarForTest(wasShown)
         select(main)
+        window.setSidebarMode(.files)
+        window.showLeftSidebarForTest(wasShown)
     }, done: {
-        guard window.panes.count == before, window.activePane === main, window.notices.isEmpty, !files.shows else { return false }
+        guard window.panes.count == before, window.activePane === main, window.notices.isEmpty else { return false }
         try? FileManager.default.removeItem(atPath: scratch)
         return true
     })
