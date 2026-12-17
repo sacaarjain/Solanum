@@ -821,7 +821,20 @@ extension Projects {
         if let fromWorker { return fromWorker }
         let found: Found
         switch findWorker(req) { case .failure(let e): return ProjectTools.reply(e.message, error: true); case .success(let f): found = f }
-        guard !message.isEmpty else { return ProjectTools.reply("Say what to tell it.", error: true) }
+        let interrupt = req.args["interrupt"] as? Bool ?? false
+        guard !message.isEmpty || interrupt else { return ProjectTools.reply("Say what to tell it.", error: true) }
+        // Stopped first, when asked: Esc until it's stayed stopped (AgentStop), then the message.
+        var stopped = false
+        if interrupt {
+            switch stop(found.worker, found.pane, silently: message.isEmpty) {
+            case .failure(let e): return ProjectTools.reply(e.message, error: true)
+            case .success(let was): stopped = was
+            }
+            if message.isEmpty {
+                return ProjectTools.reply(stopped ? "Interrupted \(found.worker.name): it's stopped and waits for you (tell_worker). Anything it runs in the background goes on."
+                                          : "\(found.worker.name) wasn't working; it waits for you.")
+            }
+        }
         return onMain {
             let p = found.pane
             let name = found.worker.name
@@ -839,7 +852,35 @@ extension Projects {
             }
             p.sendPaste(withNotes("[From the Lead] " + message, for: found.worker))
             later(0.4) { [weak p] in p?.sendKeys("\r") }
-            return ProjectTools.reply(a.status == .working ? "Sent; \(name) is working and will read it when it can." : "Sent to \(name).")
+            return ProjectTools.reply(stopped ? "Interrupted \(name), and gave it your message." : a.status == .working ? "Sent; \(name) is working and will read it when it can." : "Sent to \(name).")
+        }
+    }
+
+    /// Stops what a worker's doing, keeping all it has: Esc, pressed again while it goes on with what was in its queue. Off
+    /// the window's thread. Whether it was working; `silently`: no report of the turn it's cut short (the Lead did it).
+    private static func stop(_ w: WorkerInfo, _ pane: TerminalPane, silently: Bool) -> Result<Bool, ProjectTools.ProjectError> {
+        var pressed = 0, at = Date.distantPast
+        while true {
+            let step: AgentStop.Step? = onMain {
+                pane.refreshAgent()
+                guard pane.host != nil, runsAgent(pane), let a = pane.agent else { return nil }
+                let s = AgentStop.step(working: a.status == .working || a.status == .waiting, pressed: pressed, sincePress: Date().timeIntervalSince(at))
+                if s == .press {
+                    if pressed == 0, silently { w.stoppedByLead = Date() }
+                    pane.sendKeys("\u{1b}")
+                }
+                return s
+            }
+            switch step {
+            case nil: return .failure(.init("Claude Code isn't running in \(w.name)'s tab any more."))
+            case .stopped?: return .success(pressed > 0)
+            case .gaveUp?: return .failure(.init("\(w.name) is still working after \(pressed) tries to stop it; nothing was sent. Look at its tab (read_tab), or ask the user to."))
+            case .press?:
+                pressed += 1
+                at = Date()
+            case .wait?: break
+            }
+            Thread.sleep(forTimeInterval: 0.1)
         }
     }
 

@@ -310,6 +310,11 @@ enum Projects {
             deliverSoon()
         } else if let found = ProjectBook.worker(pane), status == .done {
             found.worker.askedAbout = nil
+            // Stopped by the Lead, which knows: no report of that.
+            if let s = found.worker.stoppedByLead {
+                found.worker.stoppedByLead = nil
+                if Date().timeIntervalSince(s) < 20 { return }
+            }
             report(found.worker, pane: pane, project: found.project, worked: worked)
         } else if let found = ProjectBook.worker(pane), status == .waiting {
             let (p, w) = (found.project, found.worker)

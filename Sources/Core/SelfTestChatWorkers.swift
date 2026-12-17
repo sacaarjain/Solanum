@@ -122,8 +122,43 @@ extension ChatWorkers {
               && WorkerColors.pick("g", given: ["a": 0, "b": 1, "c": 2, "d": 3, "e": 4, "f": 5], live: ["b", "c", "d", "e", "f"]) == 0)
         check("colors: an old chat's", WorkerColors.fill(["x", "a", "y"], given: ["a": 1]) == ["x": 0, "a": 1, "y": 2], "\(WorkerColors.fill(["x", "a", "y"], given: ["a": 1]))")
 
+        // Stopping.
+        check("stop: nothing to stop, no Esc (a second would open its rewind menu)", AgentStop.step(working: false, pressed: 0, sincePress: 99) == .stopped
+              && AgentStop.step(working: false, pressed: 1, sincePress: 0.2) == .wait && AgentStop.step(working: false, pressed: 1, sincePress: 1) == .stopped)
+        check("stop: again while it goes on with its queue, then no more", AgentStop.step(working: true, pressed: 0, sincePress: 99) == .press
+              && AgentStop.step(working: true, pressed: 1, sincePress: 0.3) == .wait && AgentStop.step(working: true, pressed: 1, sincePress: 0.8) == .press
+              && AgentStop.step(working: true, pressed: AgentStop.presses, sincePress: 0.8) == .wait && AgentStop.step(working: true, pressed: AgentStop.presses, sincePress: 2) == .gaveUp)
+        let pastedQueue = ChatLog()
+        func queueLine(_ op: String, _ text: String) -> String {
+            let o: [String: Any] = ["type": "queue-operation", "operation": op, "content": text]
+            return (String(data: (try? JSONSerialization.data(withJSONObject: o)) ?? Data(), encoding: .utf8) ?? "") + "\n"
+        }
+        pastedQueue.feed(Data(queueLine("enqueue", "\n\n<pasted_content id=\"5b\">\nline one\nline two\n</pasted_content id=\"5b\">").utf8))
+        check("chat: a paste waits in the queue as it was pasted", pastedQueue.queued == ["line one\nline two"], "\(pastedQueue.queued)")
+
+        // Side questions.
+        let wide = String(repeating: "─", count: 40)
+        func panel(_ lines: [String], foot: String = "esc to go back · ctrl+x c/f/s to copy/fork/send · ctrl+x x to close") -> [String] {
+            ["  Claude's text", "╭" + wide + "✕─╮"] + (lines + [" " + wide, " ❯ Ask a side question ⏎", "   " + foot]).map { "│" + $0 + "  │" } + ["╰" + wide + "──╯", wide, "❯ ", wide, "  status"]
+        }
+        let one = ChatSide.read(panel([" ❯ what is 2+2?", "", " ⏺ 4"]))
+        check("side question: read off the screen", one == ChatSide(exchanges: [.init(question: "what is 2+2?", answer: "4")]), "\(String(describing: one))")
+        let asking = ChatSide.read(panel([" ❯ list the files in a", "   folder?", "", " ✶ Answering…"], foot: "esc to stop · ctrl+x x to close"))
+        check("side question: still answering", asking?.exchanges == [.init(question: "list the files in a folder?", asking: true)], "\(String(describing: asking))")
+        let long = ChatSide.read(panel(["   Vietnam", "   Ghana", " ❯ and 2 planets?", "", " ⏺ Mars", "   Venus", "", "   - one", " ↑ 56 more"]))
+        check("side question: scrolled, with what it answered before", long?.exchanges == [.init(question: nil, answer: "Vietnam\nGhana"), .init(question: "and 2 planets?", answer: "Mars\nVenus\n\n- one")]
+              && long?.above == 56 && long?.below == 0, "\(String(describing: long))")
+        let kept = [(question: "what is 2+2?", answer: "**4**"), (question: "and 2 planets?", answer: "Mars\n\nVenus")]
+        let full = long?.filled(from: kept)
+        check("side question: whole, once the transcript has it", one?.filled(from: kept).exchanges.first?.answer == "**4**" && full?.exchanges.map(\.answer) == ["**4**", "Mars\n\nVenus"] && full?.above == 0)
+        check("side question: none on an ordinary screen", ChatSide.read(["  hi", wide, "❯ ", wide, "  status"]) == nil)
+        let sideLog = ChatLog()
+        sideLog.feed(Data((#"{"type":"system","subtype":"informational","uuid":"x","pluginRow":{"plugin":"cc-plugin-btw","name":"state:kept","data":{"key":"chat","id":"btw-1","value":[{"question":"q","answer":"a","calls":[]}]}}}"# + "\n").utf8))
+        check("side question: in the transcript", sideLog.sideAnswers.first?.answer == "a" && sideLog.items.isEmpty)
+
         // Tool calls.
         check("workers: tool calls in words", ClaudeTranscript.toolSummary("mcp__solanum__tell_worker", ["name": "fix-login", "message": "x"]) == "Told fix-login"
+              && ClaudeTranscript.toolSummary("mcp__solanum__tell_worker", ["name": "fix-login", "interrupt": true]) == "Interrupted fix-login"
               && ClaudeTranscript.toolSummary("mcp__solanum__open_page", ["url": "http://a"]) == "Solanum: open page http://a"
               && ClaudeTranscript.toolSummary("mcp__solanum__start_workers", ["workers": [["name": "a"], ["name": "b"], ["name": "c"]]]) == "Start a, b and c")
         let calls = ["a", "b", "a"].map { ChatTool(id: $0, name: "mcp__solanum__tell_worker", summary: "", workers: [$0]) }

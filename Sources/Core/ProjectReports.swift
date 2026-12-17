@@ -451,6 +451,11 @@ extension ClaudeTranscript {
     static let workerVerbs = ["worker_diff": "Looked at the changes of", "tell_worker": "Told", "answer_worker": "Answered", "merge_worker": "Merge",
                               "discard_worker": "Discard", "read_context": "Read the context of", "start_workers": "Start"]
 
+    static func workerVerb(_ name: String, _ input: [String: Any]) -> String? {
+        guard let tool = solanumTool(name) else { return nil }
+        return tool == "tell_worker" && input["interrupt"] as? Bool == true ? "Interrupted" : workerVerbs[tool]
+    }
+
     /// One of Solanum's own tools: "mcp__solanum__tell_worker" → "tell_worker".
     static func solanumTool(_ name: String) -> String? { name.hasPrefix("mcp__solanum__") ? String(name.dropFirst(14)) : nil }
 
@@ -478,7 +483,7 @@ extension ClaudeTranscript {
             return line.count > n ? String(line.prefix(n)) + "…" : line
         }
         let who = ChatTool.workers(name, input)
-        if let verb = workerVerbs[solanumTool(name) ?? ""], !who.isEmpty { return verb + " " + joined(who) }
+        if let verb = workerVerb(name, input), !who.isEmpty { return verb + " " + joined(who) }
         let name = toolName(name)
         if let p = input["file_path"] as? String ?? input["notebook_path"] as? String { return "\(name) \(short(p))" }
         if name == "Bash", let c = input["description"] as? String ?? input["command"] as? String { return "Bash: " + cut(c) }
