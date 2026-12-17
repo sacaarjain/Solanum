@@ -17,7 +17,7 @@ app="${SOLANUM_APP:-$root/build/Solanum.app/Contents/MacOS/Solanum}"
 work="${PARITY_WORK:-${TMPDIR:-/tmp}/solanum-parity}"
 windows="${1:-}"
 out="${2:-$work/side-by-side}"
-all="agents-empty agents-project agents-rows pill-folded pill-open edge-folded edge-open review chat chat-question chat-picture chat-workers chat-workers-top chat-needs chat-reply web web-add new-project new-worker clean-up split webpages-tab webpages-menu webpages-many webpages-empty webpages-popover webpages-tile-menu webpages-strip-150 webpages-statusbar"
+all="agents-empty agents-project agents-rows pill-folded pill-open edge-folded edge-open review chat chat-question chat-picture chat-workers chat-workers-top chat-needs chat-reply chat-filter chat-filter-one chat-filter-many chat-filter-narrow chat-filter-needs web web-add new-project new-worker clean-up split webpages-tab webpages-menu webpages-many webpages-empty webpages-popover webpages-tile-menu webpages-strip-150 webpages-statusbar"
 
 # Puts each scene's Mac snapshot (from this run, or the last one) beside Windows'.
 compose() {
@@ -86,6 +86,17 @@ project_session() {
   local group='{"name":"Solanum","color":"blue","collapsed":false,"project":{"name":"Solanum","folder":"'"$repo"'","ownsGroup":true,"leadTab":2,"leadPane":0}}'
   session 2 "$group" "$(first_tabs),$(tab Lead "$repo" ',"group":0'),$(tab w1 "$scratch/Solanum-w1" ',"group":0,"worker":{"name":"w1","task":"Fix the login page","index":1,"branch":"solanum/w1","folder":"'"$scratch/Solanum-w1"'","base":"'"$base"'"}'),$(tab w2 "$repo" ',"group":0,"worker":{"name":"w2","task":"Add the CSV export","index":2}'),$(tab w3 "$repo" ',"group":0,"worker":{"name":"w3","task":"Write the docs","index":3}'),$(tab notes "$repo" ',"group":0')"
 }
+# A Lead with the first <n> of these workers, all in its folder: those chat-workers.jsonl is about, then others.
+filter_session() { # <n>
+  local tabs i=0 group='{"name":"Solanum","color":"blue","collapsed":false,"project":{"name":"Solanum","folder":"'"$repo"'","ownsGroup":true,"leadTab":2,"leadPane":0}}'
+  tabs="$(first_tabs),$(tab Lead "$repo" ',"group":0')"
+  for w in fix-login csv-export bump-deps emails receipts stock-sync docs fast-search; do
+    [ $i -lt "$1" ] || break
+    i=$((i + 1))
+    tabs="$tabs,$(tab $w "$repo" ',"group":0,"worker":{"name":"'$w'","task":"Work on it","index":'$i'}')"
+  done
+  session 2 "$group" "$tabs"
+}
 plain_session() { session 2 "" "$(first_tabs),$(tab Solanum "$repo")"; }
 # The project's agents: the Lead done, w1 working, w2 ready to review, w3 asking.
 project_states="pretend-claude:done,worker-pretend:w1:working:120:14:0:Edit Sources/Login.swift,worker-pretend:w2:done:48:6:2,worker-pretend:w3:waiting:5:1:0"
@@ -103,7 +114,7 @@ print(",".join(json.dumps({"id": "parity-%d" % i, "name": n, "pinned": False, "p
 # Each sets: session, placement (edge | over), actions, and optionally theme and delay.
 
 scene() {
-  side=files project=0 placement=edge actions="" theme="" delay=7 chat=false sites="$docs_site"
+  side=files project=0 placement=edge actions="" theme="" delay=7 chat=false sites="$docs_site" workers=0
   case "$1" in
     agents-empty) side=agents ;;
     agents-project) side=agents project=1; actions="$project_states" ;;
@@ -128,6 +139,13 @@ scene() {
     chat-workers-top) chat=true delay=9; actions="chat-transcript:$here/chat-workers.jsonl,sleep:1.5,chat-scroll:top" ;;
     chat-needs) chat=true delay=9; actions="chat-transcript:$here/chat-workers.jsonl,sleep:1.5,chat-press:need.toggle,sleep:0.5,chat-needs-hover:need.1" ;;
     chat-reply) chat=true delay=9; actions="chat-transcript:$here/chat-workers.jsonl,sleep:1.5,chat-type:> fix-login: OK to delete it?\nyes delete it\n\n> csv-export: Do you want a setting for the user's own format?\nno" ;;
+    # The filter in a Lead's chat header: everyone, one worker (by a click on its name in the chat) with what's being written
+    # to it, eight of them scrolled to the middle, a narrow window, and "Needs you" open on one.
+    chat-filter) chat=true delay=9 workers=3; actions="chat-transcript:$here/chat-workers.jsonl" ;;
+    chat-filter-one) chat=true delay=9 workers=3; actions="chat-transcript:$here/chat-workers.jsonl,sleep:1.5,chat-focus:fix-login,chat-type:yes show one" ;;
+    chat-filter-many) chat=true delay=9 workers=8; actions="chat-transcript:$here/chat-workers.jsonl,sleep:1.5,chat-filter-scroll:middle" ;;
+    chat-filter-narrow) chat=true delay=9 workers=8; actions="window-size:640:631,chat-transcript:$here/chat-workers.jsonl,sleep:1.5,chat-focus:csv-export" ;;
+    chat-filter-needs) chat=true delay=9 workers=3; actions="chat-transcript:$here/chat-workers.jsonl,sleep:1.5,chat-focus:fix-login,chat-press:need.toggle" ;;
     web) actions="ext-page:web-pages,web-open:Docs" ;;
     web-add) actions="ext-page:web-pages,web-sheet" ;;
     new-project) side=agents; actions="new-project-sheet" ;;
@@ -146,7 +164,7 @@ scene() {
     webpages-statusbar) placement=over; actions="extensions-menu" ;;
     *) echo "No scene $1" >&2; return 1 ;;
   esac
-  if [ "$project" = 1 ]; then session="$(project_session)"; else session="$(plain_session)"; fi
+  if [ "$workers" -gt 0 ]; then session="$(filter_session "$workers")"; elif [ "$project" = 1 ]; then session="$(project_session)"; else session="$(plain_session)"; fi
 }
 
 for name in ${SCENES:-$all}; do

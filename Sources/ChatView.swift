@@ -1296,6 +1296,10 @@ final class ChatView: NSView, NSTextViewDelegate {
         ts.removeAttribute(.backgroundColor, range: all)
         ts.addAttribute(.foregroundColor, value: th.foreground, range: all)
         styleQuotes(ts)
+        // A worker's name it opens with ("fix-login: …"), which shows as its pill once it's sent.
+        if let to = ChatFocus.address(ts.string, names: canvas.look.names), let c = canvas.look.colors[to.name]?.text {
+            ts.addAttribute(.foregroundColor, value: c, range: NSRange(location: 0, length: (to.name as NSString).length + 1))
+        }
         let s = ts.string as NSString
         for p in c.images {
             guard let t = c.token(for: p) else { continue }
