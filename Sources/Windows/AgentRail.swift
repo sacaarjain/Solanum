@@ -282,7 +282,7 @@ final class AgentRail {
                 y = row(d, id: "worker.\(w.name)", name: w.name, right: right, context: context(of: pane, session: w.session), chip: chip,
                         status: word.text, tint: word.tint, mark: .agent(pane?.agentShown?.kind ?? .claude),
                         tasks: pane.map { AgentsRunning.shared.tasks(of: $0) } ?? [], y: y, area: area, current: pane === active, lit: pane?.attention,
-                        own: p.colors[w.name].map(WorkerColors.rgb)) { [weak self] in
+                        own: p.colors[w.name].map(WorkerColors.rgb), lineBelow: pane.map(Self.openedExtent) ?? 0) { [weak self] in
                     if let pane { self?.go(pane) }
                 }
                 if let pane { y = openedRows(d, pane, y: y, area: area, active: active) }
@@ -467,6 +467,12 @@ final class AgentRail {
         return TerminalWindow.allWindows.lazy.flatMap(\.allPanes).first { $0.paneID == o.pane }
     }
 
+    /// How far `openedRows` takes the tabs `pane`'s agent opened, in points (nothing when none).
+    private static func openedExtent(_ pane: TerminalPane) -> Float {
+        let list = ProjectBook.opened(by: pane)
+        return list.isEmpty ? 0 : 2 + list.reduce(Float(0)) { $0 + openedHeight($1) } + 4
+    }
+
     /// The tabs `pane`'s agent opened, under its row: a line down from under its dot, curving into each. The y after them.
     private func openedRows(_ d: Paint, _ pane: TerminalPane, y y0: Float, area: UIRect, active: TerminalPane) -> Float {
         let list = ProjectBook.opened(by: pane)
@@ -592,7 +598,7 @@ final class AgentRail {
     private func row(_ d: Paint, id: String, name: String, right: [(String, UInt32)]?, context: (String, UInt32)? = nil, chip: Chip? = nil,
                      status: String, tint: AgentRailStatus.Tint, mark: Mark?,
                      tasks: [AgentTask], y y0: Float, area: UIRect, current: Bool, lit: TabAttention? = nil, own: UInt32? = nil,
-                     go: @escaping () -> Void) -> Float {
+                     lineBelow: Float = 0, go: @escaping () -> Void) -> Float {
         let s = d.s, x0 = area.x, w = area.width
         // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
         let lines = TaskLines.group(tasks.map { ($0.shown, $0.started) }).map { $0.shown() }
@@ -618,7 +624,9 @@ final class AgentRail {
         let half = !tasks.isEmpty && shown != nil && shown != .working
         // A worker's own color: a line at the row's left, and its name (the dot stays its state's).
         if let own {
-            if !d.measuring { d.p.fill(UIRect(x: r.x + 2 * s, y: r.y + 7 * s, width: 3 * s, height: h - 14 * s), own, 1, radius: 1.5) }
+            // `lineBelow`: the tabs it opened, listed under it, which the line runs down beside to the last of.
+            let below = lineBelow > 0 ? (lineBelow - 1) * s : 0
+            if !d.measuring { d.p.fill(UIRect(x: r.x + 2 * s, y: r.y + 7 * s, width: 3 * s, height: h - 14 * s + below), own, 1, radius: 1.5) }
             statuses[id + ".color"] = String(own, radix: 16)
         }
         statuses[id + ".dot"] = (shown.map { "\($0)" } ?? "none") + (half ? " half" : "")

@@ -552,7 +552,7 @@ final class AgentRailView: PageCanvas {
                 y = row(id: id, name: info.name, right: right, context: context(of: pane, counter: info.usage), status: said.text, dot: said.color,
                         mark: .agent(AgentWords.running(pane)?.kind ?? .claude),
                         worker: info, color: p.info.colors[info.name].map(WorkerTint.color), branch: ownBranch, tasks: tasks(of: pane), y: y, width: w,
-                        current: t === activeTab, lit: t.attention)
+                        current: t === activeTab, lit: t.attention, lineBelow: Self.openedExtent(t.panes))
                 for p in t.panes { y = openedRows(p, y: y, width: w) }
             }
         } else {
@@ -626,6 +626,14 @@ final class AgentRailView: PageCanvas {
 
     /// Some tabs agents opened are listed (their commands' states move on, so it's redrawn every few seconds).
     private var showsOpened: Bool { targets.values.contains { if case .opened = $0 { return true } else { return false } } }
+
+    /// How far `openedRows` takes the tabs these panes' agents opened (nothing when none).
+    private static func openedExtent(_ panes: [TerminalView]) -> CGFloat {
+        panes.reduce(0) { sum, p in
+            let list = Projects.opened(by: p)
+            return list.isEmpty ? sum : sum + 2 + list.reduce(0) { $0 + openedHeight($1) } + 4
+        }
+    }
 
     /// The tabs `pane`'s agent opened, under its row. The y after them.
     private func openedRows(_ pane: TerminalView, y y0: CGFloat, width w: CGFloat) -> CGFloat {
@@ -777,7 +785,7 @@ final class AgentRailView: PageCanvas {
 
     private func row(id: String, name: String, right: [(String, NSColor)]?, context: (String, NSColor)? = nil, status: String, dot: NSColor,
                      mark: Mark?, worker: WorkerInfo? = nil, color: NSColor? = nil, branch: String? = nil, tasks: [AgentTask],
-                     y y0: CGFloat, width w: CGFloat, current: Bool = false, lit: TabAttention? = nil) -> CGFloat {
+                     y y0: CGFloat, width w: CGFloat, current: Bool = false, lit: TabAttention? = nil, lineBelow: CGFloat = 0) -> CGFloat {
         // The same one started several times is one line ("4× …"), long paths cut to their last part (TaskLines).
         let lines = TaskLines.group(tasks.map { ($0.shown, $0.started) }).map { $0.shown() }
         let chipH: CGFloat = worker == nil && branch == nil ? 0 : 22
@@ -789,7 +797,8 @@ final class AgentRailView: PageCanvas {
         if lit != nil, !measuring { markLit(r) }
         let nameY = y0 + 8, mid = y0 + 16
         // A worker's own color: a line at the row's left, and its name (the dot stays its state's).
-        if let color { fill(NSRect(x: r.minX + 3, y: r.minY + 8, width: WorkerTint.lineWidth, height: h - 16), color, radius: WorkerTint.lineWidth / 2) }
+        // `lineBelow`: the tabs it opened, listed under it, which the line runs down beside to the last of.
+        if let color { fill(NSRect(x: r.minX + 3, y: r.minY + 8, width: WorkerTint.lineWidth, height: h - 16 + lineBelow), color, radius: WorkerTint.lineWidth / 2) }
         // The mark, then the state's dot (a ring while it waits on something, as on its tab).
         if !measuring {
             switch mark {
