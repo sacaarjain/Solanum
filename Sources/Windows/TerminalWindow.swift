@@ -3062,7 +3062,7 @@ final class TerminalWindow {
             // The left one switches between its files and its agents (the Agents side, under its title row).
             view.showsModeSwitch = sidebar === left
             view.groupChip = pane?.group.map { g in (ProjectBook.project(for: g)?.name ?? g.name, g.color.rgb) }
-            view.agentsDot = sidebar === left && !TabLights.lit.isEmpty && panes.contains { $0.attention != nil }
+            view.agentsDot = sidebar === left && !TabLights.lit.isEmpty && panes.contains { $0.attention != nil && AgentRail.listed($0, for: pane, in: self) }
             view.draw()
             let side = sidebar === left ? left.side() : 0
             if side > 0 {

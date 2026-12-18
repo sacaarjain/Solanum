@@ -1859,6 +1859,10 @@ enum SnapshotHelper {
                         }
                     }
                     if action.hasPrefix("select-tab:"), let i = Int(action.dropFirst(11)) { c.select(index: i) }
+                    if action == "print-agents-dot" {
+                        let tabs = c.allTabs.map { t in "\(t === c.activeTab ? "*" : "")\(t.title)\(t.attention == nil ? "" : "(lit)")" }
+                        FileHandle.standardError.write("\(c.rootView.sidebar.devAgentsDot) tabs: \(tabs.joined(separator: ", "))\n".data(using: .utf8)!)
+                    }
                     if action.hasPrefix("open-devssh-file-tab:") {
                         // A file "over ssh" to this Mac (see RemoteSession.init(devLocal:)), with a link this slow.
                         let sock = NSTemporaryDirectory() + "solanum-devssh-socket"

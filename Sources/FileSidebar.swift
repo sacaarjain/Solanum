@@ -437,10 +437,29 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
     override var isFlipped: Bool { true }
 
     /// A dot on the switch's Agents while Files (or an extension's side) shows and an agent asks the user to look at a
-    /// tab in this window (highlight_tab).
+    /// tab the Agents side lists for the tab shown (highlight_tab): its project's, or the tabs its agents opened. A lit
+    /// tab in another project lights that project's switch, not this one's.
     private func updateAgentsDot() {
-        let tabs = (window?.windowController as? TerminalWindowController)?.allTabs ?? []
-        modeSwitch.agentsDot = showsModeSwitch && side != .agents && tabs.contains { $0.attention != nil }
+        let wc = window?.windowController as? TerminalWindowController
+        let shown = wc?.activeTab
+        modeSwitch.agentsDot = showsModeSwitch && side != .agents && (wc?.allTabs ?? []).contains { $0.attention != nil && Self.listed($0, for: shown) }
+    }
+
+    /// For snapshot runs (print-agents-dot): the dot's state, and the side shown.
+    var devAgentsDot: String { "agents dot: \(modeSwitch.agentsDot) side: \(side)" }
+
+    /// Whether the Agents side, following `active`, lists `t`: in a project, its tabs and those its tabs' agents opened;
+    /// else those opened by an agent in `active` or in the tab that opened it.
+    static func listed(_ t: TabSession, for active: TabSession?) -> Bool {
+        guard let active else { return false }
+        let by = t.opener?.pane
+        if let g = active.group, g.project != nil, let c = active.owner as? TabColumn {
+            let tabs = c.tabs(in: g)
+            return tabs.contains { $0 === t } || (by.map { id in tabs.contains { $0.panes.contains { $0.paneID == id } } } ?? false)
+        }
+        guard let by else { return false }
+        let near = [active, Projects.opener(of: active)?.tab].compactMap { $0 }
+        return near.contains { $0.panes.contains { $0.paneID == by } }
     }
 
     override func viewDidMoveToWindow() {
@@ -669,7 +688,7 @@ final class FileSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDeleg
 
     private func updateHeader() {
         // The tab's name, or else the folder its shell is in (else the folder shown).
-        defer { updateBanner(); updateGroupChip(); window?.invalidateCursorRects(for: self); if hoverTitle { needsDisplay = true } }
+        defer { updateBanner(); updateGroupChip(); updateAgentsDot(); window?.invalidateCursorRects(for: self); if hoverTitle { needsDisplay = true } }
         titleLabel.toolTip = showsTabName ? "Click to rename this tab" : nil
         if side == .ext, let v = extensionSide?.view {
             titleLabel.stringValue = v.title

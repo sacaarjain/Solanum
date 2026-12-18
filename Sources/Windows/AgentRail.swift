@@ -448,6 +448,19 @@ final class AgentRail {
     /// Tabs agents opened are listed (their commands' states move on, so it's drawn again every few seconds).
     private(set) var showsOpened = false
 
+    /// Whether the Agents side, following `active`, lists `t`: in a project, its tabs and those its tabs' agents opened;
+    /// else those opened by `active`'s agent or by the agent that opened it. (The switch's dot is for these only.)
+    static func listed(_ t: TerminalPane, for active: TerminalPane?, in window: TerminalWindow) -> Bool {
+        guard let active else { return false }
+        let by = opener(of: t)
+        if let p = ProjectBook.project(of: active) ?? ProjectBook.project(for: active.group), let g = p.group {
+            let tabs = window.allPanes.filter { $0.group === g }
+            return tabs.contains { $0 === t } || (by.map { o in tabs.contains { $0 === o } } ?? false)
+        }
+        guard let by else { return false }
+        return by === active || by === opener(of: active)
+    }
+
     /// The agent's pane that opened `tab` (open_tab), in any window.
     static func opener(of tab: TerminalPane) -> TerminalPane? {
         guard let o = ProjectBook.opener(of: tab) else { return nil }
