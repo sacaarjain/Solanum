@@ -299,7 +299,16 @@ final class AgentRailView: PageCanvas {
         if let folder, tab?.focusedPane.remote == nil {
             y = subtitle(folder: folder, branchFolder: project.flatMap { p in Projects.allPanes.first { $0.paneID == p.info.leadPane }?.currentDirectory } ?? folder, y: y, width: w)
         }
-        if let p = project { return project(p, y: y, width: w) }
+        if let p = project {
+            // Its buttons stay at the foot of what shows, the rows going under them as they scroll: kept clear of them.
+            if !measuring {
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(rect: NSRect(x: 0, y: 0, width: w, height: footerY - 8)).addClip()
+                clippedRows = true
+            }
+            defer { if clippedRows { NSGraphicsContext.restoreGraphicsState(); clippedRows = false } }
+            return project(p, y: y, width: w)
+        }
 
         // Not a project's tab: its own agent, if one's running, and the offer to make it a project.
         // Opened by an agent: that agent first, with the tabs it opened (this one lit).
@@ -573,15 +582,24 @@ final class AgentRailView: PageCanvas {
         return footer(p, ready: ready, y: y, width: w)
     }
 
-    /// At the foot of what shows (or under the rows, when they're longer): "+ New worker", and "Review N ready" once
-    /// any worker is.
-    private func footer(_ p: Project, ready: [(TerminalView, WorkerInfo)], y y0: CGFloat, width w: CGFloat) -> CGFloat {
-        let h: CGFloat = 30, x: CGFloat = 10
-        // The visible area's bottom, but not past the rail's own (a swipe beyond the end bounces the view, and the button
-        // following it there left a copy behind).
+    /// The rows are being drawn clipped clear of the buttons at the foot.
+    private var clippedRows = false
+    private static let footerHeight: CGFloat = 30
+
+    /// Where the buttons at the foot go: the bottom of what shows, but not past the rail's own (a swipe beyond the end
+    /// bounces the view, and the buttons following it there left a copy behind).
+    private var footerY: CGFloat {
         let clip = enclosingScrollView?.contentView.bounds
         let visibleBottom = clip.map { min($0.maxY, max(bounds.height, $0.height)) } ?? bounds.height
-        let y = max(y0 + 16, visibleBottom - h - 10)
+        return visibleBottom - Self.footerHeight - 10
+    }
+
+    /// At the foot of what shows, however many rows there are (they scroll under it, and end clear of it): "+ New worker",
+    /// and "Review N ready" once any worker is.
+    private func footer(_ p: Project, ready: [(TerminalView, WorkerInfo)], y y0: CGFloat, width w: CGFloat) -> CGFloat {
+        let h = Self.footerHeight, x: CGFloat = 10
+        let y = footerY
+        if clippedRows { NSGraphicsContext.restoreGraphicsState(); clippedRows = false }
         let lead = p.info.leadPane
         let addWorker = {
             guard let pane = Projects.allPanes.first(where: { $0.paneID == lead }) else { return }
@@ -602,7 +620,8 @@ final class AgentRailView: PageCanvas {
                 if let wt = first.1.worktree { self?.onOpenGitChanges?(wt.folder) } else { AgentsRunning.shared.go(to: first.0) }
             }
         }
-        return y + h + 10
+        // (Room under the rows for the buttons, so the last of them scrolls clear.)
+        return y0 + 16 + h + 10
     }
 
     /// Some tabs agents opened are listed (their commands' states move on, so it's redrawn every few seconds).

@@ -106,7 +106,11 @@ final class AgentRail {
             y = subtitle(d, folder: folder, branch: (project?.lead ?? active).git.map(\.branch), y: y, area: area)
         }
         if let p = project {
+            // Its buttons stay at the foot of what shows, the rows going under them as they scroll: kept clear of them.
+            let pinned = p.lead.map { $0.sshArguments == nil } ?? false
+            if pinned { sol_canvas_push_clip(d.p.canvas.raw, area.x, area.y, area.width, max(0, area.maxY - (30 * s).rounded() - 18 * s - area.y)) }
             let (end, ready) = self.project(d, p, y: y, area: area, window: window, active: active)
+            if pinned { sol_canvas_pop_clip(d.p.canvas.raw) }
             return footer(d, p, ready: ready, y: end, top: top, area: area, window: window) - top
         }
 
@@ -327,10 +331,8 @@ final class AgentRail {
     private func footer(_ d: Paint, _ p: ProjectInfo, ready: [WorkerInfo], y y0: Float, top: Float, area: UIRect, window: TerminalWindow) -> Float {
         guard let lead = p.lead, lead.sshArguments == nil else { return y0 }
         let s = d.s, h = (30 * s).rounded(), x = area.x + 10 * s, w = area.width - 20 * s
-        // Kept at the bottom of the rail while the rows above leave room; past them otherwise, as the Mac's, but never
-        // with a sliver of it showing at the rail's foot (wholly in view, or wholly under it until scrolled to).
-        var y = max(y0 + 16 * s, area.maxY - h - 10 * s)
-        if y < area.maxY, y + h > area.maxY - 10 * s, y > area.maxY - h - 10 * s { y = area.maxY + 2 * s }
+        // At the bottom of the rail however many rows there are, as the Mac's: they scroll under it (render keeps them clear).
+        let y = area.maxY - h - 10 * s
         let addWorker = { [weak window, weak lead] in
             guard let window, let lead else { return }
             ProjectSheetsWindows.addWorker(to: lead, in: window)
@@ -345,7 +347,8 @@ final class AgentRail {
                 if let lead { ProjectReview.open(lead) }
             }
         }
-        return y + h + 10 * s
+        // (Room under the rows for the buttons, so the last of them scrolls clear.)
+        return y0 + 16 * s + h + 10 * s
     }
 
     // MARK: Old worktrees
