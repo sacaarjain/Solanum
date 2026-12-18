@@ -10,6 +10,11 @@ if CommandLine.arguments.contains("--claim-check") {
     exit(Projects.runClaimHook())
 }
 
+// `Solanum --open-questions`: the hook run by Claude Code as you send it a message, telling it what's still open in "Needs you".
+if CommandLine.arguments.contains(QuestionsHook.flag) {
+    exit(Projects.runQuestionsHook())
+}
+
 if CommandLine.arguments.contains("--selftest") {
     exit(SelfTest.run() ? 0 : 1)
 }

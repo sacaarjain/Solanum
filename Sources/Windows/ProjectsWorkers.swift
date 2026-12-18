@@ -505,6 +505,17 @@ extension Projects {
 
     // MARK: Claims
 
+    /// What a Lead's Claude Code starts with, typed after `claude` in its shell: the hook telling it what's open in "Needs
+    /// you", unless the user's own Claude Code settings have it already (Settings). "" then.
+    static func questionsHookArgument(_ shell: ShellOption?) -> String {
+        guard !ClaudeSettings.hasQuestionsHook else { return "" }
+        let path = WindowsPath.join(tempFolder, "solanum-questions-hook.json")
+        let settings: [String: Any] = ["hooks": ["UserPromptSubmit": [QuestionsHook.entry(QuestionsHook.command(executable: executable))]]]
+        guard let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted]), (try? data.write(to: URL(fileURLWithPath: path))) != nil else { return "" }
+        let kind: WorkerLaunch.Shell = shell?.isPowerShell != false ? .powerShell : shell?.id == "cmd" ? .cmd : .posix
+        return " --settings " + WorkerLaunch.quote(kind == .posix ? path.replacingOccurrences(of: "\\", with: "/") : path, for: kind)
+    }
+
     /// The settings file sharing workers' Claude Code starts with: the hook that checks each edit against the claims.
     static func claimHookSettings() -> String? {
         let path = WindowsPath.join(tempFolder, "solanum-claims-hook.json")
@@ -1074,17 +1085,17 @@ extension Projects {
                     // Restarted where it is, keeping its conversation, so it loads the tools.
                     pane.sendKeys("/exit")
                     later(0.3) { [weak pane] in pane?.sendKeys("\r") }
-                    pane.pendingCommand = "claude --continue"
+                    pane.pendingCommand = "claude --continue" + questionsHookArgument(pane.shell)
                     introduce(pane, 2)
                 }
-            } else if !elsewhere, pane.atPrompt, pane.typeCommand("claude") {
+            } else if !elsewhere, pane.atPrompt, pane.typeCommand("claude" + questionsHookArgument(pane.shell)) {
                 makeProject(pane, folder: setup.folder, name: setup.name)
                 introduce(pane, 1)
             } else {
                 // Busy with something else, or another folder: Claude Code in a tab of its own beside it.
                 guard let t = window.openProjectTab(cwd: setup.folder, at: (window.panes.firstIndex { $0 === pane } ?? window.panes.count - 1) + 1,
                                                     column: pane.column, group: nil, select: true) else { return }
-                t.pendingCommand = "claude"
+                t.pendingCommand = "claude" + questionsHookArgument(t.shell)
                 makeProject(t, folder: setup.folder, name: setup.name)
                 introduce(t, 1)
             }

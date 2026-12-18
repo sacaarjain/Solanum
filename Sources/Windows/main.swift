@@ -21,6 +21,11 @@ if CommandLine.arguments.contains("--claim-check") {
     exit(Projects.runClaimHook())
 }
 
+// The hook Claude Code runs as you send it a message, telling it what's still open in "Needs you" (Core's QuestionsHook).
+if CommandLine.arguments.contains(QuestionsHook.flag) {
+    exit(Projects.runQuestionsHook())
+}
+
 if CommandLine.arguments.contains("--selftest") {
     let results = CoreSelfTest.Results()
     CoreSelfTest.run(results)

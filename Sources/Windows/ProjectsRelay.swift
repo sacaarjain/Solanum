@@ -80,6 +80,20 @@ extension Projects {
     /// `Solanum.exe --claim-check`: the hook, run by Claude Code before an edit in a sharing worker, with the tool call
     /// on stdin. Asks the app; exit 2 with the reason on stderr refuses the edit (Claude Code tells Claude why).
     /// Anything going wrong lets the edit through: the hook must never stop work on its own account.
+    /// `Solanum.exe --open-questions`: the hook, run by Claude Code each time you send it a message, as the Mac's: what's
+    /// still open in the chat's "Needs you", for Claude; nothing outside Solanum, or with nothing open.
+    static func runQuestionsHook() -> Int32 {
+        guard ProcessInfo.processInfo.environment["SOLANUM_PANE_ID"] != nil,
+              let given = QuestionsHook.input(FileHandle.standardInput.readDataToEndOfFile()),
+              let data = ClaudeTranscript.tail(of: given.transcript, bytes: 16 << 20), let folder = AppSettings.folder else { return 0 }
+        let closed = ChatQuestions.Closed.read(in: folder)
+        let file = given.transcript.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? ""
+        let session = file.hasSuffix(".jsonl") ? String(file.dropLast(6)) : file
+        guard let note = QuestionsHook.note(transcript: data, prompt: given.prompt, since: closed.since, dismissed: Set(closed.chats[session] ?? [])) else { return 0 }
+        print(QuestionsHook.output(note))
+        return 0
+    }
+
     static func runClaimHook() -> Int32 {
         let input = FileHandle.standardInput.readDataToEndOfFile()
         guard let call = ProjectClaims.hookInput(input) else { return 0 }

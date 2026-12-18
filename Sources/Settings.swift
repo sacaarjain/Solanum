@@ -1834,6 +1834,11 @@ enum SettingsPages {
             SettingRow(icon: "text.badge.minus", title: "Show edits in the files-changed pill",
                        detail: "Claude's diffs stay out of the terminal; the edit's line and summary still show. The pill over the pane opens them. (With the pill off, they stay in the terminal.)",
                        accessory: toggle(c.hideAgentEditDiffs) { [weak ctl] on in Config.shared.hideAgentEditDiffs = on; ctl?.commit() }),
+            SettingRow(icon: "checklist", title: "Remind Claude of open questions",
+                       detail: "Each time you send Claude Code a message, it's shown what's still open in the chat's \"Needs you\", to check off what your message answers. Solanum puts a hook in your Claude Code settings (~/.claude/settings.json) for this; a project's Lead has it either way.",
+                       accessory: toggle(ClaudeSettings.hasQuestionsHook) { on in
+                           if let problem = ClaudeSettings.setQuestionsHook(on) { ThemedAlertView.show("Couldn't change your Claude Code settings", problem) }
+                       }),
             SettingRow(icon: "bubble.left.and.bubble.right", title: "Open Claude Code and Codex as a chat",
                        detail: "Claude Code or Codex in a pane shows as a conversation, with its questions as buttons, instead of its terminal. Both are views of the same session: the Chat | Terminal switch over the pane goes between them.",
                        accessory: toggle(c.claudeChat) { [weak ctl] on in Config.shared.claudeChat = on; ctl?.commit() }),

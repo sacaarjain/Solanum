@@ -1266,6 +1266,30 @@ enum Projects {
         return 2
     }
 
+    /// `Solanum --open-questions`: the hook, run by Claude Code each time you send it a message, with the transcript's path
+    /// and the message on stdin. Prints what's still open in the chat's "Needs you", for Claude; nothing outside Solanum, or
+    /// with nothing open. It never stops the message: anything going wrong, it says nothing.
+    static func runQuestionsHook() -> Int32 {
+        guard ProcessInfo.processInfo.environment["SOLANUM_PANE_ID"] != nil,
+              let given = QuestionsHook.input(FileHandle.standardInput.readDataToEndOfFile()),
+              let data = ClaudeTranscript.tail(of: given.transcript, bytes: 16 << 20) else { return 0 }
+        let closed = ChatQuestions.Closed.read(in: Config.shared.dir)
+        let session = ((given.transcript as NSString).lastPathComponent as NSString).deletingPathExtension
+        guard let note = QuestionsHook.note(transcript: data, prompt: given.prompt, since: closed.since, dismissed: Set(closed.chats[session] ?? [])) else { return 0 }
+        print(QuestionsHook.output(note))
+        return 0
+    }
+
+    /// The settings a Lead's Claude Code starts with: the hook telling it what's open in "Needs you", unless the user's own
+    /// Claude Code settings have it already (Settings › Claude Code). nil then.
+    static func questionsHookSettings() -> String? {
+        guard !ClaudeSettings.hasQuestionsHook, let exe = Bundle.main.executablePath else { return nil }
+        let path = (tempFolder.hasSuffix("/") ? tempFolder : tempFolder + "/") + "solanum-questions-hook.json"
+        let settings: [String: Any] = ["hooks": ["UserPromptSubmit": [QuestionsHook.entry(QuestionsHook.command(executable: exe))]]]
+        guard let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted]), (try? data.write(to: URL(fileURLWithPath: path))) != nil else { return nil }
+        return " --settings " + shellQuote(path)
+    }
+
     // MARK: The Lead's tools for its workers
 
     /// The caller's project and its worker named in the call (on the main thread).
@@ -1791,7 +1815,7 @@ enum Projects {
             } else {
                 // Busy with something else, or in another folder: Claude Code in a tab of its own beside it.
                 let t = column.addTab(cwd: folder)
-                t.focusedPane.pendingCommand = "claude"
+                t.focusedPane.pendingCommand = "claude" + (questionsHookSettings() ?? "")
                 makeProject(t, pane: t.focusedPane, column: column, folder: folder, name: setup.name)
                 introduce(t.focusedPane, 1)
             }
@@ -1822,7 +1846,7 @@ enum Projects {
             pane.send(String(repeating: "\u{15}", count: 24))
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak pane] in pane?.send("/exit") }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak pane] in pane?.send("\r") }
-            pane.pendingCommand = session.flatMap { ClaudeSessions.isID($0) ? "claude --resume " + $0 : nil } ?? "claude --continue"
+            pane.pendingCommand = (session.flatMap { ClaudeSessions.isID($0) ? "claude --resume " + $0 : nil } ?? "claude --continue") + (questionsHookSettings() ?? "")
             pane.pendingCommandRuns = true
             if let introduce { introduce(pane, 2) } else { tellWhenReady(pane, ProjectTools.leadIntro, after: 2) }
         }
