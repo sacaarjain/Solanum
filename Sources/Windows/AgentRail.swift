@@ -13,6 +13,12 @@ import WinSDK
 
 final class AgentRail {
     var invalidate: () -> Void = {}
+    /// The window's: a tab shown in split view or full, and a menu opened at a point.
+    var showInSplit: (TerminalPane) -> Void = { _ in }
+    var showFull: (TerminalPane) -> Void = { _ in }
+    var showMenu: (_ items: [MenuItem], _ x: Float, _ y: Float) -> Void = { _, _, _ in }
+    /// The tabs agents opened, by their rows' ids, as last drawn (for their right-click menu).
+    private var openedTabs: [String: TerminalPane] = [:]
 
     /// What the engine runs for "New Project Here" on a plain tab: Claude Code started there, able to start workers (the
     /// Mac's Projects.newProjectHere). Not an MCP tool, but Solanum's own action, through Projects.call like the rest.
@@ -529,7 +535,8 @@ final class AgentRail {
         d.text(t.tabTitle, UIRect(x: nameX, y: y, width: max(0, sx - 14 * s - nameX), height: 24 * s), pixels: 12)
         d.text(said, UIRect(x: sx, y: y, width: sw, height: 24 * s), pixels: 11, mono: true, color: saidColor, alpha: saidColor == nil ? Self.dimAlpha : 1)
         if let lit = t.attention { litNote(d, lit, UIRect(x: nameX, y: y + 19 * s, width: max(0, r.maxX - 8 * s - nameX), height: 16 * s)) }
-        hit(r, id) { [weak self] in self?.go(t) }
+        openedTabs[id] = t
+        hit(r, id) { [weak self] in self?.open(t) }
         return y + Self.openedHeight(t) * s
     }
 
@@ -737,6 +744,31 @@ final class AgentRail {
         invalidate()
     }
 
+    /// A file or page an agent opened (shown without its terminal): what clicking it does is the user's to choose.
+    private static func isFile(_ t: TerminalPane) -> Bool { !t.showsTerminal && !t.editors.isEmpty }
+
+    /// A tab an agent opened, clicked: a file or page as Settings say (its tab, or split view), anything else its tab.
+    private func open(_ t: TerminalPane, full: Bool = false) {
+        guard Self.isFile(t) else { return go(t) }
+        if AppSettings.shared.agentFilesInSplit && !full { showInSplit(t) } else { showFull(t) }
+        invalidate()
+    }
+
+    /// Its right-click menu, for a tab an agent opened: the other of what a click does, and Close Tab.
+    func menu(at id: String) -> [MenuItem]? {
+        guard id.hasPrefix("opened."), let t = openedTabs[id] else { return nil }
+        var items: [MenuItem] = []
+        if Self.isFile(t) {
+            items.append(AppSettings.shared.agentFilesInSplit ? MenuItem(title: "Open in Full View", run: { [weak self] in self?.open(t, full: true) })
+                                                               : MenuItem(title: "Open in Split View", run: { [weak self] in self?.showInSplit(t); self?.invalidate() }))
+        } else {
+            items.append(MenuItem(title: "Go to Tab", run: { [weak self] in self?.go(t) }))
+        }
+        items.append(.separator)
+        items.append(MenuItem(title: "Close Tab", run: { [weak t] in if let t { t.host?.closePane(t) } }))
+        return items
+    }
+
     /// Asks the engine for `tool` (New Project Here's), its reply shown under `key`'s button.
     private func call(_ tool: String, _ args: [String: Any], for pane: TerminalPane, key: String) {
         Projects.call(tool, args, for: pane) { [weak self] reply, failed in
@@ -757,6 +789,7 @@ final class AgentRail {
         if over != hover { hover = over; invalidate() }
         guard inside else { return false }
         if message == Win.WM_LBUTTONUP, let h = hits.last(where: { $0.rect.contains(x, y) }), let run = h.run { run() }
+        if message == Win.WM_RBUTTONUP, let h = hits.last(where: { $0.rect.contains(x, y) }), let items = menu(at: h.id) { showMenu(items, x, y) }
         return true
     }
 

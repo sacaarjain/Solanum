@@ -856,7 +856,18 @@ final class AgentRailView: PageCanvas {
 
     // MARK: Clicks
 
-    private func go(_ id: String) {
+    /// A file or page an agent opened (shown without its terminal): what clicking it does is the user's to choose.
+    private func isFile(_ t: TabSession) -> Bool { !t.showsTerminal && t.editor != nil }
+
+    private func showInSplit(_ id: String) {
+        guard case .opened(let t)? = targets[id], let wc = window?.windowController as? TerminalWindowController else { return }
+        wc.showInSplit(t)
+    }
+
+    private func go(_ id: String, full: Bool = false) {
+        if case .opened(let t)? = targets[id], isFile(t), let wc = window?.windowController as? TerminalWindowController {
+            return Config.shared.agentFilesInSplit && !full ? wc.showInSplit(t) : wc.showFull(t)
+        }
         switch targets[id] {
         case .pane(let p)?, .worker(let p, _)?: AgentsRunning.shared.go(to: p)
         case .tab(let t)?, .opened(let t)?:
@@ -869,12 +880,42 @@ final class AgentRailView: PageCanvas {
 
     override func rightMouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
-        guard let h = hits.last(where: { $0.rect.contains(p) }), let target = targets[h.id] else { return super.rightMouseDown(with: e) }
+        guard let h = hits.last(where: { $0.rect.contains(p) }), let menu = menu(for: h.id) else { return super.rightMouseDown(with: e) }
+        NSMenu.popUpContextMenu(menu, with: e, for: self)
+    }
+
+    /// Dev aid (rail-*): its rows' ids and titles; a click on one; its right-click menu's items, one of them picked.
+    var devRows: [String] { hits.compactMap { h in targets[h.id].map { t in
+        switch t {
+        case .opened(let tab): return "\(h.id)=opened:\(tab.title)"
+        case .tab(let tab): return "\(h.id)=tab:\(tab.title)"
+        case .pane, .worker: return "\(h.id)=agent"
+        }
+    } } }
+    /// A row by its id, or by the title of the tab it is.
+    private func devID(_ s: String) -> String {
+        hits.first { h in if case .opened(let t)? = targets[h.id] { return t.title == s } else { return false } }?.id ?? s
+    }
+    func devClick(_ id: String) { go(devID(id)) }
+    func devMenu(_ id: String, pick: String?) -> [String] {
+        guard let m = menu(for: devID(id)) else { return [] }
+        if let pick, let i = m.items.firstIndex(where: { $0.title == pick }) { m.performActionForItem(at: i) }
+        return m.items.map { $0.isSeparatorItem ? "---" : $0.title }
+    }
+
+    private func menu(for id: String) -> NSMenu? {
+        guard let target = targets[id] else { return nil }
         let menu = NSMenu()
         func item(_ title: String, _ action: @escaping () -> Void) {
             menu.addItem(ActionMenuItem(title, action))
         }
-        item("Go to Tab") { [weak self] in self?.go(h.id) }
+        if case .opened(let t) = target, isFile(t) {
+            // The other of what a click does.
+            if Config.shared.agentFilesInSplit { item("Open in Full View") { [weak self] in self?.go(id, full: true) } }
+            else { item("Open in Split View") { [weak self] in self?.showInSplit(id) } }
+        } else {
+            item("Go to Tab") { [weak self] in self?.go(id) }
+        }
         if case .worker(let pane, let w) = target {
             // Its changes in its Lead's files-changed panel (ProjectReview.swift).
             item("Review Its Changes") { NotificationCenter.default.post(name: Notification.Name("solanumReviewProject"), object: pane) }
@@ -891,7 +932,7 @@ final class AgentRailView: PageCanvas {
             menu.addItem(.separator())
             item("Close Tab") { c.closeTabs([t]) }
         }
-        NSMenu.popUpContextMenu(menu, with: e, for: self)
+        return menu
     }
 
     private static func close(_ pane: TerminalView) {

@@ -3111,6 +3111,38 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
         focus(target)
     }
 
+    /// A tab shown in split view, beside the one you're on: moved to the other column when it's in this one (opening the
+    /// split if there's only one), else shown in the column it's in. (In its group still: an agent's file stays in its project.)
+    func showInSplit(_ tab: TabSession) {
+        guard let column = tab.owner as? TabColumn else { return }
+        if column !== focused {
+            if let i = column.tabs.firstIndex(of: tab) { column.select(index: i) }
+            return focus(column)
+        }
+        if columns.count == 1 {
+            guard column.tabs.count > 1 else { return NSSound.beep() }
+            addColumn()
+        }
+        guard let target = columns.first(where: { $0 !== column }) else { return }
+        column.detach(tab)
+        target.adopt(tab, keepGroup: true)
+        focus(target)
+    }
+
+    /// A tab shown full, filling the window: one in split view comes back to the other column (the split closing with its
+    /// last tab), shown there; else it's shown where it is.
+    func showFull(_ tab: TabSession) {
+        guard let column = tab.owner as? TabColumn else { return }
+        if columns.count > 1, let other = columns.first(where: { $0 !== column }) {
+            column.detach(tab)
+            other.adopt(tab, keepGroup: true)
+            if let i = other.tabs.firstIndex(of: tab) { other.select(index: i) }
+            return focus(other)
+        }
+        if let i = column.tabs.firstIndex(of: tab) { column.select(index: i) }
+        focus(column)
+    }
+
     /// ⌃⌘W: closes the right column, moving its tabs to the left one (nothing running in them is lost).
     @objc func closeSplit(_ sender: Any?) {
         guard columns.count == 2 else { return NSSound.beep() }

@@ -431,6 +431,7 @@ final class SettingsWindow {
         "Show edits in the files-changed pill": "hide-agent-edit-diffs",
         "Agents running pill": "agents-pill",
         "Pills go": "pill-placement edge strip",
+        "Clicking a file or page an agent opened": "agent-file-click split view full artifact picture png page open beside",
         "New tabs open in": "new-tab-folder home",
         "Keep awake for (seconds)": "keep-awake-seconds caffeinate sleep",
         "Copy on select": "copy-on-select clipboard selection",
@@ -669,7 +670,11 @@ final class SettingsWindow {
                        Row(glyph: 0xE90C, title: "Pills go",
                            detail: "Over the terminal, at its top right; or in a thin strip down the window's right edge: a dot for each agent and a bar for the files changed, with the details when you point at it.",
                            control: .choice(options: ["Over the terminal", "Edge strip"], get: { s.pillsOnEdge ? "Edge strip" : "Over the terminal" },
-                                            set: { s.set("pill-placement", $0 == "Edge strip" ? "edge" : "over") }))]),
+                                            set: { s.set("pill-placement", $0 == "Edge strip" ? "edge" : "over") })),
+                       Row(glyph: 0xE89F, title: "Clicking a file or page an agent opened",
+                           detail: "On the Agents side: a picture, document or page an agent opened for you to look at shows in its tab, or in split view beside the tab you're on. Right-click it for the other.",
+                           control: .choice(options: ["Full view", "Split view"], get: { s.agentFilesInSplit ? "Split view" : "Full view" },
+                                            set: { s.set("agent-file-click", $0 == "Split view" ? "split" : "full") }))]),
                 .header("Continue Agents"),
                 // The best-known agents, as on the Mac; the rest are continue-command-<agent> lines in the config file.
                 .card(AgentKind.known.prefix(4).map { kind in

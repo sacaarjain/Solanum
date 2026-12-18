@@ -75,6 +75,9 @@ final class Config {
     /// Where those two pills go: "over" the terminal's top right, or "edge": a thin strip down the window's right edge
     /// (a dot per agent, a bar for the files changed), details on hover.
     var pillPlacement = "over"
+    /// Clicking a file or page an agent opened (on the Agents side): "full", its tab; "split", beside the tab you're on.
+    var agentFileClick = "full"
+    var agentFilesInSplit: Bool { agentFileClick == "split" }
     var pillsOnEdge: Bool { pillPlacement == "edge" }
     /// Claude Code in a pane opens as a chat (drawn from its session) rather than its terminal; the switch over the pane
     /// goes between them either way.
@@ -179,6 +182,7 @@ final class Config {
         case "files-changed-pill": showFilesChangedPill = bool()
         case "agents-pill": showAgentsPill = bool()
         case "pill-placement": pillPlacement = value.lowercased() == "edge" ? "edge" : "over"
+        case "agent-file-click": agentFileClick = value.lowercased() == "split" ? "split" : "full"
         case "claude-chat": claudeChat = bool()
         case "web-inspector": webInspector = bool()
         case "new-tab-folder": newTabFolder = value.lowercased() == "home" ? "home" : "current"
@@ -271,6 +275,7 @@ final class Config {
         # Where those pills go: over (the terminal's top right) or edge (a thin strip down the window's right edge,
         # a dot per agent and a bar for the files changed, details on hover).
         pill-placement = \(pillPlacement)
+        agent-file-click = \(agentFileClick)
 
         # Claude Code in a pane opens as a chat instead of its terminal (the Chat | Terminal switch over the pane goes
         # between them either way).

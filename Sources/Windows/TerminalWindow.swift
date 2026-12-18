@@ -400,6 +400,39 @@ final class TerminalWindow {
         if let i = panes.firstIndex(where: { $0 === pane }) { activate(i) }
     }
 
+    /// A tab shown in split view, beside the one you're on: moved to the other column when it's in this one (splitting
+    /// the window if it isn't), else shown in the column it's in. As the Mac's; it stays in its group.
+    func showInSplit(_ pane: TerminalPane) {
+        let group = pane.group
+        if pane.column == activePane.column {
+            guard isSplit || panes.count > 1 else { return }
+            let mine = activePane
+            moveToOtherColumn(pane)
+            pane.group = group
+            // The tab you were on stays in front where it is, the keyboard with it.
+            if mine !== pane, let i = panes.firstIndex(where: { $0 === mine }) { otherActiveID = pane.id; activate(i) }
+            return layoutChanged()
+        }
+        if let i = panes.firstIndex(where: { $0 === pane }) { activate(i) }
+    }
+
+    /// A tab shown full: one in split view comes back to the other column (the split closing with its last tab), shown
+    /// there; else it's shown where it is.
+    func showFull(_ pane: TerminalPane) {
+        if isSplit {
+            let group = pane.group
+            if panes.filter({ $0.column == pane.column }).count == 1 {
+                closeSplit()
+            } else {
+                moveToOtherColumn(pane)
+            }
+            pane.group = group
+            normalizeColumns()
+            layoutChanged()
+        }
+        if let i = panes.firstIndex(where: { $0 === pane }) { activate(i) }
+    }
+
     /// Puts the columns back together: the right one's tabs join the left one's, nothing in them lost.
     func closeSplit() {
         guard isSplit else { return }
@@ -5451,6 +5484,9 @@ final class TerminalWindow {
     private(set) lazy var agentRail: AgentRail = {
         let r = AgentRail()
         r.invalidate = { [weak self] in self?.invalidate() }
+        r.showInSplit = { [weak self] t in self?.showInSplit(t) }
+        r.showFull = { [weak self] t in self?.showFull(t) }
+        r.showMenu = { [weak self] items, x, y in self?.openMenu(items, x: x, y: y, above: false) }
         return r
     }()
 

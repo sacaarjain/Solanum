@@ -1749,6 +1749,7 @@ enum SettingsPages {
 
     // Preferences: startup, window size, tabs and file transfers.
     private static let pillsOver = "Over the terminal", pillsOnEdge = "Edge strip"
+    private static let fullView = "Full view", splitView = "Split view"
 
     private static func preferences(_ v: SettingsPageView, _ ctl: SettingsWindowController) {
         let c = Config.shared
@@ -1821,6 +1822,11 @@ enum SettingsPages {
             // The pills move (or hide) now, not at the next refresh.
             AgentsRunning.shared.relayoutPills()
         }
+        let fileClick = ChoicePopup([Self.fullView, Self.splitView], selected: c.agentFilesInSplit ? Self.splitView : Self.fullView)
+        fileClick.onChange = { [weak ctl] s in
+            Config.shared.agentFileClick = s == Self.splitView ? "split" : "full"
+            ctl?.commit()
+        }
         card(v, [
             SettingRow(icon: "doc.text.magnifyingglass", title: "Files-changed pill",
                        detail: "Over a pane running Claude Code: the files your latest prompt changed, and each one's diff.",
@@ -1837,6 +1843,9 @@ enum SettingsPages {
             SettingRow(icon: "sidebar.right", title: "Pills go",
                        detail: "Over the terminal, at its top right; or in a thin strip down the window's right edge: a dot for each agent and a bar for the files changed, with the details when you point at it.",
                        accessory: pillPlacement, width: 170),
+            SettingRow(icon: "rectangle.split.2x1", title: "Clicking a file or page an agent opened",
+                       detail: "On the Agents side: a picture, document or page an agent opened for you to look at shows in its tab, or in split view beside the tab you're on. Right-click it for the other.",
+                       accessory: fileClick, width: 170),
         ])
 
         v.add(sectionHeader("Web Pages"), height: 16, gap: 10)

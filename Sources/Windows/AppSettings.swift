@@ -52,6 +52,9 @@ final class AppSettings {
     /// The pills go in a thin strip down the window's right edge (EdgeStrip) rather than over the terminal: "edge", or
     /// "over" (the default), as the Mac's pill-placement.
     var pillsOnEdge: Bool { file["pill-placement"]?.lowercased() == "edge" }
+    /// Clicking a file or page an agent opened (on the Agents side) shows it beside the tab you're on, in split view,
+    /// rather than in its tab, as on the Mac.
+    var agentFilesInSplit: Bool { file["agent-file-click"]?.lowercased() == "split" }
     var boldIsBright: Bool { file.bool("bold-is-bright", false) }
     var copyOnSelect: Bool { file.bool("copy-on-select", false) }
     /// The file editor's indent: columns per level and whether Tab inserts spaces (a file's own style wins; Indentation).

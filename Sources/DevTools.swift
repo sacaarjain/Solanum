@@ -2837,6 +2837,13 @@ enum SnapshotHelper {
                     // clean-up-worktrees: the Agents side's Clean up sheet; project-sheet-press:<hit id> presses on a sheet
                     // (wt.<name> ticks a worktree, remove, cancel, gitChanges).
                     if action == "clean-up-worktrees" { c.rootView.sidebar.rail.devCleanUp() }
+                    // rail-print, rail-click:<id>, rail-menu:<id>[:<item>]: the Agents side's rows, a click on one, its right-click menu.
+                    if action == "rail-print" { FileHandle.standardError.write("rail: \(c.rootView.sidebar.rail.devRows)\n".data(using: .utf8)!) }
+                    if action.hasPrefix("rail-click:") { c.rootView.sidebar.rail.devClick(String(action.dropFirst(11))) }
+                    if action.hasPrefix("rail-menu:") {
+                        let f = action.dropFirst(10).split(separator: ":", maxSplits: 1).map(String.init)
+                        FileHandle.standardError.write("rail menu: \(c.rootView.sidebar.rail.devMenu(f[0], pick: f.count > 1 ? f[1] : nil))\n".data(using: .utf8)!)
+                    }
                     if action.hasPrefix("project-sheet-press:"), let sheet = ProjectSheet.devCurrent(in: c.window) {
                         let id = String(action.dropFirst(20))
                         if !sheet.devPress(id) { FileHandle.standardError.write("sheet: nothing to press called \(id); there are \(sheet.devHits)\n".data(using: .utf8)!) }
