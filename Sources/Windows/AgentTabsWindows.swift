@@ -147,7 +147,7 @@ extension Projects {
             }
             if !title.isEmpty { new.customTitle = title }
             ProjectBook.addOpener(TabOpener(pane: pane.paneID, id: id, tab: new))
-            if !command.isEmpty { new.pendingCommand = command; new.agentSentCommand = true }
+            if !command.isEmpty { new.pendingCommand = command; new.agentSentCommand = true; new.sentCommand = (command, Date()) }
             changed()
 
             var text = "Opened \(id)" + (title.isEmpty ? "" : " (\"\(title)\")")
@@ -186,6 +186,7 @@ extension Projects {
                 if t.pendingCommand == nil {
                     t.pendingCommand = command
                     t.agentSentCommand = true
+                    t.sentCommand = (command, Date())
                     return ProjectTools.reply("\(name)'s shell is starting; it runs that once it's ready.")
                 }
                 return ProjectTools.reply("\(name) is still starting its first command; try again once it runs (read_tab).", error: true)
@@ -195,6 +196,7 @@ extension Projects {
                 return ProjectTools.reply("\(name) is still running \(what). Wait for it, type into it with input: true, or open another tab.", error: true)
             }
             t.agentSentCommand = true
+            t.sentCommand = (command, Date())
             type(command, into: t)
             changed()
             return ProjectTools.reply("Running in \(name): \(command). read_tab \(name) for its output.")

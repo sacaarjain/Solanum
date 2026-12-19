@@ -301,7 +301,7 @@ extension Projects {
             let new = column.insertTab(cwd: cwd, at: min(at, column.tabs.count), group: group, select: focus)
             if !title.isEmpty { new.customTitle = title }
             new.opener = TabOpener(pane: pane.paneID, id: id)
-            if !command.isEmpty { new.focusedPane.pendingCommand = command; new.focusedPane.agentSentCommand = true }
+            if !command.isEmpty { new.focusedPane.pendingCommand = command; new.focusedPane.agentSentCommand = true; new.focusedPane.sentCommand = (command, Date()) }
             if !focus { column.startInBackground(new) }
             column.refreshTabBar()
             changed()
@@ -420,6 +420,7 @@ extension Projects {
                 if p.pendingCommand == nil {
                     p.pendingCommand = command
                     p.agentSentCommand = true
+                    p.sentCommand = (command, Date())
                     // A tab restored at its prompt hasn't started its shell (that waits for it to be shown): start it
                     // now, or the command waited until someone looked.
                     (t.owner as? TabColumn)?.startInBackground(t)
@@ -434,6 +435,7 @@ extension Projects {
                 return ProjectTools.reply("\(name) is still running \(what). Wait for it, type into it with input: true, or open another tab.", error: true)
             }
             p.agentSentCommand = true
+            p.sentCommand = (command, Date())
             type(command, into: p)
             changed()
             return ProjectTools.reply("Running in \(name): \(command). read_tab \(name) for its output.")

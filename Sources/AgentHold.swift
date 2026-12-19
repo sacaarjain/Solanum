@@ -48,8 +48,10 @@ extension TerminalView {
             guard !p.exited else { continue }
             if let c = p.pendingCommand, !c.hasPrefix("\u{15}"), !CommandKind.keepsRunning(c) {
                 found.append((c, t.opener?.opened ?? Date()))
-            } else if let b = p.terminal.currentBlock, b.state == .running, !b.command.isEmpty, !CommandKind.keepsRunning(b.command) {
-                found.append((b.command, Date().addingTimeInterval(-(b.duration ?? 0))))
+            } else if let b = p.terminal.currentBlock, b.state == .running, !b.command.isEmpty {
+                let started = Date().addingTimeInterval(-(b.duration ?? 0))
+                let c = AgentHold.tabCommand(screen: b.command, started: started, sent: p.sentCommand)
+                if !CommandKind.keepsRunning(c) { found.append((c, started)) }
             }
         }
         return AgentHold.waited(found)

@@ -459,7 +459,7 @@ final class TabColumn: NSObject, TabOwner {
         // Opened by an agent: still under it, running again what it ran.
         if let o = ts.opener {
             t.opener = TabOpener(pane: o.pane, id: o.id, opened: Date(timeIntervalSince1970: o.opened))
-            if let c = o.command, t.focusedPane.pendingCommand == nil { t.focusedPane.pendingCommand = c }
+            if let c = o.command, t.focusedPane.pendingCommand == nil { t.focusedPane.pendingCommand = c; t.focusedPane.sentCommand = (c, Date()) }
         }
         // Local files that are still there; files on an ssh host, waiting for a connection to it (one per host and
         // way of reaching it, shared by the tab's files).

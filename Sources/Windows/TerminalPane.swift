@@ -1552,6 +1552,9 @@ final class TerminalPane: TerminalDelegate, Groupable {
     private(set) var lastKeyAt = Date.distantPast
     /// An agent typed the command now running (run_in_tab, open_tab): no corner card when it finishes.
     var agentSentCommand = false
+    /// The command an agent sent here last (open_tab, run_in_tab) and when: what's running, whatever the screen shows
+    /// (AgentHold.tabCommand).
+    var sentCommand: (command: String, at: Date)?
 
     /// Keys sent as if typed (Return, arrows, a command), whether or not the tab is showing.
     func sendKeys(_ text: String) { write(Array(text.utf8)) }

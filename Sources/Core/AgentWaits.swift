@@ -31,6 +31,15 @@ enum AgentHold: Equatable {
     /// Its color: the working orange, whatever it waits on (it's still at work on your behalf; see AgentShown).
     var rgb: UInt32 { 0xFF9F0A }
 
+    /// What runs in a tab an agent opened, for telling whether it waits on it: the command it sent there (open_tab,
+    /// run_in_tab), when what's running started soon after it; else what the screen showed as the command. (The screen
+    /// can be wrong: a command typed while the last one's final output was still coming in is read as that output, a
+    /// server's "[Incubating] Problems report…" taken for a build.)
+    static func tabCommand(screen: String, started: Date, sent: (command: String, at: Date)?) -> String {
+        guard let sent, started >= sent.at.addingTimeInterval(-2), started <= sent.at.addingTimeInterval(60) else { return screen }
+        return sent.command
+    }
+
     /// The oldest of the commands an agent started that will end (not a server or a watcher).
     static func waited(_ commands: [(command: String, since: Date)]) -> (command: String, since: Date)? {
         commands.filter { !CommandKind.keepsRunning($0.command) }.min { $0.since < $1.since }
@@ -292,6 +301,15 @@ extension AgentHold {
         check("holds: only when it's stopped", AgentHold.of(status: .working, commands: cmds, lead: nil) == nil
               && AgentHold.of(status: .done, commands: [("npm run dev", t0)], lead: nil) == nil, "")
         let lead = AgentHold.of(status: .done, commands: [], lead: ([("w1", true), ("w2", true), ("w3", false)], 0))
+        do {
+            let sentAt = t0, gradle = "cd backend && ./gradlew bootRun"
+            let read = "[Incubating] Problems report is available at: file:///w/build/reports/problems/problems-report.html"
+            let mine = AgentHold.tabCommand(screen: read, started: sentAt.addingTimeInterval(3), sent: (gradle, sentAt))
+            let later = AgentHold.tabCommand(screen: "npm test", started: sentAt.addingTimeInterval(600), sent: (gradle, sentAt))
+            check("holds: a tab's command is what its agent sent there, not what the screen showed", mine == gradle
+                  && CommandKind.keepsRunning(mine) && !CommandKind.keepsRunning(read) && later == "npm test"
+                  && AgentHold.tabCommand(screen: "make", started: sentAt, sent: nil) == "make", mine + " / " + later)
+        }
         check("holds: a Lead on its busy workers", lead == .workers(["w1", "w2"]) && lead?.label == "Waiting on w1 and w2"
               && AgentHold.workers(["a", "b", "c"]).label == "Waiting on 3 workers", "\(String(describing: lead))")
         check("holds: a Lead with reports to come", AgentHold.of(status: .done, commands: [], lead: ([("w1", false)], 2)) == .workers([])

@@ -108,7 +108,7 @@ extension Projects {
             if let o = tab.opener {
                 noteTabID(o.id)
                 ProjectBook.addOpener(TabOpener(pane: o.pane, id: o.id, tab: t, opened: Date(timeIntervalSince1970: o.opened)))
-                if let c = o.command, t.pendingCommand == nil, t.resumeOnShow == nil { t.pendingCommand = c; t.agentSentCommand = true }
+                if let c = o.command, t.pendingCommand == nil, t.resumeOnShow == nil { t.pendingCommand = c; t.agentSentCommand = true; t.sentCommand = (c, Date()) }
             }
         }
         made.forEach(ProjectBook.add)

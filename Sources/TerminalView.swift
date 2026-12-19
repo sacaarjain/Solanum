@@ -342,6 +342,9 @@ final class TerminalView: NSView, TerminalDelegate {
     /// An agent typed the command now running (run_in_tab, open_tab): its finishing is the agent's to see, not news
     /// for you, so no corner card for it.
     var agentSentCommand = false
+    /// The command an agent sent here last (open_tab, run_in_tab) and when: what's running, whatever the screen shows
+    /// (AgentHold.tabCommand).
+    var sentCommand: (command: String, at: Date)?
     /// False: `pendingCommand` is only typed, waiting for Return.
     var pendingCommandRuns = true
     /// The ssh session here lost its connection and nothing's been decided yet: where it was, how to log back in, and

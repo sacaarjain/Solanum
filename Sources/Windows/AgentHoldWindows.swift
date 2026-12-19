@@ -52,7 +52,8 @@ extension TerminalPane {
             if let c = t.pendingCommand, !c.hasPrefix("\u{15}") {
                 found.append((c, Date()))
             } else if let b = t.terminal.currentBlock, b.state == .running, !b.command.isEmpty {
-                found.append((b.command, Date().addingTimeInterval(-(b.duration ?? 0))))
+                let started = Date().addingTimeInterval(-(b.duration ?? 0))
+                found.append((AgentHold.tabCommand(screen: b.command, started: started, sent: t.sentCommand), started))
             }
         }
         return found
