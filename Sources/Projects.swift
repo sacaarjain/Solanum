@@ -1284,7 +1284,9 @@ enum Projects {
     /// Claude Code settings have it already (Settings › Claude Code). nil then.
     static func questionsHookSettings() -> String? {
         guard !ClaudeSettings.hasQuestionsHook, let exe = Bundle.main.executablePath else { return nil }
-        let path = (tempFolder.hasSuffix("/") ? tempFolder : tempFolder + "/") + "solanum-questions-hook.json"
+        // A snapshot run's (a test's) its own, never the file the user's Leads read.
+        let name = Headless.active ? "solanum-questions-hook-\(getpid()).json" : "solanum-questions-hook.json"
+        let path = (tempFolder.hasSuffix("/") ? tempFolder : tempFolder + "/") + name
         let settings: [String: Any] = ["hooks": ["UserPromptSubmit": [QuestionsHook.entry(QuestionsHook.command(executable: exe))]]]
         guard let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted]), (try? data.write(to: URL(fileURLWithPath: path))) != nil else { return nil }
         return " --settings " + shellQuote(path)

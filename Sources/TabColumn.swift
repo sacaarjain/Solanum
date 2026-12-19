@@ -415,6 +415,14 @@ final class TabColumn: NSObject, TabOwner {
             p.setup = ps.setup ?? ""
             p.env = ps.env ?? [:]
             p.restoreColors(ps.colors, workers: tabs.filter { $0.group === g }.compactMap { $0.worker?.name })
+            // The Lead's Claude Code, continued after a restart: with the hook telling it what's open in "Needs you",
+            // as when Solanum started it (Projects.questionsHookSettings).
+            if let c = pane.pendingCommand, !c.contains(" --settings "), saved.indices.contains(ps.leadTab),
+               let leaf = Self.leaves(saved[ps.leadTab].layout).dropFirst(ps.leadPane).first,
+               (leaf.agent.flatMap(AgentKind.named) ?? (leaf.claude == true ? .claude : nil)) == .claude,
+               let hook = Projects.questionsHookSettings() {
+                pane.pendingCommand = c + hook
+            }
             g.project = p
             anyProject = true
         }
@@ -431,6 +439,14 @@ final class TabColumn: NSObject, TabOwner {
         }
         if tabs.contains(where: { $0.opener != nil }) { NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil) }
         return true
+    }
+
+    /// A saved layout's panes, in the order the tab's `panes` are rebuilt in.
+    private static func leaves(_ n: PaneNode) -> [PaneState] {
+        switch n {
+        case .pane(let p): return [p]
+        case .split(_, _, let children): return children.flatMap(leaves)
+        }
     }
 
     /// A tab rebuilt from saved state: fresh shells in the saved folders with the old output above, its name,

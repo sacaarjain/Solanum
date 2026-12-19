@@ -82,6 +82,11 @@ extension Projects {
             let p = ProjectInfo(lead: lead, name: ps.name, folder: ps.folder, group: g, ownsGroup: ps.ownsGroup)
             p.handoff = ps.handoff ?? ""
             p.leadSession = ps.leadSession
+            // Its Claude Code, continued after a restart: with the hook telling it what's open in "Needs you", as when
+            // Solanum started it (questionsHookArgument).
+            if let c = lead.resumeOnShow, !c.contains(" --settings "), AgentResume.agent(typed: c) == "claude" {
+                lead.resumeOnShow = c + questionsHookArgument(lead.shell)
+            }
             p.setup = ps.setup ?? ""
             p.env = ps.env ?? [:]
             p.letGo = ps.letGo ?? [:]
