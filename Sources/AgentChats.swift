@@ -181,6 +181,11 @@ enum AgentChats {
     /// Pastes into a running chat and goes to it. With no way to mark the paste, its newlines would submit it line by
     /// line, so it goes on the clipboard instead.
     static func send(_ text: String, to pane: TerminalView) {
+        // Shown as the chat: into the chat's own box (a paste into the terminal's lands in a box that's hidden).
+        if let chat = pane.chat, chat.shown {
+            reveal(pane)
+            return chat.receive(text)
+        }
         guard pane.terminal.bracketedPaste, pane.agent?.status != .waiting else { return pane.chatPasteFailed(text) }
         pane.sendPaste(text)
         reveal(pane)

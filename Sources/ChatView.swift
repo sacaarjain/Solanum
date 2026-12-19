@@ -171,6 +171,18 @@ final class ChatController {
         w.makeFirstResponder(view.input)
     }
 
+    /// Text sent here from a command (Send to chat): put in the chat's box after what's there, for you to send, as a
+    /// paste into the terminal's box would be.
+    func receive(_ text: String) {
+        let box = view.input
+        let old = box.string
+        box.string = old.isEmpty ? text : old + (old.hasSuffix("\n") ? "\n" : "\n\n") + text
+        box.setSelectedRange(NSRange(location: (box.string as NSString).length, length: 0))
+        view.textDidChange(Notification(name: NSText.didChangeNotification, object: box))
+        box.scrollRangeToVisible(box.selectedRange())
+        DispatchQueue.main.async { [weak self] in self?.focusInput() }
+    }
+
     /// Reads what's been added to the session's transcript (off the main thread), starting over when the session is
     /// another one (a /clear, say).
     private func follow() {

@@ -25,6 +25,9 @@ struct DropdownItem {
     var fill: String?
     /// A picture where the check mark goes (an agent's mark, a group's swatch), from a menu item's image.
     var image: NSImage?
+    /// A picture before the title (a tab group's chip, as the tab strip shows it), from a menu item's attributed title
+    /// that starts with one.
+    var chip: NSImage?
     /// The menu item it was made from, for the menu's delegate to hear it's highlighted (the send menu marks the tab
     /// the text would go to).
     var menuItem: NSMenuItem?
@@ -289,7 +292,7 @@ final class ThemedDropdown: NSView, NSTextFieldDelegate, WindowOverlay {
         let a = convert(anchorRect, from: anchor)
         let font = NSFont.systemFont(ofSize: 13), small = NSFont.systemFont(ofSize: 11.5)
         let widest = all.prefix(400).map { item -> CGFloat in
-            let t = (item.title as NSString).size(withAttributes: [.font: font]).width
+            let t = (item.title as NSString).size(withAttributes: [.font: font]).width + (item.chip.map { $0.size.width + 6 } ?? 0)
             let d = [item.detail, item.optionDetail].compactMap { $0 }.map { ($0 as NSString).size(withAttributes: [.font: small]).width + 8 }.max()
             return t + (d ?? 0)
         }.max() ?? 0
@@ -723,6 +726,13 @@ final class DropdownListView: NSView {
                     }
                 }
                 let font = NSFont.systemFont(ofSize: 13, weight: item.checked ? .semibold : .regular)
+                // Its chip, then its title after it.
+                var textX = self.textX
+                if let chip = item.chip {
+                    chip.draw(in: NSRect(x: textX, y: (r.midY - chip.size.height / 2).rounded(), width: chip.size.width, height: chip.size.height),
+                              from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                    textX += chip.size.width + 6
+                }
                 (item.title as NSString).draw(in: NSRect(x: textX, y: r.midY - 8.5, width: r.width - textX - 12, height: 17),
                                               withAttributes: [.font: font, .paragraphStyle: middle,
                                                                .foregroundColor: item.checked && item.color == nil ? th.accent : th.foreground.withAlphaComponent(0.92)])
@@ -796,6 +806,11 @@ extension ThemedDropdown {
             }
             var row = DropdownItem.item(item.title, checked: item.state == .on, detail: shortcut(item), color: item.representedObject as? NSColor, run)
             if row.color == nil { row.image = item.image }
+            // A title that starts with a picture (the send menu's group chip): the chip, and the words after it.
+            if let a = item.attributedTitle, a.length > 0, let chip = (a.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)?.image {
+                row.chip = chip
+                row.title = a.string.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespaces)
+            }
             row.menuItem = item
             out.append(row)
         }

@@ -325,6 +325,16 @@ final class ChatController {
     var devKeys: [String] = []
     var cursorRow: Int { devRows != nil ? devCursor : pane?.terminal.cursorY ?? 0 }
 
+    /// Text sent here from a command (Send to chat): put in the chat's box after what's there, for you to send, as a
+    /// paste into the terminal's box would be (which, the chat showing, is hidden). As on the Mac.
+    func receive(_ text: String) {
+        let old = input.text
+        input.set(old.isEmpty ? text : old + (old.hasSuffix("\n") ? "\n" : "\n\n") + text)
+        historyIndex = nil
+        updateSuggestions()
+        invalidate()
+    }
+
     /// Text pasted into Claude Code's box (bracketed, so it isn't run as it arrives).
     func paste(_ text: String) {
         if devRows != nil { devKeys.append(text) } else { pane?.sendPaste(text) }

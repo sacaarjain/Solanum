@@ -2539,6 +2539,8 @@ final class TerminalPane: TerminalDelegate, Groupable {
 
     /// Into this tab's chat, unless it's asking a question (which could take the paste as its answer).
     func sendToChat(_ text: String) {
+        // Shown as the chat: into the chat's own box (a paste into the terminal's lands in a box that's hidden).
+        if chat.shown { return chat.receive(text) }
         if agent?.status == .waiting { return chatPasteFailed(text) }
         pasteText(text)
         scrollOffset = 0
