@@ -359,6 +359,20 @@ enum ConPTYSelfTest {
             check("\(label): resizing keeps scrollback", s.text.contains("\nline 1\n"), s.gridDescription)
             s.send("\u{1b}")
             check("\(label): Esc clears the line", wait(10) { s.rowContaining("claud") == nil }, s.rawDescription)
+            // `claude` typed in a tab: Solanum's function runs the program with the "Needs you" hook's settings
+            // (QuestionsHook.powerShellFunction), but not for its commands that don't chat. A stand-in that says what it got.
+            let temp = ProcessInfo.processInfo.environment["TEMP"] ?? #"C:\Windows\Temp"#
+            let fake = temp + #"\solanum-claude-"# + label
+            try? FileManager.default.createDirectory(atPath: fake, withIntermediateDirectories: true)
+            try? "@echo claude-got: %*\r\n".write(toFile: fake + #"\claude.cmd"#, atomically: true, encoding: .utf8)
+            try? "{}".write(toFile: fake + #"\hook.json"#, atomically: true, encoding: .utf8)
+            s.send("$env:PATH = '\(fake);' + $env:PATH; $env:\(QuestionsHook.settingsVariable) = '\(fake)\\hook.json'\r")
+            s.send("claude --resume abc\r")
+            let hooked = wait(15) { s.text.contains("claude-got: --settings") && s.text.contains("--resume abc") }
+            check("\(label): claude typed here gets the questions hook", hooked, s.rawDescription)
+            s.send("claude mcp list\r")
+            let plain = wait(15) { s.text.contains("claude-got: mcp list") }
+            check("\(label): but not claude's commands that don't chat", plain, s.rawDescription)
             s.send("exit\r")
             let ended = wait(15) { s.code != nil }
             check("\(label): exits", ended, s.rawDescription)

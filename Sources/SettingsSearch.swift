@@ -36,7 +36,7 @@ enum SettingsSearch {
         "Reload workspace every time": "restore-session reopen tabs",
         "Include recent output": "restore-scrollback",
         "Files-changed pill": "files-changed-pill diffs",
-        "Remind Claude of open questions": "needs you questions hook settle claude settings remind",
+        "Remind Claude of open questions": "remind-open-questions needs you questions hook settle claude settings remind",
         "Clicking a file or page an agent opened": "agent-file-click split view full artifact picture png page open beside",
         "Open Claude Code and Codex as a chat": "claude-chat codex chat view conversation",
         "Safari's Web Inspector for your sites": "web-inspector develop devtools inspect safari",

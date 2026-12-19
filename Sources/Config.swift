@@ -68,6 +68,8 @@ final class Config {
     var continueAgents = true
     /// The diffs Claude Code prints under its edits are folded out of the terminal (the "files changed" pill shows them).
     var hideAgentEditDiffs = true
+    /// Claude Code in a Solanum tab is reminded what's still open in "Needs you" (QuestionsHook): Solanum's alone.
+    var remindOpenQuestions = true
     /// Over a pane running Claude Code, the pill saying what its latest prompt changed (and the chips on prompts' boxes).
     var showFilesChangedPill = true
     /// In each window's focused terminal, the pill saying how many agents run in Solanum, listing their tabs.
@@ -179,6 +181,7 @@ final class Config {
         case "restore-scrollback": restoreScrollback = bool()
         case "continue-agents": continueAgents = bool()
         case "hide-agent-edit-diffs": hideAgentEditDiffs = bool()
+        case "remind-open-questions": remindOpenQuestions = bool()
         case "files-changed-pill": showFilesChangedPill = bool()
         case "agents-pill": showAgentsPill = bool()
         case "pill-placement": pillPlacement = value.lowercased() == "edge" ? "edge" : "over"
@@ -265,6 +268,10 @@ final class Config {
         # The diffs Claude Code prints under its edits stay out of the terminal: the "files changed" pill over the pane
         # shows them. The edit's own line and summary still show.
         hide-agent-edit-diffs = \(hideAgentEditDiffs)
+
+        # Claude Code in a Solanum tab is told, each time you send it a message, what's still open in the chat's "Needs
+        # you", to check off what you've answered. Only in Solanum: your own Claude Code settings aren't changed.
+        remind-open-questions = \(remindOpenQuestions)
 
         # Over a pane running Claude Code, a pill saying what your latest prompt changed, opening those files' diffs.
         files-changed-pill = \(showFilesChangedPill)

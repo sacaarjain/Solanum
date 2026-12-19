@@ -355,8 +355,8 @@ enum ShellIntegration {
             if let d = (try? fm.attributesOfItem(atPath: p))?[.modificationDate] as? Date, d < old { try? fm.removeItem(atPath: p) }
         }
         try? fm.createDirectory(at: dir.appendingPathComponent("zsh"), withIntermediateDirectories: true)
-        try? (bashScript + sshWrapper + extras).write(to: dir.appendingPathComponent("solanum.bash"), atomically: true, encoding: .utf8)
-        try? (zshScript + sshWrapper + extras).write(to: dir.appendingPathComponent("solanum.zsh"), atomically: true, encoding: .utf8)
+        try? (bashScript + sshWrapper + extras + QuestionsHook.shellFunction).write(to: dir.appendingPathComponent("solanum.bash"), atomically: true, encoding: .utf8)
+        try? (zshScript + sshWrapper + extras + QuestionsHook.shellFunction).write(to: dir.appendingPathComponent("solanum.zsh"), atomically: true, encoding: .utf8)
         try? zshEnv.write(to: dir.appendingPathComponent("zsh/.zshenv"), atomically: true, encoding: .utf8)
     }
 

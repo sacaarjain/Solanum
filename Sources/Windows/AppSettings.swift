@@ -47,6 +47,8 @@ final class AppSettings {
     var filesChangedPill: Bool { file.bool("files-changed-pill", true) }
     /// The diffs Claude Code prints under its edits stay out of the terminal: the files-changed pill shows them.
     var hideAgentEditDiffs: Bool { file.bool("hide-agent-edit-diffs", true) }
+    /// Claude Code in a Solanum tab is reminded what's still open in "Needs you" (QuestionsHook): Solanum's alone, as on the Mac.
+    var remindOpenQuestions: Bool { file.bool("remind-open-questions", true) }
     /// In each window's focused terminal, the pill saying how many agents run in Solanum, listing their tabs.
     var agentsPill: Bool { file.bool("agents-pill", true) }
     /// The pills go in a thin strip down the window's right edge (EdgeStrip) rather than over the terminal: "edge", or

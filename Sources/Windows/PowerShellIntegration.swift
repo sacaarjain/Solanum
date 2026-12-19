@@ -125,7 +125,7 @@ enum PowerShellIntegration {
     /// The command line for an interactive shell with the hook. Encoded rather than a script file, because the default
     /// execution policy on Windows refuses to run script files.
     static func commandLine(executable: String = executable(), loadProfile: Bool = true) -> String {
-        let bytes = hook.utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] }
+        let bytes = (hook + QuestionsHook.powerShellFunction).utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] }
         let encoded = Data(bytes).base64EncodedString()
         return "\(executable) -NoLogo -NoExit \(loadProfile ? "" : "-NoProfile ")-EncodedCommand \(encoded)"
     }

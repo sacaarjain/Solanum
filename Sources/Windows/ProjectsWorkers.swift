@@ -506,15 +506,26 @@ extension Projects {
     // MARK: Claims
 
     /// What a Lead's Claude Code starts with, typed after `claude` in its shell: the hook telling it what's open in "Needs
-    /// you", unless the user's own Claude Code settings have it already (Settings). "" then.
+    /// you" (questionsHookFile). "" without it.
     static func questionsHookArgument(_ shell: ShellOption?) -> String {
-        guard !ClaudeSettings.hasQuestionsHook else { return "" }
-        let path = WindowsPath.join(tempFolder, "solanum-questions-hook.json")
-        let settings: [String: Any] = ["hooks": ["UserPromptSubmit": [QuestionsHook.entry(QuestionsHook.command(executable: executable))]]]
-        guard let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted]), (try? data.write(to: URL(fileURLWithPath: path))) != nil else { return "" }
+        guard let path = questionsHookFile() else { return "" }
         let kind: WorkerLaunch.Shell = shell?.isPowerShell != false ? .powerShell : shell?.id == "cmd" ? .cmd : .posix
         return " --settings " + WorkerLaunch.quote(kind == .posix ? path.replacingOccurrences(of: "\\", with: "/") : path, for: kind)
     }
+
+    /// The settings file with the hook, for a Lead's --settings and (QuestionsHook.settingsVariable) `claude` typed in a
+    /// tab: while Settings › "Remind Claude of open questions" is on, and the user's own Claude Code settings don't have it
+    /// already (an earlier Solanum put it there). Written once a launch. As on the Mac.
+    static func questionsHookFile() -> String? {
+        guard AppSettings.shared.remindOpenQuestions, !ClaudeSettings.hasQuestionsHook else { return nil }
+        if let written = questionsHookWritten, FileManager.default.fileExists(atPath: written) { return written }
+        let path = WindowsPath.join(tempFolder, "solanum-questions-hook.json")
+        let settings: [String: Any] = ["hooks": ["UserPromptSubmit": [QuestionsHook.entry(QuestionsHook.command(executable: executable))]]]
+        guard let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted]), (try? data.write(to: URL(fileURLWithPath: path))) != nil else { return nil }
+        questionsHookWritten = path
+        return path
+    }
+    private static var questionsHookWritten: String?
 
     /// The settings file sharing workers' Claude Code starts with: the hook that checks each edit against the claims.
     static func claimHookSettings() -> String? {

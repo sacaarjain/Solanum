@@ -211,6 +211,8 @@ final class TerminalPane: TerminalDelegate, Groupable {
             .merging(Self.historyFile(historyID).map { ["SOLANUM_HISTFILE": $0] } ?? [:]) { a, _ in a }
             // Solanum's MCP server finds this tab through these (Projects); a worker's own environment with them.
             .merging(["SOLANUM_PANE_ID": self.paneID].merging(Projects.pipeName.isEmpty ? [:] : ["SOLANUM_SOCKET": Projects.pipeName]) { a, _ in a }) { a, _ in a }
+            // `claude` typed here is reminded of what's open in "Needs you" (Solanum's PowerShell function, QuestionsHook).
+            .merging(Projects.questionsHookFile().map { [QuestionsHook.settingsVariable: $0] } ?? [:]) { a, _ in a }
             .merging(extra) { _, b in b }
         guard let pty = ConPTY(commandLine: commandLine, extraEnvironment: environment, cwd: cwd ?? home, cols: cols, rows: rows) else { return nil }
         self.pty = pty

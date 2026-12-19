@@ -1270,7 +1270,8 @@ enum Projects {
     /// and the message on stdin. Prints what's still open in the chat's "Needs you", for Claude; nothing outside Solanum, or
     /// with nothing open. It never stops the message: anything going wrong, it says nothing.
     static func runQuestionsHook() -> Int32 {
-        guard ProcessInfo.processInfo.environment["SOLANUM_PANE_ID"] != nil,
+        // (Not a project's worker: its questions are its Lead's to take.)
+        guard ProcessInfo.processInfo.environment["SOLANUM_PANE_ID"] != nil, (ProcessInfo.processInfo.environment["SOLANUM_WORKER"] ?? "").isEmpty,
               let given = QuestionsHook.input(FileHandle.standardInput.readDataToEndOfFile()),
               let data = ClaudeTranscript.tail(of: given.transcript, bytes: 16 << 20) else { return 0 }
         let closed = ChatQuestions.Closed.read(in: Config.shared.dir)
@@ -1280,17 +1281,27 @@ enum Projects {
         return 0
     }
 
-    /// The settings a Lead's Claude Code starts with: the hook telling it what's open in "Needs you", unless the user's own
-    /// Claude Code settings have it already (Settings › Claude Code). nil then.
+    /// The settings a Lead's Claude Code starts with: the hook telling it what's open in "Needs you" (questionsHookFile).
     static func questionsHookSettings() -> String? {
-        guard !ClaudeSettings.hasQuestionsHook, let exe = Bundle.main.executablePath else { return nil }
-        // A snapshot run's (a test's) its own, never the file the user's Leads read.
+        questionsHookFile().map { " --settings " + shellQuote($0) }
+    }
+
+    /// The settings file with the hook, for a Lead's --settings and (QuestionsHook.settingsVariable) `claude` typed in a
+    /// tab: while Settings › Claude Code › "Remind Claude of open questions" is on, and the user's own Claude Code settings
+    /// don't have it already (an earlier Solanum put it there). Written once a launch, in Solanum's temporary folder.
+    static func questionsHookFile() -> String? {
+        guard Config.shared.remindOpenQuestions, !ClaudeSettings.hasQuestionsHook else { return nil }
+        if let written = questionsHookWritten, FileManager.default.fileExists(atPath: written) { return written }
+        guard let exe = Bundle.main.executablePath else { return nil }
+        // A snapshot run's (a test's) its own, never the file the user's tabs read.
         let name = Headless.active ? "solanum-questions-hook-\(getpid()).json" : "solanum-questions-hook.json"
         let path = (tempFolder.hasSuffix("/") ? tempFolder : tempFolder + "/") + name
         let settings: [String: Any] = ["hooks": ["UserPromptSubmit": [QuestionsHook.entry(QuestionsHook.command(executable: exe))]]]
         guard let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted]), (try? data.write(to: URL(fileURLWithPath: path))) != nil else { return nil }
-        return " --settings " + shellQuote(path)
+        questionsHookWritten = path
+        return path
     }
+    private static var questionsHookWritten: String?
 
     // MARK: The Lead's tools for its workers
 

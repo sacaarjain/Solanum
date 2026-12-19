@@ -432,6 +432,8 @@ final class TerminalView: NSView, TerminalDelegate {
         var env = cmd.env
         env["SOLANUM_HISTFILE"] = ShellIntegration.historyFile(historyID)
         env["SOLANUM_PANE_ID"] = paneID
+        // `claude` typed here is reminded of what's open in "Needs you" (Solanum's shell function, QuestionsHook).
+        if let hook = Projects.questionsHookFile() { env[QuestionsHook.settingsVariable] = hook }
         if !Projects.socketPath.isEmpty { env["SOLANUM_SOCKET"] = Projects.socketPath }
         guard let p = PTYProcess(executable: cmd.exe, args: cmd.args, env: env, cwd: initialDirectory, cols: cols, rows: rows) else {
             let msg = "\r\n  Solanum could not start \(cmd.exe)\r\n"

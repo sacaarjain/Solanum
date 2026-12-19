@@ -431,7 +431,7 @@ final class SettingsWindow {
         "Show edits in the files-changed pill": "hide-agent-edit-diffs",
         "Agents running pill": "agents-pill",
         "Pills go": "pill-placement edge strip",
-        "Remind Claude of open questions": "needs you questions hook settle claude settings remind",
+        "Remind Claude of open questions": "remind-open-questions needs you questions hook settle claude settings remind",
         "Clicking a file or page an agent opened": "agent-file-click split view full artifact picture png page open beside",
         "New tabs open in": "new-tab-folder home",
         "Keep awake for (seconds)": "keep-awake-seconds caffeinate sleep",
@@ -663,8 +663,12 @@ final class SettingsWindow {
                            detail: "Claude's diffs stay out of the terminal; the edit's line and summary still show. The pill over the tab opens them. (With the pill off, they stay in the terminal.)",
                            control: toggle("hide-agent-edit-diffs") { s.hideAgentEditDiffs }),
                        Row(glyph: 0xE9D5, title: "Remind Claude of open questions",
-                           detail: "Each time you send Claude Code a message, it's shown what's still open in the chat's \"Needs you\", to check off what your message answers. Solanum puts a hook in your Claude Code settings (%USERPROFILE%\\.claude\\settings.json) for this; a project's Lead has it either way.",
-                           control: .toggle(get: { ClaudeSettings.hasQuestionsHook }, set: { ClaudeSettings.setQuestionsHook($0) })),
+                           detail: "Each time you send Claude Code a message in Solanum, it's shown what's still open in the chat's \"Needs you\", to check off what your message answers. Only in Solanum's tabs: your own Claude Code settings aren't changed. Tabs opened after a change follow it.",
+                           control: .toggle(get: { s.remindOpenQuestions }, set: { on in
+                               s.set("remind-open-questions", on)
+                               // An earlier Solanum's hook in your own Claude Code settings: taken out, it's Solanum's alone now.
+                               if ClaudeSettings.hasQuestionsHook { _ = ClaudeSettings.setQuestionsHook(false) }
+                           })),
                        Row(glyph: 0xE8F2, title: "Open Claude Code and Codex as a chat",
                            detail: "Claude Code or Codex in a tab shows as a conversation, with its questions as buttons, instead of its terminal. Both are views of the same session: the Chat | Terminal switch over the tab goes between them.",
                            control: toggle("claude-chat") { s.claudeChat }),

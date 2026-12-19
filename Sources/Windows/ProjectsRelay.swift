@@ -83,7 +83,8 @@ extension Projects {
     /// `Solanum.exe --open-questions`: the hook, run by Claude Code each time you send it a message, as the Mac's: what's
     /// still open in the chat's "Needs you", for Claude; nothing outside Solanum, or with nothing open.
     static func runQuestionsHook() -> Int32 {
-        guard ProcessInfo.processInfo.environment["SOLANUM_PANE_ID"] != nil,
+        // (Not a project's worker: its questions are its Lead's to take.)
+        guard ProcessInfo.processInfo.environment["SOLANUM_PANE_ID"] != nil, (ProcessInfo.processInfo.environment["SOLANUM_WORKER"] ?? "").isEmpty,
               let given = QuestionsHook.input(FileHandle.standardInput.readDataToEndOfFile()),
               let data = ClaudeTranscript.tail(of: given.transcript, bytes: 16 << 20), let folder = AppSettings.folder else { return 0 }
         let closed = ChatQuestions.Closed.read(in: folder)
