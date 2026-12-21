@@ -161,7 +161,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         Projects.stopServer()
         if forgettingSession { SessionStore.forget() } else { SessionStore.save(windows, sync: true) }
         SessionStore.stopSaving()
+        PTYProcess.quitting = true
         for w in windows { w.tabs.forEach { $0.terminateAll() } }
+        PTYProcess.sweepStopped()
         // A build made while Solanum ran goes in now that nothing of this one is left to need its files.
         PendingInstall.install()
         if restarting && !Headless.active {

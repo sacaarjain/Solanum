@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 /// What a theme shows beside its name in the status bar and at the top right of its card in Settings: a planet, the
 /// Solanum flower, or a picture of your own (an animated GIF plays).
@@ -22,18 +23,44 @@ enum ThemeIcon: Equatable {
         return FileManager.default.fileExists(atPath: url.path) ? .picture(url) : nil
     }
 
-    private static var images: [String: NSImage] = [:]
+    /// A picture's frames at one size: decoded once, small, so showing it costs nothing after.
+    struct Frames {
+        let images: [CGImage]
+        /// Each frame's time, in seconds (one entry for a still picture).
+        let delays: [Double]
+        var duration: Double { delays.reduce(0, +) }
+    }
 
-    /// A picture icon, read once per version of its file. An animated GIF keeps its frames, which a
-    /// `ThemeIconImageView` plays.
-    static func image(_ url: URL) -> NSImage? {
+    private static var frames: [String: Frames] = [:]
+
+    /// A picture icon's frames (an animated GIF's all of them), scaled to fit `pixels` on its longer side: read once
+    /// per version of its file and size. A 500-pixel GIF shown 28 pixels tall was decoded whole on every frame by an
+    /// image view, a fifth of the main thread for as long as Solanum ran.
+    static func frames(_ url: URL, pixels: Int) -> Frames? {
         let modified = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let key = "\(url.path)|\(modified)"
-        if let hit = images[key] { return hit }
-        guard let img = NSImage(contentsOf: url) else { return nil }
-        if images.count > 32 { images.removeAll() }
-        images[key] = img
-        return img
+        let key = "\(url.path)|\(modified)|\(pixels)"
+        if let hit = frames[key] { return hit }
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let count = min(CGImageSourceGetCount(src), 600)
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: max(1, pixels),
+                                        kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceShouldCacheImmediately: true]
+        var images: [CGImage] = [], delays: [Double] = []
+        for i in 0..<count {
+            guard let img = CGImageSourceCreateThumbnailAtIndex(src, i, options as CFDictionary) else { continue }
+            images.append(img)
+            let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any]
+            let gif = props?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+            let d = (gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double) ?? (gif?[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
+            // As browsers do: a GIF asking for (almost) no delay gets a tenth of a second.
+            delays.append(d < 0.011 ? 0.1 : d)
+        }
+        guard !images.isEmpty else { return nil }
+        if frames.count > 16 { frames.removeAll() }
+        let f = Frames(images: images, delays: delays)
+        frames[key] = f
+        return f
     }
 
     /// Draws a planet or the flower in `rect` of a flipped view (a picture is a `ThemeIconImageView` instead, so a GIF
@@ -64,26 +91,64 @@ enum ThemeIcon: Equatable {
     }
 }
 
-/// A theme's own picture as its icon: scaled to fit, animated if it's a GIF, and never in the way of a click.
-final class ThemeIconImageView: NSImageView {
+/// A theme's own picture as its icon: scaled to fit, animated if it's a GIF, and never in the way of a click. The
+/// frames are decoded once at the size shown and played by Core Animation, so a GIF costs the app nothing per frame.
+final class ThemeIconImageView: NSView {
+    private var shown: (url: URL, pixels: Int)?
+
     override init(frame: NSRect) {
         super.init(frame: frame)
-        imageScaling = .scaleProportionallyUpOrDown
-        animates = true
-        isEditable = false
-        imageFrameStyle = .none
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        layer?.contentsGravity = .resizeAspect
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {}
 
     /// Shows `url`'s picture at `frame`, or hides with none.
     func show(_ url: URL?, at frame: NSRect) {
-        guard let url, let img = ThemeIcon.image(url) else { isHidden = true; return }
-        if image !== img { image = img }
+        guard let url else { isHidden = true; return }
         if self.frame != frame { self.frame = frame }
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let pixels = Int((max(frame.width, frame.height) * scale).rounded())
+        if shown?.url != url || shown?.pixels != pixels || layer?.contents == nil {
+            guard let f = ThemeIcon.frames(url, pixels: pixels) else { isHidden = true; return }
+            shown = (url, pixels)
+            play(f, scale: scale)
+        }
         isHidden = false
+    }
+
+    private func play(_ f: ThemeIcon.Frames, scale: CGFloat) {
+        guard let layer else { return }
+        layer.removeAnimation(forKey: "frames")
+        layer.contentsScale = scale
+        layer.contents = f.images[0]
+        guard f.images.count > 1, f.duration > 0 else { return }
+        let a = CAKeyframeAnimation(keyPath: "contents")
+        // Discrete: one more time than frames, the last 1.
+        a.values = f.images
+        var t = 0.0, times: [NSNumber] = []
+        for d in f.delays { times.append(NSNumber(value: t / f.duration)); t += d }
+        times.append(1)
+        a.keyTimes = times
+        a.calculationMode = .discrete
+        a.duration = f.duration
+        a.repeatCount = .infinity
+        a.isRemovedOnCompletion = false
+        layer.add(a, forKey: "frames")
+    }
+
+    /// A layer that moves to another window (or back after being taken out) is given its animation again.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, let shown, layer?.animation(forKey: "frames") == nil,
+              let f = ThemeIcon.frames(shown.url, pixels: shown.pixels) else { return }
+        play(f, scale: window?.backingScaleFactor ?? 2)
     }
 }
 

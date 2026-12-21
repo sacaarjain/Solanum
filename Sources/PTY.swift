@@ -191,6 +191,7 @@ final class PTYProcess {
             finished = true
             // Listed first: once the shell and its jobs are gone, what they started no longer traces back to this pane.
             let nested = nestedJobGroups()
+            if PTYProcess.quitting { PTYProcess.hungUp.formUnion(sessionGroups()) }
             kill(pid, SIGHUP)
             nested.forEach { killpg($0, SIGHUP) }
         }
@@ -210,6 +211,39 @@ final class PTYProcess {
             kill(pid, SIGKILL)
             waitpid(pid, &status, 0)
         }
+    }
+
+    /// Solanum is quitting: the panes hung up now are remembered (see `sweepStopped`). Only then, so a group long
+    /// gone whose number came back for something else is never touched.
+    static var quitting = false
+    private static var hungUp = Set<pid_t>()
+
+    /// Every process group in this shell's session: its own and its jobs'.
+    private func sessionGroups() -> Set<pid_t> {
+        var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
+        let count = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+        var groups: Set<pid_t> = [pid]
+        for p in pids.prefix(Int(max(count, 0))) where getsid(p) == pid {
+            let g = getpgid(p)
+            if g > 0 { groups.insert(g) }
+        }
+        return groups
+    }
+
+    /// As Solanum quits: a few seconds on, whatever of the panes' sessions is left stopped is ended. A job caught
+    /// restoring the terminal as the shell hung up (ssh) can stop itself for good, with nothing left to continue it; 22
+    /// such ssh sessions, and their shells, had piled up over weeks of restarts. Only stopped ones: anything still
+    /// running was meant to (a `nohup`, a disowned job) or is finishing.
+    static func sweepStopped() {
+        let groups = hungUp.filter { $0 > 1 }
+        guard !groups.isEmpty else { return }
+        let list = groups.map(String.init).joined(separator: ",")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "sleep 3; for p in $(/usr/bin/pgrep -g \(list)); do case $(/bin/ps -o stat= -p $p) in T*) kill -KILL $p ;; esac; done"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
     }
 
     /// Process groups started by the shell's jobs rather than by the shell (a script with `set -m` gives each of its
