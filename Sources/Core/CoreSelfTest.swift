@@ -1001,7 +1001,7 @@ enum CoreSelfTest {
             check("projects: the server's instructions fit what Claude Code keeps (\(ProjectTools.instructions.count) of \(ProjectTools.instructionsLimit))",
                   ProjectTools.instructions.count <= ProjectTools.instructionsLimit && ProjectTools.instructions.contains("Most requests should not be split")
                   && ProjectTools.instructions.contains(ProjectTools.namedMessages))
-            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["propose_plan", "start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "answer_worker", "tell_worker", "join_project", "leave_project", "tell_lead", "claim_files", "list_agents", "open_tab", "run_in_tab", "read_tab", "rename_tab", "close_tab"]
+            check("projects: the tools", ProjectTools.definitions.map { $0["name"] as? String ?? "" } == ["propose_plan", "start_workers", "project_status", "worker_diff", "merge_worker", "discard_worker", "answer_worker", "tell_worker", "join_project", "adopt_worker", "leave_project", "tell_lead", "claim_files", "list_agents", "open_tab", "run_in_tab", "read_tab", "rename_tab", "close_tab"]
                   + ProjectTools.engineDefinitions.map { $0["name"] as? String ?? "" })
             #if !os(Windows)
             // Agents lighting tabs up for the user (highlight_tab): Mac only, as is open_tab's highlight.

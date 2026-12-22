@@ -386,6 +386,16 @@ final class TerminalWindow {
             if pane === activePane { otherActiveID = stay?.id } else if pane.id == otherActiveID { otherActiveID = stay?.id }
         }
         let wasSplit = isSplit
+        // A project's tab takes its whole group along, as on the Mac: a Lead moved out alone left its group behind.
+        if index == nil, let g = pane.group, ProjectBook.project(for: g) != nil {
+            let members = panes.filter { $0.group === g && $0.column == from }
+            guard wasSplit || panes.count > members.count else { return }
+            for m in members { m.column = wasSplit ? 1 - from : 1 }
+            normalizeColumns()
+            layoutChanged()
+            if let i = panes.firstIndex(where: { $0 === pane }) { activate(i) }
+            return
+        }
         pane.column = wasSplit ? 1 - from : 1
         pane.group = nil
         if let index, let i = panes.firstIndex(where: { $0 === pane }) {
@@ -7723,6 +7733,9 @@ final class TerminalWindow {
         clearPicked()
         var items = [MenuItem(title: "Rename Tab…") { [weak self] in self?.beginNaming(.tab(pane.id), text: pane.customTitle ?? "") }]
         if pane.customTitle != nil { items.append(MenuItem(title: "Reset Tab Name") { [weak self] in pane.customTitle = nil; self?.detailsChanged() }) }
+        // Linking it to a project without starting anything again (see ProjectsAdoptWindows).
+        let link = Projects.linkItems(for: pane, in: self)
+        if !link.isEmpty { items += [.separator] + link }
         items += [.separator, MenuItem(title: "Add Tab to New Group") { [weak self] in self?.addToNewGroup([pane]) }]
         items += groupItems(for: [pane], verb: "Add Tab to")
         if pane.group != nil { items.append(MenuItem(title: "Remove from Group") { [weak self] in self?.removeFromGroup([pane]) }) }

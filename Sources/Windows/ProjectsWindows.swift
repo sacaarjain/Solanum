@@ -114,6 +114,7 @@ enum Projects {
         case "debug_pane": return debugPane(req)
         case "join_project": return joinProject(req)
         case "leave_project": return leaveProject(req)
+        case "adopt_worker": return adoptWorker(req)
         case "tell_lead": return tellLead(req)
         case "open_tab": return openTab(req)
         case "run_in_tab": return runInTab(req)

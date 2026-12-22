@@ -2697,6 +2697,15 @@ enum SnapshotHelper {
                     if action == "print-holds" {
                         for t in c.allTabs { FileHandle.standardError.write("hold \(t.customTitle ?? t.title): \(t.agentSummary ?? "-")\n".data(using: .utf8)!) }
                     }
+                    // tab-menu:<i>[:<item>]: the right-click menu of the focused column's tab i, and an item of it picked
+                    // ("Sub>Item" in a submenu).
+                    if action.hasPrefix("tab-menu:") {
+                        let f = action.dropFirst(9).split(separator: ":", maxSplits: 1).map(String.init)
+                        if let i = Int(f[0]), c.focused.tabs.indices.contains(i) {
+                            let items = c.focused.tabBar.devTabMenu(c.focused.tabs[i], pick: f.count > 1 ? f[1] : nil)
+                            FileHandle.standardError.write("tab menu \(i): \(items)\n".data(using: .utf8)!)
+                        }
+                    }
                     if action == "print-tabs" { FileHandle.standardError.write("--\n\(c.tabBar.layoutSummary)\n".data(using: .utf8)!) }
                     if action.hasPrefix("agent-news:"), let i = Int(action.dropFirst(11)), c.focused.tabs.indices.contains(i) {
                         // News from tab i's agent, as if it finished while you were elsewhere (the ring on its dot).

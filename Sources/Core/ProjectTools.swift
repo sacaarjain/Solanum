@@ -80,7 +80,7 @@ enum ProjectTools {
     (project_status only when the user asks). Answer a question with answer_worker, or bring it to the user when it's \
     theirs. Check a worker's work (worker_diff) before merge_worker; tell_worker redirects or gives more; \
     discard_worker only when the user agrees or it's merged by hand. A session in another tab can join as a worker \
-    (join_project). Keep the user told what's done and what's left.
+    (join_project), or you take it on (adopt_worker). Keep the user told what's done and what's left.
 
     \(namedMessages)
 
@@ -218,6 +218,12 @@ enum ProjectTools {
               "name": ["type": "string", "description": "Your name in the project: short, lowercase, words joined by dashes. Default: from your tab's name."],
               "summary": ["type": "string", "description": "What you're working on, what you've done and found so far, and what's left: the Lead's context for you."]],
              required: ["summary"], readOnly: false),
+        tool("adopt_worker", "Take on a worker",
+             "Makes the Claude Code session running in another tab your worker, when the user asks (\"make tab 3 your worker\", \"take over api from the other Lead\"): its tab moves into your project's group, it's told its reports now come to you, and you can message it, diff and merge it. Its conversation, folder and branch stay as they are (merging or discarding it only lets it go). A worker of another project moves to yours, and its Lead is told. Not a project's Lead yet: you become one (of your group, when that group's Lead is gone).",
+             ["tab": ["type": "string", "description": "The tab: its name as list_agents or open_tab names it, or a worker's name."],
+              "name": ["type": "string", "description": "Its name in your project: short, lowercase, words joined by dashes. Default: its worker name, else its tab's name."],
+              "task": ["type": "string", "description": "What it's working on, as you understand it: your context for it, and what it's told you have it down for."]],
+             required: ["tab"], readOnly: false),
         tool("leave_project", "Leave the project",
              "As a worker that joined a project (join_project): leave it; your tab becomes a plain tab again and the Lead is told.",
              readOnly: false),

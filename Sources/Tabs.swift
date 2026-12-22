@@ -3101,6 +3101,22 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSMe
     }
 
     func move(_ tab: TabSession, from source: TabColumn) {
+        // A project's tab takes its whole group along: a project is its group's tabs in one column, and a Lead moved out
+        // alone was left without its group, its workers no longer its.
+        if let g = tab.group, g.project != nil {
+            let members = source.tabs(in: g)
+            if columns.count == 1 {
+                guard source.tabs.count > members.count else { return NSSound.beep() }
+                addColumn()
+            }
+            guard let target = columns.first(where: { $0 !== source }) else { return }
+            for t in members {
+                source.detach(t)
+                target.adopt(t, keepGroup: true)
+            }
+            if let i = target.tabs.firstIndex(of: tab) { target.select(index: i) }
+            return focus(target)
+        }
         if columns.count == 1 {
             guard source.tabs.count > 1 else { return NSSound.beep() }
             addColumn()
@@ -5060,6 +5076,27 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         }
     }
 
+    /// For tests (tab-menu): the tab's right-click menu, as titles ("Sub>Item" inside a submenu); `pick` (one, or
+    /// "Sub>Item") is chosen as a click would.
+    func devTabMenu(_ tab: TabSession, pick: String?) -> [String] {
+        let m = menu(forTab: tab)
+        var out: [String] = []
+        for item in m.items {
+            if item.isSeparatorItem { out.append("---"); continue }
+            if let sub = item.submenu {
+                for s in sub.items {
+                    let path = item.title + ">" + s.title
+                    out.append(path)
+                    if pick == path, let i = sub.items.firstIndex(of: s) { sub.performActionForItem(at: i) }
+                }
+            } else {
+                out.append(item.title)
+                if pick == item.title, let i = m.items.firstIndex(of: item) { m.performActionForItem(at: i) }
+            }
+        }
+        return out
+    }
+
     private func menu(forTab tab: TabSession) -> NSMenu {
         let m = NSMenu()
         guard let c = controller else { return m }
@@ -5068,6 +5105,12 @@ final class TabBarView: NSView, NSTextFieldDelegate {
         m.addItem(.separator())
         if tab.group?.project == nil, tab.worker == nil {
             m.addItem(ActionMenuItem("New Project Here") { [weak c] in Projects.newProjectHere(c?.owner, tab: tab) })
+            m.addItem(.separator())
+        }
+        // Linking it to a project without starting anything again (see ProjectsAdopt).
+        let link = Projects.linkItems(for: tab, in: c)
+        if !link.isEmpty {
+            link.forEach(m.addItem)
             m.addItem(.separator())
         }
         m.addItem(ActionMenuItem("Add Tab to New Group") { [weak c] in c?.addToNewGroup(tab) })

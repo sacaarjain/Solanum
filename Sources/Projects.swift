@@ -15,7 +15,8 @@ import AppKit
 final class ProjectInfo {
     weak var lead: TabSession?
     /// The Lead's pane (its tab may be split).
-    let leadPane: String
+    /// (Changed when a tab takes over a group whose Lead is gone: Make Lead of This Group, adopt_worker.)
+    var leadPane: String
     /// As the New project sheet named it (the folder's name by default).
     var name: String
     /// The Lead's folder when the project began: workers' claims are relative to it.
@@ -245,6 +246,7 @@ enum Projects {
         case "debug_pane": return debugPane(req)
         case "join_project": return joinProject(req)
         case "leave_project": return leaveProject(req)
+        case "adopt_worker": return adoptWorker(req)
         case "tell_lead": return tellLead(req)
         case "open_tab": return openTab(req)
         case "open_file": return openFile(req)
