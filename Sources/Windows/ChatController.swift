@@ -1042,7 +1042,8 @@ final class ChatController {
 
     /// The last message sent from here, if it's that recent (a command isn't one).
     func recentlySent(within seconds: TimeInterval) -> (text: String, pictures: [(path: String, n: Int)])? {
-        lastSent.flatMap { !$0.text.hasPrefix("/") && Date().timeIntervalSince($0.at) < seconds ? ($0.text, $0.pictures) : nil }
+        guard let d = lastSent, !d.text.hasPrefix("/"), Date().timeIntervalSince(d.at) < seconds else { return nil }
+        return (text: d.text, pictures: d.pictures)
     }
 
     private func giveBack(_ d: (text: String, pictures: [(path: String, n: Int)], at: Date)) {
