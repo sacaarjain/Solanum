@@ -24,6 +24,8 @@ extension Projects {
             pane.refreshAgent()
             p.leadStoppedAt = pane.agent?.status == .done ? Date() : nil
             let workers = p.workers.filter { $0.pane != nil }.map(\.name)
+            TerminalWindow.postNotice(NoticeRules.relinked("Now the Lead of \(p.name)", place: place(pane),
+                                                           detail: workers.isEmpty ? "Workers it takes on report here" : "Its workers report here: " + workers.joined(separator: ", ")), about: pane)
             if !workers.isEmpty {
                 p.pending.append("[Solanum] You're now the Lead of \"\(p.name)\", taking over its group: its workers (\(workers.joined(separator: ", "))) report to you. project_status shows where each is.")
                 deliverSoon()
@@ -33,6 +35,7 @@ extension Projects {
         }
         makeProject(pane, folder: folder(of: pane) ?? home)
         guard let p = ProjectBook.led(by: pane) else { return .failure(.init("Couldn't make this tab a Lead.")) }
+        TerminalWindow.postNotice(NoticeRules.relinked("Now the Lead of \(p.name)", place: place(pane), detail: "Workers it takes on report here"), about: pane)
         return .success(p)
     }
 
@@ -83,7 +86,13 @@ extension Projects {
         p.workers.append(info)
         changed()
         deliverSoon()
+        TerminalWindow.postNotice(NoticeRules.relinked("Now a worker in \(p.name)", place: place(pane), detail: "As \(name), reporting to the Lead (\(title(lead)))"), about: pane)
         return .success(name)
+    }
+
+    /// "Group › Tab", as a chat's card names its tab.
+    private static func place(_ pane: TerminalPane) -> String {
+        NoticeRules.place(tab: title(pane), group: pane.group.map { $0.name.isEmpty ? nil : $0.name } ?? nil)
     }
 
     /// What the session taken on is told, so it knows its reports go to the Lead now.
@@ -195,6 +204,7 @@ extension Projects {
         let (p, w) = (found.project, found.worker)
         p.letGo[pane.paneID] = w.name
         release(w, from: p)
+        TerminalWindow.postNotice(NoticeRules.relinked("Let go of \(w.name)", place: place(pane), detail: "A tab of its own again; its session, folder and branch stay"), about: pane)
         p.pending.append("[Solanum] The user let \"\(w.name)\" go: its tab is a tab of its own again, its session, folder and branch as they were" +
             (w.worktree.map { " (\($0.branch))" } ?? "") + ".")
         deliverSoon()

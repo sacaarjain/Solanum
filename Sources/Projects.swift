@@ -1871,13 +1871,15 @@ enum Projects {
 
     /// The tab made a project's Lead now, before it has workers: its chip, and the rail turned to it.
     /// "This tab is now a project · Undo" shows for a few seconds; Undo turns it back.
-    static func makeProject(_ tab: TabSession, pane: TerminalView, column: TabColumn, folder: String, name: String? = nil) {
+    /// `undoable`: the "This tab is now a project" card with Undo (not when a tab's linked from the tab menu or
+    /// adopt_worker, which tell of it their own way).
+    static func makeProject(_ tab: TabSession, pane: TerminalView, column: TabColumn, folder: String, name: String? = nil, undoable: Bool = true) {
         let p = promote(tab, pane: pane.paneID, in: column, folder: folder)
         if let name, !name.isEmpty, name != p.name {
             p.name = name
             if p.ownsGroup { tab.group?.name = name }
         }
-        if let g = tab.group {
+        if undoable, let g = tab.group {
             ProjectSheets.promoted(g, in: column) { [weak column, weak g] in
                 guard let column, let g, g.project === p else { return }
                 dissolve(g, in: column)

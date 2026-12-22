@@ -47,14 +47,17 @@ extension Projects {
             startLive()
             NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)
             let workers = column.tabs(in: g).compactMap { $0.worker?.name }
+            notice(NoticeRules.relinked("Now the Lead of \(p.name)", place: place(tab),
+                                        detail: workers.isEmpty ? "Workers it takes on report here" : "Its workers report here: " + workers.joined(separator: ", ")), about: tab)
             if !workers.isEmpty {
                 p.pending.append("[Solanum] You're now the Lead of \"\(p.name)\", taking over its group: its workers (\(workers.joined(separator: ", "))) report to you. project_status shows where each is.")
                 deliverSoon()
             }
             return .success(p)
         }
-        makeProject(tab, pane: pane, column: column, folder: pane.currentDirectory ?? NSHomeDirectory())
+        makeProject(tab, pane: pane, column: column, folder: pane.currentDirectory ?? NSHomeDirectory(), undoable: false)
         guard let p = tab.group?.project else { return .failure(.init("Couldn't make this tab a Lead.")) }
+        notice(NoticeRules.relinked("Now the Lead of \(p.name)", place: place(tab), detail: "Workers it takes on report here"), about: tab)
         return .success(p)
     }
 
@@ -133,7 +136,18 @@ extension Projects {
         startLive()
         NotificationCenter.default.post(name: .solanumProjectsChanged, object: nil)
         deliverSoon()
+        notice(NoticeRules.relinked("Now a worker in \(p.name)", place: place(tab), detail: "As \(name), reporting to the Lead (\(leadTab.customTitle ?? leadTab.title))"), about: tab)
         return .success(name)
+    }
+
+    /// "Group › Tab", as a chat's card names its tab.
+    private static func place(_ tab: TabSession) -> String {
+        NoticeRules.place(tab: tab.customTitle ?? tab.title, group: tab.group.map(\.displayName))
+    }
+
+    /// The card in the window's corner, as a chat finishing shows.
+    static func notice(_ card: NoticeRules.Card, about tab: TabSession) {
+        _ = tab.focusedPane.showCornerNotice(title: card.title, symbol: ("checkmark.circle.fill", Config.shared.theme.ansi[2]), lines: card.lines, in: tab)
     }
 
     /// What the session taken on is told, so it knows its reports go to the Lead now.
@@ -261,6 +275,7 @@ extension Projects {
         let p = g.project
         for x in tab.panes { p?.letGo[x.paneID] = w.name }
         release(tab, from: g, in: column)
+        notice(NoticeRules.relinked("Let go of \(w.name)", place: place(tab), detail: "A tab of its own again; its session, folder and branch stay"), about: tab)
         if let p {
             p.pending.append("[Solanum] The user let \"\(w.name)\" go: its tab is a tab of its own again, its session, folder and branch as they were" +
                 (w.worktree.map { " (\($0.branch))" } ?? "") + ".")

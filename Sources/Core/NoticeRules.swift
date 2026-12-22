@@ -47,6 +47,12 @@ enum NoticeRules {
                     lines: [place] + (asked.map { [$0] } ?? []) + (answer.map { [$0] } ?? []) + ["Worked \(formatDuration(worked))"])
     }
 
+    /// A tab linked to a project after the fact (ProjectsAdopt): made a worker, made its group's Lead, or let go. As a
+    /// chat finishing is told, in the same card.
+    static func relinked(_ title: String, place: String, detail: String) -> Card {
+        Card(title: title, mark: .finished, lines: [place, detail])
+    }
+
     static func lostConnection(host: String, place: String, folder: String?) -> Card {
         Card(title: "Lost connection to \(host)", mark: .lostConnection, lines: [place, folder ?? ""].filter { !$0.isEmpty })
     }
