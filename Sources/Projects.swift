@@ -1661,7 +1661,8 @@ enum Projects {
             p.collisions.removeAll { $0.a == w.name || $0.b == w.name }
             p.pending.removeAll { ProjectCollisions.isAbout($0, worker: w.name) }
         }
-        if let lead = p.lead, lead !== tab, column.tabs.contains(lead) { return }
+        // The Lead may be in the other column: a picture or page it opened, shown in split view, keeps its group there.
+        if let lead = p.lead, lead !== tab, (lead.owner as? TabColumn)?.tabs.contains(lead) == true { return }
         guard !column.tabs(in: g).contains(where: { $0 !== tab && $0.worker != nil }) else { return }
         dissolve(g, in: column, except: tab)
     }

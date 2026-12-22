@@ -375,7 +375,8 @@ final class TerminalWindow {
         if let i = panes.firstIndex(where: { $0 === pane }) { activate(i) }
     }
 
-    func moveToOtherColumn(_ pane: TerminalPane, at index: Int? = nil) {
+    /// `alone`: just this tab, though it's a project's (a file or page shown in split view, or full again).
+    func moveToOtherColumn(_ pane: TerminalPane, at index: Int? = nil, alone: Bool = false) {
         guard isSplit || panes.count > 1 else { return }
         let from = pane.column
         // The column it leaves keeps an active tab: the one before it, or after.
@@ -387,7 +388,7 @@ final class TerminalWindow {
         }
         let wasSplit = isSplit
         // A project's tab takes its whole group along, as on the Mac: a Lead moved out alone left its group behind.
-        if index == nil, let g = pane.group, ProjectBook.project(for: g) != nil {
+        if index == nil, !alone, let g = pane.group, ProjectBook.project(for: g) != nil {
             let members = panes.filter { $0.group === g && $0.column == from }
             guard wasSplit || panes.count > members.count else { return }
             for m in members { m.column = wasSplit ? 1 - from : 1 }
@@ -417,7 +418,7 @@ final class TerminalWindow {
         if pane.column == activePane.column {
             guard isSplit || panes.count > 1 else { return }
             let mine = activePane
-            moveToOtherColumn(pane)
+            moveToOtherColumn(pane, alone: true)
             pane.group = group
             // The tab you were on stays in front where it is, the keyboard with it.
             if mine !== pane, let i = panes.firstIndex(where: { $0 === mine }) { otherActiveID = pane.id; activate(i) }
@@ -434,7 +435,7 @@ final class TerminalWindow {
             if panes.filter({ $0.column == pane.column }).count == 1 {
                 closeSplit()
             } else {
-                moveToOtherColumn(pane)
+                moveToOtherColumn(pane, alone: true)
             }
             pane.group = group
             normalizeColumns()
