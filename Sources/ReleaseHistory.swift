@@ -1,113 +1,72 @@
 import AppKit
 
-// Settings › System › Release History: every push to main, newest first, as a timeline in the theme's colors.
-// Each is a commit on main's own line (a merge is one release, not each commit it brought in), with the version
-// build.sh gives it (0.1.<commits>), its message, who and when; the one running is marked, and newer ones too.
-
-struct Release: Equatable {
-    let hash: String
-    let version: Int
-    let author: String
-    let date: Date
-    let subject: String
-    /// The message's first paragraph after the subject (attribution lines left out).
-    let summary: String
-
-    /// main's line, newest first: hash, author, time, subject and body, then each one's commit count (its version).
-    static func script(limit: Int = 150) -> String {
-        """
-        git fetch --quiet origin main 2>/dev/null
-        ref=origin/main; git rev-parse -q --verify origin/main >/dev/null || ref=HEAD
-        git log --first-parent -n \(limit) --format='%H%x1f%an%x1f%at%x1f%s%x1f%b%x1e' "$ref"
-        printf '\\035'
-        for h in $(git log --first-parent -n \(limit) --format=%H "$ref"); do printf '%s %s\\n' "$h" "$(git rev-list --count "$h")"; done
-        printf '\\035'
-        git remote get-url origin 2>/dev/null
-        """
-    }
-
-    static func parse(_ out: Data) -> (releases: [Release], web: String?) {
-        let parts = String(decoding: out, as: UTF8.self).components(separatedBy: "\u{1d}")
-        var counts: [String: Int] = [:]
-        if parts.count > 1 {
-            for line in parts[1].split(separator: "\n") {
-                let f = line.split(separator: " ")
-                if f.count == 2, let n = Int(f[1]) { counts[String(f[0])] = n }
-            }
-        }
-        var releases: [Release] = []
-        for record in parts[0].components(separatedBy: "\u{1e}") {
-            let f = record.trimmingCharacters(in: .newlines).components(separatedBy: "\u{1f}")
-            guard f.count == 5 else { continue }
-            releases.append(Release(hash: f[0], version: counts[f[0]] ?? 0, author: f[1],
-                                    date: Date(timeIntervalSince1970: TimeInterval(f[2]) ?? 0), subject: f[3], summary: summary(f[4])))
-        }
-        let remote = parts.count > 2 ? parts[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        return (releases, webURL(remote))
-    }
-
-    /// The body's first paragraph, joined onto one line; attribution trailers (Co-Authored-By:, Signed-off-by:) dropped.
-    static func summary(_ body: String) -> String {
-        let paragraphs = body.components(separatedBy: "\n\n").map { p in
-            p.split(separator: "\n").filter { line in
-                !line.lowercased().hasPrefix("co-authored-by:") && !line.lowercased().hasPrefix("signed-off-by:")
-            }.joined(separator: " ")
-        }
-        return (paragraphs.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? "").trimmingCharacters(in: .whitespaces)
-    }
-
-    /// A GitHub (or similar) page for the repository, from its remote: https://host/owner/repo.
-    static func webURL(_ remote: String) -> String? {
-        var r = remote.trimmingCharacters(in: .whitespaces)
-        guard !r.isEmpty else { return nil }
-        if r.hasSuffix(".git") { r.removeLast(4) }
-        if r.hasPrefix("git@"), let colon = r.firstIndex(of: ":") {
-            return "https://" + r[r.index(r.startIndex, offsetBy: 4)..<colon] + "/" + r[r.index(after: colon)...]
-        }
-        if r.hasPrefix("https://") || r.hasPrefix("http://") {
-            // Credentials in the URL aren't for showing.
-            if let at = r.firstIndex(of: "@"), let scheme = r.range(of: "://"), at > scheme.upperBound {
-                return String(r[..<scheme.upperBound]) + r[r.index(after: at)...]
-            }
-            return r
-        }
-        return nil
-    }
-}
+// Settings › System › Release History: every push to main, or a branch's own, newest first, as a timeline in the
+// theme's colors (what it reads: Core/ReleaseHistory.swift). The one running is marked, and newer ones too.
 
 enum ReleaseHistoryPage {
     static func build(_ v: SettingsPageView, _ ctl: SettingsWindowController) {
         v.add(SettingsPages.linkButton("‹ System") { [weak ctl] in ctl?.showReleases(false) }, height: 18, gap: 16)
-        let summary = NSTextField(wrappingLabelWithString: "Reading main's history…")
+        let summary = NSTextField(wrappingLabelWithString: "")
         summary.font = .systemFont(ofSize: 12.5)
         summary.textColor = Config.shared.theme.dimText
-        v.add(summary, height: 18, gap: 18)
         let list = ReleaseTimelineView()
         list.built = Updater.shared.built
-        v.add(list, height: { [weak list] w in list?.height(forWidth: w) ?? 60 }, gap: 26)
         guard let repo = Updater.shared.repo else {
             summary.stringValue = "This copy of Solanum doesn't know which repository it came from (build it with ./build.sh)."
+            v.add(summary, height: 18, gap: 18)
             return
         }
-        GitRunner(dir: repo, remote: nil).run(Release.script(), timeout: 120) { [weak list, weak summary] status, out, err in
-            guard let list, let summary else { return }
-            let (releases, web) = Release.parse(out)
-            guard !releases.isEmpty else {
-                summary.stringValue = err.isEmpty ? "Couldn't read main's history." : err
-                return
-            }
-            list.web = web
-            list.releases = releases
-            let built = Updater.shared.built
-            let current = releases.first { built.map($0.hash.hasPrefix) ?? false }
-            let newer = current.map { c in releases.prefix { $0.hash != c.hash }.count } ?? 0
-            var text = "\(releases.count) releases on main"
-            if let current { text += " · running 0.1.\(current.version) (\(current.hash.prefix(7)))" }
-            if newer > 0 { text += " · \(newer) newer" }
-            summary.stringValue = text
-            // Taller now: the page lays out again.
+        summary.maximumNumberOfLines = 1
+        summary.lineBreakMode = .byTruncatingTail
+        let picker = ChoicePopup([ReleaseHistory.main], selected: ReleaseHistory.branch)
+        let row = NSStackView(views: [picker, summary])
+        row.spacing = 12
+        row.alignment = .centerY
+        row.distribution = .fill
+        picker.setContentHuggingPriority(.required, for: .horizontal)
+        summary.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        v.add(row, height: 26, gap: 18)
+        v.add(list, height: { [weak list] w in list?.height(forWidth: w) ?? 60 }, gap: 26)
+        let load = { [weak list, weak summary, weak picker] in
+            guard let list, let summary, let picker else { return }
+            read(repo, list, summary, picker)
+        }
+        picker.onChange = { branch in
+            ReleaseHistory.branch = branch
+            load()
+        }
+        load()
+    }
+
+    /// Shows the branch picked: as last read, then as the repository has it, then (unless just done) as origin has it.
+    private static func read(_ repo: String, _ list: ReleaseTimelineView, _ summary: NSTextField, _ picker: ChoicePopup) {
+        let branch = ReleaseHistory.branch, git = GitRunner(dir: repo, remote: nil)
+        let show = { [weak list, weak summary, weak picker] (h: ReleaseHistory, checking: Bool, error: String) in
+            ReleaseHistory.read[branch] = h
+            // Another branch was picked meanwhile, or the page left.
+            guard let list, let summary, let picker, ReleaseHistory.branch == branch else { return }
+            picker.setTitles(h.branches)
+            summary.stringValue = h.releases.isEmpty && !error.isEmpty ? error
+                : h.status(branch: branch, built: Updater.shared.built) + (checking ? " · checking for newer…" : "")
+            list.web = h.web
+            guard list.releases != h.releases else { return }
+            list.releases = h.releases
+            // Another height now: the page lays out again.
             list.superview?.needsLayout = true
             list.window?.contentView?.needsLayout = true
+        }
+        let fetch = !ReleaseHistory.isFresh
+        if let known = ReleaseHistory.read[branch] { show(known, fetch, "") } else { summary.stringValue = "Reading \(branch)'s history…" }
+        git.run(ReleaseHistory.script(branch: branch, fetch: false)) { _, out, err in
+            show(ReleaseHistory(output: out), fetch, err)
+            guard fetch else { return }
+            git.run(ReleaseHistory.script(branch: branch, fetch: true), timeout: 120) { status, out, err in
+                // Timed out: what's showing stays.
+                guard status != 124 else { return show(ReleaseHistory.read[branch] ?? ReleaseHistory(), false, err) }
+                ReleaseHistory.didFetch()
+                show(ReleaseHistory(output: out), false, err)
+            }
         }
     }
 }
@@ -115,11 +74,13 @@ enum ReleaseHistoryPage {
 /// The releases down a line: a dot for each (filled for the one running), its version, hash and badge, the subject,
 /// the summary, and who and when. Clicking one opens it on the repository's site.
 final class ReleaseTimelineView: NSView {
-    var releases: [Release] = [] { didSet { needsDisplay = true; invalidateIntrinsicContentSize() } }
+    var releases: [Release] = [] { didSet { laidOut = nil; needsDisplay = true; invalidateIntrinsicContentSize() } }
     var built: String?
     var web: String?
     private var hovered: Int? { didSet { if hovered != oldValue { needsDisplay = true } } }
     private var frames: [NSRect] = []
+    /// The cards at the width last asked for: measuring every message again at each redraw (each card hovered) is slow.
+    private var laidOut: (width: CGFloat, frames: [NSRect])?
 
     private static let gutter: CGFloat = 34
     private static let pad: CGFloat = 14
@@ -149,14 +110,17 @@ final class ReleaseTimelineView: NSView {
 
     /// Each entry's card: the header line, the subject (up to 2 lines), the summary (up to 3), the byline.
     private func layoutEntries(width: CGFloat) -> [NSRect] {
+        if let laidOut, laidOut.width == width { return laidOut.frames }
         var y: CGFloat = 0
         let textW = max(100, width - Self.gutter - Self.pad * 2)
-        return releases.map { r in
+        let frames = releases.map { r in
             let h = Self.pad + 18 + 6 + textHeight(r.subject, subjectFont, width: textW, lines: 2)
                 + (r.summary.isEmpty ? 0 : 4 + textHeight(r.summary, bodyFont, width: textW, lines: 3)) + 8 + 15 + Self.pad
             defer { y += h + 10 }
             return NSRect(x: Self.gutter, y: y, width: width - Self.gutter, height: h)
         }
+        laidOut = (width, frames)
+        return frames
     }
 
     func height(forWidth w: CGFloat) -> CGFloat {

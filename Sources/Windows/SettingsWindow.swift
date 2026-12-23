@@ -99,6 +99,8 @@ final class SettingsWindow {
         case themePreview
         /// Its 16 terminal colors, normal over bright.
         case palette
+        /// A control on a line of its own (Release History's branch).
+        case control(Control)
         /// Release History's timeline.
         case releases
     }
@@ -130,9 +132,10 @@ final class SettingsWindow {
         didSet { if page != oldValue { showingReleases = false } }
     }
     private var scroll: Float = 0
-    /// System › Release History, as on the Mac: main's pushes, read once each time it opens.
+    /// System › Release History, as on the Mac: main's pushes, or a branch's own (Core/ReleaseHistory.swift).
     private(set) var showingReleases = false
-    private var releases: [ReleaseEntry] = []
+    private var releases: [Release] = []
+    private var releaseBranches = [ReleaseHistory.main]
     private var releaseWeb: String?
     private var releaseStatus = "Reading main's history\u{2026}"
     private var width = 0, height = 0
@@ -593,7 +596,11 @@ final class SettingsWindow {
         }
         switch page {
         case .system where showingReleases && !plain:
-            return [.links([("\u{2039} System", { [weak self] in self?.showReleases(false) })]), .note(releaseStatus), .releases]
+            return [.links([("\u{2039} System", { [weak self] in self?.showReleases(false) })]),
+                    .control(.choice(options: releaseBranches, get: { ReleaseHistory.branch }, set: { [weak self] branch in
+                        ReleaseHistory.branch = branch
+                        self?.showReleases(true)
+                    })), .note(releaseStatus), .releases]
         case .system:
             let exe = CommandLine.arguments.first ?? ""
             let built = ((try? FileManager.default.attributesOfItem(atPath: exe))?[.modificationDate] as? Date).map { "\($0)" } ?? "Unknown"
@@ -614,9 +621,9 @@ final class SettingsWindow {
                 .card([Row(glyph: 0xE895, title: "Updates", detail: Updater.shared.summary.detail,
                            control: Updater.shared.summary.button.map { .button($0, { Updater.shared.act() }) } ?? .none),
                        Row(glyph: 0xE895, title: "Check for updates daily",
-                           detail: "Fetches main from the repository this build came from; a card offers what's new. Updating builds it beside your checkout, which it never touches.",
+                           detail: "Fetches \(Updater.shared.source) from the repository this build came from; a card offers what's new. Updating builds it beside your checkout, which it never touches.",
                            control: toggle("check-for-updates") { s.file.bool("check-for-updates", true) })]),
-                .links([("Release History", { [weak self] in self?.showReleases(true) })]),
+                .links(Updater.shared.links + [("Release History", { [weak self] in self?.showReleases(true) })]),
             ]
         case .preferences:
             return [
@@ -985,31 +992,43 @@ final class SettingsWindow {
         scroll = 0
         invalidate()
         guard on else { return }
-        releaseStatus = "Reading main's history\u{2026}"
         guard let repo = Updater.shared.repo else {
             releaseStatus = "This copy of Solanum doesn't know which repository it came from (build it with .\\build.ps1 in a clone)."
             return
         }
-        GitPlace(dir: repo, remote: nil).run(ReleaseEntry.script(), timeout: 120) { [weak self] _, out, err in
-            let (list, web) = ReleaseEntry.parse(out)
-            TerminalWindow.allWindows.first?.runOnWindowThreadPublic {
-                guard let self else { return }
-                self.releases = list
-                self.releaseWeb = web
-                if list.isEmpty {
-                    self.releaseStatus = err.isEmpty ? "Couldn't read main's history." : err
-                } else {
-                    let built = Updater.shared.built
-                    let current = list.first { r in built.map { r.hash.hasPrefix($0) } ?? false }
-                    let newer = current.map { c in list.prefix { $0.hash != c.hash }.count } ?? 0
-                    var text = "\(list.count) releases on main"
-                    if let current { text += " \u{00B7} running 0.1.\(current.version) (\(current.hash.prefix(7)))" }
-                    if newer > 0 { text += " \u{00B7} \(newer) newer" }
-                    self.releaseStatus = text
+        // As last read, then as the repository has it, then (unless just done) as origin has it.
+        let branch = ReleaseHistory.branch, git = GitPlace(dir: repo, remote: nil), fetch = !ReleaseHistory.isFresh
+        if let known = ReleaseHistory.read[branch] {
+            show(known, of: branch, checking: fetch, error: "")
+        } else {
+            releases = []
+            releaseStatus = "Reading \(branch)'s history\u{2026}"
+        }
+        git.run(ReleaseHistory.script(branch: branch, fetch: false)) { [weak self] _, out, err in
+            let local = ReleaseHistory(output: out)
+            TerminalWindow.allWindows.first?.runOnWindowThreadPublic { self?.show(local, of: branch, checking: fetch, error: err) }
+            guard fetch else { return }
+            git.run(ReleaseHistory.script(branch: branch, fetch: true), timeout: 120) { status, out, err in
+                // Timed out: what's showing stays.
+                let latest = status == 124 ? local : ReleaseHistory(output: out)
+                TerminalWindow.allWindows.first?.runOnWindowThreadPublic {
+                    if status != 124 { ReleaseHistory.didFetch() }
+                    self?.show(latest, of: branch, checking: false, error: err)
                 }
-                self.invalidate()
             }
         }
+    }
+
+    private func show(_ h: ReleaseHistory, of branch: String, checking: Bool, error: String) {
+        ReleaseHistory.read[branch] = h
+        // Another branch was picked meanwhile.
+        guard ReleaseHistory.branch == branch else { return }
+        releases = h.releases
+        releaseWeb = h.web
+        releaseBranches = h.branches.contains(branch) ? h.branches : h.branches + [branch]
+        releaseStatus = h.releases.isEmpty && !error.isEmpty ? error
+            : h.status(branch: branch, built: Updater.shared.built) + (checking ? " \u{00B7} checking for newer\u{2026}" : "")
+        invalidate()
     }
 
     private static let releaseDates: DateFormatter = {
@@ -1157,6 +1176,9 @@ final class SettingsWindow {
                 let nh = paragraphHeight(target, text, width: contentWidth - 8 * s, pixels: 12.5 * s)
                 out.append(.note(text, UIRect(x: left + 4 * s, y: y, width: contentWidth - 8 * s, height: nh)))
                 y += nh + 18 * s
+            case .control(let control):
+                out.append(.control(control, UIRect(x: left + 4 * s, y: y, width: min(controlWidth(control, target), contentWidth), height: 30 * s)))
+                y += (30 + 14) * s
             case .aliases:
                 let top = y, rowHeight = 46 * s
                 for (i, alias) in aliases.enumerated() {
@@ -2395,12 +2417,13 @@ final class SettingsWindow {
         guard let repo = Updater.shared.repo else { return false }
         let done = DispatchSemaphore(value: 0)
         var out = Data()
-        GitPlace(dir: repo, remote: nil).run(ReleaseEntry.script(limit: 12), timeout: 120) { _, o, _ in out = o; done.signal() }
+        GitPlace(dir: repo, remote: nil).run(ReleaseHistory.script(branch: ReleaseHistory.main, fetch: false, limit: 12), timeout: 120) { _, o, _ in out = o; done.signal() }
         done.wait()
-        (releases, releaseWeb) = ReleaseEntry.parse(out)
+        let history = ReleaseHistory(output: out)
+        (releases, releaseWeb, releaseBranches) = (history.releases, history.web, history.branches)
         page = .system
         showingReleases = true
-        releaseStatus = "\(releases.count) releases on main"
+        releaseStatus = history.status(branch: ReleaseHistory.main, built: Updater.shared.built)
         width = 900
         height = 1500
         return saveSnapshot(to: path)

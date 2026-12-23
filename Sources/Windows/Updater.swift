@@ -11,87 +11,13 @@ import WinSDK
 // build.ps1 does. Solanum only restarts into it when asked: Restart Now on the "ready" card or in Settings, or a restart
 // of your own (Ctrl+Shift+R). The build's output goes to %LOCALAPPDATA%\Solanum\Logs\update.log.
 
-/// Settings › System › Release History, as on the Mac (ReleaseHistory.swift there): every push to main, newest first.
-/// Each is a commit on main's own line (a merge is one release, not each commit it brought in), with the version
-/// build.sh gives it (0.1.<commits>), its message, who and when.
-struct ReleaseEntry: Equatable {
-    let hash: String
-    let version: Int
-    let author: String
-    let date: Date
-    let subject: String
-    /// The message's first paragraph after the subject (attribution lines left out).
-    let summary: String
-
-    /// The Mac's script, run by Git for Windows' sh: main's line newest first, then each one's commit count, then the remote.
-    static func script(limit: Int = 150) -> String {
-        """
-        git fetch --quiet origin main 2>/dev/null
-        ref=origin/main; git rev-parse -q --verify origin/main >/dev/null || ref=HEAD
-        git log --first-parent -n \(limit) --format='%H%x1f%an%x1f%at%x1f%s%x1f%b%x1e' "$ref"
-        printf '\\035'
-        for h in $(git log --first-parent -n \(limit) --format=%H "$ref"); do printf '%s %s\\n' "$h" "$(git rev-list --count "$h")"; done
-        printf '\\035'
-        git remote get-url origin 2>/dev/null
-        """
-    }
-
-    static func parse(_ out: Data) -> (releases: [ReleaseEntry], web: String?) {
-        let parts = String(decoding: out, as: UTF8.self).components(separatedBy: "\u{1d}")
-        var counts: [String: Int] = [:]
-        if parts.count > 1 {
-            for line in parts[1].split(whereSeparator: \.isNewline) {
-                let f = line.split(separator: " ")
-                if f.count == 2, let n = Int(f[1]) { counts[String(f[0])] = n }
-            }
-        }
-        var releases: [ReleaseEntry] = []
-        for record in parts[0].components(separatedBy: "\u{1e}") {
-            let f = record.trimmingCharacters(in: .newlines).components(separatedBy: "\u{1f}")
-            guard f.count == 5 else { continue }
-            releases.append(ReleaseEntry(hash: f[0], version: counts[f[0]] ?? 0, author: f[1],
-                                         date: Date(timeIntervalSince1970: TimeInterval(f[2]) ?? 0), subject: f[3], summary: summary(f[4])))
-        }
-        let remote = parts.count > 2 ? parts[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        return (releases, webURL(remote))
-    }
-
-    /// The body's first paragraph, joined onto one line; attribution trailers (Co-Authored-By:, Signed-off-by:) dropped.
-    static func summary(_ body: String) -> String {
-        let paragraphs = body.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n\n").map { p in
-            p.split(separator: "\n").filter { line in
-                let l = line.lowercased()
-                return !l.hasPrefix("co-authored-by:") && !l.hasPrefix("signed-off-by:") && !l.hasPrefix("claude-session:")
-            }.joined(separator: " ")
-        }
-        return (paragraphs.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? "").trimmingCharacters(in: .whitespaces)
-    }
-
-    /// A GitHub (or similar) page for the repository, from its remote: https://host/owner/repo.
-    static func webURL(_ remote: String) -> String? {
-        var r = remote.trimmingCharacters(in: .whitespaces)
-        guard !r.isEmpty else { return nil }
-        if r.hasSuffix(".git") { r.removeLast(4) }
-        if r.hasPrefix("git@"), let colon = r.firstIndex(of: ":") {
-            return "https://" + r[r.index(r.startIndex, offsetBy: 4)..<colon] + "/" + r[r.index(after: colon)...]
-        }
-        if r.hasPrefix("https://") || r.hasPrefix("http://") {
-            // Credentials in the URL aren't for showing.
-            if let at = r.firstIndex(of: "@"), let scheme = r.range(of: "://"), at > scheme.upperBound {
-                return String(r[..<scheme.upperBound]) + r[r.index(after: at)...]
-            }
-            return r
-        }
-        return nil
-    }
-}
-
 final class Updater {
     static let shared = Updater()
 
     enum State: Equatable {
         case idle
-        /// main is ahead: its new commits ("abc1234<TAB>subject"), newest first; empty when unknown.
+        /// main is ahead of this build, or of the update waiting for a restart (`staged`): its new commits
+        /// ("abc1234<TAB>subject"), newest first; empty when unknown.
         case available([String])
         case building
         /// Beside this one, waiting for a restart.
@@ -107,6 +33,10 @@ final class Updater {
             TerminalWindow.allWindows.forEach { InvalidateRect($0.hwnd, nil, false) }
         }
     }
+
+    /// The commit of an update put in place and waiting for a restart. Checks go on from there, so one that comes out
+    /// meanwhile is offered too; until that's built, a restart opens this one.
+    private(set) var staged: String?
 
     /// Something to act on: the flower shows a badge.
     var needsAttention: Bool {
@@ -147,7 +77,7 @@ final class Updater {
     /// hasn't got it, so a build of a branch isn't offered main in its place.
     lazy var branch: String = Self.readBranch(in: folder) ?? "main"
     /// The branch updates come from, as the last check found (`branch`, or main).
-    private(set) var source = "main"
+    private(set) lazy var source: String = branch
 
     static func readBranch(in folder: String) -> String? {
         let text = (try? String(contentsOfFile: WindowsPath.join(folder, "built-branch.txt"), encoding: .utf8))?
@@ -232,7 +162,7 @@ final class Updater {
     /// Fetches the branch updates come from and offers it if this build doesn't have it. `manual` (the palette, Settings) says "up to
     /// date" and why a check failed, and shows the card again.
     func check(manual: Bool) {
-        guard let repo, let built else {
+        guard let repo, var base = built else {
             if manual {
                 post("Updates need a build made with build.ps1", mark: .failed,
                      ["This copy doesn't know the repository it came from.", "Build it with .\\build.ps1 in a clone of it."])
@@ -240,10 +170,12 @@ final class Updater {
             return
         }
         guard !checking, state != .building else { return }
-        if state == .ready {
-            if manual { showReadyCard() }
-            return
+        if staged != nil {
+            // Another build may have taken its place since (build.ps1, run by hand).
+            staged = Self.readCommit(in: folder) ?? staged
+            base = staged ?? base
         }
+        let from = base
         checking = true
         SettingsWindow.shared.refresh()
         let branch = self.branch
@@ -251,14 +183,17 @@ final class Updater {
             let b = Self.pickSource(repo, branch)
             let fetch = LocalGit.runNow(repo, ["fetch", "--quiet", "origin", b], timeout: 120)
             let head = LocalGit.runNow(repo, ["rev-parse", "origin/" + b]).out.trimmingCharacters(in: .whitespacesAndNewlines)
-            let known = LocalGit.runNow(repo, ["cat-file", "-e", built + "^{commit}"]).ok
-            let log = known ? LocalGit.runNow(repo, ["log", "--format=%h%x09%s", built + "..origin/" + b]).out : ""
-            let ahead = known ? Int(LocalGit.runNow(repo, ["rev-list", "--count", "origin/" + b + ".." + built]).out.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 : 0
+            let known = LocalGit.runNow(repo, ["cat-file", "-e", from + "^{commit}"]).ok
+            let log = known ? LocalGit.runNow(repo, ["log", "--format=%h%x09%s", from + "..origin/" + b]).out : ""
+            let ahead = known ? Int(LocalGit.runNow(repo, ["rev-list", "--count", "origin/" + b + ".." + from]).out.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 : 0
             self?.onWindowThread {
                 guard let self else { return }
                 self.checking = false
-                self.source = b
+                // Offline, origin couldn't be asked which it has: what's known stays.
+                if fetch.ok { self.source = b }
                 SettingsWindow.shared.refresh()
+                // An update was started meanwhile: it fetches for itself.
+                guard self.state != .building else { return }
                 guard fetch.ok, !head.isEmpty else {
                     if manual { self.post("Couldn't check for updates", mark: .failed, ["git fetch from origin failed."]) }
                     return
@@ -266,10 +201,15 @@ final class Updater {
                 self.remember("lastCheck", "\(Int(Date().timeIntervalSince1970))")
                 let commits = log.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
                 self.unpushed = ahead
-                guard head != built, !known || !commits.isEmpty else {
-                    self.state = .idle
+                guard head != from, !known || !commits.isEmpty else {
                     self.remember("pending", nil)
-                    if manual { self.post("Solanum is up to date", mark: .finished, ["This build (\(built.prefix(7))) has everything on \(self.source)."]) }
+                    if self.staged != nil {
+                        self.state = .ready
+                        if manual { self.showReadyCard(latest: true) }
+                        return
+                    }
+                    self.state = .idle
+                    if manual { self.post("Solanum is up to date", mark: .finished, ["This build (\(from.prefix(7))) has everything on \(self.source)."]) }
                     return
                 }
                 self.state = .available(commits)
@@ -295,8 +235,9 @@ final class Updater {
     }
 
     /// Stays until acted on: Restart Now, or ✕ (Settings keeps the offer).
-    private func showReadyCard() {
-        post("Solanum update ready", mark: .finished, ["Restart to use it; your tabs come back"],
+    /// `latest`: a check just found nothing newer.
+    private func showReadyCard(latest: Bool = false) {
+        post("Solanum update ready", mark: .finished, (latest ? ["Nothing newer on \(source)"] : []) + ["Restart to use it; your tabs come back"],
              button: ("Restart Now", { [weak self] in self?.restartNow() }), lifetime: 7 * 24 * 3600)
     }
 
@@ -330,6 +271,7 @@ final class Updater {
                 }
                 self.remember("pending", nil)
                 self.remember("ready", commit)
+                self.staged = commit
                 self.state = .ready
                 self.showReadyCard()
             }
@@ -444,6 +386,14 @@ final class Updater {
         case .failed:
             return ("The last update failed; nothing was changed. The log is in %LOCALAPPDATA%\\Solanum\\Logs\\update.log.", "Try Again")
         }
+    }
+
+    /// The links under it: a check while an update waits (another may have come out since), and that update's restart
+    /// while a newer one is offered or failed to build.
+    var links: [(String, () -> Void)] {
+        guard staged != nil, state != .building, !checking else { return [] }
+        return state == .ready ? [("Check Now", { [weak self] in self?.check(manual: true) })]
+            : [("Restart Now", { [weak self] in self?.restartNow() })]
     }
 
     /// What Settings' button does.

@@ -212,5 +212,20 @@ extension CoreSelfTest {
             let unborn = GraphRefs.parse(Data(("main\n" + RS).utf8))
             check("graph refs: a branch with no commits yet", unborn.current == "main" && unborn.locals.isEmpty)
         }
+
+        do {
+            // Release History: a line e-d-b-a with a merge (d brought in c, off a), and the branches main hasn't all of.
+            let log = "e" + US + "Zoë" + US + "100" + US + "Fifth" + US + "Why it changed,\nin full.\n\nMore.\n" + RS + "\nd" + US + "Al" + US + "90" + US
+                + "Merge c" + US + "Co-Authored-By: X <x@y>\n" + RS + "\n"
+            let GS = "\u{1d}"
+            let h = ReleaseHistory(output: Data((log + GS + "e d\nd b c\nc a\nb a\na\n" + GS + "git@github.com:o/r.git\n" + GS
+                + "refs/remotes/origin/HEAD\nrefs/remotes/origin/fix/x\n").utf8))
+            check("releases: versions count what a merge brought in", h.releases.map(\.version) == [5, 4]
+                  && ReleaseHistory.versions("d b c\nc a\nb a\na\n") == ["a": 1, "b": 2, "d": 4], String(describing: h.releases))
+            check("releases: messages, branches and site", h.releases.map(\.summary) == ["Why it changed, in full.", ""]
+                  && h.branches == ["main", "fix/x"] && h.web == "https://github.com/o/r", String(describing: h))
+            check("releases: the line over them", h.status(branch: "fix/x", built: "d") == "2 releases · running 0.1.4 (d) · 1 newer"
+                  && ReleaseHistory(output: Data()).status(branch: "fix/x", built: nil) == "Nothing on fix/x that main hasn't got.")
+        }
     }
 }

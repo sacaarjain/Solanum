@@ -535,6 +535,8 @@ class SettingRow: NSView {
     private let detailLabel: NSTextField?
     private let accessory: NSView?
     private let accessoryWidth: CGFloat
+    /// A shorter row, for a list of plain values (System's About). Only without a detail.
+    var isCompact = false
     /// Greyed out and out of reach, for a setting that depends on another that's off.
     var isDimmed = false {
         didSet {
@@ -592,7 +594,7 @@ class SettingRow: NSView {
 
     /// Tall enough for the description, however many lines it wraps to at this width.
     func height(forWidth w: CGFloat) -> CGFloat {
-        detailLabel == nil ? 46 : 29 + detailHeight(forWidth: w) + 13
+        detailLabel == nil ? (isCompact ? 34 : 46) : 29 + detailHeight(forWidth: w) + 13
     }
 
     override func layout() {
@@ -748,6 +750,17 @@ final class ChoicePopup: NSControl, DropdownAnchor {
 
     func selectItem(withTitle t: String) { if itemTitles.contains(t) { titleOfSelectedItem = t; needsDisplay = true } }
     func selectItem(at i: Int) { if itemTitles.indices.contains(i) { selectItem(withTitle: itemTitles[i]) } }
+
+    /// Other titles to choose from, the current one kept (and added if it isn't among them).
+    func setTitles(_ titles: [String]) {
+        var all = titles
+        if let t = titleOfSelectedItem, !all.contains(t) { all.append(t) }
+        guard all != itemTitles else { return }
+        itemTitles = all
+        sizeToFit()
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
 
     /// Picks `t` as a click in the list would.
     func choose(_ t: String) {
@@ -1503,8 +1516,9 @@ enum SettingsPages {
         case .available(let commits):
             let n = commits.count
             let latest = commits.prefix(4).map(Updater.subject).joined(separator: " · ")
-            status = SettingRow(icon: "arrow.down.circle", title: n == 0 ? "An update is available" : "\(n) new commit\(n == 1 ? "" : "s") on main",
-                                detail: latest.isEmpty ? "main has moved on since this build." : latest + (n > 4 ? " · and \(n - 4) more" : ""))
+            status = SettingRow(icon: "arrow.down.circle", title: n == 0 ? "An update is available" : "\(n) new commit\(n == 1 ? "" : "s") on \(u.source)",
+                                detail: (latest.isEmpty ? "\(u.source) has moved on since this build." : latest + (n > 4 ? " · and \(n - 4) more" : ""))
+                                    + (u.staged.map { "\nNewer than the update that's ready (\($0.prefix(7))), which a restart opens until this is downloaded." } ?? ""))
         case .building:
             status = SettingRow(icon: "hammer", title: "Building the update…", detail: "Usually a minute or two. You can keep working.")
         case .ready:
@@ -1515,14 +1529,14 @@ enum SettingsPages {
         case .idle:
             status = u.canUpdate
                 ? SettingRow(icon: "checkmark.seal", title: "Solanum is up to date", detail: "This build is \(u.built.map { String($0.prefix(7)) } ?? "")."
-                             + " It checks main in the repository it was built from.")
+                             + " It checks \(u.source) in the repository it was built from.")
                 : SettingRow(icon: "questionmark.circle", title: "Updates need a build made with build.sh",
                              detail: "This copy doesn't know which repository it came from.")
         }
         card(v, [
             status,
             SettingRow(icon: "clock.arrow.circlepath", title: "Check for updates daily",
-                       detail: "Looks for new commits on main once a day and offers them; nothing installs or restarts without you.",
+                       detail: "Looks for new commits on \(u.source) once a day and offers them; nothing installs or restarts without you.",
                        accessory: toggle(Config.shared.checkForUpdates) { [weak ctl] on in Config.shared.checkForUpdates = on; ctl?.commit() }),
         ], gap: 12)
         switch u.state {
@@ -1542,7 +1556,8 @@ enum SettingsPages {
             actions = [linkButton("Download Only") { u.update(restart: false) },
                        linkButton("Download and Install (will restart)") { u.update(restart: true) }]
         case .ready:
-            actions = [linkButton("Restart Now") { u.restartNow() }]
+            // Another may have come out since this one was installed.
+            actions = [linkButton("Restart Now") { u.restartNow() }, linkButton("Check Now") { u.check(manual: true, force: true) }]
         case .failed:
             actions = [linkButton("Try Again") { u.update(restart: false) }, linkButton("Show Log") { NSWorkspace.shared.open(Updater.log) }]
         case .idle:
@@ -1550,6 +1565,8 @@ enum SettingsPages {
         case .building:
             break
         }
+        // An earlier update still waits while a newer one is offered, or failed to build.
+        if u.staged != nil, u.state != .ready, u.state != .building { actions.append(linkButton("Restart Now") { u.restartNow() }) }
         // Every push to main, whatever the update's doing.
         if u.repo != nil { actions.append(linkButton("Release History") { [weak ctl] in ctl?.showReleases(true) }) }
         if !actions.isEmpty {
@@ -1975,7 +1992,7 @@ enum SettingsPages {
             .map { DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .short) }
         let os = ProcessInfo.processInfo.operatingSystemVersion
 
-        v.add(SystemHeroView(version: version, commit: commit), height: SystemHeroView.height, gap: 18)
+        v.add(SystemHeroView(version: version, commit: commit), height: SystemHeroView.height, gap: 12)
         v.add(sectionHeader("About"), height: 16, gap: 10)
         func value(_ s: String, mono: Bool = false) -> NSTextField {
             let l = settingsLabel(s, size: 12.5, dim: true, mono: mono)
@@ -1985,12 +2002,14 @@ enum SettingsPages {
         }
         let home = NSHomeDirectory()
         // The version and build are under the flower, not repeated here.
-        card(v, [
+        let about = [
             SettingRow(title: "Built", accessory: value(builtAt ?? "Unknown")),
             SettingRow(title: "Built from", accessory: value(u.repo.map { FilePaths.abbreviate($0, home: home) } ?? "Unknown", mono: true)),
             SettingRow(title: "Installed at", accessory: value(FilePaths.abbreviate(Bundle.main.bundlePath, home: home), mono: true)),
             SettingRow(title: "macOS", accessory: value("\(os.majorVersion).\(os.minorVersion)" + (os.patchVersion > 0 ? ".\(os.patchVersion)" : ""))),
-        ], gap: 12)
+        ]
+        about.forEach { $0.isCompact = true }
+        card(v, about, gap: 12)
         let links = NSStackView(views: [
             linkButton("Open Config File") { (NSApp.delegate as? AppDelegate)?.openConfigFile(nil) },
             linkButton("Show Solanum in Finder") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) },
@@ -1999,7 +2018,7 @@ enum SettingsPages {
         links.spacing = 18
         links.alignment = .centerY
         links.distribution = .gravityAreas
-        v.add(links, height: 20, gap: 24)
+        v.add(links, height: 20, gap: 20)
         updates(v, ctl)
     }
 

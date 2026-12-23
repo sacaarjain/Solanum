@@ -99,7 +99,7 @@ final class Config {
     var restoreScrollback = true
     /// Where ⌘T opens a tab: "current" (the focused terminal's folder, as Terminal does) or "home".
     var newTabFolder = "current"
-    /// Look for new commits on main in the repository Solanum was built from, once a day (see Updater).
+    /// Look for new commits in the repository Solanum was built from, on the branch it was built from, once a day (see Updater).
     var checkForUpdates = true
     /// Where files passing between two ssh hosts are staged on this Mac; empty for the default (see `transferStagingDir`).
     var transferFolder = ""
@@ -296,7 +296,7 @@ final class Config {
         # Where ⌘T opens a new tab: current (the focused terminal's folder) | home
         new-tab-folder = \(newTabFolder)
 
-        # Once a day, look for new commits on main in the repository Solanum was built from, and offer to update.
+        # Once a day, look for new commits in the repository Solanum was built from, on the branch it was built from, and offer to update.
         check-for-updates = \(checkForUpdates)
 
         # Files copied between two ssh hosts land here on this Mac first and are deleted once delivered.

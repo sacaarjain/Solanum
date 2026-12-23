@@ -19,7 +19,8 @@ final class Updater {
 
     enum State: Equatable {
         case idle
-        /// main is ahead: its new commits ("abc1234<TAB>subject"), newest first; empty when unknown.
+        /// main is ahead of this build, or of the update waiting for a restart (`staged`): its new commits
+        /// ("abc1234<TAB>subject"), newest first; empty when unknown.
         case available([String])
         case building
         /// Installed in ~/Applications, waiting for a restart.
@@ -30,6 +31,10 @@ final class Updater {
     private(set) var state = State.idle {
         didSet { if state != oldValue { NotificationCenter.default.post(name: .solanumUpdateChanged, object: nil) } }
     }
+
+    /// The commit of an update installed and waiting for a restart. Checks go on from there, so one that comes out
+    /// meanwhile is offered too; until that's built, a restart opens this one.
+    private(set) var staged: String?
 
     /// Something for the user to act on: the flower shows a badge.
     var needsAttention: Bool {
@@ -44,6 +49,9 @@ final class Updater {
     /// The branch it was built from (SolanumBranch): updates come from that branch on origin, or main when origin
     /// hasn't got it, so a build of a branch isn't offered main in its place.
     let branch = (Bundle.main.object(forInfoDictionaryKey: "SolanumBranch") as? String).flatMap { $0.isEmpty || $0 == "HEAD" ? nil : $0 } ?? "main"
+
+    /// The branch updates come from, as the last check found: `branch`, or main when origin hasn't got it.
+    private(set) lazy var source = branch
 
     /// Shell lines setting $b to the branch updates come from: this build's, if origin has it, else main.
     private var pickBranch: String {
@@ -111,7 +119,7 @@ final class Updater {
     /// Fetches the branch updates come from and offers it if this build doesn't have it. `manual` (the menu, Settings) reports "up to
     /// date" and errors and shows the card again; `force` checks even if the daily check is off.
     func check(manual: Bool, force: Bool = false) {
-        guard let repo, let built else {
+        guard let repo, var base = built else {
             if manual {
                 alert("Updates need a build made with build.sh",
                       "This copy of Solanum doesn't know which repository it came from. Build it with ./build.sh in a clone of the repository.",
@@ -120,51 +128,81 @@ final class Updater {
             return
         }
         guard !checking, state != .building else { return }
-        if state == .ready {
-            if manual { showReadyCard() }
-            return
+        if staged != nil {
+            // Another build may have taken its place since (./build.sh, run by hand).
+            if !Headless.active { staged = installedCommit ?? staged }
+            base = staged ?? base
         }
         checking = true
-        // The new commits on that branch, newest first ("unknown" when this build's commit isn't in the repository).
+        // The new commits on that branch, newest first ("unknown" when that commit isn't in the repository).
         let script = """
             \(pickBranch)
             git fetch --quiet origin "$b" || exit 3
+            echo "$b"
             git rev-parse "origin/$b"
-            if git cat-file -e \(built)^{commit} 2>/dev/null; then git log --format='%h%x09%s' \(built).."origin/$b"; else echo unknown; fi
+            if git cat-file -e \(base)^{commit} 2>/dev/null; then git log --format='%h%x09%s' \(base).."origin/$b"; else echo unknown; fi
             """
         GitRunner(dir: repo, remote: nil).run(script, timeout: 120) { [weak self] status, out, err in
             guard let self else { return }
             self.checking = false
+            // An update was started meanwhile: it fetches for itself.
+            guard self.state != .building else { return }
             guard status == 0 else {
                 if manual { self.alert("Couldn't check for updates", err.isEmpty ? "git fetch from origin failed." : err, problem: true) }
                 return
             }
-            self.defaults.set(Date().timeIntervalSince1970, forKey: Key.lastCheck)
+            self.remember(Date().timeIntervalSince1970, Key.lastCheck)
             var lines = String(decoding: out, as: UTF8.self).split(separator: "\n").map(String.init)
+            let from = lines.isEmpty ? self.source : lines.removeFirst()
+            if from != self.source {
+                self.source = from
+                NotificationCenter.default.post(name: .solanumUpdateChanged, object: nil)
+            }
             let head = lines.isEmpty ? "" : lines.removeFirst()
             let unknown = lines == ["unknown"]
             let commits = unknown ? [] : lines
-            guard !head.isEmpty, head != built, unknown || !commits.isEmpty else {
+            guard !head.isEmpty, head != base, unknown || !commits.isEmpty else {
+                self.remember(nil, Key.pending)
+                if self.staged != nil {
+                    self.state = .ready
+                    if manual {
+                        self.showReadyCard()
+                        self.alert("Nothing newer", "The update that's ready (\(base.prefix(7))) has everything on \(self.source). Restart Solanum to start using it.")
+                    }
+                    return
+                }
                 self.state = .idle
-                self.defaults.removeObject(forKey: Key.pending)
-                if manual { self.alert("Solanum is up to date", "This build (\(built.prefix(7))) has everything on \(self.branch).") }
+                if manual { self.alert("Solanum is up to date", "This build (\(base.prefix(7))) has everything on \(self.source).") }
                 return
             }
             self.state = .available(commits)
-            self.defaults.set(true, forKey: Key.pending)
+            self.remember(true, Key.pending)
             // Each new main gets a card once from the daily check; after that the badge and Settings carry it.
             if manual || self.defaults.string(forKey: Key.offered) != head {
-                self.defaults.set(head, forKey: Key.offered)
+                self.remember(head, Key.offered)
                 self.showAvailableCard(commits)
             }
         }
+    }
+
+    /// Kept between runs, except from a snapshot run, which shares the user's defaults.
+    private func remember(_ value: Any?, _ key: String) {
+        guard !Headless.active else { return }
+        if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+    }
+
+    /// Dev aid (DevTools pretend-update): as if an update to `commit` were waiting for a restart.
+    func devPretend(staged commit: String) {
+        guard Headless.active else { return }
+        staged = commit
+        state = .ready
     }
 
     // MARK: Cards
 
     private func showAvailableCard(_ commits: [String]) {
         let n = commits.count
-        var lines = [n == 0 ? "\(branch) has moved on" : "\(n) new commit\(n == 1 ? "" : "s") on \(branch)"]
+        var lines = [n == 0 ? "\(source) has moved on" : "\(n) new commit\(n == 1 ? "" : "s") on \(source)"]
         lines += commits.prefix(3).map(Self.subject)
         if n > 3 { lines.append("and \(n - 3) more") }
         show(CornerNoticeView(title: "Solanum update", symbol: ("arrow.down.circle.fill", Config.shared.theme.accent), lines: lines,
@@ -190,7 +228,7 @@ final class Updater {
         card?.dismiss()
         state = .building
         let progress = CornerNoticeView(title: "Updating Solanum…", symbol: ("hammer.fill", Config.shared.theme.accent),
-                                        lines: ["Building the latest main, usually a minute or two"], lifetime: 1800)
+                                        lines: ["Building the latest \(source), usually a minute or two"], lifetime: 1800)
         show(progress)
         let log = Self.log
         try? FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -229,6 +267,7 @@ final class Updater {
 
     /// An update is installed: a restart of any kind (Restart Now, ⇧⌘R) opens it.
     private func becomeReady(showCard: Bool) {
+        staged = installedCommit
         state = .ready
         (NSApp.delegate as? AppDelegate)?.relaunchPath = installed
         if showCard { showReadyCard() }
