@@ -18,20 +18,25 @@ INSTALL_DIR="$HOME/Applications"
 # Release skips Swift's runtime exclusivity checks: in the emulator's per-byte loops they took more time than the
 # parsing itself (a 20 MB cat ran 39% faster without them). Debug builds keep them, to catch a violation.
 #
-# Optimizing is most of the compile time, and only some code needs it. So a release build optimizes:
-#   - Sources/Core (the emulator, parsers, syntax), built as its own module, SolanumCore. Unoptimized, a 20 MB cat
-#     takes over 20s instead of 1s. The app imports it @testable, so its internal names stay visible and no
-#     source file needs an import (the Windows build still compiles Core into one module with the rest).
+# Optimizing is most of the compile time (all of Core: 270s of CPU optimized, 35s not), and only some code needs it. So
+# everything is built unoptimized, and a release build then compiles these files again, optimized:
+#   - CORE_HOT: the files of Sources/Core (its own module, SolanumCore) that go through a lot of bytes, cells, pixels or
+#     lines: the emulator, parsers, syntax, screen readers. Unoptimized, a 20 MB cat takes over 20s instead of 1s.
+#     A new file like that belongs in this list; one that isn't listed works the same, only slower.
 #   - HOT: the app files on the path from the pty to the screen. With them unoptimized, the same cat takes 2.5-7s.
-# The rest of the app (windows, settings, sidebars, editors, git, extensions) is built unoptimized: measured, it
-# draws, scrolls and finds just as fast, and it compiles about 4x faster, so an edit that ripples through many
-# files (a new property on TabGroup or TerminalView) takes about 6s instead of about 25s.
+# The rest (windows, settings, sidebars, editors, git, projects, self-tests) runs just as well unoptimized.
+# The app imports SolanumCore @testable, so its internal names stay visible and no source file needs an import (the
+# Windows build still compiles Core into one module with the rest).
+CORE_HOT="Terminal Cell TerminalSearch TerminalRestore TextLinks InputCursor PromptBands CodeBoxFinder ImageTokens
+  AgentState AgyScreen CodexScreen TabAttention CodeSyntax Syntax LogFormat LogFormatStore MarkdownDoc Prettifier
+  EditorFind SearchModel ChatLog ClaudeTranscript CodexLog GitModel GitGraphFilter Deflate ZipArchive NumpyFile NumpyView
+  Spreadsheet PlanetArt ThemeBackdrop"
 HOT="TerminalView PTY Redraw"
-CORE_OPT="-O -enforce-exclusivity=unchecked"; APP_OPT="-Onone -enforce-exclusivity=unchecked"; MODE="release"
+HOT_OPT="-O -enforce-exclusivity=unchecked"; OPT="-Onone -enforce-exclusivity=unchecked"; MODE="release"
 NO_INSTALL="${SOLANUM_NO_INSTALL:-}"
 for arg in "$@"; do
   case "$arg" in
-    --debug) CORE_OPT="-Onone -g"; APP_OPT="-Onone -g"; HOT=""; MODE="debug" ;;
+    --debug) OPT="-Onone -g"; CORE_HOT=""; HOT=""; MODE="debug" ;;
     --no-install) NO_INSTALL=1 ;;
     *) echo "✗ Unknown option $arg (--debug, --no-install)" >&2; exit 1 ;;
   esac
@@ -62,13 +67,13 @@ mkdir -p "$BUILD_DIR"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-# Incremental and parallel: objects are kept per mode and architecture in build/obj-<mode>-<arch>/{core,app,hot}, so
-# a rebuild only recompiles the files that changed (and those depending on what changed), across all cores. Not
+# Incremental and parallel: objects are kept per mode and architecture in build/obj-<mode>-<arch>/{core,core-hot,app,hot}, so
+# a rebuild only recompiles the files that changed (and those depending on what changed). Not
 # whole-module: that's one job on one core.
 OBJ="$BUILD_DIR/obj-$MODE-$ARCH"
 # (Builds before the split kept their objects at the top of this folder.)
 [[ -d "$OBJ" ]] && find "$OBJ" -maxdepth 1 -type f -delete
-mkdir -p "$OBJ/core" "$OBJ/app" "$OBJ/hot"
+mkdir -p "$OBJ/core" "$OBJ/core-hot" "$OBJ/app" "$OBJ/hot"
 filemap() {  # filemap <dir> <sources…>: where swiftc puts each file's object and dependencies
   local dir="$1"; shift
   {
@@ -83,42 +88,76 @@ filemap() {  # filemap <dir> <sources…>: where swiftc puts each file's object 
 filemap "$OBJ/core" Sources/Core/*.swift
 filemap "$OBJ/app" Sources/*.swift
 TARGET="$ARCH-apple-macosx14.0"
-JOBS="$(sysctl -n hw.ncpu)"
+# Half the cores, at a low priority, so the Mac stays usable while it builds (SOLANUM_JOBS=10 uses more).
+JOBS="${SOLANUM_JOBS:-$(( ($(sysctl -n hw.ncpu) + 1) / 2 ))}"
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || fail "SOLANUM_JOBS must be a number above 0, not \"$JOBS\"."
+renice -n 10 -p $$ >/dev/null 2>&1 || true
 quiet() { grep -v -E "^(.*warning:|\s*[0-9]*\s*\||\s*$|.*note:)" || true; }
-FAILED=""
+SDK_PATH="$(xcrun --show-sdk-path)"
+
+# compile_hot <names> <objects> <hot objects> <flags…> -- <the module's sources…>: compiles the named files again,
+# optimized, when swiftc just recompiled them (it knows when a change elsewhere affects them). They're shared out among
+# up to JOBS compilers, each reading the rest of the module as context.
+compile_hot() {
+  local names=" $(echo $1) " from="$2" to="$3" f b g i n pids=() failed="" flags=() stale=()
+  shift 3
+  while [[ "$1" != -- ]]; do flags+=("$1"); shift; done; shift
+  for f in "$@"; do
+    b="$(basename "$f" .swift)"
+    [[ "$names" == *" $b "* ]] || continue
+    [[ -f "$to/$b.o" && ! "$from/$b.o" -nt "$to/$b.o" ]] || stale+=("$f")
+  done
+  n=${#stale[@]}
+  (( n )) || return 0
+  # Biggest first, dealt out in turn, so no compiler gets all the long files.
+  stale=($(wc -c "${stale[@]}" | grep -v ' total$' | sort -rn | awk '{print $2}'))
+  for (( g = 0; g < JOBS && g < n; g++ )); do
+    local mine=" " args=() outs=()
+    for (( i = g; i < n; i += JOBS )); do
+      mine+="${stale[i]} "
+    done
+    for f in "$@"; do
+      # (The compiler pairs the outputs with the primary files by their order.)
+      if [[ "$mine" == *" $f "* ]]; then args+=(-primary-file "$f"); outs+=(-o "$to/$(basename "$f" .swift).o")
+      else args+=("$f"); fi
+    done
+    ( swiftc -frontend -c "${args[@]}" $HOT_OPT -target "$TARGET" "${flags[@]}" -sdk "$SDK_PATH" \
+        -target-sdk-version "$SDK" -enable-objc-interop "${outs[@]}" 2>&1 | quiet ||
+        { for f in $mine; do rm -f "$to/$(basename "$f" .swift).o"; done; exit 1; } ) &
+    pids+=($!)
+  done
+  for i in "${pids[@]}"; do wait "$i" || failed=1; done
+  [[ -z "$failed" ]]
+}
+# The object to link for each source: the optimized one if it has one.
+OBJECTS=()
+objects() {  # objects <names> <objects> <hot objects> <sources…>
+  local names=" $(echo $1) " from="$2" to="$3" f b; shift 3
+  for f in "$@"; do
+    b="$(basename "$f" .swift)"
+    if [[ "$names" == *" $b "* ]]; then OBJECTS+=("$to/$b.o"); else OBJECTS+=("$from/$b.o"); fi
+  done
+}
 
 echo "› Compiling…"
-if ! swiftc $CORE_OPT -swift-version 5 -target "$TARGET" -module-name SolanumCore -parse-as-library -enable-testing -c \
+CORE_FLAGS=(-swift-version 5 -module-name SolanumCore -parse-as-library -enable-testing)
+if ! swiftc $OPT -target "$TARGET" "${CORE_FLAGS[@]}" -c \
   -incremental -enable-batch-mode -j"$JOBS" -output-file-map "$OBJ/core/output-file-map.json" \
   -emit-module -emit-module-path "$OBJ/core/SolanumCore.swiftmodule" \
   Sources/Core/*.swift 2>&1 | quiet; then fail "Build failed (the compiler's errors are above)."; fi
 
 APP_FLAGS=(-swift-version 5 -module-name "$APP_NAME" -I "$OBJ/core" -import-objc-header Support/Bridging.h)
-if ! swiftc $APP_OPT -target "$TARGET" "${APP_FLAGS[@]}" -Xfrontend -testable-import-module -Xfrontend SolanumCore -c \
+if ! swiftc $OPT -target "$TARGET" "${APP_FLAGS[@]}" -Xfrontend -testable-import-module -Xfrontend SolanumCore -c \
   -incremental -enable-batch-mode -j"$JOBS" -output-file-map "$OBJ/app/output-file-map.json" \
   Sources/*.swift 2>&1 | quiet; then fail "Build failed (the compiler's errors are above)."; fi
 
-# The hot files again, optimized, whenever swiftc just recompiled them (it knows when a change elsewhere affects
-# them). One frontend job each, all at once, with the rest of the app as context.
-OBJECTS=(); PIDS=(); SDK_PATH="$(xcrun --show-sdk-path)"
-for f in Sources/*.swift; do
-  b="$(basename "$f" .swift)"
-  if [[ " $HOT " == *" $b "* ]]; then
-    OBJECTS+=("$OBJ/hot/$b.o")
-    [[ -f "$OBJ/hot/$b.o" && ! "$OBJ/app/$b.o" -nt "$OBJ/hot/$b.o" ]] && continue
-    others=(); for g in Sources/*.swift; do [[ "$g" == "$f" ]] || others+=("$g"); done
-    ( swiftc -frontend -c -primary-file "$f" "${others[@]}" $CORE_OPT -target "$TARGET" "${APP_FLAGS[@]}" \
-        -testable-import-module SolanumCore -sdk "$SDK_PATH" -target-sdk-version "$SDK" \
-        -enable-objc-interop -o "$OBJ/hot/$b.o" 2>&1 | quiet || { rm -f "$OBJ/hot/$b.o"; exit 1; } ) &
-    PIDS+=($!)
-  else
-    OBJECTS+=("$OBJ/app/$b.o")
-  fi
-done
-for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" || FAILED=1; done
-[[ -z "$FAILED" ]] || fail "Build failed (the compiler's errors are above)."
+compile_hot "$CORE_HOT" "$OBJ/core" "$OBJ/core-hot" "${CORE_FLAGS[@]}" -- Sources/Core/*.swift &&
+  compile_hot "$HOT" "$OBJ/app" "$OBJ/hot" "${APP_FLAGS[@]}" -testable-import-module SolanumCore -- Sources/*.swift ||
+  fail "Build failed (the compiler's errors are above)."
+objects "$CORE_HOT" "$OBJ/core" "$OBJ/core-hot" Sources/Core/*.swift
+objects "$HOT" "$OBJ/app" "$OBJ/hot" Sources/*.swift
 
-swiftc -target "$TARGET" "${OBJECTS[@]}" "$OBJ"/core/*.o \
+swiftc -target "$TARGET" "${OBJECTS[@]}" \
   -framework AppKit -framework Carbon -framework UserNotifications -framework AVKit -framework PDFKit -framework WebKit \
   -o "$APP/Contents/MacOS/$APP_NAME" 2>&1 | quiet
 [[ -x "$APP/Contents/MacOS/$APP_NAME" ]] || fail "Build failed (the compiler's errors are above)."
