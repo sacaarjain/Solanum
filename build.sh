@@ -20,13 +20,14 @@ INSTALL_DIR="$HOME/Applications"
 #
 # Optimizing is most of the compile time (all of Core: 270s of CPU optimized, 35s not), and only some code needs it. So
 # everything is built unoptimized, and a release build then compiles these files again, optimized:
-#   - CORE_HOT: the files of Sources/Core (its own module, SolanumCore) that go through a lot of bytes, cells, pixels or
-#     lines: the emulator, parsers, syntax, screen readers. Unoptimized, a 20 MB cat takes over 20s instead of 1s.
+#   - CORE_HOT: the files of Sources/Core that go through a lot of bytes, cells, pixels or lines: the emulator,
+#     parsers, syntax, screen readers. Unoptimized, a 20 MB cat takes over 20s instead of 1s.
 #     A new file like that belongs in this list; one that isn't listed works the same, only slower.
 #   - HOT: the app files on the path from the pty to the screen. With them unoptimized, the same cat takes 2.5-7s.
 # The rest (windows, settings, sidebars, editors, git, projects, self-tests) runs just as well unoptimized.
-# The app imports SolanumCore @testable, so its internal names stay visible and no source file needs an import (the
-# Windows build still compiles Core into one module with the rest).
+# Core and the app are one module, as on Windows. Core was a module of its own, and any change to what it declares (a
+# function added) recompiled every file of the app, as the compiler can't tell what of Core each one uses: 33s, not 7s.
+# So no file of the app may share its name with one of Core's (the compiler refuses two of a name in a module).
 CORE_HOT="Terminal Cell TerminalSearch TerminalRestore TextLinks InputCursor PromptBands CodeBoxFinder ImageTokens
   AgentState AgyScreen CodexScreen TabAttention CodeSyntax Syntax LogFormat LogFormatStore MarkdownDoc Prettifier
   EditorFind SearchModel ChatLog ClaudeTranscript CodexLog GitModel GitGraphFilter Deflate ZipArchive NumpyFile NumpyView
@@ -67,13 +68,15 @@ mkdir -p "$BUILD_DIR"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-# Incremental and parallel: objects are kept per mode and architecture in build/obj-<mode>-<arch>/{core,core-hot,app,hot}, so
+# Incremental and parallel: objects are kept per mode and architecture in build/obj-<mode>-<arch>/{all,all-hot}, so
 # a rebuild only recompiles the files that changed (and those depending on what changed). Not
 # whole-module: that's one job on one core.
 OBJ="$BUILD_DIR/obj-$MODE-$ARCH"
 # (Builds before the split kept their objects at the top of this folder.)
 [[ -d "$OBJ" ]] && find "$OBJ" -maxdepth 1 -type f -delete
-mkdir -p "$OBJ/core" "$OBJ/core-hot" "$OBJ/app" "$OBJ/hot"
+# (And before Core was built with the rest, in core, core-hot, app and hot.)
+rm -rf "$OBJ/core" "$OBJ/core-hot" "$OBJ/app" "$OBJ/hot"
+mkdir -p "$OBJ/all" "$OBJ/all-hot"
 filemap() {  # filemap <dir> <sources…>: where swiftc puts each file's object and dependencies
   local dir="$1"; shift
   {
@@ -85,8 +88,7 @@ filemap() {  # filemap <dir> <sources…>: where swiftc puts each file's object 
     echo '}'
   } > "$dir/output-file-map.json"
 }
-filemap "$OBJ/core" Sources/Core/*.swift
-filemap "$OBJ/app" Sources/*.swift
+filemap "$OBJ/all" Sources/Core/*.swift Sources/*.swift
 TARGET="$ARCH-apple-macosx14.0"
 # Half the cores, at a low priority, so the Mac stays usable while it builds (SOLANUM_JOBS=10 uses more).
 JOBS="${SOLANUM_JOBS:-$(( ($(sysctl -n hw.ncpu) + 1) / 2 ))}"
@@ -140,22 +142,13 @@ objects() {  # objects <names> <objects> <hot objects> <sources…>
 }
 
 echo "› Compiling…"
-CORE_FLAGS=(-swift-version 5 -module-name SolanumCore -parse-as-library -enable-testing)
-if ! swiftc $OPT -target "$TARGET" "${CORE_FLAGS[@]}" -c \
-  -incremental -enable-batch-mode -j"$JOBS" -output-file-map "$OBJ/core/output-file-map.json" \
-  -emit-module -emit-module-path "$OBJ/core/SolanumCore.swiftmodule" \
-  Sources/Core/*.swift 2>&1 | quiet; then fail "Build failed (the compiler's errors are above)."; fi
-
-APP_FLAGS=(-swift-version 5 -module-name "$APP_NAME" -I "$OBJ/core" -import-objc-header Support/Bridging.h)
-if ! swiftc $OPT -target "$TARGET" "${APP_FLAGS[@]}" -Xfrontend -testable-import-module -Xfrontend SolanumCore -c \
-  -incremental -enable-batch-mode -j"$JOBS" -output-file-map "$OBJ/app/output-file-map.json" \
-  Sources/*.swift 2>&1 | quiet; then fail "Build failed (the compiler's errors are above)."; fi
-
-compile_hot "$CORE_HOT" "$OBJ/core" "$OBJ/core-hot" "${CORE_FLAGS[@]}" -- Sources/Core/*.swift &&
-  compile_hot "$HOT" "$OBJ/app" "$OBJ/hot" "${APP_FLAGS[@]}" -testable-import-module SolanumCore -- Sources/*.swift ||
+FLAGS=(-swift-version 5 -module-name "$APP_NAME" -import-objc-header Support/Bridging.h)
+if ! swiftc $OPT -target "$TARGET" "${FLAGS[@]}" -c \
+  -incremental -enable-batch-mode -j"$JOBS" -output-file-map "$OBJ/all/output-file-map.json" \
+  Sources/Core/*.swift Sources/*.swift 2>&1 | quiet; then fail "Build failed (the compiler's errors are above)."; fi
+compile_hot "$CORE_HOT $HOT" "$OBJ/all" "$OBJ/all-hot" "${FLAGS[@]}" -- Sources/Core/*.swift Sources/*.swift ||
   fail "Build failed (the compiler's errors are above)."
-objects "$CORE_HOT" "$OBJ/core" "$OBJ/core-hot" Sources/Core/*.swift
-objects "$HOT" "$OBJ/app" "$OBJ/hot" Sources/*.swift
+objects "$CORE_HOT $HOT" "$OBJ/all" "$OBJ/all-hot" Sources/Core/*.swift Sources/*.swift
 
 swiftc -target "$TARGET" "${OBJECTS[@]}" \
   -framework AppKit -framework Carbon -framework UserNotifications -framework AVKit -framework PDFKit -framework WebKit \
