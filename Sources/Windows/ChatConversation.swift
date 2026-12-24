@@ -142,6 +142,15 @@ extension ChatController {
             placed.append(ChatPlaced(id: "earlier", ops: b.ops, y: y, h: r.height))
             y += 34 * s
         }
+        // Answered before anything was said (Claude Code asking whether to trust the folder, as it starts): first.
+        if from == 0, only == nil {
+            for st in settled where st.after == nil && st.id != answering?.settled {
+                let b = ChatBuilder(paint)
+                let h = settledLine(st, b: b, x: ChatLook.indent * s, y: 0, width: w - ChatLook.indent * s)
+                placed.append(ChatPlaced(id: "settled.\(st.id)", ops: b.ops, y: y, h: h))
+                y += h + 10 * s
+            }
+        }
         var previous: ChatItem.Kind?
         // Turns: each of your messages and what came after it, until your next; folded ones show only the message.
         var frames: [(id: String, y: Float, h: Float)] = []
@@ -219,9 +228,6 @@ extension ChatController {
             }
         }
         place(way.sending, "sending")
-        for st in settled where st.id != answering?.settled && (st.after == nil || !items.contains(where: { $0.id == st.after })) {
-            ty = settledLine(st, b: tail, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s) + 10 * s
-        }
         if let q = question { ty = drawQuestion(q, b: tail, x: ChatLook.indent * s, y: ty, width: w - ChatLook.indent * s) + 14 * s }
         if let b = busy {
             spinnerAt = y + ty

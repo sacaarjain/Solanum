@@ -2727,6 +2727,12 @@ final class ChatCanvas: PageCanvas {
             }
             y += 34
         }
+        // Answered before anything was said (Claude Code asking whether to trust the folder, as it starts): first.
+        if from == 0, only == nil {
+            for s in settled where s.after == nil && s.id != answering?.settled {
+                y = drawSettled(s, x: x0 + Self.indent, y: y, width: cardWidth(w)) + 10
+            }
+        }
         var previous: ChatItem.Kind?
         // Turns: each of your messages and what came after it, until your next (see ChatTurns.swift).
         var frames: [(id: String, rect: NSRect)] = []
@@ -2809,9 +2815,6 @@ final class ChatCanvas: PageCanvas {
             y = entering(entrance(m.at), distance: 44) { pendingBubble(m.text, x: x0, y: y, width: w) } + 14
         }
         runKind = .other
-        for s in settled where s.id != answering?.settled && (s.after == nil || !items.contains(where: { $0.id == s.after })) {
-            y = drawSettled(s, x: x0 + Self.indent, y: y, width: cardWidth(w)) + 10
-        }
         if let q = question {
             let top = y
             y = drawQuestion(q, x: x0 + Self.indent, y: y, width: cardWidth(w)) + 14
