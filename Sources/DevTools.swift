@@ -939,6 +939,21 @@ enum SelfTest {
                   && HostPrompt.end(of: "Continue? [y/N] y", noted: "Continue? [y/N] ", heads: [], firstCommand: false) == nil)
             check("host: a prompt pasted into has its shape", HostPrompt.end(of: "pi@raspberrypi:~/app $ make", noted: nil, heads: [], firstCommand: false) == 23
                   && HostPrompt.end(of: "root@box:/# ls", noted: nil, heads: [], firstCommand: false) == 12)
+            do {
+                // Two lines pasted at the prompt: the host's shell holds both (bracketed paste) until Enter, one command.
+                let p = Terminal(cols: 60, rows: 20, scrollbackLimit: 100)
+                feed(p, "\u{1b}]133;A\u{07}$ \u{1b}]133;B\u{07}ssh box\r\n\u{1b}]133;C\u{07}\u{1b}]1337;SolanumSSH=/tmp/s\u{07}")
+                feed(p, "\u{1b}[?2004hsacaar@box:~$ ")
+                p.remoteKeyPressed()
+                feed(p, "for n in a b; do echo $n; done\r\necho done")
+                p.remoteEnterPressed()
+                feed(p, "\r\n\u{1b}[?2004la\r\nb\r\ndone\r\n\u{1b}[?2004hsacaar@box:~$ ")
+                let quiet = p.remoteOutputQuiet()
+                let b = p.blocks.last
+                check("host: lines pasted at its prompt are one command", quiet && b?.onHost == true && b?.command == "for n in a b; do echo $n; done\necho done"
+                      && b?.promptLine == 1 && b?.outputLine == 3 && b?.endLine == 5 && b?.state == .finished,
+                      p.blocks.map { "\($0.command) \($0.promptLine) \($0.outputLine ?? -1)-\($0.endLine ?? -1)" }.description)
+            }
             check("host: an unusual prompt is learned from the first command", HostPrompt.end(of: "box | git log", noted: "box | ", heads: [], firstCommand: true) == 6
                   && HostPrompt.head("box | ") == "box" && HostPrompt.isPrompt("box ~/x | ", heads: ["box"]))
         }

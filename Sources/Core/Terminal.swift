@@ -169,8 +169,9 @@ final class Terminal {
     private var nextBlockId = 1
     /// The command running on the ssh host, as far as Solanum can tell (see `remoteEnterPressed`).
     private var hostCommand: Block?
-    /// Enter in an ssh session not yet worked out: its line, and what was noted as that line's prompt.
-    private var hostEnter: (line: Int, noted: String?)?
+    /// Enter in an ssh session not yet worked out: the line its command starts on, what was noted as that line's prompt,
+    /// and the line Enter was on (a later one, for several lines pasted at the prompt).
+    private var hostEnter: (line: Int, noted: String?, through: Int)?
     /// The line a key last went to in an ssh session, and what was on it before the cursor then: its prompt.
     private var hostPromptNoted: (line: Int, prefix: String)?
     /// Starts of the host's prompts that don't end the usual way, learned from the session's first command.
@@ -1301,7 +1302,13 @@ final class Terminal {
         guard sshControlPath != nil, !usingAlt else { return }
         resolveHostEnter()
         let start = logicalStart(cursorAbs)
-        hostEnter = (start, hostPromptNoted?.line == start ? hostPromptNoted?.prefix : nil)
+        // Several lines pasted at the prompt: the host's line editor holds them all (bracketed paste) until this Enter,
+        // so the command starts on the prompt's line, not this one.
+        if let n = hostPromptNoted, n.line < start, bracketedPaste, start - n.line <= 500 {
+            hostEnter = (n.line, n.prefix, start)
+        } else {
+            hostEnter = (start, hostPromptNoted?.line == start ? hostPromptNoted?.prefix : nil, start)
+        }
         hostPromptNoted = nil
     }
 
@@ -1313,7 +1320,8 @@ final class Terminal {
         var a = enter.line
         while let l = line(abs: a) {
             text += l.text(trim: !l.wrapped)
-            guard l.wrapped, a < lastAbs else { break }
+            guard a < lastAbs, l.wrapped || a < enter.through else { break }
+            if !l.wrapped { text += "\n" }
             a += 1
         }
         guard line(abs: enter.line) != nil else { return }
