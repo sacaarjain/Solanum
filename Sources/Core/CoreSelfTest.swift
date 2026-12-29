@@ -79,6 +79,41 @@ enum CoreSelfTest {
                   && bands[1].first == 4 && bands[1].last == 4, "\(bands)")
         }
         do {
+            let (t, _) = make(30, 8)
+            feed(t, "header\r\n\u{1b}[48;2;40;40;40m\u{1b}[K\r\n› hello\u{1b}[K\r\n  world\u{1b}[K\r\n\u{1b}[K\u{1b}[0m\r\nstatus")
+            let bands = PromptBands.find({ t.line(abs: $0) }, from: 0, through: 7, codex: true)
+            check("Codex composer includes padding and excludes status", bands.count == 1 && bands[0].first == 1 && bands[0].last == 4, "\(bands)")
+        }
+        do {
+            let (t, _) = make(40, 14)
+            feed(t, "\u{1b}]133;A\u{07}$ \u{1b}]133;B\u{07}codex\r\n\u{1b}]133;C\u{07}")
+            let shade = "\u{1b}[48;2;48;48;48m", fill = "\u{1b}[K", plain = "\u{1b}[0m"
+            feed(t, "\(shade)\(fill)\r\n› first\(fill)\r\n  second\(fill)\r\n\(fill)\(plain)\r\n• answer\r\n\r\n")
+            feed(t, "\(shade)\(fill)\r\n› draft\(fill)\r\n  more\(fill)\r\n\(fill)\(plain)\r\nstatus\u{1b}[10;7H")
+            let turns = t.blocks.last.map { t.agentTurns(in: $0) } ?? []
+            check("Codex turns exclude the editor and padding", turns.count == 1 && turns[0].end == 5
+                  && t.agentPromptText(turns[0]) == "first\nsecond", "\(turns)")
+            check("Codex editing skips the footer and background fill", t.currentBlock.flatMap { t.agentInputRows($0) } == 8...9
+                  && t.agentTextEnd(8) == 7 && t.agentTextEnd(9) == 6)
+            feed(t, "\u{1b}[?1049h\u{1b}[H\(shade)\(fill)\r\n› sent\(fill)\r\n\(fill)\(plain)\r\n• reply\r\n\(shade)\(fill)\r\n› draft\(fill)\r\n\(fill)\(plain)\u{1b}[6;8H")
+            check("Codex alternate screen uses visible turns", t.agentTurn(containing: 3)?.promptLine == 1 && t.codexInputRows() == 5...5)
+            feed(t, "\u{1b}[?1049l")
+            let (spacing, _) = make(40, 14)
+            feed(spacing, "\u{1b}]133;A\u{07}$ \u{1b}]133;B\u{07}codex\r\n\u{1b}]133;C\u{07}")
+            for message in ["text", "[Image #1] photo"] {
+                feed(spacing, "\(shade)\(fill)\r\n› \(message)\(fill)\r\n\(fill)\(plain)\r\n\r\n• reply\r\n")
+            }
+            check("Codex removes only duplicate padding and keeps image space", spacing.codexExtraPadding() == [3...3])
+            var scan = PromptChanges.Scan()
+            for item in [#"{"type":"UserMessage","id":"p","content":[{"type":"text","text":"hello"},{"type":"image","image_url":"data:image/png;base64,iVBORw0K"}]}"#,
+                         #"{"type":"AgentMessage","content":[{"text":"~~~swift\nlet i = 2\n~~~"}]}"#,
+                         #"{"type":"FileChange","status":"completed","changes":{"a":{"type":"update","unified_diff":"@@ -1 +1 @@\n-old\n+new\n"}}}"#] {
+                PromptChanges.scan(Data(#"{"type":"event_msg","payload":{"type":"item_completed","item":\#(item)}}"#.utf8), into: &scan)
+            }
+            check("Codex prompt changes", scan.latest?.text == "hello" && scan.edits["p"]?.first?.added == 1)
+            check("Codex sent pictures stay with their prompt", scan.picturesByPrompt["p"]?.count == 1)
+        }
+        do {
             // A pasted line starting ">" inside a prompt (npm's "> client@0.1.0 dev") is part of it, not a prompt of its own.
             let (t, _) = make(30, 8)
             feed(t, "\u{1b}[48;2;55;55;55m\u{276F} this seems off:\u{1b}[K\r\n  npm run dev\u{1b}[K\r\n  > client@0.1.0 dev\u{1b}[K\r\n  > vite\u{1b}[K\r\n  done\u{1b}[K\u{1b}[0m\r\n")

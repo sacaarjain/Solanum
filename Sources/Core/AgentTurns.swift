@@ -22,17 +22,62 @@ struct AgentTurn {
 extension Terminal {
     private static let promptGlyphs: Set<UInt32> = [0x276F, 0x21]  // ❯, ! (bash mode)
 
+    // Codex uses the same shaded marker for history and the editable prompt.
+    // Only the latter surrounds the cursor and has a blank row on each side.
+    func codexInputRows() -> ClosedRange<Int>? {
+        guard let bg = line(abs: cursorAbs)?.cells.first?.bg, bg != 0 else { return nil }
+        var start = cursorAbs, end = cursorAbs
+        while start > screenTopAbs, line(abs: start - 1)?.cells.first?.bg == bg { start -= 1 }
+        guard start < cursorAbs, line(abs: start)?.text().isEmpty == true,
+              line(abs: start + 1)?.cells.first?.ch == 0x203A else { return nil }
+        while end < lastAbs, line(abs: end + 1)?.cells.first?.bg == bg { end += 1 }
+        guard end > cursorAbs, line(abs: end)?.text().isEmpty == true else { return nil }
+        return (start + 1)...(end - 1)
+    }
+
+    // On the alternate screen the shell block's saved coordinates belong to
+    // the primary screen. Only expose the visible Codex conversation.
+    var showsAgentTurns: Bool {
+        !usingAlt || (currentBlock?.isAgentSession == true && codexInputRows() != nil)
+    }
+
+    /// Codex puts both a shaded foot and a blank line after a submitted prompt.
+    /// Keep one gap, reserving the shaded foot for pictures when present.
+    func codexExtraPadding(from lower: Int? = nil, before upper: Int? = nil) -> [ClosedRange<Int>] {
+        guard let b = currentBlock, b.isAgentSession else { return [] }
+        let first = max(lower ?? firstAbs, usingAlt ? 0 : max(firstAbs, b.outputLine ?? b.promptLine))
+        let limit = min(upper ?? lastAbs, codexInputRows().map { $0.lowerBound - 1 } ?? lastAbs)
+        guard first < limit else { return [] }
+        var gaps: [ClosedRange<Int>] = []
+        for a in first..<limit {
+            guard let marker = line(abs: a)?.cells.first, marker.ch == 0x203A, marker.bg != 0 else { continue }
+            var foot = a
+            while foot + 1 < limit, line(abs: foot + 1)?.cells.first?.bg == marker.bg { foot += 1 }
+            guard foot > a, line(abs: foot)?.cells.allSatisfy({ ImageTokens.isSpace($0.ch) }) == true,
+                  line(abs: foot + 1)?.isBlank == true,
+                  !(a..<foot).contains(where: { i in line(abs: i).map { !ImageTokens.tokens($0).isEmpty } ?? false }) else { continue }
+            gaps.append(foot...foot)
+        }
+        return gaps
+    }
+
     /// True for a submitted-prompt line: prompt glyph in column 0 on a non-default background.
     func isAgentPromptLine(_ a: Int) -> Bool {
-        guard !usingAlt, let l = line(abs: a), l.cells.count > 1 else { return false }
+        guard let l = line(abs: a), l.cells.count > 1 else { return false }
         let c = l.cells[0], next = l.cells[1].ch
-        return c.bg != 0 && Terminal.promptGlyphs.contains(c.ch) && (next == 0 || next == 0x20 || next == 0xA0)
+        guard c.bg != 0, next == 0 || next == 0x20 || next == 0xA0 else { return false }
+        if c.ch == 0x203A {
+            guard blockContaining(a)?.isAgentSession == true else { return false }
+            return a < screenTopAbs || a != codexInputRows()?.lowerBound
+        }
+        guard !usingAlt else { return false }
+        return Terminal.promptGlyphs.contains(c.ch)
     }
 
     /// Continuation line of a shaded prompt (the shading starts in column 0).
     private func isPromptContinuation(_ a: Int, bg: UInt32) -> Bool {
         guard let l = line(abs: a), let c = l.cells.first else { return false }
-        return c.bg == bg && !Terminal.promptGlyphs.contains(c.ch)
+        return c.bg == bg && c.ch != 0x203A && !Terminal.promptGlyphs.contains(c.ch)
     }
 
     /// The live input box's top rule: a long run of "─" from column 0, followed by an unshaded "❯" line.
@@ -58,6 +103,7 @@ extension Terminal {
     /// Line range a block occupies that is still in the buffer.
     /// A running agent can park the cursor mid-screen (on the focused option of a question), so its range runs to the bottom.
     private func scanRange(_ b: Block) -> ClosedRange<Int>? {
+        if usingAlt { return b === currentBlock && showsAgentTurns ? firstAbs...lastAbs : nil }
         let lo = max(b.outputLine ?? b.promptLine, firstAbs)
         let hi = b.state == .running ? lastAbs : min(b.lastLine(cursorAbs: cursorAbs), lastAbs)
         return lo <= hi ? lo...hi : nil
@@ -76,13 +122,19 @@ extension Terminal {
         if let last = starts.last, last < limit {
             for a in stride(from: max(limit - 1, min(lastAbs, cursorAbs + 2)), to: last, by: -1) where isInputBoxTop(a) { limit = min(limit, a - 1); break }
         }
+        if b.state == .running, let input = codexInputRows() { limit = min(limit, input.lowerBound - 2) }
         var turns: [AgentTurn] = []
         for (i, p) in starts.enumerated() {
             let bg = line(abs: p)?.cells[0].bg ?? 0
             var pe = p
             while pe + 1 <= limit, isPromptContinuation(pe + 1, bg: bg) { pe += 1 }
             var end = i + 1 < starts.count ? starts[i + 1] - 1 : limit
-            while end > pe, line(abs: end)?.isBlank ?? true { end -= 1 }
+            if line(abs: p)?.cells.first?.ch == 0x203A {
+                if pe > p, line(abs: pe)?.text().isEmpty == true { pe -= 1 }
+                while end > pe, line(abs: end)?.text().isEmpty ?? true { end -= 1 }
+            } else {
+                while end > pe, line(abs: end)?.isBlank ?? true { end -= 1 }
+            }
             turns.append(AgentTurn(promptLine: p, promptEnd: pe, end: max(end, pe), index: i + 1))
         }
         return turns
@@ -101,12 +153,14 @@ extension Terminal {
     }
 
     func blockContaining(_ a: Int) -> Block? {
-        blocks.last { $0.promptLine <= a && a <= $0.lastLine(cursorAbs: cursorAbs) }
+        if usingAlt { return showsAgentTurns ? currentBlock : nil }
+        return blocks.last { $0.promptLine <= a && a <= $0.lastLine(cursorAbs: cursorAbs) }
     }
 
     /// Top rule of a running agent session's live input box, if it is on screen.
     func agentInputBoxTop(_ b: Block) -> Int? {
-        guard b.state == .running, !usingAlt else { return nil }
+        guard b.state == .running, showsAgentTurns else { return nil }
+        if let rows = codexInputRows() { return rows.lowerBound - 1 }
         let lo = max(b.outputLine ?? b.promptLine, screenTopAbs)
         guard lo <= lastAbs else { return nil }
         for a in stride(from: lastAbs, through: lo, by: -1) where isInputBoxTop(a) { return a }
@@ -115,6 +169,7 @@ extension Terminal {
 
     /// Rows of the live input box between its two rules.
     func agentInputRows(_ b: Block) -> ClosedRange<Int>? {
+        if b.state == .running, showsAgentTurns, let rows = codexInputRows() { return rows }
         guard let top = agentInputBoxTop(b), top + 1 <= lastAbs else { return nil }
         var a = top + 1
         while a + 1 <= lastAbs, line(abs: a + 1)?.cells.first?.ch != 0x2500 { a += 1 }

@@ -38,7 +38,7 @@ extension TerminalView {
         if (event.keyCode == 51 || event.keyCode == 117) && plainMods.subtracting([.command, .option]).isEmpty
             && selection != nil && deleteSelectedInput() { return }
         // ⌃V is Claude Code's own image paste (it reads the clipboard itself): keep a copy for the thumbnail, as ⌘V does.
-        if event.keyCode == 9 && plainMods == .control && pty?.foregroundIsClaudeCode == true
+        if event.keyCode == 9 && plainMods == .control && (pty?.foregroundIsClaudeCode == true || pty?.foregroundAgent == .codex)
             && NSPasteboard.general.availableType(from: [.png, .tiff, .fileURL]) != nil {
             notePastedImage(.general)
         }
@@ -168,8 +168,8 @@ extension TerminalView {
             return [0x7F]
         case 36, 76:                                      // return / enter
             if cmd { return nil }
-            // ⇧↩ in Claude Code: a new line instead of sending. Its newline key is ⌃J (a plain ↩ submits).
-            if shift && !opt && !ctrl && (agent?.kind == .claude || pty?.foregroundIsClaudeCode == true) { return [0x0A] }
+            // Both editors accept Ctrl-J for a newline. Plain Return submits.
+            if shift && !opt && !ctrl && (agent?.kind == .claude || pty?.foregroundIsClaudeCode == true || pty?.foregroundAgent == .codex) { return [0x0A] }
             return opt ? [0x1B, 0x0D] : [0x0D]
         case 48:                                          // tab
             if cmd || ctrl { return nil }
@@ -246,7 +246,13 @@ extension TerminalView {
             return sendPaste(s)
         }
         guard pb.availableType(from: [.png, .tiff]) != nil else { return NSSound.beep() }
-        // Image data only (a screenshot, "Copy Image"). Claude Code reads the clipboard itself on Ctrl+V.
+        // Local Codex reads the image directly from the clipboard on Ctrl-V.
+        if remote == nil, pty?.foregroundAgent == .codex {
+            notePastedImage(pb)
+            send("\u{16}")
+            scrollOffset = 0
+            return
+        }
         if pty?.foregroundIsClaudeCode == true {
             notePastedImage(pb)
             send("\u{16}")
@@ -600,7 +606,7 @@ extension TerminalView {
             return
         }
         // Otherwise it selects (or deselects) the agent turn or command block under the pointer.
-        if !terminal.usingAlt, let t = terminal.agentTurn(containing: pos.line) {
+        if terminal.showsAgentTurns, let t = terminal.agentTurn(containing: pos.line) {
             selectTurn(selectedTurnLine == t.promptLine ? nil : t)
         } else if let b = blockAt(abs: pos.line), BlockActions.pickable(b), !terminal.usingAlt {
             selectedTurnLine = nil
@@ -650,7 +656,7 @@ extension TerminalView {
     /// Moves the shell's or Claude Code's text cursor to a clicked cell by sending arrow keys, since neither
     /// handles mouse clicks itself. Returns false when the click isn't inside the input being edited.
     private func placeCursor(at pos: GridPos) -> Bool {
-        guard !terminal.usingAlt, terminal.mouseMode == .none, let b = terminal.currentBlock else { return false }
+        guard terminal.showsAgentTurns, terminal.mouseMode == .none, let b = terminal.currentBlock else { return false }
         if b.state == .running, let rows = terminal.agentInputRows(b), rows.contains(terminal.cursorAbs) {
             guard rows.contains(pos.line) else { return false }
             placeAgentCursor(row: pos.line - rows.lowerBound, col: pos.col, sentVertical: false)
@@ -698,7 +704,7 @@ extension TerminalView {
 
     /// Whether the cursor is in Claude Code's input box.
     var inAgentInput: Bool {
-        guard !terminal.usingAlt, let b = terminal.currentBlock, b.state == .running, let rows = terminal.agentInputRows(b) else { return false }
+        guard terminal.showsAgentTurns, let b = terminal.currentBlock, b.state == .running, let rows = terminal.agentInputRows(b) else { return false }
         return rows.contains(terminal.cursorAbs)
     }
 
@@ -707,7 +713,7 @@ extension TerminalView {
     /// The text being typed, wherever the cursor is in it: Claude Code's input box, or a shell's command line (here or
     /// on an ssh host). Nil in a full-screen program, one that takes the mouse, or output.
     func editableInput() -> InputText? {
-        guard !terminal.usingAlt, terminal.mouseMode == .none, let b = terminal.currentBlock else { return nil }
+        guard terminal.showsAgentTurns, terminal.mouseMode == .none, let b = terminal.currentBlock else { return nil }
         if b.state == .running, let rows = terminal.agentInputRows(b), rows.contains(terminal.cursorAbs) {
             return terminal.agentInputText(rows)
         }
@@ -775,7 +781,7 @@ extension TerminalView {
     /// `then` runs once it's gone (only if this returned true), for what replaces it.
     @discardableResult
     func deleteSelectedInput(then: (() -> Void)? = nil) -> Bool {
-        guard let s = selection, !s.rect, !terminal.usingAlt, terminal.mouseMode == .none, let b = terminal.currentBlock else { return false }
+        guard let s = selection, !s.rect, terminal.showsAgentTurns, terminal.mouseMode == .none, let b = terminal.currentBlock else { return false }
         let st = s.start, en = s.end
         if let input = shellInput(b) {
             guard en.line >= input.start, st.line <= input.last else { return false }
@@ -966,7 +972,7 @@ extension TerminalView {
         if boxHover == nil, let h = hoverBox, codeCopyButtons.contains(where: { $0.1 == h && $0.0.insetBy(dx: -12, dy: -8).contains(p) }) {
             boxHover = h
         }
-        if boxHover == nil, !terminal.usingAlt, bounds.contains(p) {
+        if boxHover == nil, (terminal.showsAgentTurns || agent?.kind == .codex), bounds.contains(p) {
             let line = gridPos(at: p).line
             boxHover = codeBoxes.firstIndex { $0.contains(line: line) }
                 ?? codeBoxes.firstIndex { $0.kind != .table && line == $0.first - 1 && terminal.line(abs: line)?.isBlank == true }
@@ -1165,7 +1171,7 @@ extension TerminalView {
             menu.addItem(.separator())
         }
         let pos = gridPos(at: p)
-        if !terminal.usingAlt, let t = terminal.agentTurn(containing: pos.line) {
+        if terminal.showsAgentTurns, let t = terminal.agentTurn(containing: pos.line) {
             selectTurn(t)
             menu.addItem(withTitle: "Copy Prompt", action: #selector(copyBlockCommand(_:)), keyEquivalent: "")
             menu.addItem(withTitle: "Copy Response", action: #selector(copyBlockOutput(_:)), keyEquivalent: "")

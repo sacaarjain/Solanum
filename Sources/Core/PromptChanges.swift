@@ -36,12 +36,19 @@ enum PromptChanges {
     struct Scan {
         var prompts: [AgentPrompt] = []
         var edits: [String: [DiffFile]] = [:]
+        var codex = CodexReader()
+        var picturesByPrompt: [String: [CodexReader.Picture]] = [:]
         var latest: AgentPrompt? { prompts.last }
     }
 
     static func scan(_ data: Data, into s: inout Scan) {
         for line in data.split(separator: UInt8(ascii: "\n")) where !line.isEmpty {
-            guard let j = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any], j["type"] as? String == "user" else { continue }
+            guard let j = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
+            if CodexReader.isRecord(j) {
+                scanCodex(j, into: &s)
+                continue
+            }
+            guard j["type"] as? String == "user" else { continue }
             let id = j["promptId"] as? String ?? j["uuid"] as? String
             if let text = promptText(j), let id {
                 // A prompt goes in once (Claude Code writes some twice, the second with attachments).
@@ -49,15 +56,54 @@ enum PromptChanges {
                 continue
             }
             guard let r = j["toolUseResult"] as? [String: Any], let file = edit(r), let owner = id ?? s.latest?.id else { continue }
-            var list = s.edits[owner] ?? []
-            if let i = list.firstIndex(where: { $0.path == file.path }) {
-                // Another edit to the same file: its hunks follow the earlier ones.
-                list[i].lines += file.lines
-            } else {
-                list.append(file)
-            }
-            s.edits[owner] = list
+            append(file, to: owner, in: &s)
         }
+    }
+
+    private static func scanCodex(_ record: [String: Any], into s: inout Scan) {
+        for event in s.codex.read(record) {
+            switch event {
+            case .user(let id, let text, let pictures):
+                if !pictures.isEmpty { s.picturesByPrompt[id] = pictures }
+                s.prompts.append(AgentPrompt(id: id, text: text, time: time(record["timestamp"] as? String)))
+            case .rewound(let count):
+                for _ in 0..<min(max(0, count), s.prompts.count) {
+                    let id = s.prompts.removeLast().id
+                    s.picturesByPrompt[id] = nil
+                    s.edits[id] = nil
+                }
+            default: break
+            }
+        }
+        guard let owner = s.latest?.id, let payload = record["payload"] as? [String: Any],
+              payload["type"] as? String == "item_completed", let item = payload["item"] as? [String: Any],
+              item["type"] as? String == "FileChange", !["failed", "declined"].contains(item["status"] as? String),
+              let changes = item["changes"] as? [String: [String: Any]] else { return }
+        for (path, change) in changes {
+            let file: DiffFile
+            if let patch = change["unified_diff"] as? String {
+                guard let parsed = DiffFile.parse("diff --git a/f b/f\n--- a/f\n+++ b/f\n" + patch).first else { continue }
+                file = DiffFile(oldPath: path, newPath: change["move_path"] as? String ?? path, lines: parsed.lines)
+            } else if let content = change["content"] as? String,
+                      let created = edit(["type": "create", "filePath": path, "content": content]) {
+                if change["type"] as? String == "delete" {
+                    let lines = created.lines.dropFirst().map { DiffFile.Line(kind: .removed, text: $0.text, old: $0.new, new: nil) }
+                    file = DiffFile(oldPath: path, newPath: nil, lines: lines)
+                } else { file = created }
+            } else { continue }
+            append(file, to: owner, in: &s)
+        }
+    }
+
+    private static func append(_ file: DiffFile, to owner: String, in s: inout Scan) {
+        var list = s.edits[owner] ?? []
+        if let i = list.firstIndex(where: { $0.path == file.path }) {
+            // Another edit to the same file: its hunks follow the earlier ones.
+            list[i].lines += file.lines
+        } else {
+            list.append(file)
+        }
+        s.edits[owner] = list
     }
 
     /// A transcript line's time ("2026-12-14T09:12:33.123Z").
@@ -116,7 +162,7 @@ enum PromptChanges {
     /// The transcript's edits as changed files, for when git can't say (`root`: shown relative to it).
     static func files(from edits: [DiffFile], root: String?) -> [ChangedFile] {
         edits.map { f in
-            ChangedFile(path: relative(f.path, to: root), change: f.oldPath == nil ? .added : .modified, added: f.added, removed: f.removed)
+            ChangedFile(path: relative(f.path, to: root), change: f.oldPath == nil ? .added : f.newPath == nil ? .deleted : .modified, added: f.added, removed: f.removed)
         }
     }
 

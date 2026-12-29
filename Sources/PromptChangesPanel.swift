@@ -61,6 +61,19 @@ final class PromptChangesTracker {
     private var offset: UInt64 = 0
     private var partial = Data()
     private var scan = PromptChanges.Scan()
+    // Codex starts numbering pictures at one again in every prompt. Match the
+    // message, ignoring line wrapping and labels the terminal inserts inline.
+    func codexPictures(for text: String) -> (String, [CodexReader.Picture])? {
+        func key(_ text: String) -> String {
+            text.replacingOccurrences(of: #"\[Image #\d+\]"#, with: "", options: .regularExpression)
+                .filter { !$0.isWhitespace }
+        }
+        let wanted = key(text)
+        let matches = scan.prompts.reversed().filter { scan.picturesByPrompt[$0.id] != nil && key($0.text) == wanted }
+        guard matches.count == 1, let prompt = matches.first, let images = scan.picturesByPrompt[prompt.id] else { return nil }
+        return ("\(session ?? "")/\(prompt.id)", images)
+    }
+
     /// The working tree as each prompt was sent, by prompt.
     private var snapshots: [String: Snapshot] = [:]
     private var reading = false
@@ -79,7 +92,7 @@ final class PromptChangesTracker {
 
     /// Called every second while Claude Code runs in the pane: `session` is its session (a new one after /clear),
     /// `cwd` the pane's folder, `working` whether it's busy (what's changed is looked at again while it is).
-    func tick(session id: String?, cwd: String?, working: Bool) {
+    func tick(session id: String?, cwd: String?, working: Bool, codexPath: String? = nil) {
         if let cwd { self.cwd = cwd }
         if id != session {
             session = id
@@ -95,6 +108,7 @@ final class PromptChangesTracker {
             onChange?()
         }
         if root == nil, let cwd { findRoot(cwd) }
+        if let codexPath { transcript = codexPath }
         if transcript == nil, let id, Date().timeIntervalSince(lastLookForTranscript) > 3 {
             lastLookForTranscript = Date()
             transcript = ClaudeSessions.transcript(id)
@@ -199,7 +213,7 @@ final class PromptChangesTracker {
     func entry(matching typed: String) -> Entry? {
         func squeeze(_ s: String) -> String {
             var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-            if t.hasPrefix("❯") { t.removeFirst() }
+            if t.hasPrefix("❯") || t.hasPrefix("›") { t.removeFirst() }
             return t.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }).joined(separator: " ")
         }
         let shown = squeeze(typed)
@@ -632,6 +646,7 @@ final class PromptChangesController {
     }
 
     private func changed() {
+        if pane?.agent?.kind == .codex { pane?.needsDisplay = true }
         if reviewing, let r = review {
             let keys = r.listed.flatMap { w in (r.files(w.name) ?? []).map { PromptChangesCanvas.key(w.name, $0.path) } }
             panel.canvas.forget(except: Set(keys), prompt: "review")
@@ -1222,7 +1237,7 @@ final class PromptChangesCanvas: PageCanvas {
         }
         let added = t.files.map(\.added).reduce(0, +), removed = t.files.map(\.removed).reduce(0, +)
         // A prompt from before Solanum was watching says where its files come from (the whole chat mixes both).
-        let summary = "\(t.files.count) file\(t.files.count == 1 ? "" : "s") · +\(added) −\(removed)" + (t.fromGit || t.promptID == nil ? "" : " · from Claude's edits")
+        let summary = "\(t.files.count) file\(t.files.count == 1 ? "" : "s") · +\(added) −\(removed)" + (t.fromGit || t.promptID == nil ? "" : " · from recorded edits")
         // The totals; the whole chat (or back), and asking the agent about what's shown, on their right.
         let askW = button(bounds.width < 400 ? "Ask" : "Ask " + c.agentName, id: "askall", x: bounds.width - pad, y: y - 4, height: 26, symbol: "sparkles", style: .secondary,
                           rightAligned: true, enabled: !t.files.isEmpty) { [weak c] in c?.ask() }

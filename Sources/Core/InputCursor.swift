@@ -113,6 +113,11 @@ extension Terminal {
         guard let l = line(abs: a) else { return 0 }
         let full = l.trimmedLength
         var end = full
+        // Background fill in Codex extends to the right edge even after the text.
+        if l.cells.first?.bg != 0 {
+            while end > 0, l.cells[end - 1].ch == 0 || l.cells[end - 1].ch == 32 { end -= 1 }
+            if a == cursorAbs { end = max(end, min(cursorX, full)) }
+        }
         while end > 0 {
             let f = l.cells[end - 1].flags
             if f.contains(.dim) { end -= 1; continue }

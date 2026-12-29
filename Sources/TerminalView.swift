@@ -325,6 +325,7 @@ final class TerminalView: NSView, TerminalDelegate {
     var copiedBlock: Block?
     /// Transcript sizes + screen extent at the last scan; a scan only runs when this changes.
     private var boxScanKey = ""
+    private let codexIndex = CodexCodeSource()
     private var boxScanGeneration = 0
     /// ⌘⇧Z: the shell prompt's line (text, cursor offset) as it was before each ⌘Z, newest last. Memory only,
     /// and dropped as soon as anything else is sent to the shell (see `send`).
@@ -852,6 +853,15 @@ final class TerminalView: NSView, TerminalDelegate {
             promptChanges?.tracker.tick(session: "dev", cwd: currentDirectory, working: true)
             return
         }
+        if !exited, remote == nil, pty?.foregroundAgent == .codex {
+            if promptChanges == nil { promptChanges = PromptChangesController(pane: self) }
+            let conversation = CodexSessions.conversation(of: self)
+            let path = conversation.flatMap { $0.files.path($0.id) }
+            promptChanges?.active = true
+            promptChanges?.tracker.tick(session: path == nil ? nil : conversation?.id, cwd: currentDirectory,
+                                         working: agent?.status == .working, codexPath: path)
+            return
+        }
         guard !exited, pty?.foregroundAgent == .claude, let pid = pty?.foregroundPID else {
             promptChanges?.active = false
             return
@@ -959,8 +969,8 @@ final class TerminalView: NSView, TerminalDelegate {
     func refreshCodeBoxes() {
         let before = codeBoxes.count
         codeBoxes.removeAll { !terminal.stillShows($0) }
-        if codeBoxes.count != before { needsDisplay = true }
-        guard let agent, agent.kind == .claude, agent.status != .working else { return }
+        if codeBoxes.count != before { boxScanKey = ""; needsDisplay = true }
+        guard let agent, agent.kind == .codex || (agent.kind == .claude && agent.status != .working) else { return }
         // Code blocks come from Claude's transcript, which is only here for Claude on this Mac. Tables and quotes are
         // found from the screen alone, so over ssh they still get theirs.
         let cwd = remote == nil ? pty?.foregroundPID.flatMap { PTYProcess.directory(of: $0) } : nil
@@ -989,7 +999,18 @@ final class TerminalView: NSView, TerminalDelegate {
                 }
             }
         }
-        if let cwd { ClaudeTranscript.codeBlocks(cwd: cwd, scan) } else { scan([], "screen") }
+        if agent.kind == .codex {
+            if let conversation = CodexSessions.conversation(of: self) {
+                codexIndex.read(conversation) { [weak self] blocks, signature, limits in
+                    guard self?.agent?.kind == .codex else { return }
+                    self?.chat?.termHeader.codexLimits = limits
+                    scan(blocks, signature)
+                }
+            } else {
+                chat?.termHeader.codexLimits = []
+                if codeBoxes.isEmpty { scan([], "screen") }
+            }
+        } else if let cwd { ClaudeTranscript.codeBlocks(cwd: cwd, scan) } else { scan([], "screen") }
     }
 
     // MARK: - Layout
@@ -1390,6 +1411,8 @@ final class TerminalView: NSView, TerminalDelegate {
     }
 
     func terminalScreenSwitched(_ t: Terminal) {
+        selectedTurnLine = nil
+        collapsedTurns.removeAll()
         selection = nil
         scrollOffset = 0
         clearSearchMatches()
@@ -1422,12 +1445,33 @@ final class TerminalView: NSView, TerminalDelegate {
 
     // MARK: - Display mapping (scrollback + collapsed blocks)
 
+    private var codexHistory: (block: Int, cols: Int, first: Int, top: Int, gaps: [ClosedRange<Int>])?
+
+    private func codexGaps() -> [ClosedRange<Int>] {
+        guard agent?.kind == .codex, let block = terminal.currentBlock else { codexHistory = nil; return [] }
+        if terminal.usingAlt { return terminal.codexExtraPadding() }
+        // Scrollback is immutable between scrolls. Recheck only prompts that
+        // can still wrap into the live screen while the user is typing.
+        var split = terminal.screenTopAbs
+        while split > terminal.firstAbs, let bg = terminal.line(abs: split - 1)?.cells.first?.bg, bg != 0 { split -= 1 }
+        split = max(terminal.firstAbs, split - 1)
+        if codexHistory?.block != block.id || codexHistory?.cols != terminal.cols ||
+            codexHistory?.first != terminal.firstAbs || codexHistory?.top != split {
+            codexHistory = (block.id, terminal.cols, terminal.firstAbs, split, terminal.codexExtraPadding(before: split))
+        }
+        return (codexHistory?.gaps ?? []) + terminal.codexExtraPadding(from: split)
+    }
+
     func computeRowMap() {
         let rows = terminal.rows
         if rowMap.count != rows { rowMap = Array(repeating: -1, count: rows) }
+        let gaps = codexGaps()
         if terminal.usingAlt {
-            hiddenRanges = []
-            for r in 0..<rows { rowMap[r] = r }
+            hiddenRanges = terminal.showsAgentTurns ? collapsedTurnRanges() : []
+            hiddenRanges += gaps.filter { gap in !hiddenRanges.contains { $0.contains(gap.lowerBound) } }
+            hiddenRanges.sort { $0.lowerBound < $1.lowerBound }
+            let skipped = hiddenRanges.reduce(0) { $0 + $1.count }
+            for r in 0..<rows { rowMap[r] = r < skipped ? -1 : displayToAbs(r - skipped) }
             return
         }
         let first = terminal.firstAbs
@@ -1438,6 +1482,7 @@ final class TerminalView: NSView, TerminalDelegate {
             guard e >= lo, (ranges.last?.upperBound ?? Int.min) < lo else { continue }
             ranges.append(lo...e)
         }
+        ranges += gaps
         ranges += collapsedTurnRanges()
         // Claude Code's edit diffs, shown in the files-changed pill's panel instead.
         if Config.shared.hideAgentEditDiffs, Config.shared.showFilesChangedPill {
@@ -1465,7 +1510,7 @@ final class TerminalView: NSView, TerminalDelegate {
     /// A block that's a Claude Code session: its command names claude, or one of your aliases for it ("c --resume …",
     /// as a restored session continues), or it's running and Claude Code is what's in the foreground.
     private func isClaudeBlock(_ b: Block) -> Bool {
-        if b.isAgentSession { return true }
+        if b.isAgentSession { return !(b === terminal.currentBlock && runningAgent == .codex) }
         if b.state == .running, runningAgent == .claude, !exited { return true }
         let first = b.command.split(separator: " ").first.map(String.init) ?? ""
         return !first.isEmpty && AliasStore.shared.aliases.contains { $0.name == first && Block.namesAgentSession($0.command) }
@@ -1761,20 +1806,37 @@ final class TerminalView: NSView, TerminalDelegate {
     /// border, as the code boxes have (as on Windows; Core's PromptBands finds them).
     private func drawPromptBands(_ ctx: CGContext) {
         promptPlain = [:]
-        guard agent != nil, !terminal.usingAlt, let top = rowMap.first(where: { $0 >= 0 }), let bottom = rowMap.last(where: { $0 >= 0 }) else { return }
+        guard agent != nil, (!terminal.usingAlt || agent?.kind == .codex), let top = rowMap.first(where: { $0 >= 0 }), let bottom = rowMap.last(where: { $0 >= 0 }) else { return }
         // From a little above the screen, so a prompt that starts above it is still known as one.
-        let bands = PromptBands.find({ self.terminal.line(abs: $0) }, from: max(top - 40, terminal.firstAbs), through: bottom)
+        let bands = PromptBands.find({ self.terminal.line(abs: $0) }, from: max(top - 40, terminal.firstAbs), through: bottom, codex: agent?.kind == .codex)
         let th = palette.theme
         let selected = selectedTurnRows
+        let input = agent?.kind == .codex ? terminal.codexInputRows() : nil
         for b in bands {
             for a in b.first...b.last { promptPlain[a] = b.bg }
-            guard let r0 = rowMap.firstIndex(where: { $0 >= b.first && $0 <= b.last }),
-                  let r1 = rowMap.lastIndex(where: { $0 >= b.first && $0 <= b.last }) else { continue }
+            // Use Codex's padding for the same two dividers as Claude's live editor.
+            if let input, b.first == input.lowerBound - 1 {
+                ctx.setFillColor(th.dimText.cgColor)
+                for a in [b.first, b.last] {
+                    guard let r = rowMap.firstIndex(of: a) else { continue }
+                    ctx.fill(ctx.pixelAligned(CGRect(x: padX, y: rowY(r) + fonts.cellH / 2,
+                                                     width: CGFloat(terminal.cols) * fonts.cellW, height: 1)))
+                }
+                continue
+            }
+            var first = b.first, last = b.last
+            if agent?.kind == .codex {
+                if first < last, terminal.line(abs: first)?.text().isEmpty == true { first += 1 }
+                if first < last, terminal.line(abs: last)?.text().isEmpty == true { last -= 1 }
+            }
+            guard let r0 = rowMap.firstIndex(where: { $0 >= first && $0 <= last }),
+                  let r1 = rowMap.lastIndex(where: { $0 >= first && $0 <= last }) else { continue }
             // The prompt of the selected turn: nothing of its own inside the selection's outline and fill, which already
             // set the whole turn apart (a box of its own was a second accent border a point from the outline's).
             if let sel = selected, sel.first >= r0, sel.first <= r1 { continue }
             let x = max(2, padX - 6), right = min(padX + CGFloat(terminal.cols) * fonts.cellW + 4, contentRight)
-            let rect = ctx.pixelAligned(CGRect(x: x, y: rowY(r0) - 2, width: right - x, height: CGFloat(r1 - r0 + 1) * fonts.cellH + 4))
+            let inset: CGFloat = agent?.kind == .codex ? 0 : 2
+            let rect = ctx.pixelAligned(CGRect(x: x, y: rowY(r0) - inset, width: right - x, height: CGFloat(r1 - r0 + 1) * fonts.cellH + 2 * inset))
             let path = CGPath(roundedRect: rect, cornerWidth: 8, cornerHeight: 8, transform: nil)
             ctx.setFillColor(th.accent.withAlphaComponent(th.isDark ? 0.10 : 0.08).cgColor)
             ctx.addPath(path)
@@ -1787,13 +1849,15 @@ final class TerminalView: NSView, TerminalDelegate {
     /// On the box of a prompt you sent that changed files (see PromptChangesPanel): a chip at its right saying how many,
     /// which opens the files-changed panel at that prompt.
     private func drawPromptChangeChips(_ ctx: CGContext) {
-        guard let pc = promptChanges, pc.active, !terminal.usingAlt, let top = rowMap.first(where: { $0 >= 0 }),
+        guard let pc = promptChanges, pc.active, terminal.showsAgentTurns, let top = rowMap.first(where: { $0 >= 0 }),
               let bottom = rowMap.last(where: { $0 >= 0 }) else { return }
-        let bands = PromptBands.find({ self.terminal.line(abs: $0) }, from: max(top - 40, terminal.firstAbs), through: bottom)
+        let bands = PromptBands.find({ self.terminal.line(abs: $0) }, from: max(top - 40, terminal.firstAbs), through: bottom, codex: agent?.kind == .codex)
         let font = NSFont.systemFont(ofSize: max(10, fonts.size - 2.5), weight: .medium)
         let right = min(padX + CGFloat(terminal.cols) * fonts.cellW + 4, contentRight)
         for b in bands {
-            guard let r0 = rowMap.firstIndex(where: { $0 >= b.first && $0 <= b.last }) else { continue }
+            let start = agent?.kind == .codex && terminal.line(abs: b.first)?.text().isEmpty == true ? b.first + 1 : b.first
+            guard start <= b.last, start != terminal.codexInputRows()?.lowerBound,
+                  let r0 = rowMap.firstIndex(where: { $0 >= start && $0 <= b.last }) else { continue }
             let typed = (b.first...b.last).compactMap { terminal.line(abs: $0)?.text() }.joined(separator: " ")
             guard let entry = pc.tracker.entry(matching: typed), !entry.files.isEmpty else { continue }
             let n = entry.files.count

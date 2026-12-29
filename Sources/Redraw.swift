@@ -136,6 +136,8 @@ extension TerminalView {
         for b in [hoverBlock, copiedBlock] { h.combine(b?.id) }
         h.combine(hoverBlockCopy); h.combine(hoverBlockSend)
         h.combine(agent != nil)
+        h.combine(agent?.kind == .codex)
+        if agent?.kind == .codex { h.combine(terminal.codexInputRows()) }
         for s in visibleBlockSpans() {
             let b = s.block
             h.combine(b.id); h.combine(b.state); h.combine(b.failed); h.combine(b.collapsed)

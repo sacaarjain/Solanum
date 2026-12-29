@@ -31,9 +31,9 @@ extension TerminalView: NSMenuItemValidation {
         case #selector(collapseAllBlocks(_:)), #selector(expandAllBlocks(_:)):
             return !terminal.usingAlt && terminal.blocks.contains { $0.state == .finished }
         case #selector(copyBlockCommand(_:)), #selector(copyBlockOutput(_:)):
-            return !terminal.usingAlt && (targetTurn != nil || targetBlock != nil)
+            return terminal.showsAgentTurns && (targetTurn != nil || targetBlock != nil)
         case #selector(toggleBlockCollapse(_:)):
-            return !terminal.usingAlt && (targetTurn != nil || targetBlock?.state == .finished)
+            return terminal.showsAgentTurns && (targetTurn != nil || targetBlock?.state == .finished)
         case #selector(sendToChat(_:)):
             return !terminal.usingAlt && selectedTurnLine == nil && targetBlock != nil
         case #selector(rerunBlockCommand(_:)):
@@ -41,7 +41,7 @@ extension TerminalView: NSMenuItemValidation {
         case #selector(saveCommandAsSnippet(_:)):
             return !terminal.usingAlt && targetTurn == nil && targetBlock != nil
         case #selector(jumpToPrompt(_:)):
-            return !terminal.usingAlt && terminal.blocks.contains { !terminal.agentTurns(in: $0).isEmpty }
+            return terminal.showsAgentTurns && terminal.blocks.contains { !terminal.agentTurns(in: $0).isEmpty }
         case #selector(findNext(_:)), #selector(findPrevious(_:)):
             return !searchMatches.isEmpty
         case #selector(undo(_:)):

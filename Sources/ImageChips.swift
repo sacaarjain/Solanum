@@ -18,6 +18,7 @@ enum ClaudeImages {
         let url: URL?
         /// When Claude Code wrote it: a resumed session's new "1.png" replaces the old one under the same name.
         var modified = Date.distantPast
+        var displayNumber: Int?
     }
 
     /// Files found, and when last looked at again (a resumed session reuses numbers, so a found file can be replaced).
@@ -108,6 +109,9 @@ final class ImageChipState {
     var pending: [(image: NSImage, at: Date)] = []
     /// Numbers already on screen, so a new one can be matched to `pending`.
     var seen: Set<Int> = []
+    var codexDraft: [Int: NSImage] = [:]
+    var codexSent: [String: (n: Int, found: ClaudeImages.Found)] = [:]
+    var nextSentID = -1
     /// A redraw is coming to look again for images not found yet.
     var retryScheduled = false
     /// The room each strip's been given above it so far (it grows into it, the text above moving up), by strip, and
@@ -188,6 +192,49 @@ extension TerminalView {
         return k
     }
 
+    /// Sent Codex messages keep the labels inline. Put the thumbnails on
+    /// the blank foot below the message, without covering adjacent text.
+    private func layoutCodexPictures() {
+        let st = imageChipState
+        guard let tracker = promptChanges?.tracker, let top = rowMap.first(where: { $0 >= 0 }),
+              let bottom = rowMap.last(where: { $0 >= 0 }) else { return }
+        let bands = PromptBands.find({ terminal.line(abs: $0) }, from: max(terminal.firstAbs, top - 40),
+                                     through: bottom, codex: true)
+        let draft = terminal.codexInputRows()
+        var visible = Set<String>()
+        for b in bands {
+            guard b.first != draft.map({ $0.lowerBound - 1 }), b.first < b.last,
+                  let r = rowMap.firstIndex(of: b.last), terminal.line(abs: b.last)?.text().isEmpty == true else { continue }
+            let rows = b.first..<b.last
+            let numbers = rows.flatMap { a in terminal.line(abs: a).map { ImageTokens.tokens($0).map(\.number) } ?? [] }
+            guard !numbers.isEmpty else { continue }
+            let text = rows.compactMap { terminal.line(abs: $0)?.text(from: 2) }.joined()
+            guard let (id, pictures) = tracker.codexPictures(for: text) else { continue }
+            var images: [(n: Int, found: ClaudeImages.Found)] = []
+            for n in Set(numbers).sorted() where n > 0 && n <= pictures.count {
+                let key = "\(id)/\(n)"
+                visible.insert(key)
+                if st.codexSent[key] == nil {
+                    let image: NSImage?
+                    switch pictures[n - 1] {
+                    case .data(let data): image = NSImage(data: data)
+                    case .file(let path): image = NSImage(contentsOfFile: path)
+                    }
+                    guard let image else { continue }
+                    // Popup IDs must stay distinct even when two prompts both say #1.
+                    st.codexSent[key] = (st.nextSentID, ClaudeImages.Found(image: image, url: nil, displayNumber: n))
+                    st.nextSentID -= 1
+                }
+                if let item = st.codexSent[key] { images.append(item) }
+            }
+            guard !images.isEmpty else { continue }
+            let x = padX + 2 * fonts.cellW
+            let height = CGFloat(1 + blankRows(from: r, down: true, limit: 1)) * fonts.cellH - 6
+            st.strips.append((images, CGRect(x: x, y: rowY(r) + 3, width: bounds.width - x - padX, height: height), false))
+        }
+        st.codexSent = st.codexSent.filter { visible.contains($0.key) }
+    }
+
     /// Before the text is drawn: which images show where, and which "[Image #N]" text they replace (left undrawn,
     /// see `drawCells`). An attachment line's images, and those of the lines right after it (Claude Code lists each
     /// image on its own "⎿" line), share the run's rows and the blank rows below; the prompt being written shows its
@@ -197,6 +244,8 @@ extension TerminalView {
         st.strips = []
         st.hidden = [:]
         guard remote == nil, let pid = pty?.foregroundPID, let cwd = PTYProcess.directory(of: pid) else { return }
+        if agent?.kind == .codex { layoutCodexPictures() }
+        else { st.codexSent.removeAll() }
         var onScreen: Set<Int> = []
         // Pastes still waiting after 10 s never got a number of their own.
         st.pending.removeAll { Date().timeIntervalSince($0.at) > 10 }
@@ -212,6 +261,11 @@ extension TerminalView {
         }
         /// `pasted`: a number in the prompt being written, where a new paste's number appears.
         func image(_ n: Int, pasted: Bool = false) -> ClaudeImages.Found? {
+            if agent?.kind == .codex {
+                guard pasted else { return nil }
+                if st.codexDraft[n] == nil, !st.pending.isEmpty { st.codexDraft[n] = st.pending.removeFirst().image }
+                return st.codexDraft[n].map { ClaudeImages.Found(image: $0, url: nil) }
+            }
             // A number not seen before, after a paste here: the oldest pasted image still waiting.
             if pasted, !st.seen.contains(n), !st.pending.isEmpty {
                 ClaudeImages.remember(st.pending.removeFirst().image, as: n, pid: pid, cwd: cwd)
@@ -263,6 +317,9 @@ extension TerminalView {
                 let x = padX + fonts.cellW * 2
                 st.strips.append((images, CGRect(x: x, y: rowY(r) - height - 3, width: bounds.width - x - padX, height: height), true))
             }
+        }
+        if !st.codexDraft.isEmpty, boxRows?.contains(where: rowMap.contains) == true {
+            st.codexDraft = st.codexDraft.filter { inBox.contains($0.key) }
         }
         st.seen.formUnion(onScreen)
         growStrips()
@@ -319,7 +376,7 @@ extension TerminalView {
         let th = palette.theme
         for strip in st.strips {
             for (rect, n, f) in Self.wrap(strip.images, in: strip.area, bottom: strip.bottom, minHeight: fonts.cellH - 6) {
-                drawThumb(rect, n: n, image: f.image, hovered: st.hover == n, open: st.popup == n, th: th, ctx)
+                drawThumb(rect, n: f.displayNumber ?? n, image: f.image, hovered: st.hover == n, open: st.popup == n, th: th, ctx)
                 st.chips.append((rect, n, f))
             }
         }
@@ -425,7 +482,7 @@ extension TerminalView {
         let pad: CGFloat = 6, caption: CGFloat = 18
         // The caption sets a minimum width, so a tall, narrow image doesn't leave it hanging off the card.
         let px = chip.found.image.representations.first.map { "\($0.pixelsWide) × \($0.pixelsHigh)" } ?? ""
-        let label = NSAttributedString(string: "Image #\(n)" + (px.isEmpty ? "" : "  ·  \(px)") + "  ·  click to open",
+        let label = NSAttributedString(string: "Image #\(chip.found.displayNumber ?? n)" + (px.isEmpty ? "" : "  ·  \(px)") + "  ·  click to open",
                                        attributes: [.font: NSFont.systemFont(ofSize: 10.5, weight: .medium), .foregroundColor: th.dimText])
         let w = max(iw, ceil(label.size().width) + 2) + pad * 2, h = ih + pad * 2 + caption
         var y = chip.rect.minY - h - 6

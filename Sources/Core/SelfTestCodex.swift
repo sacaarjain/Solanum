@@ -130,6 +130,34 @@ extension CodexFiles {
         for p in parts { log.feed((FileManager.default.contents(atPath: p.path) ?? Data()).prefix(p.upTo.map(Int.init) ?? .max)) }
         check("codex: a conversation over several files", had?.hasSuffix("17-\(a).jsonl") == true && files.path(a)?.hasSuffix("_\(a2).jsonl") == true && parts.count == 3
               && log.items.map(\.kind) == [.user("one"), .user("three"), .user("four")] && files.folder(f) == "/w/shop" && files.recent() == [f, a], "\(parts.map(\.path)) \(log.items)")
+        // Reopen a long session with a code example in its inherited history.
+        if let original = had, let current = parts.last?.path {
+            func reply(_ body: String) -> String {
+                #"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"text":"~~~python\n\#(body)\n~~~"}]}}}"# + "\n"
+            }
+            let code = "def hello():\\n    print('🌸')\\n\\nhello()"
+            let history = first + reply(code)
+            try? (history + reply("discarded()")).write(toFile: original, atomically: true, encoding: .utf8)
+            let start = meta(f, base(a, history.utf8.count)) + String(repeating: said("5", "later"), count: 55)
+                + #"{"type":"response_item","payload":{"text":""# + String(repeating: "x", count: 4 << 20) + "\"}}\n"
+            try? start.write(toFile: current, atomically: true, encoding: .utf8)
+            var index = CodexCodeIndex()
+            index.update(files, path: current)
+            let (t, _) = CoreSelfTest.make(60, 8)
+            CoreSelfTest.feed(t, "  def hello():\r\n      print('🌸')\r\n\r\n  hello()\r\n")
+            let boxes = t.snapshot().findBoxes(code: index.blocks)
+            check("codex: restored old code has a copy target", index.blocks.count == 1 && boxes.count == 1
+                  && boxes.first?.copyText == "def hello():\n    print('🌸')\n\nhello()", "\(index.blocks)")
+            let limits = #"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":62,"window_minutes":300,"resets_at":1798519159},"secondary":{"used_percent":10,"window_minutes":10080}}}}"# + "\n"
+            let contextOnly = #"{"type":"event_msg","payload":{"type":"token_count","rate_limits":null}}"# + "\n"
+            try? (start + reply("later()") + limits + contextOnly).write(toFile: current, atomically: true, encoding: .utf8)
+            index.update(files, path: current)
+            index.update(files, path: current)
+            check("codex: terminal keeps remaining limits across context updates", index.limits == [
+                CodexLimit(label: "5h", remaining: 38, reset: Date(timeIntervalSince1970: 1798519159)),
+                CodexLimit(label: "Week", remaining: 90, reset: nil)], "\(index.limits)")
+            check("codex: new code keeps earlier copy targets", index.blocks.count == 2 && index.blocks.last == "later()", "\(index.blocks)")
+        }
     }
 }
 

@@ -42,7 +42,7 @@ struct CodexReader {
     private var open = Set<String>()
     private var script: String?
 
-    mutating func read(_ r: [String: Any]) -> [Event] {
+    mutating func read(_ r: [String: Any], codeOnly: Bool = false) -> [Event] {
         guard let p = r["payload"] as? [String: Any] else { return [] }
         count += 1
         let kind = p["type"] as? String
@@ -63,11 +63,19 @@ struct CodexReader {
             case "item_completed":
                 itemized = true
                 guard let i = p["item"] as? [String: Any] else { return [] }
+                if codeOnly {
+                    switch i["type"] as? String {
+                    case "UserMessage": return [.user(id: "", text: "", pictures: [])]
+                    case "AgentMessage", "Plan": break
+                    default: return []
+                    }
+                }
                 return item(i)
             case "token_count": return Self.usage(p).map { [.usage($0)] } ?? []
             case "turn_aborted": return p["reason"] as? String == "interrupted" ? [.interrupted(id: "codex.\(count)")] : []
             case "thread_rolled_back": return (p["num_turns"] as? Int).map { [.rewound(turns: $0)] } ?? []
             case "user_message" where !itemized:
+                if codeOnly { return [.user(id: "", text: "", pictures: [])] }
                 let pictures = (p["local_images"] as? [String] ?? []).map(Picture.file) + (p["images"] as? [String] ?? []).compactMap(Self.picture)
                 return [.user(id: "codex.\(count)", text: p["message"] as? String ?? "", pictures: pictures)]
             case "agent_message" where !itemized:

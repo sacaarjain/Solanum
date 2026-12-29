@@ -50,7 +50,7 @@ final class Block {
     static func namesAgentSession(_ command: String) -> Bool {
         command.split(separator: " ").contains { word in
             let name = word.split { $0 == "/" || $0 == "\\" }.last
-            return name == "claude" || name == "claude.exe"
+            return name == "claude" || name == "claude.exe" || name == "codex" || name == "codex.exe"
         }
     }
 

@@ -128,6 +128,15 @@ enum ClaudeTranscript {
 
     private static let fence = try? NSRegularExpression(pattern: #"(?m)^[ \t]*(```|~~~)[^\n]*\n([\s\S]*?)\n[ \t]*\1[ \t]*$"#)
 
+    static func fencedCode(_ text: String) -> [String] {
+        guard text.contains("```") || text.contains("~~~"), let fence else { return [] }
+        return fence.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { m in
+            guard let r = Range(m.range(at: 2), in: text) else { return nil }
+            let code = String(text[r]).replacingOccurrences(of: "\r\n", with: "\n")
+            return code.unicodeScalars.filter({ !$0.properties.isWhitespace }).count >= 3 ? code : nil
+        }
+    }
+
     private static func read(_ path: String, size: UInt64) -> [String] {
         guard let h = FileHandle(forReadingAtPath: path) else { return [] }
         defer { try? h.close() }
@@ -143,13 +152,7 @@ enum ClaudeTranscript {
             guard let obj = try? JSONSerialization.jsonObject(with: Data(raw)) as? [String: Any], obj["type"] as? String == "assistant",
                   let msg = obj["message"] as? [String: Any], let content = msg["content"] as? [[String: Any]] else { continue }
             for c in content where c["type"] as? String == "text" {
-                guard let text = c["text"] as? String, text.contains("```") || text.contains("~~~"), let fence else { continue }
-                for m in fence.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-                    guard let r = Range(m.range(at: 2), in: text) else { continue }
-                    // Windows line endings in the source would otherwise never match the screen.
-                    let code = String(text[r]).replacingOccurrences(of: "\r\n", with: "\n")
-                    if code.unicodeScalars.filter({ !$0.properties.isWhitespace }).count >= 3 { out.append(code) }
-                }
+                if let text = c["text"] as? String { out += fencedCode(text) }
             }
         }
         return out
@@ -198,7 +201,7 @@ extension LineSnapshot {
         let n = l.trimmedLength
         var x = 0
         while x < n, l.cells[x].width == 0 || Self.isBlank(l.cells[x]) { x += 1 }
-        if x < n, l.cells[x].ch == 0x23FA {
+        if x < n, l.cells[x].ch == 0x23FA || l.cells[x].ch == 0x2022 {
             x += 1
             while x < n, l.cells[x].width == 0 || Self.isBlank(l.cells[x]) { x += 1 }
         }

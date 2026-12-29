@@ -4409,11 +4409,39 @@ final class ChatHeader: PageCanvas {
     weak var chat: ChatView?
     /// The workers to show only one of (ChatFilter.swift).
     lazy var filter = ChatHeaderFilter(self)
+    var codexLimits: [CodexLimit] = [] {
+        didSet { if codexLimits != oldValue { needsDisplay = true } }
+    }
+
+    /// Reserve space before the mode switch. In small panes keep both
+    /// percentages ahead of the branch name, then fall back to a short label.
+    private func drawLimits(right: CGFloat, available: CGFloat) -> CGFloat {
+        guard chat?.controller?.isCodex == true, !codexLimits.isEmpty else { return 0 }
+        let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        let full = codexLimits.map { "\($0.label) \($0.remaining)%" }.joined(separator: "  ·  ") + " left"
+        let compact = codexLimits.map { "\($0.label == "Week" ? "7d" : $0.label) \($0.remaining)%" }.joined(separator: "  ") + " left"
+        for label in [full, compact, "Limits"] {
+            let width = ceil(PageCanvas.textWidth(label, font)) + 2
+            guard width + 12 <= available else { continue }
+            let rect = NSRect(x: right - width, y: bounds.midY - 8, width: width, height: 16)
+            let lowest = codexLimits.map(\.remaining).min() ?? 100
+            let color = lowest <= 10 ? th.ansi[1] : lowest <= 25 ? th.ansi[3] : th.foreground
+            text(label, font, color, x: rect.minX, y: rect.minY, width: width)
+            hit(rect.insetBy(dx: -3, dy: -5), "codex.limits") {}
+            return width + 12
+        }
+        return 0
+    }
 
     override func scrollWheel(with e: NSEvent) { if !filter.scrollWheel(with: e) { super.scrollWheel(with: e) } }
 
     override func tip(for id: String) -> String? {
         switch id {
+        case "codex.limits":
+            return codexLimits.map { limit in
+                let reset = limit.reset.map { " · resets " + DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .short) } ?? ""
+                return "\(limit.label) · \(limit.remaining)% left" + reset
+            }.joined(separator: "\n")
         case "filter.words", "filter.menu": return ChatFocus.filter
         case "filter.left", "filter.right": return "Go to one that needs you"
         default:
@@ -4455,10 +4483,12 @@ final class ChatHeader: PageCanvas {
             }
         }
         x += 24
-        let room = bounds.width - ChatModeSwitch.width - 40 - x
+        let right = bounds.width - ChatModeSwitch.width - 30
+        let reserved = drawLimits(right: right, available: right - x - 50)
+        let room = max(0, right - reserved - 10 - x)
         let bold = Self.nameFont
         // A Lead's workers, against the switch; the branch in what they leave (and in a very narrow pane, they take the title's).
-        let filtered = filter.draw(from: x, title: min(PageCanvas.textWidth(info.name, bold), room * 0.5) + 10, to: bounds.width - ChatModeSwitch.width - 14,
+        let filtered = filter.draw(from: x, title: min(PageCanvas.textWidth(info.name, bold), room * 0.5) + 10, to: bounds.width - ChatModeSwitch.width - 14 - reserved,
                                    branch: info.branch.map { PageCanvas.textWidth($0, Self.branchFont) } ?? 0), branchEnd = filtered?.branchEnd
         if filtered?.title != false { x += text(info.name, bold, th.foreground, x: x, y: mid - 9, width: room * 0.5) + 10 }
         if let b = info.branch {
@@ -4472,9 +4502,9 @@ final class ChatHeader: PageCanvas {
                 symbol("arrow.triangle.branch", NSRect(x: r.minX + 7, y: r.minY, width: 12, height: 20), fg, size: 10, weight: .semibold)
                 text(b, mono, fg, x: r.minX + 23, y: r.minY + 2.5, width: bw + 1)
                 x = r.maxX + 8
-                text("· a worker", .systemFont(ofSize: 12.5), th.dimText, x: x, y: mid - 8, width: max(0, bounds.width - ChatModeSwitch.width - 30 - x))
+                text("· a worker", .systemFont(ofSize: 12.5), th.dimText, x: x, y: mid - 8, width: max(0, right - reserved - x))
             } else {
-                let bw = max(0, (branchEnd ?? bounds.width - ChatModeSwitch.width - 30) - x)
+                let bw = max(0, (branchEnd ?? (right - reserved)) - x)
                 // (Cut to almost nothing, it's only a "…".)
                 if branchEnd == nil || bw >= min(26, PageCanvas.textWidth(b, mono)) { text(b, mono, th.dimText, x: x, y: mid - 7.5, width: bw) }
             }

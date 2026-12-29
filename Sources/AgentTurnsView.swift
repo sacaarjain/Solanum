@@ -28,8 +28,9 @@ extension TerminalView {
     func agentResponseText(_ t: AgentTurn) -> String {
         guard t.hasResponse else { return "" }
         let raw = textForRange(from: GridPos(line: t.promptEnd + 1, col: 0), to: GridPos(line: t.end, col: terminal.cols - 1))
+        let codex = terminal.line(abs: t.promptLine)?.cells.first?.ch == 0x203A
         let lines = raw.components(separatedBy: "\n").map { l -> String in
-            if l.hasPrefix("⏺ ") || l.hasPrefix("● ") || l.hasPrefix("  ") { return String(l.dropFirst(2)) }
+            if (codex && l.hasPrefix("• ")) || l.hasPrefix("⏺ ") || l.hasPrefix("● ") || l.hasPrefix("  ") { return String(l.dropFirst(2)) }
             return l == "⏺" || l == "●" ? "" : l
         }
         return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,7 +88,7 @@ extension TerminalView {
 
     /// Separators above each prompt, the selection outline, and "lines hidden" chips.
     func drawTurnChrome(_ ctx: CGContext) {
-        guard !terminal.usingAlt else { return }
+        guard terminal.showsAgentTurns else { return }
         let th = palette.theme
         // The selected prompt's place among its session's, "Prompt 3 of 7", set into the divider above it at the right,
         // the divider stopping short of it. A prompt on the top row has no divider: it goes at the right of its first line.
@@ -104,6 +105,7 @@ extension TerminalView {
         for r in 0..<rowMap.count where r > 0 {
             let a = rowMap[r]
             guard a >= 0, terminal.isAgentPromptLine(a) else { continue }
+            if agent?.kind == .codex && place?.row != r { continue }
             let y = rowY(r) - fonts.cellH * 0.5
             var right = bounds.width - padX
             if let place, place.row == r {

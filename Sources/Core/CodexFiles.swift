@@ -141,3 +141,98 @@ final class CodexFiles {
     /// The conversations that have names, latest first, as Codex keeps them (session_index.jsonl: a line each time one's named).
     func named() -> [CodexScreen.Thread] { CodexScreen.threads(index: fm.contents(atPath: home + "/session_index.jsonl") ?? Data()) }
 }
+
+/// Codex reports percent used. Its terminal warnings show the complement.
+struct CodexLimit: Equatable {
+    let label: String
+    let remaining: Int
+    let reset: Date?
+
+    static func read(_ payload: [String: Any]) -> [CodexLimit] {
+        guard let limits = payload["rate_limits"] as? [String: Any],
+              (limits["limit_id"] as? String ?? "codex") == "codex" else { return [] }
+        return ["primary", "secondary"].compactMap { key in
+            guard let window = limits[key] as? [String: Any],
+                  let minutes = (window["window_minutes"] as? NSNumber)?.intValue, minutes > 0,
+                  let used = (window["used_percent"] as? NSNumber)?.doubleValue, used.isFinite else { return nil }
+            let label: String
+            switch minutes {
+            case 10080: label = "Week"
+            case 40320, 43200, 44640: label = "Month"
+            case _ where minutes % 1440 == 0: label = "\(minutes / 1440)d"
+            case _ where minutes % 60 == 0: label = "\(minutes / 60)h"
+            default: label = "\(minutes)m"
+            }
+            let reset = (window["resets_at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+            return CodexLimit(label: label, remaining: 100 - Int(min(100, max(0, used)).rounded()), reset: reset)
+        }
+    }
+}
+
+/// Code panels need earlier replies even after a restart or a fork. Keep just
+/// the fenced snippets and the start of each turn for rollback, off the UI queue.
+struct CodexCodeIndex {
+    private var path = ""
+    private var offset: UInt64 = 0
+    private var partial = Data()
+    private var reader = CodexReader()
+    private var turns: [Int] = []
+    private(set) var blocks: [String] = []
+    private(set) var limits: [CodexLimit] = []
+    private var revision = UUID()
+    var signature: String { revision.uuidString }
+
+    mutating func update(_ files: CodexFiles, path next: String) {
+        guard let h = FileHandle(forReadingAtPath: next) else { return }
+        defer { try? h.close() }
+        guard let size = try? h.seekToEnd() else { return }
+        if path != next || size < offset {
+            self = CodexCodeIndex()
+            for part in files.parts(next).dropLast() {
+                guard let base = FileHandle(forReadingAtPath: part.path), let end = part.upTo else { return }
+                defer { try? base.close() }
+                guard consume(base, bytes: end) == end else { return }
+            }
+            path = next
+        }
+        guard size > offset, (try? h.seek(toOffset: offset)) != nil else { return }
+        let count = consume(h, bytes: size - offset)
+        offset += count
+    }
+
+    private mutating func consume(_ h: FileHandle, bytes: UInt64) -> UInt64 {
+        var left = bytes
+        while left > 0, let data = try? h.read(upToCount: Int(min(left, 1 << 20))), !data.isEmpty {
+            left -= UInt64(data.count)
+            partial.append(data)
+            var start = partial.startIndex
+            while let end = partial[start...].firstIndex(of: 10) {
+                let line = partial[start..<end]
+                start = end + 1
+                // Avoid decoding tool output and model inputs, including embedded images.
+                let head = line.prefix(512)
+                guard head.range(of: Data("\"event_msg\"".utf8)) != nil || head.range(of: Data("\"session_meta\"".utf8)) != nil,
+                      let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                if let payload = record["payload"] as? [String: Any], payload["type"] as? String == "token_count" {
+                    let latest = CodexLimit.read(payload)
+                    if !latest.isEmpty { limits = latest }
+                    continue
+                }
+                for event in reader.read(record, codeOnly: true) {
+                    switch event {
+                    case .user: turns.append(blocks.count)
+                    case .assistant(_, let text):
+                        let code = ClaudeTranscript.fencedCode(text)
+                        if !code.isEmpty { blocks += code; revision = UUID() }
+                    case .rewound(let n):
+                        revision = UUID()
+                        for _ in 0..<min(max(0, n), turns.count) { blocks.removeSubrange(turns.removeLast()...) }
+                    default: break
+                    }
+                }
+            }
+            partial.removeSubrange(partial.startIndex..<start)
+        }
+        return bytes - left
+    }
+}

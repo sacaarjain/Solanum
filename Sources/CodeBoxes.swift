@@ -35,3 +35,25 @@ extension ClaudeTranscript {
         }
     }
 }
+
+/// One incremental reader per pane. Only the background queue accesses the index.
+final class CodexCodeSource {
+    private var index = CodexCodeIndex()
+    private var reading = false
+
+    func read(_ conversation: (id: String, files: CodexFiles), done: @escaping ([String], String, [CodexLimit]) -> Void) {
+        guard !reading else { return }
+        reading = true
+        LineSnapshot.scanQueue.async { [self] in
+            if let path = conversation.files.path(conversation.id) {
+                index.update(conversation.files, path: path)
+            }
+            let blocks = index.blocks, signature = index.signature
+            let limits = index.limits.filter { ($0.reset ?? .distantFuture) > Date() }
+            DispatchQueue.main.async {
+                self.reading = false
+                done(blocks, signature, limits)
+            }
+        }
+    }
+}
