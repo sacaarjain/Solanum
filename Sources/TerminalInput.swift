@@ -32,6 +32,10 @@ extension TerminalView {
                 return
             }
             if plainMods.isEmpty, selection != nil, collapseInputSelection(key: event.keyCode) { return }
+            // At the start of the composer Codex turns Left into a second session browser.
+            // Leave the full width to the conversation. Selection and IME handling take priority.
+            if event.keyCode == 123, plainMods.isEmpty, !hasMarkedText(),
+               terminal.atCodexPromptStart, pty?.foregroundAgent == .codex { return }
         }
         // Delete / forward delete with text selected in the line being edited removes the selection, with ⌘ or ⌥
         // too (as in a text field), rather than the line or word they delete otherwise.

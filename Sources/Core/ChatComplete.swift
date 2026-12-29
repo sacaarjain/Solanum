@@ -37,7 +37,7 @@ enum ChatComplete {
 
     /// Codex's own commands, those of use from the chat (the rest arrange its terminal).
     static let codex: [Suggestion] = [
-        ("agents", "Open the agent command center"), ("approve", "Let a command that was turned down be tried again"), ("archive", "Archive this session"),
+        ("approve", "Let a command that was turned down be tried again"), ("archive", "Archive this session"),
         ("compact", "Summarize the conversation to free up room"), ("config", "Open the settings"), ("diff", "Show the changes so far"), ("exit", "Quit Codex"),
         ("experimental", "Turn experimental features on or off"), ("export", "Export the conversation"), ("fork", "Carry on in a copy of this conversation"),
         ("goal", "Set or see the goal of a long task"), ("hooks", "See and manage hooks"), ("init", "Write an AGENTS.md for the project"), ("mcp", "See MCP servers and their tools"),

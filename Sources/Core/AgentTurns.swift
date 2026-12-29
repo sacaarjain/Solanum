@@ -20,6 +20,14 @@ struct AgentTurn {
 }
 
 extension Terminal {
+    var atCodexPromptStart: Bool {
+        guard cursorVisible, cursorX == 2, line(abs: cursorAbs)?.cells.first?.ch == 0x203A else { return false }
+        if codexInputRows()?.lowerBound == cursorAbs { return true }
+        // With no background color Codex draws a rule above the input instead of shaded padding.
+        guard cursorAbs > screenTopAbs, let above = line(abs: cursorAbs - 1)?.cells else { return false }
+        return above.prefix(min(20, cols)).allSatisfy { $0.ch == 0x2500 }
+    }
+
     private static let promptGlyphs: Set<UInt32> = [0x276F, 0x21]  // ❯, ! (bash mode)
 
     // Codex uses the same shaded marker for history and the editable prompt.
