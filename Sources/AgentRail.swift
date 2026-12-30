@@ -42,7 +42,7 @@ enum AgentWords {
     /// The question on `pane`'s screen (a permission, a choice), as its lines.
     static func question(on pane: TerminalView) -> [String]? {
         let t = pane.terminal
-        return ChatLog.question((0..<t.rows).map { t.screen[$0].text() })?.text
+        return ChatLog.agentQuestion((0..<t.rows).map { t.screen[$0].text() }, kind: pane.agent?.kind)?.text
     }
 
     static func worker(_ w: WorkerInfo, _ pane: TerminalView) -> Said {

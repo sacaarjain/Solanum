@@ -1936,7 +1936,10 @@ enum SettingsPages {
             awake?.stringValue = String(Config.shared.keepAwakeSeconds)
         }
         card(v, [
-            SettingRow(icon: "cup.and.saucer", title: "Keep awake for (seconds)",
+            SettingRow(icon: "cup.and.saucer", title: "Start Caffeinate on launch",
+                       detail: "Keep your Mac and display awake for the duration below each time Solanum opens.",
+                       accessory: toggle(c.keepAwakeOnLaunch) { [weak ctl] on in Config.shared.keepAwakeOnLaunch = on; ctl?.commit() }),
+            SettingRow(icon: "timer", title: "Keep awake for (seconds)",
                        detail: "How long Keep Awake (⇧⌘A, or the cup in the status bar) keeps the Mac awake. The default, 28800, is 8 hours.", accessory: awake, width: 90),
         ])
 

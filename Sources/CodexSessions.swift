@@ -5,6 +5,14 @@ import Foundation
 // server (how it starts by default) holds nothing, and its window's title, with the conversation's name, says instead.
 
 enum CodexSessions {
+    // Two panes often share a directory. Only replace the default --last
+    // command, and never put unvalidated session data into a shell command.
+    static func resuming(_ command: String, session: String) -> String {
+        guard command == AgentKind.codex.defaultContinueCommand,
+              let id = UUID(uuidString: session), id.uuidString.lowercased() == session.lowercased() else { return command }
+        return "codex resume " + id.uuidString.lowercased()
+    }
+
     private struct Known {
         var id: String?
         var title: String?
@@ -38,7 +46,7 @@ enum CodexSessions {
         for (p, _) in known where kill(p, 0) != 0 { known[p] = nil }
         let seen = CodexScreen.Seen(title: title, held: held(by: pid), current: k.id, named: k.named, resumed: k.resumed, began: k.began,
                                     cwd: PTYProcess.directory(of: pid) ?? pane.currentDirectory ?? "", taken: Set(known.filter { $0.key != pid }.compactMap(\.value.id)))
-        let id = CodexScreen.pick(seen, threads: seen.held.count == 1 ? [] : files.named(), recent: files.recent, folder: files.folder, forked: files.forked)
+        let id = CodexScreen.pick(seen, threads: name == nil || seen.held.count == 1 ? [] : files.named(), recent: files.recent, folder: files.folder, forked: files.forked)
         k.id = id.flatMap { files.path($0) == nil ? nil : $0 }
         known[pid] = k
         return k.id

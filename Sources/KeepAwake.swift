@@ -22,7 +22,7 @@ enum KeepAwake {
 
     static func start(seconds: Int) {
         until = Date().addingTimeInterval(TimeInterval(max(seconds, 1)))
-        run(max(seconds, 1))
+        guard run(max(seconds, 1)) else { return stop() }
         tickEverySecond()
         NotificationCenter.default.post(name: changed, object: nil)
     }
@@ -30,7 +30,7 @@ enum KeepAwake {
     static func stop() {
         guard until != nil else { return }
         until = nil
-        process?.terminate()
+        if let process, process.isRunning { process.terminate() }
         process = nil
         timer?.invalidate()
         timer = nil
@@ -43,7 +43,7 @@ enum KeepAwake {
         let next = current.addingTimeInterval(TimeInterval(seconds))
         guard next > Date() else { return stop() }
         until = next
-        run(max(Int(next.timeIntervalSinceNow.rounded(.up)), 1))
+        guard run(max(Int(next.timeIntervalSinceNow.rounded(.up)), 1)) else { return stop() }
         NotificationCenter.default.post(name: changed, object: nil)
     }
 
@@ -72,18 +72,26 @@ enum KeepAwake {
 
     /// `caffeinate` for `seconds`, in place of any already running. Not in a test (a snapshot or the self-test), which
     /// mustn't keep the Mac awake: there it's only the state.
-    private static func run(_ seconds: Int) {
-        process?.terminate()
+    private static func run(_ seconds: Int) -> Bool {
+        if let process, process.isRunning { process.terminate() }
         process = nil
-        guard !Headless.active, !CommandLine.arguments.contains("--selftest") else { return }
+        guard !Headless.active, !CommandLine.arguments.contains("--selftest") else { return true }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
         // The display, idle sleep and (on power) system sleep, for as long as asked or Solanum's running.
         p.arguments = ["-d", "-i", "-s", "-t", String(seconds), "-w", String(getpid())]
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
-        try? p.run()
+        p.terminationHandler = { ended in
+            DispatchQueue.main.async {
+                // Changing the duration replaces the helper. An old exit
+                // must never turn off the newly started timer.
+                if process === ended { stop() }
+            }
+        }
+        do { try p.run() } catch { return false }
         process = p
+        return true
     }
 
     /// While on: ends it once its time's up, and tells the cup and menu each second (the time left).

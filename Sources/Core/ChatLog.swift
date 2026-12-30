@@ -191,8 +191,17 @@ final class ChatLog {
 
     /// More of the file, as it's written.
     func feed(_ data: Data) {
-        var buf = partial + data
-        partial = Data()
+        // Process complete chunks in place and grow a split record without
+        // copying its entire prefix for each read of a large attachment.
+        var buf: Data
+        if partial.isEmpty {
+            buf = data
+        } else {
+            partial.append(data)
+            guard data.contains(10) else { return }
+            buf = partial
+            partial = Data()
+        }
         if let lastNewline = buf.lastIndex(of: 10) {
             // Copied: a slice, even an empty one, keeps all that was read (a whole transcript) in memory with it.
             partial = Data(buf[(lastNewline + 1)...])
@@ -267,7 +276,16 @@ final class ChatLog {
         case .model(let m):
             guard m != model else { return false }
             model = m
-        case .usage(let u):
+        case .usage(var u):
+            // Context-only updates and rate-limit notifications arrive separately.
+            if let last = recordedUsage {
+                if u.context == nil { u.context = last.context }
+                if u.fiveHour == nil && u.week == nil && u.month == nil {
+                    u.fiveHour = last.fiveHour
+                    u.week = last.week
+                    u.month = last.month
+                }
+            }
             guard u != recordedUsage else { return false }
             recordedUsage = u
         }
@@ -865,6 +883,12 @@ final class ChatLog {
 
     // MARK: A question on the terminal
 
+    static func agentQuestion(_ rows: [String], kind: AgentKind?) -> (text: [String], options: [(key: String, label: String, selected: Bool)])? {
+        guard kind == .codex else { return question(rows) }
+        guard let q = CodexScreen.question(rows) else { return nil }
+        return (q.text, q.options.map { ($0.key, $0.detail.isEmpty ? $0.label : $0.label + "  " + $0.detail, $0.selected) })
+    }
+
     /// A question Claude Code is asking in its terminal (a permission, a choice): what it says, and its numbered options,
     /// from the screen's last rows (box drawing taken off). nil when there's no menu on screen.
     static func question(_ rows: [String]) -> (text: [String], options: [(key: String, label: String, selected: Bool)])? {
@@ -874,13 +898,21 @@ final class ChatLog {
             return s.trimmingCharacters(in: .whitespaces)
         }
         guard let re = try? NSRegularExpression(pattern: #"^([❯›●▶>]\s*)?(\d+)[.)]\s+(.+)$"#) else { return nil }
+        func consecutive(_ previous: String, _ next: String) -> Bool {
+            guard let n = Int(previous), n < Int.max else { return false }
+            return Int(next) == n + 1
+        }
         var options: [(String, String, Bool)] = []
         var first: Int?
         for (i, line) in clean.enumerated() {
             guard let m = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-                  let k = Range(m.range(at: 2), in: line), let l = Range(m.range(at: 3), in: line) else { continue }
+                  let k = Range(m.range(at: 2), in: line), let l = Range(m.range(at: 3), in: line) else {
+                // An unnumbered Codex selection supersedes any list in the transcript.
+                if line.hasPrefix("› ") { options.removeAll(); first = nil }
+                continue
+            }
             // Options run together; a later menu starts over.
-            if let last = options.last, Int(String(line[k])) != (Int(last.0) ?? 0) + 1 { options = []; first = nil }
+            if let last = options.last, !consecutive(last.0, String(line[k])) { options = []; first = nil }
             if first == nil { first = i }
             options.append((String(line[k]), String(line[l]), m.range(at: 1).location != NSNotFound))
         }

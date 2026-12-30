@@ -41,12 +41,26 @@ final class CodexCodeSource {
     private var index = CodexCodeIndex()
     private var reading = false
 
+    // Called on the same serial queue as read(), including when a screen
+    // scan is still in flight as the background notification is scheduled.
+    func lastExchange(_ conversation: (id: String, files: CodexFiles)) -> (prompt: String?, reply: String?)? {
+        dispatchPrecondition(condition: .onQueue(LineSnapshot.scanQueue))
+        return update(conversation) ? index.lastExchange : nil
+    }
+
+    private func update(_ conversation: (id: String, files: CodexFiles)) -> Bool {
+        guard let path = conversation.files.path(conversation.id) else { return false }
+        index.update(conversation.files, path: path)
+        return index.path == path
+    }
+
     func read(_ conversation: (id: String, files: CodexFiles), done: @escaping ([String], String, [CodexLimit]) -> Void) {
         guard !reading else { return }
         reading = true
         LineSnapshot.scanQueue.async { [self] in
-            if let path = conversation.files.path(conversation.id) {
-                index.update(conversation.files, path: path)
+            guard update(conversation) else {
+                DispatchQueue.main.async { self.reading = false }
+                return
             }
             let blocks = index.blocks, signature = index.signature
             let limits = index.limits.filter { ($0.reset ?? .distantFuture) > Date() }

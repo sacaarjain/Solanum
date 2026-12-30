@@ -322,7 +322,7 @@ enum Projects {
             let (p, w) = (found.project, found.worker)
             // Stopped on a question: the Lead's told what it asks, to answer (answer_worker) or take to the user.
             let t = pane.terminal
-            let q = ChatLog.question((0..<t.rows).map { t.screen[$0].text() })
+            let q = ChatLog.agentQuestion((0..<t.rows).map { t.screen[$0].text() }, kind: pane.agent?.kind)
             let text: [String]
             if let q { text = q.text } else {
                 text = (max(0, t.cursorY - 8)...min(t.rows - 1, t.cursorY + 2)).map { t.screen[$0].text().trimmingCharacters(in: .whitespaces) }

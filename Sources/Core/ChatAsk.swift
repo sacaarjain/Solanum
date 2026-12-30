@@ -178,7 +178,7 @@ enum ChatAsk {
     private static let numbered = try? NSRegularExpression(pattern: #"^([❯›●▶>]\s*)?(\d+)[.)]\s+\S"#)
 
     /// An option's number ("2" for "❯ 2. Yes"), or nil for another line.
-    private static func optionNumber(_ line: String) -> String? {
+    static func optionNumber(_ line: String) -> String? {
         guard let m = numbered?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)), let r = Range(m.range(at: 2), in: line) else { return nil }
         return String(line[r])
     }

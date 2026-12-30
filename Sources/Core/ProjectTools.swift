@@ -446,7 +446,7 @@ enum ProjectTools {
         let a = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = a.lowercased()
         let n = a.hasSuffix(".") ? String(a.dropLast()) : a
-        if let i = Int(n), options.indices.contains(i - 1) { return (i - 1, nil) }
+        if let i = Int(n), i > 0, options.indices.contains(i - 1) { return (i - 1, nil) }
         let labels = options.map { $0.label.lowercased() }
         if let i = labels.firstIndex(of: lower) { return (i, nil) }
         if !lower.isEmpty {

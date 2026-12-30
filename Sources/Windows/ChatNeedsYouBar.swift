@@ -126,7 +126,7 @@ extension ChatController {
         stoppedRead = stoppedRead.filter { read in waiting.contains { $0.name == read.key } }
         return waiting.map { w in
             if let r = stoppedRead[w.name], Date().timeIntervalSince(r.at) < 1 { return .init(name: w.name, text: r.text) }
-            let lines = w.pane.flatMap { q in ChatLog.question((0..<q.terminal.rows).map { q.terminal.screen[$0].text() })?.text } ?? w.askedAbout
+            let lines = w.pane.flatMap { q in ChatLog.agentQuestion((0..<q.terminal.rows).map { q.terminal.screen[$0].text() }, kind: q.agent?.kind)?.text } ?? w.askedAbout
             let text = AgentRailStatus.asks(lines) ?? "Waiting for an answer in its tab"
             stoppedRead[w.name] = (text, Date())
             return .init(name: w.name, text: text)

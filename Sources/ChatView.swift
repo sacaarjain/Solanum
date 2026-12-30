@@ -82,7 +82,7 @@ final class ChatController {
             // itself, as Solanum starts, when Claude Code's screen isn't a box being written in).
             if chat != was, !chat { self.carryDraft(toChat: false) }
             self.show(chat)
-            if chat != was, chat { self.carryDraft(toChat: true) }
+            if chat != was, chat, !self.resumeCodexInput() { self.carryDraft(toChat: true) }
         }
         termHeader.chat = view
         termHeader.isHidden = true
@@ -149,6 +149,7 @@ final class ChatController {
 
     func show(_ on: Bool) {
         guard let pane else { return }
+        if !on { resumingInput = nil; submitWhenReady = nil; pickingModel = false }
         shown = on
         toggle.chat = on
         view.isHidden = !on
@@ -298,6 +299,12 @@ final class ChatController {
 
     /// Another session's transcript: read from its start, with nothing kept of the last one's.
     private func startOver(_ pane: TerminalView, keepingSent: Bool = false) {
+        if isCodex {
+            model = nil
+            codexModel = nil
+            usage = nil
+            view.bar.needsDisplay = true
+        }
         offset = 0
         log = ChatLog(isWorker: pane.tab?.worker != nil, questionsSince: Self.closedQuestions.since)
         workersReader = ChatWorkerReader()
@@ -325,10 +332,12 @@ final class ChatController {
         guard let pane, pane.terminal.bracketedPaste else { return false }
         pane.updateAgent()
         if pane.agent?.status == .waiting {
-            guard submit else { return false }
+            guard !isCodex, submit else { return false }
             closeQuestion { [weak self] in _ = self?.send(parts: parts, submit: submit) }
             return true
         }
+        if isCodex, !canPasteCodexDraft(pane) { return false }
+        sentAsAnswer = false
         var at = 0.0
         for p in parts {
             switch p {
@@ -347,15 +356,41 @@ final class ChatController {
     }
 
     /// A message's pieces and its Return, on their way: Esc before the Return takes it all back (see interrupt).
-    private var sending: [DispatchWorkItem] = []
+    private var sending: [UUID: DispatchWorkItem] = [:]
     private(set) var returnPending = false
+    private var pendingCommand: String?
+    private var pendingPID: pid_t?
+
+    private func finishSend() {
+        sending.removeAll()
+        returnPending = false
+        pendingCommand = nil
+        pendingPID = nil
+    }
 
     /// A message still on its way (its Return not pressed yet) stops there, and comes back to edit. Whether one was.
     func takeBackUnsent() -> Bool {
-        guard returnPending, let d = lastSent, let pane else { return false }
-        sending.forEach { $0.cancel() }
-        sending = []
-        returnPending = false
+        guard returnPending, let pane else { return false }
+        let command = pendingCommand
+        let pid = pendingPID
+        sending.values.forEach { $0.cancel() }
+        finishSend()
+        // A slash command never enters the message history. Esc must
+        // cancel its own Return, even on the first command of a session.
+        if isCodex {
+            guard let pid, pane.pty?.foregroundPID == pid, pane.pty?.foregroundAgent == .codex,
+                  pane.terminal.bracketedPaste, pane.terminal.codexTranscriptMode == nil,
+                  !CodexScreen.blocksSubmission(pane.terminal.screen.map { $0.text() }) else { return true }
+        }
+        if let command {
+            pickingModel = false
+            pane.send("\u{15}")
+            menuCommand = nil
+            view.suggestions.loading = nil
+            if view.input.string.isEmpty && images.isEmpty { receive(command) }
+            return true
+        }
+        guard let d = lastSent else { return true }
         let lines = d.text.split(separator: "\n", omittingEmptySubsequences: false).count
         pane.send(String(repeating: "\u{15}", count: lines * 2 + 2))
         giveBack(d)
@@ -363,16 +398,35 @@ final class ChatController {
     }
 
     private func later(_ delay: TimeInterval, _ work: @escaping () -> Void) {
-        let item = DispatchWorkItem(block: work)
-        sending.append(item)
+        let codex = isCodex
+        let pid = pane?.pty?.foregroundPID
+        let id = UUID()
+        let item = DispatchWorkItem { [weak self] in
+            // Draft-only transfers have no Return to release the queued pieces.
+            self?.sending[id] = nil
+            if codex {
+                guard let pane = self?.pane, let pid, pane.pty?.foregroundPID == pid,
+                      pane.pty?.foregroundAgent == .codex, pane.terminal.bracketedPaste,
+                      pane.terminal.codexTranscriptMode == nil,
+                      !CodexScreen.blocksSubmission(pane.terminal.screen.map { $0.text() }) else {
+                    self?.sending.values.forEach { $0.cancel() }
+                    self?.finishSend()
+                    self?.refreshSoon()
+                    return
+                }
+            }
+            work()
+        }
+        sending[id] = item
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
-    private func pressReturn(after delay: TimeInterval) {
+    private func pressReturn(after delay: TimeInterval, command: String? = nil) {
         returnPending = true
+        pendingCommand = command
+        pendingPID = pane?.pty?.foregroundPID
         later(delay) { [weak self] in
-            self?.returnPending = false
-            self?.sending = []
+            self?.finishSend()
             self?.pane?.send("\r")
         }
     }
@@ -411,8 +465,8 @@ final class ChatController {
             // What's typed answers Claude's question when it can: an option by its number or words, or your own words
             // where it takes them ("Type something else", "tell Claude what to do differently").
             if let picked = ProjectTools.pick(typed, from: q.options.map { ($0.key, $0.label) }) {
+                guard answer(q.options[picked.index].key, expected: q) else { return false }
                 sentAsAnswer = true
-                answer(q.options[picked.index].key)
                 if let words = picked.typeIn {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak pane] in
                         guard let pane else { return }
@@ -425,14 +479,16 @@ final class ChatController {
             }
         }
         if pane.agent?.status == .waiting {
+            guard !isCodex else { return false }
             // A menu with nothing to type into (/model): it's closed, and this goes as a message.
             closeQuestion { [weak self] in _ = self?.send(typed, as: message) }
             return true
         }
+        if isCodex, !canPasteCodexDraft(pane) { return false }
         let text = message ?? typed
         if text.hasPrefix("/"), !text.contains("\n") {
             pane.send(text)
-            pressReturn(after: 0.25)
+            pressReturn(after: 0.25, command: text)
             return true
         }
         pane.sendPaste(text)
@@ -440,16 +496,186 @@ final class ChatController {
         return true
     }
 
+    // A selection can sit on top of a scrolled transcript. Leave each
+    // layer once, waiting for Codex to redraw before deciding what is next.
+    private var resumingInput: UUID?
+    private var submitWhenReady: (() -> Void)?
+
+    // The pill uses Codex's live options so the list follows this account,
+    // provider, and CLI version. Never send a model name as chat text.
+    private(set) var pickingModel = false
+
+    func openModelPicker(at rect: NSRect) {
+        guard let pane, !pickingModel, resumingInput == nil,
+              let pid = pane.pty?.foregroundPID, pane.pty?.foregroundAgent == .codex else { return }
+        let rows = pane.terminal.screen.map { $0.text() }
+        if CodexScreen.modelStep(rows, question: CodexScreen.question(rows)) == nil {
+            guard !CodexScreen.blocksSubmission(rows), send("/model") else { return NSSound.beep() }
+        }
+        pickingModel = true
+        showModelOptions(at: rect, pid: pid)
+    }
+
+    private func showModelOptions(at rect: NSRect, pid: pid_t, after old: ChatAsk.Question? = nil, tries: Int = 0) {
+        guard pickingModel else { return }
+        guard shown, isCodex, let pane, pane.pty?.foregroundPID == pid, pane.pty?.foregroundAgent == .codex else {
+            pickingModel = false
+            return
+        }
+        let rows = pane.terminal.screen.map { $0.text() }
+        guard let q = CodexScreen.question(rows), q != old, let step = CodexScreen.modelStep(rows, question: q) else {
+            if tries >= 30 || (old != nil && pane.terminal.codexChatInput == .ready) {
+                pickingModel = false
+                readMode(pane)
+                refreshSoon()
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                self?.showModelOptions(at: rect, pid: pid, after: old, tries: tries + 1)
+            }
+            return
+        }
+        let choose: (String) -> Void = { [weak self, weak pane] keys in
+            guard let self, let pane else { return }
+            guard self.pickingModel, self.shown, pane.pty?.foregroundPID == pid, pane.pty?.foregroundAgent == .codex,
+                  CodexScreen.question(pane.terminal.screen.map { $0.text() }) == q else {
+                self.pickingModel = false
+                self.refreshSoon()
+                return
+            }
+            pane.send(keys)
+            self.showModelOptions(at: rect, pid: pid, after: q)
+        }
+        var items: [DropdownItem] = [.header(step == .model ? "Model" : step == .advanced ? "Advanced reasoning · higher usage" : q.title)]
+        let selected = q.options.firstIndex(where: { $0.selected }) ?? 0
+        for (i, o) in q.options.enumerated() {
+            let title = o.label.replacingOccurrences(of: " (current)", with: "")
+            let keys = String(repeating: i < selected ? "\u{1b}[A" : "\u{1b}[B", count: abs(i - selected)) + "\r"
+            items.append(.item(title, checked: o.label.contains("(current)"), detail: o.detail) { choose(keys) })
+        }
+        if step != .model {
+            items.append(.item("Back", symbol: "chevron.left") { choose("\u{1b}") })
+        } else {
+            if rows.contains("↑") { items.append(.item("Previous models", symbol: "arrow.up") { choose(String(repeating: "\u{1b}[A", count: selected + 1)) }) }
+            if rows.contains("↓") { items.append(.item("More models", symbol: "arrow.down") { choose(String(repeating: "\u{1b}[B", count: q.options.count - selected)) }) }
+        }
+        ThemedDropdown.show(items, under: view.bar, rect: rect, minWidth: 260, searchable: false, onCancel: { [weak self] in
+            guard let self else { return }
+            self.pickingModel = false
+            if pane.pty?.foregroundPID == pid { _ = self.resumeCodexInput() }
+        })
+    }
+
+    func cancelDeferredSubmit() { submitWhenReady = nil }
+
+    func resumeCodexInput(submit: Bool = false) -> Bool {
+        guard shown, isCodex, let pane, let pid = pane.pty?.foregroundPID,
+              pane.pty?.foregroundAgent == .codex, pane.terminal.bracketedPaste else { return false }
+        let t = pane.terminal
+        let rows = t.screen.map { $0.text() }
+        let picker = CodexScreen.modelStep(rows, question: CodexScreen.question(rows))
+        guard resumingInput != nil || t.codexTranscriptMode != nil && t.usingAlt || picker != nil else { return false }
+        pickingModel = false
+        if submit {
+            let text = view.input.string, paths = images
+            submitWhenReady = { [weak self] in
+                guard let self, self.view.input.string == text, self.images == paths else { return }
+                self.view.submit()
+            }
+        }
+        guard resumingInput == nil else { return true }
+        let id = UUID()
+        resumingInput = id
+        var lastLevel = CodexScreen.ModelStep.advanced.rawValue + 1
+        func step(_ previous: CodexScreen.TranscriptMode?, _ retries: Int) {
+            guard resumingInput == id else { return }
+            guard shown, isCodex, pane.pty?.foregroundPID == pid, pane.pty?.foregroundAgent == .codex,
+                  t.bracketedPaste else {
+                resumingInput = nil
+                submitWhenReady = nil
+                return
+            }
+            let state = t.codexChatInput
+            let current = t.screen.map { $0.text() }
+            if picker != nil, retries > 0, let level = CodexScreen.modelStep(current, question: CodexScreen.question(current)) {
+                if level.rawValue < lastLevel {
+                    lastLevel = level.rawValue
+                    pane.send("\u{1b}")
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { step(previous, retries - 1) }
+                return
+            }
+            if state == .ready || state == .draft || retries == 0 || CodexScreen.blocksSubmission(current) {
+                let send = submitWhenReady
+                resumingInput = nil
+                submitWhenReady = nil
+                if state == .ready {
+                    if picker != nil { pane.updateAgent(); view.refreshQuestion(pane) }
+                    send?()
+                } else if send != nil { _ = canPasteCodexDraft(pane) }
+                else if state == .draft { carryDraft(toChat: true) }
+                return
+            }
+            var last = previous
+            if case .transcript(let mode) = state, previous == nil || previous == .copying && mode == .latest {
+                pane.send("\u{1b}")
+                last = mode
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { step(last, retries - 1) }
+        }
+        step(nil, 20)
+        return true
+    }
+
+    // Don't append to a draft left in Terminal (an attachment or folded
+    // paste), or deliver Return to a page, transcript selection or menu.
+    private func canPasteCodexDraft(_ pane: TerminalView) -> Bool {
+        let t = pane.terminal
+        guard !returnPending, pane.agent?.kind == .codex else { return false }
+        let state = t.codexChatInput
+        guard state == .ready else {
+            if let tab = pane.tab {
+                pane.showCornerNotice(title: "Codex is using the terminal", symbol: ("terminal", Config.shared.theme.accent),
+                                      lines: [state == .draft ? "Finish the existing draft in Terminal." : "Check the open screen in Terminal.",
+                                              "Your message is still in Chat."],
+                                      in: tab, button: ("Terminal", { [weak self] in self?.showTerminal() }), lifetime: 6)
+            }
+            return false
+        }
+        return true
+    }
+
     /// An option of the question on screen, pressed in the terminal: its number, or for a menu without numbers, the
     /// arrow keys to it and Return.
-    func answer(_ key: String) {
-        guard let pane else { return }
+    @discardableResult
+    func answer(_ key: String, expected: ChatAsk.Question? = nil) -> Bool {
+        guard let pane else { return false }
+        if isCodex {
+            // A card can outlive its terminal menu by a redraw. Never apply
+            // the old option number to a different question.
+            guard let shown = expected ?? view.canvas.question, view.canvas.answering == nil,
+                  pane.pty?.foregroundAgent == .codex,
+                  CodexScreen.question(pane.terminal.screen.map { $0.text() }) == shown else {
+                refreshSoon()
+                return false
+            }
+        }
         view.canvas.answered(key)
         let parts = key.split(separator: ":")
-        guard parts.count == 3, parts[0] == "nav", let from = Int(parts[1]), let to = Int(parts[2]) else { return pane.send(key) }
+        guard parts.count == 3, parts[0] == "nav", let from = Int(parts[1]), let to = Int(parts[2]) else { pane.send(key); refreshSoon(); return true }
         let arrow = to > from ? "\u{1b}[B" : "\u{1b}[A"
+        let menu = isCodex ? (expected ?? view.canvas.question) : nil
+        let pid = pane.pty?.foregroundPID
         pane.send(String(repeating: arrow, count: abs(to - from)))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak pane] in pane?.send("\r") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak pane] in
+            guard let pane else { return }
+            if let menu {
+                guard let pid, pane.pty?.foregroundPID == pid, pane.pty?.foregroundAgent == .codex,
+                      CodexScreen.canConfirm(menu, at: to, rows: pane.terminal.screen.map { $0.text() }) else { return }
+            }
+            pane.send("\r")
+        }
+        return true
     }
 
     /// The last thing sent answered the question on screen (it isn't a message of its own).
@@ -552,15 +778,15 @@ final class ChatController {
             guard view.input.string.isEmpty else { return }
             guard let text = agentBox, !text.hasPrefix("Press up to edit queued"), !text.hasPrefix("Try \"") else { return }
             // (Codex doesn't say where the pictures in its box are: that's left to send from there.)
-            if isCodex, text.contains("[Image #") { return }
+            if isCodex, CodexScreen.hasAttachment(text) { return }
             restoreImages(claudePictures(in: text))
             view.input.string = text
             view.textDidChange(Notification(name: NSText.didChangeNotification))
-            pane.send(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
+            pane.send(isCodex ? CodexScreen.clearDraft(text) : String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
         } else {
             let parts = view.draftParts()
-            guard !parts.isEmpty else { return }
-            _ = send(parts: parts, submit: false)
+            guard !parts.isEmpty, !isCodex || agentBox == nil,
+                  send(parts: parts, submit: false) else { return }
             images = []
             view.input.string = ""
             view.textDidChange(Notification(name: NSText.didChangeNotification))
@@ -570,8 +796,8 @@ final class ChatController {
     /// What's typed in the agent's own box, from its screen; nil when it's empty.
     var agentBox: String? {
         guard let t = pane?.terminal else { return nil }
-        let rows = (0..<t.rows).map { t.screen[$0].text() }
-        return isCodex ? CodexScreen.promptBox(rows, cursorRow: t.cursorY) : ChatLog.promptBox(rows, cursorRow: t.cursorY)
+        if isCodex { return t.codexDraftText }
+        return ChatLog.promptBox(t.screen.map { $0.text() }, cursorRow: t.cursorY)
     }
 
     func showTerminal() {
@@ -600,6 +826,7 @@ final class ChatController {
 
     var modelLabel: String {
         if let p = pickedModel { return p }
+        if isCodex, let m = codexModel { return m }
         if isAgy, let m = agyModel { return m }
         return model.map(ChatLog.modelName) ?? "Model"
     }
@@ -629,9 +856,17 @@ final class ChatController {
         _ = pane
     }
 
+    private var codexModel: String?
     func readMode(_ pane: TerminalView) {
-        // (Codex's figures are in its records, and its line's the user's to arrange.)
-        guard !isCodex else { return }
+        if isCodex {
+            let t = pane.terminal
+            if let input = t.codexInputRows(), input.upperBound + 2 <= t.lastAbs {
+                let footer = ((input.upperBound + 2)...t.lastAbs).compactMap { t.line(abs: $0)?.text() }
+                let name = CodexScreen.modelLabel(footer)
+                if name != codexModel { codexModel = name; view.bar.needsDisplay = true }
+            }
+            return
+        }
         if isAgy {
             // Its mode and model, in its footer.
             let t = pane.terminal
@@ -1523,9 +1758,13 @@ final class ChatView: NSView, NSTextViewDelegate {
             setQueued(AgyScreen.queued(rows))
         } else if codex {
             let t = pane.terminal, rows = (0..<t.rows).map { t.screen[$0].text() }
-            if let q = CodexScreen.question(rows) {
+            if controller?.pickingModel == true {
+                // The live picker is anchored to the model button.
+            } else if let q = CodexScreen.question(rows) {
                 question = q
-            } else if status == .waiting || status != .working && !CodexScreen.hasPrompt(rows, cursorRow: t.cursorY) && controller?.menuCommand != nil {
+            } else if let page = CodexScreen.page(rows) {
+                question = page
+            } else if status == .waiting || status != .working && t.codexInputRows() == nil && controller?.menuCommand != nil {
                 // A page of its own, or a menu that can't be read: to see to in the terminal.
                 question = ChatAsk.Question(kind: .other, title: "", options: [])
             }
@@ -1636,6 +1875,7 @@ final class ChatView: NSView, NSTextViewDelegate {
             needsLayout = true
             return
         }
+        if controller?.resumeCodexInput(submit: true) == true { return }
         // The pictures, each pasted on its own where its "[Image #N]" is (those without one first), the text around them.
         var parts: [ChatController.Part] = []
         if !images.isEmpty {
@@ -1759,6 +1999,30 @@ final class ChatInputView: NSTextView {
 
     override func keyDown(with e: NSEvent) {
         let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if e.keyCode == 53, mods.isEmpty, !hasMarkedText(), let chat, chat.preview.isHidden,
+           let c = chat.controller, c.isCodex {
+            c.cancelDeferredSubmit()
+            if c.takeBackUnsent() { return }
+        }
+        // A Codex choice card follows the terminal selection. Escape goes
+        // back one level, including from /status. It mustn't stop a task.
+        if let chat, let c = chat.controller, c.isCodex, let q = chat.canvas.question,
+           chat.preview.isHidden, !hasMarkedText(), mods.intersection([.shift, .command, .option, .control]).isEmpty {
+            if e.keyCode == 53 { return c.menuKey("\u{1b}") }
+            if string.isEmpty, q.kind == .choice, !q.options.isEmpty,
+               [36, 76, 125, 126].contains(e.keyCode) {
+                guard let pane = c.pane, chat.canvas.answering == nil,
+                      let live = CodexScreen.question(pane.terminal.screen.map { $0.text() }),
+                      live.kind == .choice, live.title == q.title, live.options.map(\.label) == q.options.map(\.label)
+                else { return c.refreshSoon() }
+                switch e.keyCode {
+                case 126: return c.menuKey("\u{1b}[A")
+                case 125: return c.menuKey("\u{1b}[B")
+                case 36, 76: return c.menuKey("\r")
+                default: break
+                }
+            }
+        }
         // Claude Code's menu showing: its keys go to it (Esc whatever's typed; the rest with nothing typed).
         if mods.intersection([.shift, .command, .option, .control]).isEmpty, chat?.suggestions.screenMenu != nil, let c = chat?.controller {
             let empty = string.isEmpty
@@ -1779,7 +2043,8 @@ final class ChatInputView: NSTextView {
         if mods.intersection([.shift, .command, .option, .control]).isEmpty, string.isEmpty, let c = chat?.controller,
            let key = e.charactersIgnoringModifiers, key.count == 1, Int(key) != nil,
            chat?.canvas.question?.options.contains(where: { $0.key == key }) == true, chat?.canvas.answering == nil {
-            return c.answer(key)
+            c.answer(key)
+            return
         }
         if mods.intersection([.shift, .command, .option, .control]).isEmpty, chat?.suggestionKey(e) == true { return }
         if e.keyCode == 126 || e.keyCode == 125, mods.intersection([.shift, .command, .option, .control]).isEmpty,
@@ -3847,7 +4112,7 @@ final class ChatCanvas: PageCanvas {
             if q.options.isEmpty {
                 // Nothing to press here: the way to answer, as a button.
                 if draw {
-                    button("Answer in the Terminal", id: "terminal", x: x + 20, y: y, height: 30, symbol: "terminal", style: .primary) { [weak c] in c?.showTerminal() }
+                    button(c?.isCodex == true ? "Open Terminal" : "Answer in the Terminal", id: "terminal", x: x + 20, y: y, height: 30, symbol: "terminal", style: .primary) { [weak c] in c?.showTerminal() }
                 }
                 return y + 30 + 16 - top
             }
@@ -3862,7 +4127,7 @@ final class ChatCanvas: PageCanvas {
                         bx = x + 20
                         y += 36
                     }
-                    if draw { button(short, id: "answer." + o.key, x: bx, y: y, height: 30, style: i == 0 ? .primary : .secondary) { [weak c] in c?.answer(o.key) } }
+                    if draw { button(short, id: "answer." + o.key, x: bx, y: y, height: 30, style: i == 0 ? .primary : .secondary) { [weak c] in c?.answer(o.key, expected: q) } }
                     bx += bw + 8
                 }
                 y += 42
@@ -3876,8 +4141,10 @@ final class ChatCanvas: PageCanvas {
                     let dh = detail.map { attributedHeight($0, width: inner - lx - 12) + 2 } ?? 0
                     let br = NSRect(x: x + 20, y: y, width: inner, height: 32 + dh)
                     if draw {
-                        fill(br, th.foreground.withAlphaComponent(hover == id ? 0.14 : 0.07), radius: 7)
-                        stroke(br, th.foreground.withAlphaComponent(0.1), radius: 7)
+                        let selected = c?.isCodex == true && o.selected
+                        let color = selected ? th.accent : th.foreground
+                        fill(br, color.withAlphaComponent(selected ? 0.20 : hover == id ? 0.14 : 0.07), radius: 7)
+                        stroke(br, color.withAlphaComponent(selected ? 0.7 : 0.1), radius: 7)
                         if !shown.isEmpty {
                             let nr = NSRect(x: br.minX + 8, y: br.minY + 7, width: 18, height: 18)
                             fill(nr, th.foreground.withAlphaComponent(0.08), radius: 5)
@@ -3885,7 +4152,7 @@ final class ChatCanvas: PageCanvas {
                         }
                         text(o.label, q.kind == .choice ? Self.boldFont.withSize(13.5) : Self.bodyFont, th.foreground, x: br.minX + lx, y: br.minY + 7, width: br.width - lx - 12)
                         if let detail { drawAttributed(detail, x: br.minX + lx, y: br.minY + 27, width: inner - lx - 12) }
-                        hit(br, id) { [weak c] in c?.answer(o.key) }
+                        hit(br, id) { [weak c] in c?.answer(o.key, expected: q) }
                     }
                     y += br.height + 6
                 }
@@ -3894,7 +4161,7 @@ final class ChatCanvas: PageCanvas {
             // The other ways to answer: a number, words of your own where it takes them, the terminal.
             let numbers = q.options.allSatisfy { Int($0.key) != nil } && q.options.count > 1 ? "Press 1–\(q.options.count), " : ""
             let words = q.takesWords ? "type your own answer below, " : ""
-            var lead = numbers + words + "or "
+            var lead = c?.isCodex == true && q.kind == .choice ? "↑ ↓ move · Return choose · Esc back · " : numbers + words + "or "
             lead = lead.prefix(1).uppercased() + lead.dropFirst()
             let link = "answer in the terminal"
             if draw {
@@ -4837,6 +5104,7 @@ final class ChatInputBar: PageCanvas {
     override func tip(for id: String) -> String? {
         switch id {
         case "attach": return "Add a picture or files: from the clipboard, or from Finder"
+        case "model" where chat?.controller?.isCodex == true: return "Choose a model and reasoning level"
         case "model": return "The model: picking one types /model in \(chat?.controller?.agent.name ?? "Claude Code")"
         case "mode": return "Claude Code's permission mode (⇧⇥ in the terminal)"
         case "send": return "Send (⏎; ⇧⏎ for a new line)"
@@ -4985,8 +5253,9 @@ final class ChatInputBar: PageCanvas {
 
     private func modelMenu(at r: NSRect) {
         guard let c = chat?.controller else { return }
+        if c.isCodex { return c.openModelPicker(at: r) }
         let menu = NSMenu()
-        if c.isCodex || c.isAgy {
+        if c.isAgy {
             // Its own menu of them, as a card.
             menu.addItem(ActionMenuItem("Choose a model… (/model)") { if c.send("/model") { c.watchForMenu(command: "/model") } else { NSSound.beep() } })
             return ThemedDropdown.show(menu, under: self, rect: r, minWidth: 190)

@@ -27,10 +27,19 @@ extension ChatController {
         // (Just after a message is sent counts as working: Claude Code has it, and may not show so yet.)
         let justSent = lastSent.map { Date().timeIntervalSince($0.at) < 3 } ?? false
         guard status == .working || status == .waiting || justSent else { return }
+        // Codex accepts the next turn immediately. A delayed second Esc
+        // would interrupt that turn, and reclaiming its box could erase it.
+        if isCodex {
+            guard pane.pty?.foregroundAgent == .codex else { return }
+            lastSent = nil
+            view.stopped()
+            pane.send("\u{1b}")
+            refreshSoon()
+            return
+        }
         var s = ChatStopping()
         // (While it asks something, ↑ would move in its menu: what's queued then goes when the question does, and is stopped too.)
-        // (Codex can't give its back: they go in, and it's stopped again.)
-        if status == .working, !isCodex, let back = bringBackQueue() { (s.held, s.box) = back }
+        if status == .working, let back = bringBackQueue() { (s.held, s.box) = back }
         stopping = s
         view.stopped()
         // Once what was queued has left Claude Code's box (see bringBackQueue).
@@ -139,7 +148,7 @@ extension ChatController {
     private func clearClaudesBox() {
         guard let pane, pane.agent?.status != .waiting else { return }
         guard let text = agentBox else { return }
-        pane.send(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
+        pane.send(isCodex ? CodexScreen.clearDraft(text) : String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
     }
 
     /// ↑ in an empty box while messages wait in the queue, or Edit under them: they come back to edit, as ↑ in Claude Code's
@@ -178,6 +187,7 @@ extension ChatController {
             if let d = recent, !isCodex, !view.canvas.items.suffix(12).contains(where: { if case .user(let t) = $0.kind { return ChatLog.sameMessage(t, d.text) } else { return false } }) { back(d.text, d.pictures) }
             return
         }
+        if isCodex, CodexScreen.hasAttachment(text) { return }
         if let d = recent, text.contains("[Pasted text #") || ChatLog.sameMessage(text, d.text) {
             view.canvas.takenBack(d.text)
             back(d.text, d.pictures)

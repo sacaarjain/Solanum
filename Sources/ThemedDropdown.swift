@@ -120,11 +120,11 @@ final class ThemedDropdown: NSView, NSTextFieldDelegate, WindowOverlay {
     /// and what a click does, after closing). `source`: makes the rows again after a right-click on one.
     static func show(_ items: [DropdownItem], under anchor: NSView, rect: NSRect? = nil, minWidth: CGFloat = 200, placeholder: String = "Filter",
                      searchable: Bool = true, prefix: String? = nil, extra: ((String) -> [DropdownItem])? = nil,
-                     leftOf: Bool = false, footer: (title: String, action: () -> Void)? = nil, source: (() -> [DropdownItem])? = nil) {
+                     leftOf: Bool = false, onCancel: (() -> Void)? = nil, footer: (title: String, action: () -> Void)? = nil, source: (() -> [DropdownItem])? = nil) {
         if let a = anchor as? DropdownAnchor, !a.dropdownWanted { return }
-        devLastItems = items
         // A view in the window, not a menu with its own event loop, so headless runs show it too (and print it).
         if Headless.active {
+            devLastItems = items
             FileHandle.standardError.write("dropdown: \(items.map { $0.kind == .separator ? "---" : ($0.checked ? "✓ " : "") + $0.title })\n".data(using: .utf8)!)
         }
         current?.dismiss()
@@ -133,6 +133,7 @@ final class ThemedDropdown: NSView, NSTextFieldDelegate, WindowOverlay {
         let d = ThemedDropdown(items, searchable: searchable, placeholder: placeholder, previous: window.firstResponder)
         d.frame = content.bounds
         d.autoresizingMask = [.width, .height]
+        d.onCancel = onCancel
         d.prefix = prefix
         d.extra = extra
         d.source = source
@@ -372,6 +373,7 @@ final class ThemedDropdown: NSView, NSTextFieldDelegate, WindowOverlay {
             controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
             return
         }
+        onCancel = nil
         let action = option ? item.optionAction ?? item.action : item.action
         dismiss()
         action?()
@@ -381,8 +383,11 @@ final class ThemedDropdown: NSView, NSTextFieldDelegate, WindowOverlay {
 
     /// Called once, as it closes.
     var onClose: (() -> Void)?
+    private var onCancel: (() -> Void)?
 
     func dismiss() {
+        onCancel?()
+        onCancel = nil
         onClose?()
         onClose = nil
         if let m = flagsMonitor { NSEvent.removeMonitor(m); flagsMonitor = nil }

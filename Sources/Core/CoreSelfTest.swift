@@ -85,6 +85,32 @@ enum CoreSelfTest {
             check("Codex composer includes padding and excludes status", bands.count == 1 && bands[0].first == 1 && bands[0].last == 4, "\(bands)")
         }
         do {
+            let (history, _) = make(80, 8)
+            feed(history, "\u{1b}[?1049h\u{1b}[?1003h\u{1b}[?1006h\u{1b}[H› 1. one\r\n  2. two\r\n• reply\r\n› draft")
+            for (hint, mode) in [("enter/esc latest · ? for shortcuts", CodexScreen.TranscriptMode.latest),
+                                 ("⌃c copy · enter copy & follow · esc clear", .copying),
+                                 ("Browsing transcript · ↑↓/jk scroll · ↵ rewind · esc back", .browsing)] {
+                feed(history, "\u{1b}[8;1H\u{1b}[K  \(hint)\u{1b}[4;8H")
+                let rows = history.screen.map { $0.text() }
+                check("Codex transcript controls: \(hint)", history.codexTranscriptMode == mode && history.codexChatInput == .transcript(mode) && history.codexMenuRow() == nil
+                      && history.agentScreenStatus() == .done && CodexScreen.question(rows) == nil
+                      && CodexScreen.promptBox(rows, cursorRow: 3) == (mode == .latest ? "draft" : nil))
+            }
+            feed(history, "\u{1b}[8;1H\u{1b}[K  enter select · esc back")
+            check("Codex real menu after transcript controls", history.codexTranscriptMode == nil && history.agentScreenStatus() == .waiting)
+        }
+        do {
+            let (edit, _) = make(40, 10)
+            let shade = "\u{1b}[48;2;48;48;48m", fill = "\u{1b}[K", plain = "\u{1b}[0m"
+            feed(edit, "\(shade)› earlier \u{1b}[7mword\u{1b}[27m\(fill)\(plain)\r\n\r\n")
+            feed(edit, "\(shade)\(fill)\r\n› \u{1b}[7mreview [Image #1]\u{1b}[27m\(fill)\r\n  \u{1b}[7mand update it\u{1b}[27m\(fill)\r\n\(fill)\(plain)\r\n")
+            let bands = edit.promptBands(from: 0, through: 9, codex: true)
+            check("Codex edit highlights the whole wrapped prompt and preserves inline reverse video",
+                  bands.map { $0.selectedForEdit(edit.line(abs:)) } == [false, true], "\(bands)")
+            feed(edit, "\u{1b}[4;3H\(shade)review [Image #1]\(plain)")
+            check("Codex edit highlight clears when the selection moves", !bands.contains { $0.selectedForEdit(edit.line(abs:)) })
+        }
+        do {
             let (t, _) = make(40, 14)
             feed(t, "\u{1b}]133;A\u{07}$ \u{1b}]133;B\u{07}codex\r\n\u{1b}]133;C\u{07}")
             let shade = "\u{1b}[48;2;48;48;48m", fill = "\u{1b}[K", plain = "\u{1b}[0m"
@@ -106,6 +132,54 @@ enum CoreSelfTest {
             feed(ruled, "\r\n› ")
             check("Left still works on a menu row", !ruled.atCodexPromptStart)
             feed(t, "\u{1b}[?1049l")
+            for selected in 0..<3 {
+                let (menu, _) = make(40, 14)
+                feed(menu, "\u{1b}]133;A\u{07}$ \u{1b}]133;B\u{07}codex\r\n\u{1b}]133;C\u{07}")
+                feed(menu, "\(shade)› 1. review\(fill)\r\n  2. commit\(fill)\(plain)\r\n• reply\r\n\(shade)  Task is still running\(fill)\r\n")
+                for (i, label) in ["Cancel task", "Run in background", "Exit"].enumerated() {
+                    let prefix = i == selected ? "\u{1b}[30;46m› " : "\(shade)  "
+                    feed(menu, "\(prefix)\(i + 1). \(label)\(fill)\(plain)\r\n")
+                }
+                check("Codex choice \(selected + 1) before the footer arrives", menu.codexMenuRow() == 5 + selected
+                      && menu.promptBands(from: 0, through: 13, codex: true).map(\.first) == [1])
+                feed(menu, "  enter select · esc back")
+                let found = PromptBands.find({ menu.line(abs: $0) }, from: 0, through: 13, codex: true)
+                check("Codex menu choice \(selected + 1) keeps its own highlight", found.map(\.first) == [1]
+                      && menu.isAgentPromptLine(1) && !menu.isAgentPromptLine(5 + selected), "\(found)")
+            }
+            for label in ["Plan", "1. A long choice"] {
+                let (menu, _) = make(40, 14)
+                feed(menu, "\u{1b}]133;A\u{07}$ \u{1b}]133;B\u{07}codex\r\n\u{1b}]133;C\u{07}")
+                feed(menu, "\(shade)› 1. real prompt\(fill)\(plain)\r\n  2. reply\r\n\(shade)\(fill)\r\n› \(label)\(fill)\r\n     details\(fill)\r\n\(fill)\(plain)\r\n\r\n")
+                feed(menu, "  2. Other\r\n  enter select ·\r\n  esc back\u{1b}[5;5H")
+                let bands = menu.promptBands(from: 0, through: 5, codex: true)
+                check("Codex clipped menu keeps its highlight: \(label)", bands.map(\.first) == [1]
+                      && menu.isAgentPromptLine(1) && !menu.isAgentPromptLine(4) && menu.agentScreenStatus() == .waiting, "\(bands)")
+                check("Codex padded choice isn't input: \(label)", menu.codexInputRows() == nil && menu.codexExtraPadding().isEmpty)
+            }
+            let (editor, _) = make(40, 10)
+            let rule = String(repeating: "─", count: 40)
+            for (top, bottom) in [(rule, rule), (shade + fill, fill + plain)] {
+                feed(editor, "\u{1b}[H\u{1b}[2J\(top)\r\n› first\(fill)\r\n  second\(fill)\r\n    third\(fill)\r\n\(bottom)\r\n  footer\u{1b}[3;4H")
+                check("Codex draft blocks an unrelated Chat paste", editor.codexChatInput == .draft)
+                check("Codex draft includes text after and below the cursor", editor.codexDraftText == "first\nsecond\n  third" && editor.codexInputRows() == 1...3)
+                feed(editor, "\u{1b}[?25l")
+                check("Codex hidden cursor leaves the draft alone", editor.codexDraftText == nil)
+                check("Codex Chat waits for a visible input", editor.codexChatInput == .unavailable)
+                feed(editor, "\u{1b}[?25h")
+                for hint in [CodexScreen.placeholder, "Try \"explain this code\""] {
+                    feed(editor, "\u{1b}[H\u{1b}[2J\(top)\r\n› \(hint)\(fill)\r\n\(bottom)\r\n  footer\u{1b}[2;3H")
+                    check("Codex Chat accepts an empty composer with a hint", editor.codexChatInput == .ready)
+                    feed(editor, "\u{1b}[2;10H")
+                    check("Codex Chat preserves typed hint text", editor.codexChatInput == .draft)
+                }
+            }
+            let (draft, _) = make(40, 8)
+            feed(draft, "reply\r\n\(shade)\(fill)\r\n› see below\(fill)\r\n  [Image #1] [Image #2]\(fill)\r\n\(fill)\(plain)\u{1b}[3;5H")
+            check("Codex draft keeps images below the visible first line",
+                  draft.codexInputRows().map { draft.imageNumbers(in: $0) } == Set([1, 2]))
+            feed(draft, "\u{1b}[4;3H\(shade)[Image #1]\(fill)\(plain)")
+            check("Codex draft releases deleted images", draft.codexInputRows().map { draft.imageNumbers(in: $0) } == Set([1]))
             let (spacing, _) = make(40, 14)
             feed(spacing, "\u{1b}]133;A\u{07}$ \u{1b}]133;B\u{07}codex\r\n\u{1b}]133;C\u{07}")
             for message in ["text", "[Image #1] photo"] {

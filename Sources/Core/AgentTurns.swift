@@ -30,17 +30,69 @@ extension Terminal {
 
     private static let promptGlyphs: Set<UInt32> = [0x276F, 0x21]  // ❯, ! (bash mode)
 
-    // Codex uses the same shaded marker for history and the editable prompt.
-    // Only the latter surrounds the cursor and has a blank row on each side.
+    var codexTranscriptMode: CodexScreen.TranscriptMode? {
+        for row in screen.reversed() where !row.isBlank {
+            let hint = row.text()
+            if !hint.trimmingCharacters(in: .whitespaces).isEmpty { return CodexScreen.TranscriptMode.read(hint) }
+        }
+        return nil
+    }
+
+    // Codex leaves the composer visible under selection and scroll controls.
+    // In those states Return acts on the transcript instead of submitting.
+    enum CodexChatInput: Equatable {
+        case ready, draft, transcript(CodexScreen.TranscriptMode), unavailable
+    }
+
+    var codexChatInput: CodexChatInput {
+        if usingAlt, let mode = codexTranscriptMode { return .transcript(mode) }
+        guard cursorVisible, codexInputRows() != nil,
+              !CodexScreen.blocksSubmission(screen.map { $0.text() }) else { return .unavailable }
+        return codexDraftText == nil ? .ready : .draft
+    }
+
+    func codexMenuRow() -> Int? {
+        PromptBands.codexMenuRow(in: screenTopAbs..<(lastAbs + 1), line: line(abs:))
+    }
+
+    // Depending on the terminal's color response, Codex draws either shaded
+    // padding or horizontal rules on each side of the composer.
     func codexInputRows() -> ClosedRange<Int>? {
-        guard let bg = line(abs: cursorAbs)?.cells.first?.bg, bg != 0 else { return nil }
+        guard let bg = line(abs: cursorAbs)?.cells.first?.bg else { return nil }
+        if bg == 0 {
+            guard cursorVisible, cursorAbs > screenTopAbs, cursorAbs < lastAbs else { return nil }
+            func rule(_ a: Int) -> Bool {
+                guard let cells = line(abs: a)?.cells, cells.first?.ch == 0x2500 else { return false }
+                return cells.prefix(min(20, cols)).allSatisfy { $0.ch == 0x2500 }
+            }
+            var first = cursorAbs
+            while first > screenTopAbs, line(abs: first)?.cells.first?.ch != 0x203A {
+                guard let ch = line(abs: first)?.cells.first?.ch, ImageTokens.isSpace(ch) else { return nil }
+                first -= 1
+            }
+            guard first > screenTopAbs, line(abs: first)?.cells.first?.ch == 0x203A, rule(first - 1),
+                  let foot = ((cursorAbs + 1)...lastAbs).first(where: rule) else { return nil }
+            return first...(foot - 1)
+        }
         var start = cursorAbs, end = cursorAbs
         while start > screenTopAbs, line(abs: start - 1)?.cells.first?.bg == bg { start -= 1 }
         guard start < cursorAbs, line(abs: start)?.text().isEmpty == true,
               line(abs: start + 1)?.cells.first?.ch == 0x203A else { return nil }
         while end < lastAbs, line(abs: end + 1)?.cells.first?.bg == bg { end += 1 }
-        guard end > cursorAbs, line(abs: end)?.text().isEmpty == true else { return nil }
+        guard end > cursorAbs, line(abs: end)?.text().isEmpty == true, codexMenuRow() != start + 1 else { return nil }
         return (start + 1)...(end - 1)
+    }
+
+    // Read the whole composer, including lines below a cursor moved back
+    // into the draft. A menu can leave earlier › prompts on the same screen.
+    var codexDraftText: String? {
+        guard cursorVisible, let rows = codexInputRows() else { return nil }
+        let lines = rows.compactMap { line(abs: $0)?.text(from: 2) }
+        let text = lines.joined(separator: "\n")
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if cursorAbs == rows.lowerBound, cursorX == 2,
+           text == CodexScreen.placeholder || (text.hasPrefix("Try \"") && text.hasSuffix("\"") && !text.contains("\n")) { return nil }
+        return text
     }
 
     // On the alternate screen the shell block's saved coordinates belong to
@@ -56,9 +108,10 @@ extension Terminal {
         let first = max(lower ?? firstAbs, usingAlt ? 0 : max(firstAbs, b.outputLine ?? b.promptLine))
         let limit = min(upper ?? lastAbs, codexInputRows().map { $0.lowerBound - 1 } ?? lastAbs)
         guard first < limit else { return [] }
+        let menu = codexMenuRow()
         var gaps: [ClosedRange<Int>] = []
         for a in first..<limit {
-            guard let marker = line(abs: a)?.cells.first, marker.ch == 0x203A, marker.bg != 0 else { continue }
+            guard a != menu, let marker = line(abs: a)?.cells.first, marker.ch == 0x203A, marker.bg != 0 else { continue }
             var foot = a
             while foot + 1 < limit, line(abs: foot + 1)?.cells.first?.bg == marker.bg { foot += 1 }
             guard foot > a, line(abs: foot)?.cells.allSatisfy({ ImageTokens.isSpace($0.ch) }) == true,
@@ -76,7 +129,7 @@ extension Terminal {
         guard c.bg != 0, next == 0 || next == 0x20 || next == 0xA0 else { return false }
         if c.ch == 0x203A {
             guard blockContaining(a)?.isAgentSession == true else { return false }
-            return a < screenTopAbs || a != codexInputRows()?.lowerBound
+            return a < screenTopAbs || (a != codexMenuRow() && a != codexInputRows()?.lowerBound)
         }
         guard !usingAlt else { return false }
         return Terminal.promptGlyphs.contains(c.ch)

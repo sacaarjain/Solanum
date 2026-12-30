@@ -172,6 +172,7 @@ final class TerminalView: NSView, TerminalDelegate {
     /// puts it.
     private(set) var scrollPixelShift: CGFloat = 0
     var scrollAccum: CGFloat = 0
+    var ignoreScrollMomentum = false
     var selection: Selection? {
         didSet {
             guard !followingInputBox else { return }
@@ -814,7 +815,14 @@ final class TerminalView: NSView, TerminalDelegate {
         if let kind, !exited {
             runningAgent = kind
             failedAgent = nil
-            next = AgentInfo(kind: kind, status: terminal.agentScreenStatus())
+            var status = terminal.agentScreenStatus()
+            // A locally opened settings picker isn't a request for input
+            // from the agent. Keep real approvals visible in the agent list.
+            if kind == .codex, status == .waiting {
+                let rows = terminal.screen.map { $0.text() }
+                if CodexScreen.modelStep(rows, question: CodexScreen.question(rows)) != nil { status = .done }
+            }
+            next = AgentInfo(kind: kind, status: status)
         } else if let f = failedAgent {
             if pty?.hasForegroundJob == true { failedAgent = nil } else { next = AgentInfo(kind: f, status: .failed) }
         }
@@ -920,15 +928,18 @@ final class TerminalView: NSView, TerminalDelegate {
             let d = stoppedAt.timeIntervalSince(since)
             // A question needs you however long it took to come; a finish is news only after a while.
             guard threshold > 0, d >= threshold || a.status == .waiting, !self.isWatched, let tab = self.tab else { return }
-            // Your latest prompt and the start of Claude's answer, from its transcript (read off the main thread: it
-            // can be long); else, over ssh or for another agent, the last prompt found on screen.
+            // Read the latest exchange off the main thread, falling back to
+            // the prompt on screen for agents without a local transcript.
             let onScreen = self.terminal.currentBlock.flatMap { self.terminal.agentTurns(in: $0).last }
                 .map { self.terminal.agentPromptText($0) }
             let session = a.kind == .claude && self.remote == nil ? self.pty?.foregroundPID.flatMap(ClaudeSessions.id(group:)) : nil
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                let exchange = session.flatMap(ClaudeSessions.lastExchange)
+            let codex = a.kind == .codex ? CodexSessions.conversation(of: self) : nil
+            let queue = codex == nil ? DispatchQueue.global(qos: .utility) : LineSnapshot.scanQueue
+            queue.async { [weak self] in
+                let exchange = codex.flatMap { self?.codexIndex.lastExchange($0) } ?? session.flatMap(ClaudeSessions.lastExchange)
                 DispatchQueue.main.async {
-                    guard let self, let tab = self.tab else { return }
+                    guard let self, let tab = self.tab, self.agent == a, !self.isWatched else { return }
+                    if let codex, CodexSessions.conversation(of: self)?.id != codex.id { return }
                     let th = Config.shared.theme
                     let prompt = (exchange?.prompt ?? onScreen).map { ClaudeTranscript.summary($0, limit: 80) }
                     let reply = exchange?.reply.map { ClaudeTranscript.summary($0) }
@@ -940,7 +951,7 @@ final class TerminalView: NSView, TerminalDelegate {
                         return
                     }
                     var lines = [Self.place(of: tab)]
-                    if let prompt, !prompt.isEmpty { lines.append("❯ " + prompt) }
+                    if let prompt, !prompt.isEmpty { lines.append((a.kind == .codex ? "› " : "❯ ") + prompt) }
                     if let reply, !reply.isEmpty { lines.append(reply) }
                     lines.append("Worked \(TerminalView.formatDuration(d))")
                     self.showCornerNotice(title: a.kind.name + (a.status == .done ? " finished" : " needs your input"),
@@ -1002,8 +1013,8 @@ final class TerminalView: NSView, TerminalDelegate {
         if agent.kind == .codex {
             if let conversation = CodexSessions.conversation(of: self) {
                 codexIndex.read(conversation) { [weak self] blocks, signature, limits in
-                    guard self?.agent?.kind == .codex else { return }
-                    self?.chat?.termHeader.codexLimits = limits
+                    guard let self, self.agent?.kind == .codex, CodexSessions.conversation(of: self)?.id == conversation.id else { return }
+                    self.chat?.termHeader.codexLimits = limits
                     scan(blocks, signature)
                 }
             } else {
@@ -1449,7 +1460,9 @@ final class TerminalView: NSView, TerminalDelegate {
 
     private func codexGaps() -> [ClosedRange<Int>] {
         guard agent?.kind == .codex, let block = terminal.currentBlock else { codexHistory = nil; return [] }
-        if terminal.usingAlt { return terminal.codexExtraPadding() }
+        // Codex receives mouse coordinates in physical screen rows. Removing
+        // its padding shifts selections and the Back to bottom click target.
+        if terminal.usingAlt { return terminal.mouseMode == .none ? terminal.codexExtraPadding() : [] }
         // Scrollback is immutable between scrolls. Recheck only prompts that
         // can still wrap into the live screen while the user is typing.
         var split = terminal.screenTopAbs
@@ -1801,16 +1814,19 @@ final class TerminalView: NSView, TerminalDelegate {
     /// Lines (absolute) whose background of this color (packed) isn't painted: a prompt sent to Claude Code (see
     /// `drawPromptBands`).
     private var promptPlain: [Int: UInt32] = [:]
+    private var editingPromptRows = Set<Int>()
 
     /// Prompts sent to Claude Code, in place of the fixed grey it paints behind them: a box in the theme's accent with a
     /// border, as the code boxes have (as on Windows; Core's PromptBands finds them).
     private func drawPromptBands(_ ctx: CGContext) {
         promptPlain = [:]
+        editingPromptRows.removeAll(keepingCapacity: true)
         guard agent != nil, (!terminal.usingAlt || agent?.kind == .codex), let top = rowMap.first(where: { $0 >= 0 }), let bottom = rowMap.last(where: { $0 >= 0 }) else { return }
         // From a little above the screen, so a prompt that starts above it is still known as one.
-        let bands = PromptBands.find({ self.terminal.line(abs: $0) }, from: max(top - 40, terminal.firstAbs), through: bottom, codex: agent?.kind == .codex)
+        let bands = terminal.promptBands(from: top, through: bottom, codex: agent?.kind == .codex)
         let th = palette.theme
         let selected = selectedTurnRows
+        let copying = agent?.kind == .codex && terminal.codexTranscriptMode == .copying
         let input = agent?.kind == .codex ? terminal.codexInputRows() : nil
         for b in bands {
             for a in b.first...b.last { promptPlain[a] = b.bg }
@@ -1824,6 +1840,8 @@ final class TerminalView: NSView, TerminalDelegate {
                 }
                 continue
             }
+            let editing = agent?.kind == .codex && !copying && b.selectedForEdit(terminal.line(abs:))
+            if editing { editingPromptRows.formUnion(b.first...b.last) }
             var first = b.first, last = b.last
             if agent?.kind == .codex {
                 if first < last, terminal.line(abs: first)?.text().isEmpty == true { first += 1 }
@@ -1838,10 +1856,11 @@ final class TerminalView: NSView, TerminalDelegate {
             let inset: CGFloat = agent?.kind == .codex ? 0 : 2
             let rect = ctx.pixelAligned(CGRect(x: x, y: rowY(r0) - inset, width: right - x, height: CGFloat(r1 - r0 + 1) * fonts.cellH + 2 * inset))
             let path = CGPath(roundedRect: rect, cornerWidth: 8, cornerHeight: 8, transform: nil)
-            ctx.setFillColor(th.accent.withAlphaComponent(th.isDark ? 0.10 : 0.08).cgColor)
+            let tint: CGFloat = editing ? (th.isDark ? 0.27 : 0.17) : (th.isDark ? 0.10 : 0.08)
+            ctx.setFillColor(th.accent.withAlphaComponent(tint).cgColor)
             ctx.addPath(path)
             ctx.fillPath()
-            ctx.setStrokeColor(th.accent.withAlphaComponent(0.45).cgColor)
+            ctx.setStrokeColor(th.accent.withAlphaComponent(editing ? 1 : 0.45).cgColor)
             ctx.strokeInside(rect, radius: 8)
         }
     }
@@ -1851,12 +1870,13 @@ final class TerminalView: NSView, TerminalDelegate {
     private func drawPromptChangeChips(_ ctx: CGContext) {
         guard let pc = promptChanges, pc.active, terminal.showsAgentTurns, let top = rowMap.first(where: { $0 >= 0 }),
               let bottom = rowMap.last(where: { $0 >= 0 }) else { return }
-        let bands = PromptBands.find({ self.terminal.line(abs: $0) }, from: max(top - 40, terminal.firstAbs), through: bottom, codex: agent?.kind == .codex)
+        let bands = terminal.promptBands(from: top, through: bottom, codex: agent?.kind == .codex)
         let font = NSFont.systemFont(ofSize: max(10, fonts.size - 2.5), weight: .medium)
         let right = min(padX + CGFloat(terminal.cols) * fonts.cellW + 4, contentRight)
+        let inputStart = agent?.kind == .codex ? terminal.codexInputRows()?.lowerBound : nil
         for b in bands {
             let start = agent?.kind == .codex && terminal.line(abs: b.first)?.text().isEmpty == true ? b.first + 1 : b.first
-            guard start <= b.last, start != terminal.codexInputRows()?.lowerBound,
+            guard start <= b.last, start != inputStart,
                   let r0 = rowMap.firstIndex(where: { $0 >= start && $0 <= b.last }) else { continue }
             let typed = (b.first...b.last).compactMap { terminal.line(abs: $0)?.text() }.joined(separator: " ")
             guard let entry = pc.tracker.entry(matching: typed), !entry.files.isEmpty else { continue }
@@ -2107,6 +2127,7 @@ final class TerminalView: NSView, TerminalDelegate {
             rowBG = Array(repeating: nil, count: cols)
         }
         let reverse = terminal.reverseVideo
+        let copying = agent?.kind == .codex && terminal.codexTranscriptMode == .copying
         // Read once: Core is a module of its own, so each of these is a call, and this runs for every cell.
         let bold = CellFlags.bold.rawValue, italic = CellFlags.italic.rawValue, dim = CellFlags.dim.rawValue
         let inverse = CellFlags.inverse.rawValue, invisible = CellFlags.invisible.rawValue
@@ -2125,6 +2146,7 @@ final class TerminalView: NSView, TerminalDelegate {
             let lineMatches = matchesByLine[a]
             // "[Image #N]" with its picture drawn there instead (see ImageChips.swift).
             let hiddenText = imageChipState.hidden[a]
+            let editing = editingPromptRows.contains(a)
             // A scrollback line stops at its last character; a selection still highlights to the end of the row.
             let nb = sel != nil ? cols : n
 
@@ -2134,7 +2156,10 @@ final class TerminalView: NSView, TerminalDelegate {
                 let flags = c.flags.rawValue
                 var fg = c.fg == 0 ? palette.fg : palette.color(c.fg, bold: flags & bold != 0)
                 var bg: CGColor? = c.bg == 0 || promptPlain[a] == c.bg ? nil : palette.color(c.bg)
-                if (flags & inverse != 0) != reverse {
+                if copying && flags & inverse != 0 && !reverse {
+                    // Retain syntax colors across a Codex drag selection.
+                    bg = palette.selection
+                } else if (!editing && flags & inverse != 0) != reverse {
                     let f = fg
                     fg = bg ?? palette.bg
                     bg = f

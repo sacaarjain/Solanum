@@ -185,10 +185,12 @@ extension Terminal {
         func matches(_ re: NSRegularExpression?, _ l: String) -> Bool {
             re?.firstMatch(in: l, range: NSRange(l.startIndex..., in: l)) != nil
         }
+        let transcript = CodexScreen.transcriptMode(lines)
+        if transcript == nil, CodexScreen.asks(lines), lines.contains(where: { $0.hasPrefix("› ") }) { return .waiting }
         // A menu: the highlighted option plus at least one more numbered option within a few lines, and the keys to
         // answer it said under it ("Esc to cancel", "Enter to select", an option "… (esc)"). A numbered list in a
         // message or a reply ("❯ 1. …" in the box, "● 1. …") has no such hint.
-        for (i, l) in lines.enumerated() where matches(Self.selectedOption, l) {
+        for (i, l) in lines.enumerated() where transcript == nil && matches(Self.selectedOption, l) {
             // Its box is there under it: a menu takes the box's place, so this is a message of yours that's a list ("1. Yes",
             // "2. No"), which shows with the same mark in front.
             if lines[(i + 1)...].contains(where: { Self.isBox($0) && !matches(Self.selectedOption, $0) }) { continue }

@@ -65,7 +65,9 @@ struct CodexReader {
                 guard let i = p["item"] as? [String: Any] else { return [] }
                 if codeOnly {
                     switch i["type"] as? String {
-                    case "UserMessage": return [.user(id: "", text: "", pictures: [])]
+                    case "UserMessage":
+                        let text = (i["content"] as? [[String: Any]] ?? []).compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
+                        return [.user(id: "", text: text.joined(separator: "\n"), pictures: [])]
                     case "AgentMessage", "Plan": break
                     default: return []
                     }
@@ -75,7 +77,7 @@ struct CodexReader {
             case "turn_aborted": return p["reason"] as? String == "interrupted" ? [.interrupted(id: "codex.\(count)")] : []
             case "thread_rolled_back": return (p["num_turns"] as? Int).map { [.rewound(turns: $0)] } ?? []
             case "user_message" where !itemized:
-                if codeOnly { return [.user(id: "", text: "", pictures: [])] }
+                if codeOnly { return [.user(id: "", text: p["message"] as? String ?? "", pictures: [])] }
                 let pictures = (p["local_images"] as? [String] ?? []).map(Picture.file) + (p["images"] as? [String] ?? []).compactMap(Self.picture)
                 return [.user(id: "codex.\(count)", text: p["message"] as? String ?? "", pictures: pictures)]
             case "agent_message" where !itemized:
@@ -349,21 +351,19 @@ struct CodexReader {
         if let info = p["info"] as? [String: Any], let last = info["last_token_usage"] as? [String: Any],
            let used = (last["total_tokens"] as? NSNumber)?.doubleValue, let window = (info["model_context_window"] as? NSNumber)?.doubleValue, window > 12_000 {
             // As Codex reckons it: what its own instructions take isn't counted as used.
-            u.context = Int((max(0, used - 12_000) / (window - 12_000) * 100).rounded()).clamped(0, 100)
+            u.context = Int(min(100, max(0, used - 12_000) / (window - 12_000) * 100).rounded())
         }
-        if let limits = p["rate_limits"] as? [String: Any] {
+        if let limits = p["rate_limits"] as? [String: Any], (limits["limit_id"] as? String ?? "codex") == "codex" {
             for key in ["primary", "secondary"] {
                 guard let l = limits[key] as? [String: Any], let pct = (l["used_percent"] as? NSNumber)?.doubleValue else { continue }
                 let minutes = (l["window_minutes"] as? NSNumber)?.intValue ?? 0
-                if minutes <= 24 * 60 { u.fiveHour = Int(pct.rounded()) }
-                else if minutes <= 8 * 24 * 60 { u.week = Int(pct.rounded()) }
-                else { u.month = Int(pct.rounded()) }
+                guard pct.isFinite, minutes > 0 else { continue }
+                let used = Int(min(100, max(0, pct)).rounded())
+                if minutes <= 24 * 60 { u.fiveHour = used }
+                else if minutes <= 8 * 24 * 60 { u.week = used }
+                else { u.month = used }
             }
         }
         return u == ChatLog.Usage() ? nil : u
     }
-}
-
-private extension Int {
-    func clamped(_ lo: Int, _ hi: Int) -> Int { Swift.min(Swift.max(self, lo), hi) }
 }

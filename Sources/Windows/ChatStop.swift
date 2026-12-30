@@ -231,7 +231,7 @@ extension ChatController {
 
     /// What's in it, from its screen: not the hints it shows in an empty one.
     var agentsBox: String? {
-        if isCodex { return CodexScreen.promptBox(screenRows, cursorRow: cursorRow) }
+        if isCodex { return pane?.terminal.codexDraftText }
         return ChatLog.promptBox(screenRows, cursorRow: cursorRow).flatMap { $0.hasPrefix("Try \"") || $0.hasPrefix("Press up to edit") ? nil : $0 }
     }
 
@@ -239,7 +239,7 @@ extension ChatController {
     @discardableResult
     private func clearClaudesBox() -> Bool {
         guard status != .waiting, let text = agentsBox else { return false }
-        keys(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
+        keys(isCodex ? CodexScreen.clearDraft(text) : String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
         return true
     }
 

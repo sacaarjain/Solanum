@@ -186,7 +186,8 @@ enum AgentChats {
             reveal(pane)
             return chat.receive(text)
         }
-        guard pane.terminal.bracketedPaste, pane.agent?.status != .waiting else { return pane.chatPasteFailed(text) }
+        guard pane.terminal.bracketedPaste, pane.agent?.status != .waiting,
+              pane.agent?.kind != .codex || pane.terminal.codexInputRows() != nil && pane.terminal.cursorVisible else { return pane.chatPasteFailed(text) }
         pane.sendPaste(text)
         reveal(pane)
     }
@@ -321,12 +322,14 @@ extension TerminalView {
         guard let waiting = chatPaste else { return }
         updateAgent()
         if agent?.status == .waiting { chatPaste?.deadline = Date().addingTimeInterval(45) }
-        let ready = pty?.hasForegroundJob == true && AgentChats.readyForPaste(
+        let ready = pty?.hasForegroundJob == true && (agent?.kind != .codex || terminal.cursorVisible && terminal.codexInputRows() != nil) && AgentChats.readyForPaste(
             bracketed: terminal.bracketedPaste, status: agent?.status, quietFor: Date().timeIntervalSince(lastOutputAt))
         guard ready || exited || Date() > waiting.deadline else { return }
         waiting.timer.invalidate()
         chatPaste = nil
-        if ready { sendPaste(waiting.text) } else { chatPasteFailed(waiting.text) }
+        if ready, let chat, chat.shown { chat.receive(waiting.text) }
+        else if ready { sendPaste(waiting.text) }
+        else { chatPasteFailed(waiting.text) }
     }
 
     /// The text would have been lost: it goes on the clipboard, and a card says so.

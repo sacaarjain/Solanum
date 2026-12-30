@@ -67,7 +67,7 @@ extension ClaudeTranscript {
     /// code ticks) taken off, cut to `limit` characters.
     static func summary(_ text: String, limit: Int = 110) -> String {
         let line = text.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }
-            .first { $0.contains { $0.isLetter || $0.isNumber } } ?? ""
+            .first { !$0.hasPrefix("```") && !$0.hasPrefix("~~~") && $0.contains { $0.isLetter || $0.isNumber } } ?? ""
         var s = line
         while let first = s.first, "#>-*+".contains(first) { s = String(s.dropFirst()).trimmingCharacters(in: .whitespaces) }
         s = s.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "").replacingOccurrences(of: "`", with: "")

@@ -44,6 +44,7 @@ enum SettingsSearch {
         "Agents running pill": "agents-pill",
         "New tabs open in": "new-tab-folder home",
         "Keep awake for (seconds)": "keep-awake-seconds caffeinate sleep",
+        "Start Caffeinate on launch": "keep-awake-on-launch coffee cup automatic startup sleep",
         "Option key acts as Meta": "option-as-meta alt",
         "Copy on select": "copy-on-select clipboard selection",
         "Check for updates daily": "check-for-updates",

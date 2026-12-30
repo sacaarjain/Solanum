@@ -78,11 +78,11 @@ OBJ="$BUILD_DIR/obj-$MODE-$ARCH"
 rm -rf "$OBJ/core" "$OBJ/core-hot" "$OBJ/app" "$OBJ/hot"
 mkdir -p "$OBJ/all" "$OBJ/all-hot"
 filemap() {  # filemap <dir> <sources…>: where swiftc puts each file's object and dependencies
-  local dir="$1"; shift
+  local dir="$1" f b; shift
   {
     printf '{"": {"swift-dependencies": "%s/master.swiftdeps"}' "$dir"
     for f in "$@"; do
-      b="$(basename "$f" .swift)"
+      b="${f##*/}"; b="${b%.swift}"
       printf ',\n"%s": {"object": "%s/%s.o", "swift-dependencies": "%s/%s.swiftdeps"}' "$f" "$dir" "$b" "$dir" "$b"
     done
     echo '}'
@@ -105,7 +105,7 @@ compile_hot() {
   shift 3
   while [[ "$1" != -- ]]; do flags+=("$1"); shift; done; shift
   for f in "$@"; do
-    b="$(basename "$f" .swift)"
+    b="${f##*/}"; b="${b%.swift}"
     [[ "$names" == *" $b "* ]] || continue
     [[ -f "$to/$b.o" && ! "$from/$b.o" -nt "$to/$b.o" ]] || stale+=("$f")
   done
@@ -120,12 +120,14 @@ compile_hot() {
     done
     for f in "$@"; do
       # (The compiler pairs the outputs with the primary files by their order.)
-      if [[ "$mine" == *" $f "* ]]; then args+=(-primary-file "$f"); outs+=(-o "$to/$(basename "$f" .swift).o")
+      if [[ "$mine" == *" $f "* ]]; then
+        b="${f##*/}"
+        args+=(-primary-file "$f"); outs+=(-o "$to/${b%.swift}.o")
       else args+=("$f"); fi
     done
     ( swiftc -frontend -c "${args[@]}" $HOT_OPT -target "$TARGET" "${flags[@]}" -sdk "$SDK_PATH" \
         -target-sdk-version "$SDK" -enable-objc-interop "${outs[@]}" 2>&1 | quiet ||
-        { for f in $mine; do rm -f "$to/$(basename "$f" .swift).o"; done; exit 1; } ) &
+        { for f in $mine; do b="${f##*/}"; rm -f "$to/${b%.swift}.o"; done; exit 1; } ) &
     pids+=($!)
   done
   for i in "${pids[@]}"; do wait "$i" || failed=1; done
@@ -136,7 +138,7 @@ OBJECTS=()
 objects() {  # objects <names> <objects> <hot objects> <sources…>
   local names=" $(echo $1) " from="$2" to="$3" f b; shift 3
   for f in "$@"; do
-    b="$(basename "$f" .swift)"
+    b="${f##*/}"; b="${b%.swift}"
     if [[ "$names" == *" $b "* ]]; then OBJECTS+=("$to/$b.o"); else OBJECTS+=("$from/$b.o"); fi
   done
 }

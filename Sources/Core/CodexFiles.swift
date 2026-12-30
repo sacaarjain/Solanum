@@ -66,20 +66,26 @@ final class CodexFiles {
         return found
     }
 
-    private func files(in day: String) -> [(thread: String, part: String, path: String)] {
-        ((try? fm.contentsOfDirectory(atPath: day)) ?? []).compactMap { n in Self.ids(file: n).map { ($0.thread, $0.part, day + "/" + n) } }
+    private func files(in day: String, matching id: String? = nil) -> [(thread: String, part: String, path: String)] {
+        ((try? fm.contentsOfDirectory(atPath: day)) ?? []).compactMap { n in
+            // Most files belong to unrelated chats. Avoid parsing their UUIDs on each poll.
+            if let id, !n.contains(id) { return nil }
+            return Self.ids(file: n).map { ($0.thread, $0.part, day + "/" + n) }
+        }
     }
 
     /// The file a conversation's latest part is in: looked for since it was begun, then (asked again) only lately.
     func path(_ thread: String) -> String? {
         guard let began = Self.began(thread) else { return nil }
         lock.lock()
-        let had = latest[thread]
+        let cached = latest[thread]
         lock.unlock()
+        let had = cached.flatMap { fm.fileExists(atPath: $0) ? $0 : nil }
         // (A part's id starts with when it was made, so the greatest is the latest; the first is the conversation's own.)
-        let found = days(since: had == nil ? began : nil).flatMap { files(in: $0) }.filter { $0.thread == thread }.max { $0.part < $1.part }?.path
+        let found = days(since: had == nil ? began : nil).flatMap { files(in: $0, matching: thread) }.filter { $0.thread == thread }.max { $0.part < $1.part }?.path
         let best = [had, found].compactMap { $0 }.max { (Self.part($0)) < (Self.part($1)) }
         lock.lock()
+        if cached != best { known[thread] = nil }
         latest[thread] = best
         lock.unlock()
         return best
@@ -93,7 +99,7 @@ final class CodexFiles {
         var parts: [(path: String, upTo: UInt64?)] = [(path, nil)], at = path
         while parts.count < 200, let base = meta(at)?["history_base"] as? [String: Any], let id = base["thread_id"] as? String,
               let end = (base["end_byte_offset"] as? NSNumber)?.uint64Value, let began = Self.began(id),
-              let from = days(since: began).flatMap({ files(in: $0) }).first(where: { $0.part == id })?.path, !parts.contains(where: { $0.path == from }) {
+              let from = days(since: began).flatMap({ files(in: $0, matching: id) }).first(where: { $0.part == id })?.path, !parts.contains(where: { $0.path == from }) {
             parts.insert((from, end), at: 0)
             at = from
         }
@@ -172,11 +178,28 @@ struct CodexLimit: Equatable {
 /// Code panels need earlier replies even after a restart or a fork. Keep just
 /// the fenced snippets and the start of each turn for rollback, off the UI queue.
 struct CodexCodeIndex {
-    private var path = ""
+    private(set) var path = ""
     private var offset: UInt64 = 0
     private var partial = Data()
+    private var skipping = false
+    private static let eventTag = Data(#""event_msg""#.utf8)
+    private static let metaTag = Data(#""session_meta""#.utf8)
+
+    private static func needed(_ line: Data) -> Bool {
+        let head = line.prefix(512)
+        return head.range(of: eventTag) != nil || head.range(of: metaTag) != nil
+    }
     private var reader = CodexReader()
-    private var turns: [Int] = []
+    private struct Turn {
+        let blockStart: Int
+        let prompt: String
+        var reply: String?
+    }
+    private var turns: [Turn] = []
+    var lastExchange: (prompt: String?, reply: String?)? {
+        guard let last = turns.last else { return nil }
+        return (last.prompt.isEmpty ? nil : last.prompt, last.reply)
+    }
     private(set) var blocks: [String] = []
     private(set) var limits: [CodexLimit] = []
     private var revision = UUID()
@@ -204,15 +227,20 @@ struct CodexCodeIndex {
         var left = bytes
         while left > 0, let data = try? h.read(upToCount: Int(min(left, 1 << 20))), !data.isEmpty {
             left -= UInt64(data.count)
-            partial.append(data)
-            var start = partial.startIndex
-            while let end = partial[start...].firstIndex(of: 10) {
-                let line = partial[start..<end]
+            var start = data.startIndex
+            while let end = data[start...].firstIndex(of: 10) {
+                let chunk = data[start..<end]
                 start = end + 1
-                // Avoid decoding tool output and model inputs, including embedded images.
-                let head = line.prefix(512)
-                guard head.range(of: Data("\"event_msg\"".utf8)) != nil || head.range(of: Data("\"session_meta\"".utf8)) != nil,
-                      let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                if skipping { skipping = false; continue }
+                let line: Data
+                if partial.isEmpty {
+                    line = chunk
+                } else {
+                    partial.append(chunk)
+                    line = partial
+                    partial = Data()
+                }
+                guard Self.needed(line), let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
                 if let payload = record["payload"] as? [String: Any], payload["type"] as? String == "token_count" {
                     let latest = CodexLimit.read(payload)
                     if !latest.isEmpty { limits = latest }
@@ -220,18 +248,28 @@ struct CodexCodeIndex {
                 }
                 for event in reader.read(record, codeOnly: true) {
                     switch event {
-                    case .user: turns.append(blocks.count)
+                    case .user(_, let text, _):
+                        turns.append(Turn(blockStart: blocks.count, prompt: ClaudeTranscript.summary(text, limit: 80)))
                     case .assistant(_, let text):
+                        if !turns.isEmpty { turns[turns.count - 1].reply = ClaudeTranscript.summary(text) }
                         let code = ClaudeTranscript.fencedCode(text)
                         if !code.isEmpty { blocks += code; revision = UUID() }
                     case .rewound(let n):
                         revision = UUID()
-                        for _ in 0..<min(max(0, n), turns.count) { blocks.removeSubrange(turns.removeLast()...) }
+                        for _ in 0..<min(max(0, n), turns.count) { blocks.removeSubrange(turns.removeLast().blockStart...) }
                     default: break
                     }
                 }
             }
-            partial.removeSubrange(partial.startIndex..<start)
+            // The next read scans only new bytes. Discard even an unfinished
+            // tool result or image once its record type is known.
+            if !skipping && start < data.endIndex {
+                partial.append(data[start...])
+                if partial.count >= 512 && !Self.needed(partial) {
+                    partial = Data()
+                    skipping = true
+                }
+            }
         }
         return bytes - left
     }

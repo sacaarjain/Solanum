@@ -7,9 +7,66 @@ enum CodexScreen {
     /// What its box says with nothing typed in it.
     static let placeholder = "Ask Codex to do anything"
 
+    // Codex uses the same keys for several distinct transcript controls.
+    enum TranscriptMode: Equatable {
+        case latest, copying, browsing
+
+        static func read(_ footer: String) -> Self? {
+            let hint = footer.trimmingCharacters(in: .whitespaces).lowercased()
+            guard !hint.hasPrefix("›") else { return nil }
+            if hint.contains("esc clear") && hint.contains("copy") || hint.hasPrefix("selecting text") { return .copying }
+            if hint.contains("esc latest") || hint.contains("back to bottom · esc") { return .latest }
+            if hint.hasPrefix("browsing transcript") || hint.contains("↵ rewind") { return .browsing }
+            return nil
+        }
+    }
+
+    static func transcriptMode(_ rows: [String]) -> TranscriptMode? {
+        rows.last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }).flatMap(TranscriptMode.read)
+    }
+
+    // Ctrl-U only clears what precedes the cursor. Ctrl-K also clears
+    // the suffix, with a separate keystroke for each line break.
+    static func clearDraft(_ text: String) -> String {
+        let count = text.split(separator: "\n", omittingEmptySubsequences: false).count * 2
+        return String(repeating: "\u{0b}", count: count) + String(repeating: "\u{15}", count: count)
+    }
+
+    static func hasAttachment(_ text: String) -> Bool {
+        text.contains("[Image #") || text.contains("[Pasted Content ") || text.contains("[Pasted text #")
+    }
+
+    static func pageOpen(_ rows: [String]) -> Bool {
+        guard let foot = rows.last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })?.lowercased(),
+              !foot.trimmingCharacters(in: .whitespaces).hasPrefix("›") else { return false }
+        return foot.contains("esc close") || foot.contains("esc to close")
+    }
+
+    // The default status line begins with a model and effort, then the folder.
+    static func modelLabel(_ rows: [String]) -> String? {
+        for row in rows {
+            let value = row.trimmingCharacters(in: .whitespaces)
+            guard value.lowercased().hasPrefix("gpt-"), let end = value.range(of: " · ") else { continue }
+            let name = String(value[..<end.lowerBound])
+            if name.count <= 60 { return name }
+        }
+        return nil
+    }
+
+    static func page(_ rows: [String]) -> ChatAsk.Question? {
+        guard pageOpen(rows) else { return nil }
+        var card = ChatAsk.Question(kind: .other, title: "Codex has a page open", context: "Press Esc to close it or switch to Terminal to use it.", options: [])
+        if let header = rows.lastIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix(">_ Session status") }) {
+            card.title = "Session status"
+            card.text = rows.dropFirst(header + 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty && !$0.lowercased().contains("esc close") }
+        }
+        return card
+    }
+
     /// What's typed in its box: from its "›" down to the cursor's row. nil when it's empty.
     static func promptBox(_ rows: [String], cursorRow: Int) -> String? {
-        guard rows.indices.contains(cursorRow),
+        guard hasPrompt(rows, cursorRow: cursorRow),
               let start = (max(0, cursorRow - 40)...cursorRow).reversed().first(where: { rows[$0].hasPrefix("›") }) else { return nil }
         var lines = rows[start...cursorRow].map { $0.hasPrefix("›") || $0.hasPrefix("  ") ? String($0.dropFirst(2)) : $0 }
         while let l = lines.last, l.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
@@ -19,19 +76,77 @@ enum CodexScreen {
 
     /// Its box is on screen, to type in: a menu or a page of its own isn't in its place.
     static func hasPrompt(_ rows: [String], cursorRow: Int) -> Bool {
-        guard rows.indices.contains(cursorRow) else { return false }
+        guard rows.indices.contains(cursorRow), !pageOpen(rows) else { return false }
+        if let mode = transcriptMode(rows), mode != .latest { return false }
         return rows[max(0, cursorRow - 40)...cursorRow].contains { $0.hasPrefix("›") } && !asks(rows)
     }
 
     /// A menu of its own is up, with its keys under it ("Press enter to confirm or esc to cancel", "enter select · esc back").
     static func asks(_ rows: [String]) -> Bool {
-        guard let foot = rows.last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })?.lowercased() else { return false }
-        return foot.contains("enter") && foot.contains("esc")
+        menuFooter(in: rows.indices) { rows[$0] } != nil
+    }
+
+    // A narrow terminal can wrap the key hints over two rows. Match whole keys
+    // so text like "center description" doesn't turn a draft into a menu.
+    static func menuFooter(in range: Range<Int>, text: (Int) -> String) -> Int? {
+        func keys(_ hint: String) -> [Substring] {
+            hint.hasPrefix("›") ? [] : hint.lowercased().split { !$0.isLetter && !$0.isNumber }
+        }
+        for end in range.reversed() {
+            let hint = text(end).trimmingCharacters(in: .whitespaces)
+            if hint.isEmpty { continue }
+            guard TranscriptMode.read(hint) == nil else { return nil }
+            let last = keys(hint)
+            guard last.contains("esc") else { return nil }
+            if last.contains("enter") { return end }
+            guard end > range.lowerBound, keys(text(end - 1).trimmingCharacters(in: .whitespaces)).contains("enter") else { return nil }
+            return end - 1
+        }
+        return nil
     }
 
     /// Its busy line ("• Working (3s • esc to interrupt) · 1 background terminal running · /ps to view"), tidied: "Working 3s".
     static func busy(_ rows: [String]) -> String? {
         rows.last { $0.hasPrefix("• ") && $0.contains("esc to interrupt)") }.map(ChatCards.busy)
+    }
+
+    // A delayed Return belongs to the composer or the exact menu we navigated.
+    static func blocksSubmission(_ rows: [String]) -> Bool {
+        pageOpen(rows) || menuFooter(in: rows.indices, text: { rows[$0] }) != nil
+    }
+
+    static func canConfirm(_ original: ChatAsk.Question, at index: Int, rows: [String]) -> Bool {
+        guard var live = question(rows), live.options.firstIndex(where: { $0.selected }) == index,
+              live.options.count == original.options.count else { return false }
+        // Moving the highlight changes nav keys and selected flags only.
+        for i in live.options.indices {
+            let option = live.options[i]
+            guard option.key.hasPrefix("nav:"), option.label == original.options[i].label,
+                  option.detail == original.options[i].detail else { return false }
+        }
+        live.options = original.options
+        return live == original
+    }
+
+    // Only these Codex menus can be backed out of to send a draft.
+    // An approval or an ordinary multiple-choice question must stay open.
+    enum ModelStep: Int {
+        case model = 1, effort, advanced
+    }
+
+    static func modelStep(_ rows: [String], question: ChatAsk.Question?) -> ModelStep? {
+        guard let q = question, q.kind == .choice, !q.options.isEmpty,
+              let footer = menuFooter(in: rows.indices, text: { rows[$0] }),
+              rows[footer...].joined(separator: " ").lowercased().contains("back"),
+              let selected = rows[..<footer].lastIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("› ") }) else { return nil }
+        for row in rows[..<selected].reversed() {
+            let title = row.trimmingCharacters(in: .whitespaces)
+            if title.hasPrefix("›") || title.hasPrefix("•") || title.hasSuffix("?") { break }
+            if title == "Select Model and Effort" { return .model }
+            if title.hasPrefix("Select Reasoning Level for ") { return .effort }
+            if title == "Advanced Reasoning" { return .advanced }
+        }
+        return nil
     }
 
     // MARK: Its questions
@@ -42,7 +157,9 @@ enum CodexScreen {
 
     /// The question on its screen, for a card: what it wants to do and the command, or a question of its own with its options.
     static func question(_ rows: [String]) -> ChatAsk.Question? {
-        guard asks(rows), let read = ChatAsk.question(rows) else { return nil }
+        guard let footer = menuFooter(in: rows.indices, text: { rows[$0] }),
+              let read = ChatAsk.question(Array(rows[..<footer])),
+              read.question.options.contains(where: { $0.selected }) else { return nil }
         var q = read.question
         // What's above the options, up to a gap of two rows (the conversation, or Codex's banner, is over that).
         var lines: [String] = [], blank = 0
@@ -110,14 +227,12 @@ enum CodexScreen {
 
     /// The conversations by name, latest first, as Codex keeps them (session_index.jsonl: a line each time one's named).
     static func threads(index: Data) -> [Thread] {
-        var order: [String] = [], names: [String: String] = [:]
-        for raw in index.split(separator: 10) {
+        var recent: [Thread] = [], seen = Set<String>()
+        for raw in index.split(separator: 10).reversed() {
             guard let r = try? JSONSerialization.jsonObject(with: Data(raw)) as? [String: Any], let id = r["id"] as? String else { continue }
-            order.removeAll { $0 == id }
-            order.append(id)
-            names[id] = r["thread_name"] as? String ?? ""
+            if seen.insert(id).inserted { recent.append(Thread(id: id, name: r["thread_name"] as? String ?? "")) }
         }
-        return order.reversed().map { Thread(id: $0, name: names[$0] ?? "") }
+        return recent
     }
 
     /// What's known of a running Codex, to tell which conversation it's on.
@@ -148,14 +263,16 @@ enum CodexScreen {
             let stem = cut ? String(name.dropLast(name.hasSuffix("…") ? 1 : 3)) : name
             var pool = threads.filter { cut ? $0.name.hasPrefix(stem) : $0.name == name }.map(\.id).filter { folder($0) != nil }
             if c.held.isEmpty {
-                let here = pool.filter { folder($0) == c.cwd }
-                if !here.isEmpty { pool = here }
+                if !c.cwd.isEmpty { pool = pool.filter { folder($0) == c.cwd } }
             } else {
                 pool = pool.filter(c.held.contains)
             }
             let free = pool.filter { !c.taken.contains($0) }
             if let now = c.current, pool.contains(now) { return free.first { forked($0) == now } ?? now }
-            if let id = free.first ?? pool.first { return id }
+            // A title can be shared by several sessions. An explicit
+            // resume takes precedence over the index's most recent match.
+            if let resumed = c.resumed, c.current == nil, pool.contains(resumed) { return resumed }
+            if let id = free.first { return id }
             // Just named, and not in Codex's list yet.
             if let now = c.current, c.held.contains(now) { return now }
         }

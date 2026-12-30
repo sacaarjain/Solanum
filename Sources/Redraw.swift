@@ -52,6 +52,9 @@ extension TerminalView {
         let rows = currentRows()
         var dirty = IndexSet()
         for r in rows.indices where rows[r] != drawnRows[r] {
+            // The edit highlight covers the entire prompt, including wrapped rows.
+            if agent?.kind == .codex, rows[r].cells.contains(where: { $0.flags.contains(.inverse) })
+                || drawnRows[r].cells.contains(where: { $0.flags.contains(.inverse) }) { return nil }
             dirty.insert(r)
             if r > 0 && (rows[r].prompt || drawnRows[r].prompt) { dirty.insert(r - 1) }
         }
@@ -61,6 +64,8 @@ extension TerminalView {
             if cursor.row >= 0 { dirty.insert(cursor.row) }
         }
         // Code boxes (with a Copy button in the row above), thumbnails and a link's card are drawn across several rows.
+        // A grown image moves rows above it away from their original damage rectangles.
+        if let top = imageChipState.lifts.map(\.top).max(), let first = dirty.first, rowBand(first).minY < top { return nil }
         for r in dirty {
             let near = rowMap[max(0, r - 1)...min(rowMap.count - 1, r + 1)]
             if codeBoxes.contains(where: { b in near.contains { $0 >= b.first - 1 && $0 <= b.last + 1 } })
@@ -137,7 +142,11 @@ extension TerminalView {
         h.combine(hoverBlockCopy); h.combine(hoverBlockSend)
         h.combine(agent != nil)
         h.combine(agent?.kind == .codex)
-        if agent?.kind == .codex { h.combine(terminal.codexInputRows()) }
+        if agent?.kind == .codex {
+            h.combine(terminal.codexInputRows())
+            h.combine(terminal.codexMenuRow())
+            h.combine(terminal.codexTranscriptMode)
+        }
         for s in visibleBlockSpans() {
             let b = s.block
             h.combine(b.id); h.combine(b.state); h.combine(b.failed); h.combine(b.collapsed)

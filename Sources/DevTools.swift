@@ -807,6 +807,13 @@ enum SelfTest {
             check("agents: known by their commands", AgentKind.known.allSatisfy { AgentKind.named($0.command) == $0 } && AgentKind.named("zsh") == nil)
             check("agents: continue goes through an alias", AgentKind.claude.throughAlias("claude -c", alias: "c") == "c -c"
                   && AgentKind.claude.throughAlias("claudette -c", alias: "c") == "claudette -c" && AgentKind.codex.throughAlias("codex resume --last", alias: nil) == "codex resume --last")
+            check("session: resume Codex by ID through its alias", {
+                let id = "01a2855d-4eb3-7633-aab8-2f0688ab40ad"
+                let resume = CodexSessions.resuming("codex resume --last", session: id)
+                return AgentKind.codex.throughAlias(resume, alias: "cx") == "cx resume \(id)"
+                    && CodexSessions.resuming("codex resume --last", session: "invalid;echo") == "codex resume --last"
+                    && CodexSessions.resuming("codex --profile work", session: id) == "codex --profile work"
+            }())
             check("session: Claude resumes its own chat, not the folder's newest", {
                 let id = "95c88082-9cd8-4ae9-bc0a-c8645ac3bb71"
                 return ClaudeSessions.resuming("claude -c", session: id, exists: true) == "claude --resume \(id)"
@@ -823,6 +830,7 @@ enum SelfTest {
             check("keep awake: durations read short", Config.shortDuration(28800) == "8h" && Config.shortDuration(5400) == "1h 30m"
                   && Config.shortDuration(90) == "1m 30s" && Config.shortDuration(45) == "45s" && Config.shortDuration(3661) == "1h 1m 1s")
             check("keep awake: defaults to 8 hours", Config.defaultKeepAwakeSeconds == 28800)
+            check("keep awake: launch is opt-in", !Config().keepAwakeOnLaunch)
             do {
                 // A theme's picture, written and read back as Windows writes it.
                 let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("solanum-themes-\(UUID().uuidString)")
@@ -1460,6 +1468,19 @@ enum SnapshotHelper {
                     }
                 case "redo": pane.redo(nil)
                 case "pane-up": pane.send("\u{1b}[A")
+                case "codex-draft-image":
+                    // Exercise thumbnails in snapshot tests without reading the clipboard.
+                    pane.imageChipState.codexDraft[1] = NSApp.applicationIconImage
+                    pane.needsDisplay = true
+                case let a where a.hasPrefix("pane-wheel:"):
+                    if let lines = Int32(a.dropFirst("pane-wheel:".count)),
+                       let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0),
+                       let wheel = NSEvent(cgEvent: event) {
+                        pane.scrollWheel(with: wheel)
+                        pane.computeRowMap()
+                        let st = pane.imageChipState
+                        FileHandle.standardError.write(Data("wheel offset=\(pane.scrollOffset) top=\(pane.rowMap.first ?? -1) draft=\(st.codexDraft.count) lifts=\(st.lifts.count)\n".utf8))
+                    }
                 case "pretend-claude": pane.devPretendClaude()
                 case "pretend-claude-off": pane.devStopPretending()
                 case let a where a.hasPrefix("pretend-claude:"):
@@ -2263,10 +2284,13 @@ enum SnapshotHelper {
                        let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: ProcessInfo.processInfo.systemUptime,
                                                 windowNumber: w.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
                                                 isARepeat: false, keyCode: 36) { NSApp.sendEvent(e) }
-                    if action == "press-return", let w = c.window,
-                       let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                windowNumber: w.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
-                                                isARepeat: false, keyCode: 36) { w.sendEvent(e) }
+                    if (action == "press-return" || action == "press-escape"), let w = c.window {
+                        let escape = action == "press-escape"
+                        let ch = escape ? "\u{1b}" : "\r"
+                        if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                    windowNumber: w.windowNumber, context: nil, characters: ch, charactersIgnoringModifiers: ch,
+                                                    isARepeat: false, keyCode: escape ? 53 : 36) { w.sendEvent(e) }
+                    }
                     if action.hasPrefix("atlassian") { AtlassianDev.run(action, in: c) }
                     if action.hasPrefix("web-") || action == "print-web" { WebPagesDev.run(action, in: c) }
                     if action.hasPrefix("sleeper:") {
@@ -2905,6 +2929,14 @@ enum SnapshotHelper {
                         clip.scroll(to: NSPoint(x: end ? max(0, v.attachments.frame.width - clip.bounds.width) : 0, y: 0))
                         v.attachScroll.reflectScrolledClipView(clip)
                         v.canvas.devScrollStrips(toEnd: end)
+                    }
+                    // Exercise capture and restore without running another shell or printing the ID.
+                    if action == "check-codex-restore", let tab = c.activeTab,
+                       let conversation = CodexSessions.conversation(of: tab.focusedPane) {
+                        let saved = tab.savedState(group: nil)
+                        let copy = TabSession(restoring: saved)
+                        let matches = copy.focusedPane.pendingCommand?.hasSuffix(" resume " + conversation.id) == true
+                        FileHandle.standardError.write(Data("codex restore matches=\(matches) chat=\(copy.focusedPane.restoredFrom?.chat == true)\n".utf8))
                     }
                     if action == "print-chat", let ctl = c.activeTab?.focusedPane.chat {
                         FileHandle.standardError.write("chat: plans=\(ctl.planState) workers=\(ctl.workerState) arming=\(ctl.arming ?? "-") input=\(ctl.view.input.string) model=\(ctl.modelLabel) mode=\(ctl.mode)\n".data(using: .utf8)!)

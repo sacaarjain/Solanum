@@ -53,6 +53,7 @@ final class Config {
     var fileIcons = IconPacks.solanumID
     /// How long Keep Awake (⇧⌘A, or the status bar's cup) keeps the Mac awake.
     static let defaultKeepAwakeSeconds = 28800
+    var keepAwakeOnLaunch = false
     var keepAwakeSeconds = Config.defaultKeepAwakeSeconds {
         didSet { keepAwakeSeconds = min(max(keepAwakeSeconds, 1), 31_536_000) }
     }
@@ -173,6 +174,7 @@ final class Config {
         case "shell-integration": shellIntegration = bool()
         case "notify-after-seconds": if let n = Double(value) { notifyAfterSeconds = n }
         case "keep-awake-seconds": if let n = Int(value) { keepAwakeSeconds = n }
+        case "keep-awake-on-launch": keepAwakeOnLaunch = bool()
         case "copy-on-select": copyOnSelect = bool()
         case "confirm-quit": confirmQuit = bool()
         case "theme-icon", "planet-companion": themeIcon = bool()
@@ -254,6 +256,7 @@ final class Config {
 
         # How long Keep Awake (⇧⌘A, or the cup in the status bar) keeps the Mac awake, in seconds.
         keep-awake-seconds = \(keepAwakeSeconds)
+        keep-awake-on-launch = \(keepAwakeOnLaunch)
 
         confirm-quit = \(confirmQuit)
 

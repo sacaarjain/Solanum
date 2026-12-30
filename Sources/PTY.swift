@@ -382,16 +382,26 @@ enum ShellIntegration {
     static func install() {
         let fm = FileManager.default
         // Panes' histories nobody's used for 60 days (their tabs were closed long ago).
-        try? fm.createDirectory(at: historyDir, withIntermediateDirectories: true)
-        let old = Date().addingTimeInterval(-60 * 86400)
-        for name in (try? fm.contentsOfDirectory(atPath: historyDir.path)) ?? [] {
-            let p = historyDir.appendingPathComponent(name).path
-            if let d = (try? fm.attributesOfItem(atPath: p))?[.modificationDate] as? Date, d < old { try? fm.removeItem(atPath: p) }
+        let history = historyDir, shell = dir
+        try? fm.createDirectory(at: history, withIntermediateDirectories: true)
+        DispatchQueue.global(qos: .utility).async {
+            let old = Date().addingTimeInterval(-60 * 86400)
+            for name in (try? fm.contentsOfDirectory(atPath: history.path)) ?? [] {
+                let p = history.appendingPathComponent(name).path
+                if let d = (try? fm.attributesOfItem(atPath: p))?[.modificationDate] as? Date, d < old { try? fm.removeItem(atPath: p) }
+            }
         }
-        try? fm.createDirectory(at: dir.appendingPathComponent("zsh"), withIntermediateDirectories: true)
-        try? (bashScript + sshWrapper + extras + QuestionsHook.shellFunction).write(to: dir.appendingPathComponent("solanum.bash"), atomically: true, encoding: .utf8)
-        try? (zshScript + sshWrapper + extras + QuestionsHook.shellFunction).write(to: dir.appendingPathComponent("solanum.zsh"), atomically: true, encoding: .utf8)
-        try? zshEnv.write(to: dir.appendingPathComponent("zsh/.zshenv"), atomically: true, encoding: .utf8)
+        try? fm.createDirectory(at: shell.appendingPathComponent("zsh"), withIntermediateDirectories: true)
+        // Shells need the scripts before the first pane starts. Reuse matching files.
+        func installScript(_ text: String, _ name: String) {
+            let url = shell.appendingPathComponent(name)
+            let data = Data(text.utf8)
+            if (try? Data(contentsOf: url)) != data { try? data.write(to: url, options: .atomic) }
+        }
+        let shared = sshWrapper + extras + QuestionsHook.shellFunction
+        installScript(bashScript + shared, "solanum.bash")
+        installScript(zshScript + shared, "solanum.zsh")
+        installScript(zshEnv, "zsh/.zshenv")
     }
 
     static func userShell() -> String {

@@ -70,6 +70,11 @@ extension CodexReader {
                        #"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":135200},"model_context_window":258400},"rate_limits":{"primary":{"used_percent":12.4,"window_minutes":300},"secondary":{"used_percent":40,"window_minutes":10080}}}}"#])
         check("codex: a picture", pic.items.map(\.kind) == [.user("see [Image #1]")] && pic.images["p"]?.first?.starts(with: [0x89, 0x50]) == true, "\(pic.images)")
         check("codex: what's used", pic.recordedUsage == ChatLog.Usage(context: 50, fiveHour: 12, week: 40), "\(String(describing: pic.recordedUsage))")
+        pic.feed(Data((#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":73600},"model_context_window":258400},"rate_limits":null}}"# + "\n").utf8))
+        check("codex: context updates preserve plan limits", pic.recordedUsage == ChatLog.Usage(context: 25, fiveHour: 12, week: 40), "\(String(describing: pic.recordedUsage))")
+        pic.feed(Data((#"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"window_minutes":300,"used_percent":41}}}}"# + "\n").utf8))
+        check("codex: limits updates preserve context", pic.recordedUsage?.context == 25 && pic.recordedUsage?.fiveHour == 41, "")
+        check("codex: other products don't replace the Codex limits", usage(["rate_limits": ["limit_id": "other", "primary": ["window_minutes": 300, "used_percent": 85]]]) == nil, "")
         CodexScreen.selfTest(check)
     }
 }
@@ -79,13 +84,52 @@ extension CodexScreen {
         let approval = ["› please approve this", "", "    ▸ Running touch /tmp/x", "", "", "  Would you like to run the following command?", "", "  Environment: local", "", "  Reason: Make a file outside the project?", "",
                         "  $ touch /tmp/x &&", "    echo done", "", "", "› 1. Yes, proceed (y)", "  2. Yes, and don't ask again for commands that start with `touch", "     /tmp/x` (p)", "  3. No, and tell Codex what to do differently (esc)", "",
                         "  Press enter to confirm or esc to cancel"]
+        let pageRows = ["› earlier", "  >_ Session status   v0.180.0", "   Overview   Configuration   Session", "  Model: GPT-6", "  ←/→ tabs · c copy all · esc close"]
+        check("codex: status page excludes history", page(pageRows)?.text == ["Overview   Configuration   Session", "Model: GPT-6"]
+              && !hasPrompt(pageRows, cursorRow: 3) && question(pageRows) == nil, "")
+        check("codex: actual model and effort from default status line", modelLabel(["  GPT-6.3 Astra medium · ~/shop"]) == "GPT-6.3 Astra medium"
+              && modelLabel(["  ~/shop · main"]) == nil, "")
+        check("codex: no stale approval from a numbered transcript", question(["1. previous", "2. previous", "  enter select · esc back"]) == nil, "")
+        check("codex: keep folded pastes and attachments intact", hasAttachment("[Pasted Content 3000 chars]") && hasAttachment("test [Image #1]") && !hasAttachment("test"), "")
+        check("codex: answer numbers can't overflow", ProjectTools.pick(String(Int.min), from: [("1", "yes")]) == nil, "")
         let q = question(approval)
         check("codex: an approval as a card", q?.kind == .permission && q?.action == "run a command" && q?.code == ["touch /tmp/x && echo done"] && q?.context == "Make a file outside the project?"
               && q?.options.map(\.label) == ["Yes, proceed", "Yes, and don't ask again for commands that start with `touch /tmp/x`", "No, and tell Codex what to do differently"] && q?.takesWords == true
               && q?.options.map { ChatCards.shortLabel($0.label) } == ["Allow once", "Always allow ones like it", "Deny"], "\(String(describing: q))")
         let model = ["  >_ OpenAI Codex (v0.175.0)", "     ~/shop", "", "", "", "  Select Model and Effort", "", "", "› 1. GPT-6.2-Sol    Fast, go-to model.", "  2. GPT-6.2-Astra  Most capable.", "  enter select · esc back"]
         let m = question(model)
+        let effort = ["  Select Reasoning Level for Model", "› 1. Low", "  2. Medium", "  enter default · s session · esc back"]
+        let advanced = ["  Advanced Reasoning", "  ⚠ Consumes usage limits faster", "  1. Max", "› 2. Ultra", "  enter select · esc back"]
+        check("codex: identify model and reasoning screens", modelStep(model, question: m) == .model
+              && modelStep(effort, question: question(effort)) == .effort
+              && modelStep(advanced, question: question(advanced)) == .advanced, "")
+        let other = model + ["  Proceed?", "› 1. Yes", "  2. No", "  enter select · esc back"]
+        check("codex: never back out of approvals or unrelated questions to send", modelStep(approval, question: q) == nil
+              && modelStep(other, question: question(other)) == nil, "")
         check("codex: a menu of its own", m?.kind == .choice && m?.options.map(\.label) == ["GPT-6.2-Sol", "GPT-6.2-Astra"] && m?.options.first?.detail == "Fast, go-to model." && m?.title == "Select Model and Effort", "\(String(describing: m))")
+        let picker = ["› 1. plan", "  2. implement", "", "  Select mode", "", "  Default", "› Plan", "  enter select ·", "  esc back", ""]
+        let choice = question(picker)
+        var moved = picker
+        moved[5] = "› Default"
+        moved[6] = "  Plan"
+        var changed = moved
+        changed[3] = "  Select another mode"
+        check("codex: only confirm the requested live option", choice.map {
+            canConfirm($0, at: 0, rows: moved) && !canConfirm($0, at: 0, rows: picker)
+                && !canConfirm($0, at: 0, rows: changed)
+        } == true, "")
+        check("codex: delayed paste stops at a menu or page", blocksSubmission(picker) && blocksSubmission(["esc close"]) && !blocksSubmission(["› draft"]), "")
+        check("codex: worker sees only live options", ChatLog.agentQuestion(picker, kind: .codex)?.options.map(\.label) == ["Default", "Plan"]
+              && ChatLog.agentQuestion(Array(picker.prefix(2)), kind: .codex) == nil, "")
+        check("codex: a wrapped footer and earlier list stay out of keyboard navigation",
+              choice?.options.map(\.label) == ["Default", "Plan"] && choice?.options.map(\.key) == ["nav:1:0", "nav:1:1"],
+              "\(String(describing: choice))")
+        check("codex: menus never become drafts", promptBox(picker, cursorRow: 6) == nil
+              && promptBox(approval, cursorRow: 15) == nil && !hasPrompt(picker, cursorRow: 6), "")
+        check("codex: ordinary draft words are not key hints", promptBox(["› center description"], cursorRow: 0) == "center description"
+              && promptBox(["› compare enter and esc"], cursorRow: 0) == "compare enter and esc", "")
+        let huge = ["\(Int.max). output", "› 1. Yes", "  2. No", "  enter select · esc back"]
+        check("codex: a large number before a menu", question(huge)?.options.map(\.label) == ["Yes", "No"], "")
         let idle = ["• It's done.", "", "› Ask Codex to do anything", "", "  gpt-5.5-codex default · ~/shop", "  ← for agents · ? for shortcuts"], typed = ["› two lines", "  of it", "", "  gpt-5.5-codex default"]
         check("codex: its box", promptBox(idle, cursorRow: 2) == nil && promptBox(typed, cursorRow: 1) == "two lines\nof it" && hasPrompt(idle, cursorRow: 2) && question(idle) == nil && !hasPrompt(model, cursorRow: 8), "")
         check("codex: its busy line", busy(["• Working (1m 3s • esc to interrupt) · 1 background terminal running"]) == "Working 1m 3s" && busy(idle) == nil, busy(["• Working (1m 3s • esc to interrupt)"]) ?? "nil")
@@ -102,6 +146,12 @@ extension CodexScreen {
               && on("shop") == nil && on("shop", { $0.resumed = a }) == a && on("shop", { $0.began = CodexFiles.began(c)!.addingTimeInterval(-1) }) == c, "\(on("Fix it | shop") ?? "-")")
         check("codex: two of one name keep to their own, but for a fork", on("Fix it | shop", { $0.current = a }) == a && on("Fix it | shop", { $0.current = a }, forked: [b: a]) == b
               && on("Fix it | shop", { $0.current = a; $0.taken = [b] }, forked: [b: a]) == a, "")
+        check("codex: restored panes keep their IDs even with matching titles", on("Fix it | shop", { $0.resumed = a }) == a
+              && on("Fix it | shop", { $0.resumed = b }) == b, "")
+        check("codex: a title alone cannot borrow another folder or pane's session",
+              on("Fix it | shop", { $0.cwd = "/other/shop" }) == nil && on("Fix it | shop", { $0.taken = [a, b] }) == nil, "")
+        let renamed = threads(index: Data("{\"id\":\"x\",\"thread_name\":\"old\"}\n{\"id\":\"y\",\"thread_name\":\"other\"}\n{\"id\":\"x\",\"thread_name\":\"new\"}\n".utf8))
+        check("codex: session rename keeps most recent name and order", renamed.map(\.name) == ["new", "other"], "")
         let new = "01a2857f-0000-7111-a442-0dd73336c50b"
         check("codex: a new conversation after another", on("shop", { $0.held = [a] }) == a && on("shop", { $0.held = [a, new]; $0.current = a; $0.named = true }) == new
               && on("Fix it | shop", { $0.held = [a, new] }) == a && on("shop", { $0.current = a; $0.named = true; $0.began = .distantPast }) == nil, "")
@@ -130,6 +180,10 @@ extension CodexFiles {
         for p in parts { log.feed((FileManager.default.contents(atPath: p.path) ?? Data()).prefix(p.upTo.map(Int.init) ?? .max)) }
         check("codex: a conversation over several files", had?.hasSuffix("17-\(a).jsonl") == true && files.path(a)?.hasSuffix("_\(a2).jsonl") == true && parts.count == 3
               && log.items.map(\.kind) == [.user("one"), .user("three"), .user("four")] && files.folder(f) == "/w/shop" && files.recent() == [f, a], "\(parts.map(\.path)) \(log.items)")
+        if let newest = files.path(a) {
+            try? FileManager.default.moveItem(atPath: newest, toPath: newest + ".archived")
+            check("codex: a moved continuation invalidates its cached path", files.path(a) == had, "")
+        }
         // Reopen a long session with a code example in its inherited history.
         if let original = had, let current = parts.last?.path {
             func reply(_ body: String) -> String {
@@ -143,6 +197,7 @@ extension CodexFiles {
             try? start.write(toFile: current, atomically: true, encoding: .utf8)
             var index = CodexCodeIndex()
             index.update(files, path: current)
+            check("codex: no stale reply in the next notification", index.lastExchange?.prompt == "later" && index.lastExchange?.reply == nil, "")
             let (t, _) = CoreSelfTest.make(60, 8)
             CoreSelfTest.feed(t, "  def hello():\r\n      print('🌸')\r\n\r\n  hello()\r\n")
             let boxes = t.snapshot().findBoxes(code: index.blocks)
@@ -156,7 +211,27 @@ extension CodexFiles {
             check("codex: terminal keeps remaining limits across context updates", index.limits == [
                 CodexLimit(label: "5h", remaining: 38, reset: Date(timeIntervalSince1970: 1798519159)),
                 CodexLimit(label: "Week", remaining: 90, reset: nil)], "\(index.limits)")
+            check("codex: new notification follows the latest turn", index.lastExchange?.prompt == "later" && index.lastExchange?.reply?.contains("later()") == true, "")
             check("codex: new code keeps earlier copy targets", index.blocks.count == 2 && index.blocks.last == "later()", "\(index.blocks)")
+            let rewind = #"{"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":55}}"# + "\n"
+            try? (start + reply("later()") + limits + contextOnly + rewind).write(toFile: current, atomically: true, encoding: .utf8)
+            index.update(files, path: current)
+            check("codex: rewind restores the inherited notification", index.lastExchange?.prompt == "one" && index.lastExchange?.reply != nil && index.blocks.count == 1, "")
+            let legacy = meta(a) + #"{"type":"event_msg","payload":{"type":"user_message","message":"legacy prompt"}}"# + "\n"
+                + #"{"type":"event_msg","payload":{"type":"agent_message","message":"**legacy reply**"}}"# + "\n"
+            try? legacy.replacingOccurrences(of: "paginated", with: "legacy").write(toFile: original, atomically: true, encoding: .utf8)
+            index.update(files, path: original)
+            check("codex: older sessions have notification previews", index.lastExchange?.prompt == "legacy prompt" && index.lastExchange?.reply == "legacy reply", "")
+            let large = #"{"type":"response_item","payload":{"text":""# + String(repeating: "y", count: 2 << 20)
+            try? (legacy.replacingOccurrences(of: "paginated", with: "legacy") + large).write(toFile: original, atomically: true, encoding: .utf8)
+            index.update(files, path: original)
+            if let h = FileHandle(forWritingAtPath: original) {
+                defer { try? h.close() }
+                h.seekToEndOfFile()
+                h.write(Data(("\"}}\n" + said("6", "split")).utf8))
+                index.update(files, path: original)
+                check("codex: resume indexing after an unfinished multi-chunk tool record", index.lastExchange?.prompt == "split", "")
+            }
         }
     }
 }

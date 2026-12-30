@@ -34,6 +34,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         SettingsSearch.warmSoon(after: 5)
         StartupTrace.mark("InstalledAgents.refresh")
         Config.shared.load()
+        if Config.shared.keepAwakeOnLaunch {
+            KeepAwake.start(seconds: Config.shared.keepAwakeSeconds)
+        }
         StartupTrace.mark("load")
         Config.shared.startWatching()
         StartupTrace.mark("startWatching")

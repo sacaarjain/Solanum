@@ -796,7 +796,7 @@ extension Projects {
             guard p.host != nil, runsAgent(p) else {
                 return ProjectTools.reply("Claude Code isn't running in \(name)'s tab any more.", error: true)
             }
-            guard p.agent?.status == .waiting, let q = ChatLog.question((0..<p.terminal.rows).map { p.terminal.screen[$0].text() }) else {
+            guard p.agent?.status == .waiting, let q = ChatLog.agentQuestion((0..<p.terminal.rows).map { p.terminal.screen[$0].text() }, kind: p.agent?.kind) else {
                 return ProjectTools.reply("\(name) isn't asking anything on its screen now (it may have been answered already). tell_worker sends it a message.", error: true)
             }
             let options = q.options.map { ($0.key, $0.label) }

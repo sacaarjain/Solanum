@@ -12,7 +12,7 @@ struct PaneState: Codable {
     var agent: String?
     /// From sessions saved before `agent`: Claude Code was running here.
     var claude: Bool?
-    /// The agent's own session (Claude Code's session id), so restoring resumes this pane's chat rather than the
+    /// The agent's own session (Claude Code or Codex), so restoring resumes this pane's chat rather than the
     /// folder's newest one, which another pane in the same folder may have.
     var agentSession: String?
     /// An ssh session was running here: how it was started (`ssh`'s arguments) and the folder it was in on the host.
@@ -394,6 +394,7 @@ extension TabSession {
             let waiting = t.pendingCommand != nil ? t.restoredFrom.flatMap { $0.agent ?? ($0.claude == true ? "claude" : nil) } : nil
             let running = t.pty?.foregroundAgent
             let session = running == .claude ? t.pty?.foregroundPID.flatMap(ClaudeSessions.id(group:))
+                : running == .codex ? CodexSessions.conversation(of: t)?.id
                 : running == nil && waiting != nil ? t.restoredFrom?.agentSession : nil
             return .pane(PaneState(cwd: t.currentDirectory, text: text?.isEmpty == false ? text : nil,
                                    agent: running?.command ?? waiting, agentSession: session,
@@ -449,6 +450,7 @@ extension TabSession {
         var command = Config.shared.continueCommand(for: kind)
         guard !command.isEmpty else { return nil }
         if kind == .claude, let session { command = ClaudeSessions.resuming(command, session: session, exists: ClaudeSessions.hasTranscript(session)) }
+        if kind == .codex, let session { command = CodexSessions.resuming(command, session: session) }
         let alias = Config.shared.shellIntegration ? AliasStore.shared.alias(running: kind.command) : nil
         // ⌃U first clears anything already sitting on the new shell's prompt line.
         return "\u{15}" + kind.throughAlias(command, alias: alias)

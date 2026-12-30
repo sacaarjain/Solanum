@@ -15,7 +15,17 @@ extension TerminalView {
         if let box = chatBox { return box.keyDown(with: event) }
         lastKeyAt = Date()
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if event.keyCode == 53 && mods.isEmpty {
+        let plainMods = mods.intersection([.command, .control, .option, .shift])
+        let escape = event.keyCode == 53
+        if agent?.kind == .codex, plainMods.isEmpty, !hasMarkedText(),
+           escape || event.keyCode == 36 || event.keyCode == 76,
+           terminal.codexTranscriptMode != nil {
+            // The advertised key belongs to Codex even with a local selection.
+            // Keep a fling from immediately scrolling it away again.
+            scrollAccum = 0
+            ignoreScrollMomentum = true
+            selection = nil
+        } else if escape && mods.isEmpty {
             if selectedBlock != nil || selectedTurnLine != nil || selection != nil {
                 selectedBlock = nil
                 selectedTurnLine = nil
@@ -24,7 +34,6 @@ extension TerminalView {
                 return
             }
         }
-        let plainMods = mods.intersection([.command, .control, .option, .shift])
         // The arrows in the text being typed, as in a document: ⇧ selects (⌥ a word, ⌘ to the end), and with text
         // selected ← and → go to its start or end.
         if (123...126).contains(event.keyCode), !plainMods.contains(.control) {
@@ -227,7 +236,10 @@ extension TerminalView {
         if let box = chatBox { box.copy(sender); return }
         var text: String?
         if let s = selection { text = textForSelection(s) }
-        else if let t = selectedTurn { text = "❯ \(terminal.agentPromptText(t))\n\n\(agentResponseText(t))" }
+        else if let t = selectedTurn {
+            let marker = agent?.kind == .codex ? "›" : "❯"
+            text = "\(marker) \(terminal.agentPromptText(t))\n\n\(agentResponseText(t))"
+        }
         else if !selectedBlocks.isEmpty { text = selectedTranscript }
         guard let t = text, !t.isEmpty else { NSSound.beep(); return }
         NSPasteboard.general.clearContents()
@@ -1059,6 +1071,11 @@ extension TerminalView {
     }
 
     override func scrollWheel(with e: NSEvent) {
+        if ignoreScrollMomentum {
+            if !e.momentumPhase.isEmpty { return }
+            if e.phase.contains(.ended) || e.phase.contains(.cancelled) { return }
+            ignoreScrollMomentum = false
+        }
         let delta = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * fonts.cellH
         scrollAccum += delta
         let lines = Int(scrollAccum / fonts.cellH)

@@ -198,8 +198,7 @@ extension TerminalView {
         let st = imageChipState
         guard let tracker = promptChanges?.tracker, let top = rowMap.first(where: { $0 >= 0 }),
               let bottom = rowMap.last(where: { $0 >= 0 }) else { return }
-        let bands = PromptBands.find({ terminal.line(abs: $0) }, from: max(terminal.firstAbs, top - 40),
-                                     through: bottom, codex: true)
+        let bands = terminal.promptBands(from: top, through: bottom, codex: true)
         let draft = terminal.codexInputRows()
         var visible = Set<String>()
         for b in bands {
@@ -243,6 +242,7 @@ extension TerminalView {
         let st = imageChipState
         st.strips = []
         st.hidden = [:]
+        st.lifts = []
         guard remote == nil, let pid = pty?.foregroundPID, let cwd = PTYProcess.directory(of: pid) else { return }
         if agent?.kind == .codex { layoutCodexPictures() }
         else { st.codexSent.removeAll() }
@@ -312,17 +312,27 @@ extension TerminalView {
         if let top = boxTop, let r = rowMap.firstIndex(of: top) {
             let images = inBox.compactMap { n in image(n, pasted: true).map { (n, $0) } }
             if !images.isEmpty {
-                let rows = max(1, blankRows(from: r, down: false, limit: 3))
-                let height = CGFloat(rows) * fonts.cellH - 6
-                let x = padX + fonts.cellW * 2
-                st.strips.append((images, CGRect(x: x, y: rowY(r) - height - 3, width: bounds.width - x - padX, height: height), true))
+                let blank = blankRows(from: r, down: false, limit: 3)
+                let rows = agent?.kind == .codex ? blank : max(1, blank)
+                if rows > 0 {
+                    let height = CGFloat(rows) * fonts.cellH - 6
+                    let x = padX + fonts.cellW * 2
+                    st.strips.append((images, CGRect(x: x, y: rowY(r) - height - 3, width: bounds.width - x - padX, height: height), true))
+                }
             }
         }
-        if !st.codexDraft.isEmpty, boxRows?.contains(where: rowMap.contains) == true {
-            st.codexDraft = st.codexDraft.filter { inBox.contains($0.key) }
+        if !st.codexDraft.isEmpty, let boxRows {
+            // Scrolling can clip the line containing the image while the
+            // first line of the draft is still visible. Keep it until deleted.
+            let attached = terminal.imageNumbers(in: boxRows)
+            st.codexDraft = st.codexDraft.filter { attached.contains($0.key) }
         }
         st.seen.formUnion(onScreen)
-        growStrips()
+        // Codex scrolls its own viewport. Growing a strip pushes rows off the
+        // top that the program still considers visible, and moves the text
+        // again as the strip enters or leaves. Keep previews in reserved rows.
+        if agent?.kind == .codex { st.grown.removeAll() }
+        else { growStrips() }
     }
 
     /// Each strip grows to about three times the room the blank rows give it (ImageTokens.grownHeight), the text above

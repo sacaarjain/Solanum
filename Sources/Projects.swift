@@ -974,7 +974,7 @@ enum Projects {
         } else if let w = tab.worker, status == .waiting {
             // Stopped on a question: the Lead's told what it asks, to answer (answer_worker) or take to the user.
             let rows = (0..<pane.terminal.rows).map { pane.terminal.screen[$0].text() }
-            let q = ChatLog.question(rows)
+            let q = ChatLog.agentQuestion(rows, kind: pane.agent?.kind)
             let text: [String]
             if let q { text = q.text } else {
                 let t = pane.terminal
@@ -1504,7 +1504,7 @@ enum Projects {
             guard !p.exited, p.pty?.hasForegroundJob == true, p.agent != nil else {
                 return ProjectTools.reply("Claude Code isn't running in \(name)'s tab any more.", error: true)
             }
-            guard p.agent?.status == .waiting, let q = ChatLog.question((0..<p.terminal.rows).map { p.terminal.screen[$0].text() }) else {
+            guard p.agent?.status == .waiting, let q = ChatLog.agentQuestion((0..<p.terminal.rows).map { p.terminal.screen[$0].text() }, kind: p.agent?.kind) else {
                 return ProjectTools.reply("\(name) isn't asking anything on its screen now (it may have been answered already). tell_worker sends it a message.", error: true)
             }
             let options = q.options.map { ($0.key, $0.label) }

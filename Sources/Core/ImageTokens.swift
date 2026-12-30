@@ -195,3 +195,14 @@ enum ImageTokens {
         return out
     }
 }
+
+extension Terminal {
+    func imageNumbers(in rows: ClosedRange<Int>) -> Set<Int> {
+        var numbers = Set<Int>()
+        for a in rows {
+            guard let row = line(abs: a) else { continue }
+            for token in ImageTokens.tokens(row) { numbers.insert(token.number) }
+        }
+        return numbers
+    }
+}

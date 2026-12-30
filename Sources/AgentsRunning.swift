@@ -1098,7 +1098,7 @@ final class AgentsListCanvas: PageCanvas {
             if let t = n.task {
                 out.append(("✓ \(t) finished · ran \(TerminalView.formatDuration(n.worked))", th.foreground.withAlphaComponent(0.8), Self.lineFont))
             } else {
-                if let q = n.prompt, !q.isEmpty { out.append(("❯ " + q, th.foreground.withAlphaComponent(0.8), Self.lineFont)) }
+                if let q = n.prompt, !q.isEmpty { out.append(((e.info.kind == .codex ? "› " : "❯ ") + q, th.foreground.withAlphaComponent(0.8), Self.lineFont)) }
                 // How long it worked first, so a long reply cuts off rather than it.
                 out.append(("Worked \(TerminalView.formatDuration(n.worked))" + (n.reply.map { " · " + $0 } ?? ""), th.dimText, Self.lineFont))
             }

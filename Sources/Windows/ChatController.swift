@@ -803,6 +803,7 @@ final class ChatController {
             let waiting = AgyScreen.queued(rows)
             if waiting != queued { queued = waiting; pulled = false; invalidate() }
         }
+        if q == nil, isCodex { q = CodexScreen.page(rows) }
         if q == nil, status == .waiting || !isAgy && status != .working && menuCommand != nil && !CodexScreen.hasPrompt(rows, cursorRow: cursor) {
             // A page of its own, or a menu that can't be read: to see to in the terminal.
             q = ChatAsk.Question(kind: .other, title: "", options: [])
@@ -1061,12 +1062,12 @@ final class ChatController {
         guard let pane, devPath == nil, pane.agent?.kind == agent, status != .waiting else { return }
         if toChat {
             // (Codex doesn't say where the pictures in its box are: that's left to send from there.)
-            guard input.isEmpty, let text = agentsBox, !isCodex || !text.contains("[Image #") else { return }
+            guard input.isEmpty, let text = agentsBox, !isCodex || !CodexScreen.hasAttachment(text) else { return }
             input.set(text)
-            keys(String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
+            keys(isCodex ? CodexScreen.clearDraft(text) : String(repeating: "\u{15}", count: text.split(separator: "\n", omittingEmptySubsequences: false).count * 2))
         } else {
-            guard !input.isEmpty else { return }
-            send(input.text, submit: false)
+            guard !input.isEmpty, !isCodex || agentsBox == nil && pane.terminal.codexInputRows() != nil,
+                  send(input.text, submit: false) else { return }
             input = ChatInputText()
         }
     }
